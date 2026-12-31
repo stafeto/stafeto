@@ -110,6 +110,9 @@ table-late-connect = []
 # in each expiry of a service's watchdog and holding its loop once for 1.3 s. Never in an image
 # that ships.
 table-watch-slow = []
+# The probe of PING (xtask ping-flood): one client whose threads on the other CPUs send PING to
+# init without a pause.
+table-ping-flood = []
 # The probe of the policy for a silent service on the image kind of AWS (xtask never-policy).
 table-never-policy = []
 table-cycle = []

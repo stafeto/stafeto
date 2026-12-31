@@ -15,6 +15,8 @@ break-layer-route = ["posix-crt/break-layer-route"]
 break-layer-clone = ["posix-crt/break-layer-clone"]
 # Deliberate breakage: a change of attributes through a description is not refused.
 break-layer-fd-guard = ["posix-crt/break-layer-fd-guard"]
+# Deliberate breakage: statvfs of a name of the root gives the figures of the file service.
+break-layer-statvfs = ["posix-crt/break-layer-statvfs"]
 # Deliberate breakage (cargo xtask layer-posix restart breaks): a request that changes is sent again
 # after the service went.
 break-resend-all = ["posix-crt/break-resend-all"]
@@ -125,5 +127,5 @@ bench = false
 # The layer with the layer service at the root and the data file service behind it (the features
 # `layer`, `data` and `trace`: a static program has them when it asks; `trace` makes the layer print
 # the step and the status behind each EIO).
-posix-crt = { path = "../../lib/posix-crt", features = ["layer", "trace"] }
+posix-crt = { path = "../../lib/posix-crt", features = ["layer", "trace", "procfs"] }
 posix-abi = { path = "../../lib/posix-abi", features = ["layer"] }

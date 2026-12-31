@@ -16,7 +16,7 @@ use super::user::UserRegs;
 use crate::process::{self, Process};
 use crate::thread::{self, Thread};
 use abi::{ProcessState, Rights};
-use core::fmt::Write;
+use core::fmt::{self, Write};
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 use karch::exceptions::{
@@ -306,20 +306,47 @@ fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
 /// program did not cause. The report shows that program all the same, with
 /// its number and the device windows it maps (spec 7.9): a write to
 /// Device-nGnRE memory is acknowledged early, and its error may come after
-/// a switch, so the windows are a hint and name no culprit. The machine
-/// stops.
+/// a switch, so the windows are a hint and name no culprit. The line of the
+/// syndrome goes out before the walk of the windows, which reads memory that
+/// another CPU may be changing: a fault inside the walk still leaves that
+/// line. `begin_report` comes first, with the records of the log that nobody
+/// showed and a wait for the port of up to 50 ms. The machine stops.
 fn system_error(thread: NonNull<Thread>, index: u64, syndrome: u64) -> ! {
     crate::panicking::begin_report();
     // SAFETY: the running thread is alive and holds its process.
     let running = unsafe { thread.as_ref() }.process();
-    print_windows(running);
-    report_el0(
-        thread,
-        "system error",
-        index,
-        syndrome,
-        registers::far_el1(),
-    )
+    let far = registers::far_el1();
+    system_error_lines(running, index, syndrome, far, &mut |line| {
+        kprintln!("{line}")
+    });
+    report_el0(thread, "system error", index, syndrome, far)
+}
+
+/// The lines of the report of an SError that stand before the program's
+/// registers, each to `line`: the vector `index` with what the registers say
+/// of it, then the device windows of `running`. An SError writes ESR_EL1 and
+/// leaves FAR_EL1 UNKNOWN; a FIQ writes neither.
+pub(crate) fn system_error_lines(
+    running: NonNull<Process>,
+    index: u64,
+    syndrome: u64,
+    far: u64,
+    line: &mut dyn FnMut(fmt::Arguments<'_>),
+) {
+    let vector = VECTOR_NAMES[(index & 15) as usize];
+    // The four vectors of each group: sync, irq, fiq, serror.
+    match index & 3 {
+        2 => line(format_args!(
+            "system error: {vector}, no syndrome: ESR_EL1 and FAR_EL1 are of an earlier exception"
+        )),
+        3 => line(format_args!(
+            "system error: {vector}, ESR={syndrome:#x} FAR={far:#x} (FAR is not valid for an SError)"
+        )),
+        _ => line(format_args!(
+            "system error: {vector}, ESR={syndrome:#x} FAR={far:#x}"
+        )),
+    }
+    print_windows(running, line);
 }
 
 /// The windows the report of an SError lists at most.
@@ -327,12 +354,12 @@ const WINDOWS_SHOWN: usize = 16;
 
 /// The device windows of `running`, one a line, for the report of an SError.
 /// Takes no lock: another CPU may hold one.
-fn print_windows(running: NonNull<Process>) {
+fn print_windows(running: NonNull<Process>, line: &mut dyn FnMut(fmt::Arguments<'_>)) {
     let serial = process::serial(running);
     let windows = process::device_windows(running);
-    kprintln!(
+    line(format_args!(
         "device windows mapped in the running process {serial}: {windows}; the error is asynchronous and may come from an earlier access"
-    );
+    ));
     for w in process::windows(running).take(WINDOWS_SHOWN) {
         let rights = if w.rights.contains(Rights::MAP_WRITE) {
             "rw"
@@ -341,15 +368,13 @@ fn print_windows(running: NonNull<Process>) {
         };
         // The rights of the handle the window was mapped through: the page may be mapped for
         // less.
-        kprintln!(
+        line(format_args!(
             "  window va {:#x} pa {:#x} len {:#x} handle {rights}",
-            w.va,
-            w.pa,
-            w.len
-        );
+            w.va, w.pa, w.len
+        ));
     }
     if windows > WINDOWS_SHOWN {
-        kprintln!("  and {} more", windows - WINDOWS_SHOWN);
+        line(format_args!("  and {} more", windows - WINDOWS_SHOWN));
     }
 }
 
@@ -382,8 +407,19 @@ fn print_x(x: &[u64; 31], out: &mut dyn Write) {
     }
 }
 
+/// The syndrome of the exception of vector `index`, read from ESR_EL1: none for a FIQ, which
+/// leaves the register with that of an earlier exception.
+pub(crate) fn syndrome_of(index: u64, esr_el1: u64) -> Option<u64> {
+    // The four vectors of each group: sync, irq, fiq, serror.
+    (index & 3 != 2).then_some(esr_el1)
+}
+
 /// Names the fault of an abort and panics with the exception's syndrome.
 fn stop(index: u64, syndrome: u64, far: u64, elr: u64) -> ! {
+    let vector = VECTOR_NAMES[(index & 15) as usize];
+    let Some(syndrome) = syndrome_of(index, syndrome) else {
+        ::core::panic!("unexpected exception {vector}: no syndrome, ELR={elr:#x}");
+    };
     let class = esr::ec(syndrome);
     if matches!(
         class,
@@ -398,8 +434,7 @@ fn stop(index: u64, syndrome: u64, far: u64, elr: u64) -> ! {
         }
     }
     ::core::panic!(
-        "unexpected exception {}: {} (EC {class:#x}) ESR={syndrome:#x} ELR={elr:#x} FAR={far:#x}",
-        VECTOR_NAMES[(index & 15) as usize],
+        "unexpected exception {vector}: {} (EC {class:#x}) ESR={syndrome:#x} ELR={elr:#x} FAR={far:#x}",
         esr::class_name(class),
     );
 }

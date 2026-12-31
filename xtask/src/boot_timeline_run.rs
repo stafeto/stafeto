@@ -138,11 +138,11 @@ fn build_guest(broken: bool, dir: &Path) -> Result<(Artifacts, PathBuf), String>
 
 fn run(broken: bool) -> Result<(), String> {
     println!("boot-timeline: host client {}", crate::net_ssh::host_ssh()?);
-    let dir = crate::target_dir().join(if broken {
+    let dir = crate::row_lock::own(if broken {
         "boot-timeline-break"
     } else {
         "boot-timeline"
-    });
+    })?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // The key goes first: the script of the image that writes it is made once.
@@ -179,7 +179,7 @@ fn run(broken: bool) -> Result<(), String> {
     let mut guest = qemu::Run::start_with(cmd, qemu::Input::Null, echo)?;
     let client = Client {
         port,
-        dir: dir.clone(),
+        dir: dir.to_path_buf(),
     };
     let stop = AtomicBool::new(false);
     let said = |text: &str| seen.borrow().iter().any(|(_, l)| l.contains(text));

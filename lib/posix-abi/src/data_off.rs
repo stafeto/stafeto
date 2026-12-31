@@ -74,6 +74,11 @@ pub fn access(_vol: &Vol, _bits: c_int, _effective: bool) -> Result<(), i32> {
     Err(EIO)
 }
 
+#[cfg_attr(not(feature = "procfs"), allow(dead_code))]
+pub(crate) fn present() -> bool {
+    false
+}
+
 pub fn statvfs() -> Result<[u64; 11], i32> {
     Err(EIO)
 }

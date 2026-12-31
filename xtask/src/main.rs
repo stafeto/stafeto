@@ -207,6 +207,7 @@ mod otel_live;
 mod packages;
 mod pc_profile;
 mod pci_walk;
+mod ping_flood;
 mod pkg;
 mod pkg_probe;
 mod pkg_probes;
@@ -229,6 +230,7 @@ mod repo;
 mod resign;
 mod ring;
 mod rootfs;
+mod row_lock;
 mod rta;
 mod rtbench;
 mod rtbench2;
@@ -1136,6 +1138,13 @@ const POSIX_NAMES_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_NAMES_PROGRAMS;
     programs[3].3 = &["break-child-kept"];
+    programs
+};
+/// `posix-procs cwd-break`: a layer that takes no directory of /proc for fchdir and no ".." out
+/// of one.
+const POSIX_CWD_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_NAMES_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "procfs", "break-proc-cwd"];
     programs
 };
 /// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
@@ -2688,6 +2697,9 @@ enum Variant {
     /// `ktest::el0::lazy_pair` (`cargo xtask lazy-kernel`).
     TestLazyPairTaken,
     TestLazyUnmapKeeps,
+    /// A mem_unmap of a lazy object with no TLB maintenance (`break-lazy-unmap-tlb`), which a
+    /// read at EL0 after the unmap sees.
+    TestLazyUnmapTlb,
     TestLazyFailRefund,
     /// The kernel tests with the breaks of the hold of OBJ in mem_map (#753): the look at the
     /// buffers of many threads back in the first section (`break-map-one-section`) and no look
@@ -2993,7 +3005,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 254] = [
+    const ALL: [Variant; 255] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3113,6 +3125,7 @@ impl Variant {
         Variant::TestLazyEndedFault,
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
+        Variant::TestLazyUnmapTlb,
         Variant::TestLazyFailRefund,
         Variant::TestDebug(0),
         Variant::TestDebug(1),
@@ -3380,6 +3393,7 @@ impl Variant {
             Variant::TestLazyEndedFault => Some("ktest,el0-half,break-lazy-ended-fault"),
             Variant::TestLazyPairTaken => Some("ktest,el0-half,break-lazy-pair-taken"),
             Variant::TestLazyUnmapKeeps => Some("ktest,el0-half,break-lazy-unmap-keeps"),
+            Variant::TestLazyUnmapTlb => Some("ktest,el0-half,break-lazy-unmap-tlb"),
             Variant::TestLazyFailRefund => Some("ktest,el0-half,break-lazy-fail-refund"),
             Variant::TestMapOneSection => Some("ktest,break-map-one-section"),
             Variant::TestIcountMapLazyPortion => Some("icount,break-map-lazy-portion"),
@@ -3632,6 +3646,7 @@ impl Variant {
             Variant::TestLazyEndedFault => "stafeto-ktest-lazy-ended-fault",
             Variant::TestLazyPairTaken => "stafeto-ktest-lazy-pair-taken",
             Variant::TestLazyUnmapKeeps => "stafeto-ktest-lazy-unmap-keeps",
+            Variant::TestLazyUnmapTlb => "stafeto-ktest-lazy-unmap-tlb",
             Variant::TestLazyFailRefund => "stafeto-ktest-lazy-fail-refund",
             Variant::TestMapOneSection => "stafeto-ktest-map-one-section",
             Variant::TestIcountMapLazyPortion => "stafeto-ktest-icount-map-lazy-portion",
@@ -3917,6 +3932,8 @@ commands:
   posix-procs fork-lock-break
                            the probe on a layer whose call on a file lock is no
                            section, under a fork
+  posix-procs cwd-break    the probe on a layer that takes no directory of /proc for
+                           fchdir and no .. out of one (must be caught)
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -4432,13 +4449,14 @@ commands:
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
   suspend-continuation  the kernel tests with a suspension that forgets the reference of a continuation whose portion runs: the kernel stops at its own check
   shell-level  the kernel tests with the shell of an ended process queued at the level of its last reference alone: the test of that level fails
-  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
+  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, an unmap that leaves TLB entries, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
+  ping-flood    what threads of one program on other CPUs take from CPU 0 when they send PING to init without a pause, on four CPUs; prints the share a thread on CPU 0 keeps
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   uart-mirror base|on|break-write  measure console output under a two-CPU log storm and check the reader mapping
@@ -4691,6 +4709,7 @@ fn main() {
             Some("breaks") => never_policy::breaks(),
             Some(other) => Err(format!("never-policy: unknown argument {other:?}")),
         },
+        Some("ping-flood") => ping_flood::run(&args[1..]),
         Some("watch-slow") => match args.get(1).map(String::as_str) {
             Some("breaks") => watch_slow::breaks(),
             _ => watch_slow::run(&args[1..]),
@@ -4856,6 +4875,9 @@ fn main() {
         Some("posix-procs") => {
             let named = std::env::var("STAFETO_MACHINE").ok();
             qemu::machine(named.as_ref()).and_then(|machine| {
+                if args[1..] == ["cwd-break"] {
+                    return posix_procs_cwd_break(machine);
+                }
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
                 }
@@ -6123,6 +6145,11 @@ fn lazy_kernel() -> Result<(), String> {
             Variant::TestLazyUnmapKeeps,
             "lazy_pair_touch_races_mem_unmap_of_the_same_page",
             &["a page of a range that was unmapped has a descriptor"],
+        ),
+        (
+            Variant::TestLazyUnmapTlb,
+            "lazy_pair_read_after_mem_unmap_on_another_cpu_faults",
+            &["a read after the unmap succeeded"],
         ),
         (
             Variant::TestLazyFailRefund,
@@ -11435,7 +11462,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | kept-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | cwd-break | kept-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -11464,6 +11491,38 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs cwd-break`: the probe's checks of the current directory below /proc
+/// fail by their names (`break-proc-cwd`, #1785).
+fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_CWD_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-cwd.img",
+        &POSIX_CWD_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = [
+        "posix-procs: fchdir of the directory of a process gave 0 ",
+        "posix-procs: a path out of /proc after chdir gave 0 ",
+    ]
+    .into_iter()
+    .try_for_each(|start| {
+        run.expect_line(
+            "the check of the current directory below /proc to fail",
+            |line| line.starts_with(start),
+            PROCS_TIMEOUT,
+        )
+        .map(|_| ())
+    });
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs cwd-break: break-proc-cwd is caught"))
 }
 
 /// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
@@ -13320,7 +13379,9 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// With the variables of the caller (#1807) it is 601, measured with `process-steps 4` against
 /// 585 with the earlier procs.c and the same relibc (pin-6719da5b): the static probe calls
 /// catopen, getdate, tempnam and the reader of zone files, and their code is linked into it.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 25;
+/// With the current directory below `/proc` (#1785) and the turns before the layer service
+/// (#1815) it is 602, measured with `process-steps 4`: the text of the probe and of the layer.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 26;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
@@ -15314,9 +15375,11 @@ fn window_and_top(run: &mut qemu::Run) -> Result<(), String> {
     // state comes from the main thread (process service, ThreadState). A
     // loop of awk that runs all the time is R, a sleeping `sleep` is S, each
     // read from the status of the process while it lives.
+    // awk may read before the shell blocks in its wait for it (R on a busy host), so it reads
+    // again for up to 5 s until the state is S.
     dialog_command(
         run,
-        "awk '$1==\"State:\" {print $2, $3}' /proc/$$/status",
+        "awk -v f=/proc/$$/status 'BEGIN { for (i = 0; i < 50; i++) { while ((getline line < f) > 0) { split(line, w); if (w[1] == \"State:\") state = w[2] \" \" w[3] } close(f); if (state == \"S (sleeping)\") break; system(\"sleep 0.1\") } print state }'",
         &["S (sleeping)"],
     )?;
     dialog_command(
@@ -16488,6 +16551,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-files", posix_files_probe),
         job("posix-files steps", || posix_files_run(true)),
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
+        job("posix-procs cwd-break", || {
+            posix_procs_cwd_break(&qemu::VIRT)
+        }),
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
         }),
@@ -16981,6 +17047,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // spinning one, and its breaks are caught.
         job("watch-slow", || watch_slow::run(&[])),
         job("watch-slow breaks", watch_slow::breaks),
+        // What PING from threads on other CPUs takes from CPU 0, as a figure.
+        job("ping-flood", || ping_flood::run(&[])),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),
@@ -19488,6 +19556,7 @@ fn measured_tests(
         | Variant::TestLazyEndedFault
         | Variant::TestLazyPairTaken
         | Variant::TestLazyUnmapKeeps
+        | Variant::TestLazyUnmapTlb
         | Variant::TestLazyFailRefund
         | Variant::TestMapOneSection
         | Variant::TestIcountMapLazyPortion
@@ -21983,6 +22052,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-fork-late-ask",
     "posix-abi/break-delivery-send-defers",
     "posix-abi/break-fork-lock-call",
+    "posix-abi/break-proc-fchdir",
+    "posix-abi/break-proc-dot-dot",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
@@ -22095,6 +22166,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-freeze-patient",
     "layerd/break-layerd-stat-in-request",
     "datakey/break-datakey-no-wait",
+    "datakey/break-datakey-home-once",
     "datafsd/probe-restart",
     "datafsd/probe-disk-crash",
     "datafsd/probe-disk-crash-every",
@@ -22170,6 +22242,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-beat-drops-lend",
     "layerd/break-layerd-posted-unlent",
     "layerd/break-layerd-jobs-unreserved",
+    "layerd/break-layerd-jobs-age-lost",
     "layerd/break-layerd-sealed-untold",
     "layerd/break-layerd-freeze-waits-seal",
     "layerd/break-layerd-rollback-unsealed",

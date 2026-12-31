@@ -1440,4 +1440,70 @@ pu_end:
     svc     #CALL_THREAD_EXIT
     svc     #SVC_DONE
 
+// The reader of a lazy page across the mem_unmap of another CPU. x0 the words of the shared
+// page (word 2 says the reader holds the page, word 3 that the unmap ended), x1 the page. It
+// reads the page, which places its frame, and reads it again, so that the TLB of this CPU holds
+// the translation. Then it raises word 2 and spins until word 3: no call and no switch lies
+// between the reads, and the maintenance of mem_unmap alone drops the entry. The read that
+// follows faults. One that succeeds reaches SVC_DONE; both threads then end and the process
+// ends as Exited. A side that waits 2 s, and a mem_unmap that fails, end the process with a BRK.
+.global el0_stale_reader
+el0_stale_reader:
+    mov     x19, x0
+    mov     x20, x1
+    ldr     x9, [x20]
+    ldr     x9, [x20]
+    add     x22, x19, #16
+    add     x23, x19, #24
+    mov     x12, #1
+    stlr    x12, [x22]
+    isb
+    mrs     x30, cntvct_el0
+    mrs     x13, cntfrq_el0
+    lsl     x13, x13, #1
+    add     x30, x30, x13
+1:  ldar    x10, [x23]
+    cbnz    x10, 2f
+    isb
+    mrs     x14, cntvct_el0
+    cmp     x14, x30
+    b.lo    1b
+    brk     #0
+2:  ldr     x9, [x20]
+    svc     #SVC_DONE
+
+// The unmapper of el0_stale_reader, on the other CPU. x0 the words of the shared page, x1 the
+// page, x2 a handle to the own process, x3 the bytes to unmap. Once word 2 is set it unmaps and
+// raises word 3.
+.global el0_stale_unmapper
+el0_stale_unmapper:
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2
+    mov     x22, x3
+    add     x23, x19, #16
+    isb
+    mrs     x30, cntvct_el0
+    mrs     x13, cntfrq_el0
+    lsl     x13, x13, #1
+    add     x30, x30, x13
+1:  ldar    x10, [x23]
+    cbnz    x10, 2f
+    isb
+    mrs     x14, cntvct_el0
+    cmp     x14, x30
+    b.lo    1b
+    brk     #0
+2:  mov     x0, x21
+    mov     x1, x20
+    mov     x2, x22
+    svc     #CALL_MEM_UNMAP
+    cbz     x0, 3f
+    brk     #0
+3:  add     x23, x19, #24
+    mov     x12, #1
+    stlr    x12, [x23]
+    svc     #CALL_THREAD_EXIT
+    svc     #SVC_DONE
+
 el0_programs_end:

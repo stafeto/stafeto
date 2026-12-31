@@ -1607,6 +1607,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "entries",
+ "layerd",
  "posix-fd",
  "posix-path",
  "proto-data",

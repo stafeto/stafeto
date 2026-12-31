@@ -595,7 +595,7 @@ fn boot_of(
     sealed: bool,
 ) -> Result<(Vec<String>, u64), String> {
     let tag = fault.map_or("sound", |f| f.1);
-    let dir = crate::target_dir().join(format!("layer-load-{tag}"));
+    let dir = crate::row_lock::own(&format!("layer-load-{tag}"))?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     relibc()?;
@@ -609,7 +609,7 @@ fn boot_of(
     let roots_text = roots.display().to_string();
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join(format!("efi-disk-layer-load-{tag}.raw"));
+    let esp = crate::row_lock::own(&format!("efi-disk-layer-load-{tag}.raw"))?;
     {
         let _building = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
         let image = crate::write_boot_image_files(

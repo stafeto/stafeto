@@ -507,6 +507,23 @@ pub fn is_window(m: NonNull<Memory>) -> bool {
     matches!(unsafe { &(*m.as_ptr()).backing }, Backing::Device { .. })
 }
 
+/// The first address of the device registers of `m`, when it is a device
+/// window: the kind and the base from one look at the backing, with no list
+/// walk. `m` is an object that a mapping names. The report of an SError asks
+/// with no lock and no reference of its own (process::maps::windows): the
+/// answer may then be stale.
+pub fn window_base(m: NonNull<Memory>) -> Option<u64> {
+    // SAFETY: the place of an object lies in a page of a pool, which the
+    // linear map covers for good, so the read faults nowhere; only the field
+    // is read. A caller with a reference reads what the object is. On the path
+    // of the report another CPU may unmap and free the object meanwhile, and
+    // the field may hold what stood there later.
+    match unsafe { &(*m.as_ptr()).backing } {
+        Backing::Device { base, .. } => Some(*base),
+        _ => None,
+    }
+}
+
 /// Whether `m`, which the caller holds, is over the boot image.
 pub fn is_boot(m: NonNull<Memory>) -> bool {
     // SAFETY: the caller holds a reference to the object; only the field is

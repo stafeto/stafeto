@@ -249,7 +249,13 @@ pub fn absolute(path: &[u8]) -> Option<Absolute> {
     let mut out = Absolute {
         bytes: [0; crate::names::MAX_PATH + 1],
         length: 0,
-        from_proc: is_under(resolved.as_bytes()),
+        // `resolve` has applied a `..` that leaves `/proc`: the text it got says where it began.
+        from_proc: is_under(resolved.as_bytes())
+            || if path.first() == Some(&b'/') {
+                is_under(path)
+            } else {
+                crate::shared::with_files(|files| Ok(is_under(files.cwd()))).ok()?
+            },
     };
     out.length = posix_path::simplify(resolved.as_bytes(), &mut out.bytes);
     Some(out)
@@ -628,12 +634,35 @@ fn content(node: &Node, out: &mut [u8]) -> Result<usize, i32> {
         }
         Node::Budgets => budgets_text(&mut text)?,
         Node::Mounts => {
-            // The root of the image is the file service's; /proc is this.
-            let _ = write!(text, "ramfs / ramfs rw 0 0\nproc /proc proc ro 0 0\n");
+            mounts_text(&mut text);
         }
         Node::Process(_) | Node::TaskDir(_) | Node::Task(..) => return Err(EINVAL),
     }
     Ok(text.len)
+}
+
+/// `/proc/mounts`: the root is the file service's, or on the layered root the layers over the
+/// data volume, where the file service keeps /tmp; the data volume is at /data unless the image
+/// has no data service or the service has no volume (`data::present` asks, and takes a session
+/// when the program has none; a service that cannot be reached now is listed); /proc is this.
+fn mounts_text(text: &mut Text) {
+    let layered = matches!(
+        crate::layer::route(crate::names::AT_FDCWD, b"/"),
+        Ok(Some(_))
+    );
+    let root = if layered {
+        "overlay / overlay rw 0 0\n"
+    } else {
+        "ramfs / ramfs rw 0 0\n"
+    };
+    let _ = text.write_str(root);
+    if crate::data::present() {
+        let _ = text.write_str("datafs /data datafs rw,nosuid 0 0\n");
+    }
+    if layered {
+        let _ = text.write_str("ramfs /tmp ramfs rw 0 0\n");
+    }
+    let _ = text.write_str("proc /proc proc ro 0 0\n");
 }
 
 /// The descriptions of the open files and directories of `/proc` (the
@@ -848,6 +877,21 @@ pub enum Dir {
     Process(u32),
     Tasks(u32),
     Task(u32, u32),
+}
+
+/// The path of directory description `id` (`fchdir`): ENOTDIR for a file, ENOENT when the process
+/// or the thread is gone.
+pub fn directory_path(id: u32, out: &mut [u8]) -> Result<usize, i32> {
+    let directory = directory_of(id).ok_or(crate::constants::ENOTDIR)?;
+    let mut text = Text::new(out);
+    let _ = match directory {
+        Dir::Process(pid) => write!(text, "/proc/{pid}"),
+        Dir::Tasks(pid) => write!(text, "/proc/{pid}/task"),
+        Dir::Task(pid, n) => write!(text, "/proc/{pid}/task/{}", pid + n),
+    };
+    let length = text.len;
+    stat(&out[..length])?;
+    Ok(length)
 }
 
 /// The offset of directory description `id`, and its set (`posix_getdents`).

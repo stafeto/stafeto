@@ -2034,13 +2034,14 @@ fn run_probe(
     crate::notices::image_has_package_notices(&image, name, "nginx")?;
     let port = crate::net_curl::free_tcp_port()?;
     let address: SocketAddr = ([127, 0, 0, 1], port).into();
-    let dir = target_dir().join("nginx-probe");
+    // The guard holds the lock of the folder to the end of the probe.
+    let dir = crate::row_lock::own("nginx-probe")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tls = Tls {
         port: crate::net_curl::free_tcp_port()?,
         ca,
-        dir,
+        dir: dir.to_path_buf(),
     };
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

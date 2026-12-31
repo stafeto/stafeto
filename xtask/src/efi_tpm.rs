@@ -234,9 +234,9 @@ pub fn run() -> Result<(), String> {
     let fw = efi::firmware()?;
     let a: Artifacts = build(Variant::Normal)?;
     let loader = efi::build_loader(&["tpm-probe"])?;
-    let disk = crate::target_dir().join("efi-disk-tpm.raw");
+    let disk = crate::row_lock::own("efi-disk-tpm.raw")?;
     efi::make_disk(&loader, &a, &disk)?;
-    let work = crate::target_dir().join("efi-tpm");
+    let work = crate::row_lock::own("efi-tpm")?;
     let (state_a, state_b, state_c, state_d) = (
         work.join("a"),
         work.join("b"),
@@ -359,9 +359,9 @@ pub fn identity() -> Result<(), String> {
     let fw = efi::firmware()?;
     let a: Artifacts = build(Variant::Normal)?;
     let loader = efi::build_loader(&["vpn-identity"])?;
-    let disk = crate::target_dir().join("efi-disk-identity.raw");
+    let disk = crate::row_lock::own("efi-disk-identity.raw")?;
     efi::make_disk(&loader, &a, &disk)?;
-    let work = crate::target_dir().join("efi-identity");
+    let work = crate::row_lock::own("efi-identity")?;
     let (state_a, state_b, state_c, state_d) = (
         work.join("a"),
         work.join("b"),

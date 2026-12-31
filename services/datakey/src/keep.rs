@@ -317,14 +317,15 @@ pub struct Watch {
 
 /// Places the merged files in the file service as `*.new` and makes the home of `user` on the
 /// volume. `volume`: the data service answered (the volume is mounted). Returns what the
-/// service must watch, or None when no account file was placed.
-pub fn start(data: Option<&Data>, volume: bool) -> Option<Watch> {
+/// service must watch, or None when no account file was placed, and whether the walk of the volume
+/// still holds the home back (`make_home`).
+pub fn start(data: Option<&Data>, volume: bool) -> (Option<Watch>, Home) {
     let w = work();
     // The image's files: without a passwd file with root in it the service leaves the accounts
     // alone (a probe image, or a table with none).
     if !read_live(&mut w.image) || w.image.len[0] == 0 || w.image.len[2] == 0 {
         rt::println!("datakey: no account files in the image, they are left alone");
-        return None;
+        return (None, Home::Done);
     }
     // The volume's files are read, and kept up to date, only when /etc of the volume is root's
     // and closed to the others, and the homes' directory is root's and not open for writing.
@@ -378,7 +379,7 @@ pub fn start(data: Option<&Data>, volume: bool) -> Option<Watch> {
         || merged.shadow.full
     {
         rt::println!("datakey: the merged account files do not fit, the image's are left alone");
-        return None;
+        return (None, Home::Done);
     }
     let parts = [
         merged.passwd.data(),
@@ -395,9 +396,10 @@ pub fn start(data: Option<&Data>, volume: bool) -> Option<Watch> {
                     let _ = files().close(fd);
                 }
             }
-            return None;
+            return (None, Home::Done);
         }
     }
+    let mut home = Home::Done;
     if volume {
         rt::println!(
             "datakey: accounts restored from /data ({kept} of 3 files there), home of user is {}",
@@ -408,23 +410,39 @@ pub fn start(data: Option<&Data>, volume: bool) -> Option<Watch> {
             }
         );
         if let (Some(data), true) = (data, homes_ok) {
-            make_home(data);
+            home = make_home(data, home);
+            if home == Home::Held {
+                rt::println!(
+                    "datakey: the volume is walked, the home of user is made after the walk"
+                );
+            }
         }
     } else {
         rt::println!("datakey: no data volume, the accounts are the image's and live in memory");
     }
     // Without a trusted /etc on the volume nothing is written there.
-    etc_ok.then_some(Watch {
+    let watch = etc_ok.then_some(Watch {
         armed: false,
         looked: false,
         warned: false,
         held: false,
-    })
+    });
+    (watch, home)
 }
 
-/// The home of `user` on the volume, owned by the account and reachable by it. Two looks tell what is
-/// missing (a walk of the volume holds no look back), so a volume whose home is whole costs no wait.
-fn make_home(data: &Data) {
+/// What one try at the home of `user` came to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Home {
+    /// The home is as it is to be.
+    Done,
+    /// The walk of the volume holds a change back: the service stays for it.
+    Held,
+    /// A change failed with this status: it is tried again at the next look while the service runs.
+    Failed(u32),
+}
+
+/// One try at the home of `user`. A failure is printed unless `last` had the same one.
+pub fn make_home(data: &Data, last: Home) -> Home {
     let made = (|| -> Result<(), Status> {
         let work = HomeWork::needed(data.dir(HOMES)?, data.dir(HOME)?);
         if work.is_empty() {
@@ -449,12 +467,27 @@ fn make_home(data: &Data) {
         }
         Ok(())
     })();
-    if let Err(status) = made {
-        rt::println!(
-            "datakey: the home of user could not be made: status {}",
-            status.code()
-        );
+    match made {
+        Ok(()) => Home::Done,
+        Err(status) if crate::walking(&status) => {
+            // The deliberate break: the home is given up as before stafeto#1763.
+            if cfg!(feature = "break-datakey-home-once") {
+                failed(status.code());
+                return Home::Done;
+            }
+            Home::Held
+        }
+        Err(status) => {
+            if last != Home::Failed(status.code()) {
+                failed(status.code());
+            }
+            Home::Failed(status.code())
+        }
     }
+}
+
+fn failed(status: u32) {
+    rt::println!("datakey: the home of user could not be made: status {status}");
 }
 
 impl Watch {

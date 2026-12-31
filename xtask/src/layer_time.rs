@@ -344,7 +344,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             machine.name, machine.memory
         ));
     }
-    let dir = crate::target_dir().join("layer-time");
+    let dir = crate::row_lock::own("layer-time")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     relibc()?;
@@ -378,7 +378,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     )?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-layer-time.raw");
+    let esp = crate::row_lock::own("efi-disk-layer-time.raw")?;
     let artifacts = crate::Artifacts {
         boot_image: image,
         ..kernel.clone()

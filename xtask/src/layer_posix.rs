@@ -48,9 +48,10 @@ pub(crate) const DISK_BYTES: u64 = 64 << 20;
 pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The checks of the probe, in the order it runs them: the line of each is `layer-posix: <check> ok`.
-pub const CHECKS: [&str; 35] = [
+pub const CHECKS: [&str; 36] = [
     "a file of the layer of the user is read",
     "a lower file is read",
+    "the room of the root is the data volume's",
     "pathnames of 4000 bytes on the layered root",
     "a short relative path with a long current directory",
     "the 32nd supplementary group counts on the layered root",
@@ -87,7 +88,7 @@ pub const CHECKS: [&str; 35] = [
 ];
 
 /// The deliberate breaks, the program each is a feature of and the check each one fails.
-pub const BREAKS: [(&str, &str, &str); 6] = [
+pub const BREAKS: [(&str, &str, &str); 7] = [
     (
         "break-layer-route",
         "layer-posix",
@@ -104,6 +105,11 @@ pub const BREAKS: [(&str, &str, &str); 6] = [
         "break-layered-guard",
         "ramfs",
         "a link below a pass-through directory is routed through the layer",
+    ),
+    (
+        "break-layer-statvfs",
+        "layer-posix",
+        "the room of the root is the data volume's",
     ),
     (
         "break-layer-fd-guard",

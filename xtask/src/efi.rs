@@ -165,6 +165,13 @@ pub fn command(
     command_with_entropy(m, fw, disk, snapshot, name, true)
 }
 
+/// The file of the firmware's variables of the run `name` on `disk`: beside the disk, under the
+/// lock a row holds on it (`row_lock`).
+pub fn vars_of(disk: &Path, name: &str) -> PathBuf {
+    let stem = disk.file_stem().unwrap_or_default().to_string_lossy();
+    disk.with_file_name(format!("{stem}.{name}.vars.fd"))
+}
+
 /// `command`, with or without the virtio-rng device (`entropy`): without it the firmware has no
 /// `EFI_RNG_PROTOCOL` on QEMU.
 pub fn command_with_entropy(
@@ -175,7 +182,7 @@ pub fn command_with_entropy(
     name: &str,
     entropy: bool,
 ) -> Result<Command, String> {
-    let vars = crate::target_dir().join(format!("efi-vars-{name}.fd"));
+    let vars = vars_of(disk, name);
     std::fs::copy(&fw.vars, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
     let mut c = Command::new("qemu-system-aarch64");
     crate::armed::keep_off(&mut c, disk);
@@ -342,7 +349,7 @@ pub fn run(names: &[String]) -> Result<(), String> {
     })?;
     let loader = build_loader(&[])?;
     for m in machines {
-        let disk = crate::target_dir().join(format!("efi-disk-{}.raw", m.name));
+        let disk = crate::row_lock::own(&format!("efi-disk-{}.raw", m.name))?;
         make_disk(&loader, &a, &disk)?;
         wait_for_quiet_mac()?;
         let mut reference = qemu::command(m, &a.image, Some(&a.boot_image));
@@ -394,7 +401,7 @@ pub fn vz() -> Result<(), String> {
         ..kernel
     };
     let loader = build_loader(&[])?;
-    let disk = crate::target_dir().join("efi-disk-vz.raw");
+    let disk = crate::row_lock::own("efi-disk-vz.raw")?;
     make_disk(&loader, &a, &disk)?;
     let runner = crate::vz::runner()?;
     wait_for_quiet_mac()?;
@@ -469,7 +476,7 @@ pub fn time() -> Result<(), String> {
         ..kernel
     };
     let loader = build_loader(&[])?;
-    let disk = crate::target_dir().join("efi-disk-time.raw");
+    let disk = crate::row_lock::own("efi-disk-time.raw")?;
     make_disk(&loader, &a, &disk)?;
     wait_for_quiet_mac()?;
     let cmd = command(&EFI, &fw, &disk, true, "time")?;
@@ -527,7 +534,7 @@ pub fn fixtures(args: &[String]) -> Result<(), String> {
     let fw = firmware()?;
     let a = build(Variant::Normal)?;
     let loader = build_loader(&["dump"])?;
-    let disk = crate::target_dir().join("efi-disk-dump.raw");
+    let disk = crate::row_lock::own("efi-disk-dump.raw")?;
     make_disk(&loader, &a, &disk)?;
     wait_for_quiet_mac()?;
     let cmd = command(&EFI, &fw, &disk, false, "dump")?;
@@ -666,7 +673,7 @@ fn loader_run(
     let fw = firmware()?;
     let loader = build_loader(features)?;
     // A name of the breaks' own: the boot of `m` itself is another job of `ci`.
-    let disk = crate::target_dir().join(format!("efi-disk-breaks-{}.raw", m.name));
+    let disk = crate::row_lock::own(&format!("efi-disk-breaks-{}.raw", m.name))?;
     make_disk(&loader, a, &disk)?;
     wait_for_quiet_mac()?;
     let cmd = command(m, &fw, &disk, true, m.name)?;
@@ -678,7 +685,7 @@ fn loader_run(
 fn ring_panic(a: &Artifacts, feature: &str, text: &str) -> Result<(), String> {
     let fw = firmware()?;
     let loader = build_loader(&[feature])?;
-    let disk = crate::target_dir().join("efi-disk-EFI_2G.raw");
+    let disk = crate::row_lock::own("efi-disk-EFI_2G.raw")?;
     make_disk(&loader, a, &disk)?;
     wait_for_quiet_mac()?;
     let mut cmd = command(&EFI_2G, &fw, &disk, true, EFI_2G.name)?;
@@ -686,7 +693,7 @@ fn ring_panic(a: &Artifacts, feature: &str, text: &str) -> Result<(), String> {
     // The headless arguments of `command` set `-monitor none`: the later
     // monitor of the ring wins.
     cmd.args(crate::ring::monitor_args(port));
-    let dump = crate::target_dir().join("efi-ring.bin");
+    let dump = crate::row_lock::own("efi-ring.bin")?;
     crate::ring::wait_for_at(
         LOADER_KERNEL_PA,
         cmd,

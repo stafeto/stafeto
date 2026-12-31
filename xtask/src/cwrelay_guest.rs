@@ -31,7 +31,7 @@
 mod load;
 mod metrics;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -227,7 +227,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
 
 /// The fakes of `tools/cwrelay_fake.py` and the directory of their settings and log.
 struct Fake {
-    dir: PathBuf,
+    dir: crate::row_lock::Owned,
     child: Child,
     imds_port: u16,
     tls_port: u16,
@@ -236,7 +236,7 @@ struct Fake {
 impl Fake {
     fn start(name: &str, user_data: Option<&[u8]>) -> Result<Fake, String> {
         let ca = crate::probe_ca::ensure(false)?;
-        let dir = crate::target_dir().join(format!("net-cwrelay-{name}"));
+        let dir = crate::row_lock::own(&format!("net-cwrelay-{name}"))?;
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if let Some(text) = user_data {

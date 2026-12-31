@@ -333,6 +333,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: a newcomer\n  left: Ok(3)",
     ),
     (
+        "layerd/break-layerd-jobs-age-lost",
+        "jobs::tests::an_aged_session_that_got_a_place_is_aged_at_its_next_refusal",
+        "assertion `left == right` failed\n  left: Ok(3)",
+    ),
+    (
         "layerd/break-layerd-sealed-unlent",
         "change_tests::hashing_tests::a_wait_for_a_seal_lends_until_it_ends_in_any_way",
         "assertion `left == right` failed: told\n  left: []",
@@ -489,6 +494,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "posix-fs/break-gone-since",
         "session::tests::the_window_of_a_dead_root_runs_from_the_first_call_for_every_call",
         "assertion `left == right` failed\n  left: 17000000000",
+    ),
+    (
+        "posix-fs/break-posix-starting-turns",
+        "turns::tests::a_thread_gets_its_place_beside_the_other_threads_of_its_program",
+        "3 threads, jobs of 7 ms: 59999 ms",
     ),
     (
         "posix-fs/break-session-swept-once",

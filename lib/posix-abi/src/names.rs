@@ -571,6 +571,15 @@ fn unlinkat_once(dirfd: c_int, path: &[u8], flags: c_int) -> Result<(), c_int> {
     if flags & !AT_REMOVEDIR != 0 {
         return Err(EINVAL);
     }
+    // A directory named by a dot leaf is refused before routing can simplify the path into the
+    // name of a directory (`..` of a directory of /proc would be /proc itself).
+    if flags & AT_REMOVEDIR != 0 {
+        match path.rsplit(|&b| b == b'/').find(|part| !part.is_empty()) {
+            Some(b".") => return Err(EINVAL),
+            Some(b"..") => return Err(ENOTEMPTY),
+            _ => {}
+        }
+    }
     if let Some(vol) = crate::data::route(dirfd, path)? {
         return crate::data::unlink(&vol, flags & AT_REMOVEDIR != 0);
     }
@@ -1282,6 +1291,13 @@ pub fn descriptor_path(target: Target, out: &mut [u8; MAX_PATH + 1]) -> Result<u
     if let Target::Layer(layer) = target {
         return crate::layer::descriptor_path(layer, out);
     }
+    // A directory of a process of `/proc`, which no service has.
+    #[cfg(feature = "procfs")]
+    if let Target::Proc(id) = target
+        && !cfg!(feature = "break-proc-fchdir")
+    {
+        return crate::procfs::directory_path(id, out);
+    }
     let base = match target {
         target if target.ram_target().is_some() => {
             let target = target.ram_target().ok_or(ENOTDIR)?;
@@ -1415,28 +1431,64 @@ fn statvfs_words(request: &Request<'_>) -> Result<Statvfs, c_int> {
 /// statvfs: the file system of `path`. The right to search the directories
 /// above it is all it needs: a file of mode 0 answers.
 fn statvfs_once(path: &[u8]) -> Result<Statvfs, c_int> {
-    // /proc is no file system of the file service: it has no blocks.
     #[cfg(feature = "procfs")]
-    if let Some(path) = crate::procfs::absolute(path) {
-        if path.is_proc() {
-            return Ok(NO_FILESYSTEM);
-        }
-        if path.is_under() {
-            return crate::procfs::stat(path.bytes()).map(|_| NO_FILESYSTEM);
-        }
+    if let Some(found) = statvfs_proc(path) {
+        return found;
     }
     if let Some(vol) = crate::data::route(AT_FDCWD, path)? {
         crate::data::stat(&vol)?;
         return crate::data::statvfs();
     }
-    // A path of the layered root exists when the layer service says so; the file system is the
-    // file service's own (the lower set is its, and the layer of the user has no block counts of
-    // its own to give a program that asks `df`).
+    // A path of the layered root exists when the layer service says so; its changes go to the
+    // layer of the user on the data volume, so the room is the volume's.
     if let Some(abs) = crate::layer::route(AT_FDCWD, path)? {
-        crate::layer::stat(&abs, true)?;
-        return statvfs_ram(b"/");
+        // A link may lead out of the root (`/var/run` to `/run`): the system of the name the path
+        // comes to answers.
+        let mut canonical = [0; MAX_PATH + 1];
+        let length = crate::layer::realpath(&abs, &mut canonical)?;
+        let found = &canonical[..length];
+        if posix_fs::layer::belongs(found) {
+            return statvfs_layered();
+        }
+        #[cfg(feature = "procfs")]
+        if let Some(answer) = statvfs_proc(found) {
+            return answer;
+        }
+        return match crate::data::route(AT_FDCWD, found)? {
+            Some(_) => crate::data::statvfs(),
+            None => statvfs_ram(found),
+        };
     }
     statvfs_ram(path)
+}
+
+/// /proc is no file system of the file service: it has no blocks. None for a path outside it.
+#[cfg(feature = "procfs")]
+fn statvfs_proc(path: &[u8]) -> Option<Result<Statvfs, c_int>> {
+    let path = crate::procfs::absolute(path)?;
+    if path.is_proc() {
+        return Some(Ok(NO_FILESYSTEM));
+    }
+    path.is_under()
+        .then(|| crate::procfs::stat(path.bytes()).map(|_| NO_FILESYSTEM))
+}
+
+/// The file system of the layered root: the figures of the data volume, which holds what is
+/// written. A set-ID program of the root runs, so it has no flag.
+fn statvfs_layered() -> Result<Statvfs, c_int> {
+    // The deliberate break: the figures of the file service, which holds the lower set alone.
+    if cfg!(feature = "break-layer-statvfs") {
+        return statvfs_ram(b"/");
+    }
+    match crate::data::statvfs() {
+        Ok(mut words) => {
+            words[9] = 0;
+            Ok(words)
+        }
+        // With no volume the layer service sends every name to the file service in memory.
+        Err(_) if !crate::data::present() => statvfs_ram(b"/"),
+        Err(errno) => Err(errno),
+    }
 }
 
 /// The file system of a path of the file service.
@@ -1454,6 +1506,10 @@ pub fn fstatvfs(fd: c_int) -> Result<Statvfs, c_int> {
     let fd = u32::try_from(fd).map_err(|_| EBADF)?;
     let target = crate::shared::with_fd(fd, |files| files.target(fd).map_err(error))?;
     let base = match target {
+        // A file of the lower set that the layered root opened.
+        Target::Ram(ram) if posix_fs::layer::is_marked_ram(ram.fd(), ram.generation()) => {
+            return statvfs_layered();
+        }
         target if target.ram_target().is_some() => {
             let target = target.ram_target().ok_or(ENOTDIR)?;
             Base::Fd {
@@ -1462,7 +1518,7 @@ pub fn fstatvfs(fd: c_int) -> Result<Statvfs, c_int> {
             }
         }
         Target::Data(_) => return crate::data::statvfs(),
-        Target::Layer(_) => return Ok(NO_FILESYSTEM),
+        Target::Layer(_) => return statvfs_layered(),
         _ => return Ok(NO_FILESYSTEM),
     };
     let placed = Placed {

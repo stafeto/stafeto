@@ -182,6 +182,8 @@ enum Attempt {
     Gone,
     /// The table of init has no data service (ABSENT): none will come.
     Absent,
+    /// The service has no volume now (NOT_READY): a disk may come later.
+    NoVolume,
     /// The errno of the failure.
     Failed(i32),
 }
@@ -256,6 +258,7 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
             Attempt::Failed(EIO)
         }),
         Ok(status) if status == busy_code() => Err(Attempt::Retry),
+        Ok(p::NOT_READY) => Err(Attempt::NoVolume),
         Ok(status) => {
             why!("SESSION refused with status {status}");
             Err(Attempt::Failed(errno_of(status)))
@@ -296,6 +299,30 @@ fn gone_since() -> u64 {
 /// `firm` is for the call of an operation that has no EINTR in POSIX (`p::has_eintr`): its waits go
 /// to their end at any handler, and the window of 6.2 s bounds them (then EIO).
 pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
+    obtain(firm).map_err(|missing| match missing {
+        Missing::Errno(errno) => errno,
+        Missing::NoService | Missing::NoVolume => EIO,
+    })
+}
+
+/// Why `obtain` has no session.
+enum Missing {
+    /// The image has no data service.
+    NoService,
+    /// The service has no volume now.
+    NoVolume,
+    /// Any other failure.
+    Errno(i32),
+}
+
+impl From<i32> for Missing {
+    fn from(errno: i32) -> Missing {
+        Missing::Errno(errno)
+    }
+}
+
+/// `ensure` that says why there is no session.
+fn obtain(firm: bool) -> Result<rt::abi::Handle, Missing> {
     let mut tries = 0;
     let mut gone: Option<Busy> = None;
     loop {
@@ -303,7 +330,7 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
             return Ok(session);
         }
         if NEVER.load(Ordering::Acquire) {
-            return Err(EIO);
+            return Err(Missing::NoService);
         }
         let attempt = {
             let _held = TAKE.lock();
@@ -327,7 +354,7 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
             }
             Attempt::Retry => {
                 why!("no session after a second of tries");
-                return Err(EIO);
+                return Err(Missing::Errno(EIO));
             }
             Attempt::Gone
                 if gone
@@ -335,17 +362,26 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
                     .wait()? => {}
             Attempt::Gone => {
                 why!("no root of the data service after the window");
-                return Err(EIO);
+                return Err(Missing::Errno(EIO));
             }
             Attempt::Absent => {
                 // An image with no data service: a path under `/data` is EIO at once, now and
                 // for the rest of the process, with no second of waiting.
                 NEVER.store(true, Ordering::Release);
-                return Err(EIO);
+                return Err(Missing::NoService);
             }
-            Attempt::Failed(errno) => return Err(errno),
+            Attempt::NoVolume => return Err(Missing::NoVolume),
+            Attempt::Failed(errno) => return Err(Missing::Errno(errno)),
         }
     }
+}
+
+/// Whether there is a data volume: a session with its service is taken now when there is none
+/// yet, and only an image with no such service, or a service with no volume, says no. A service
+/// that cannot be reached now leaves the volume where it is. The wait goes on at any handler.
+#[cfg_attr(not(feature = "procfs"), allow(dead_code))]
+pub(crate) fn present() -> bool {
+    matches!(obtain(true), Ok(_) | Err(Missing::Errno(_)))
 }
 
 /// Whether `session` is a session of a service that ended, and the request (`class` says its
@@ -446,6 +482,11 @@ impl Busy {
     pub(crate) fn restart(&mut self) {
         self.start = crate::threads::sleep::now_ns();
         self.delay = 1_000_000;
+    }
+
+    /// The window leaves out `ns` of the time that passed: the call was held back before it sent.
+    pub(crate) fn held(&mut self, ns: u64) {
+        self.start += ns;
     }
 
     /// The same wait with `firm` set: for an operation that has no EINTR in POSIX.

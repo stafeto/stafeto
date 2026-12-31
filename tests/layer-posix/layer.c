@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <mntent.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -46,6 +47,7 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -218,6 +220,54 @@ static int lower_file(void) {
     LP_CHECK(st.st_ino == fst.st_ino && (st.st_ino >> 62) == 0);
     LP_CHECK(stat("/bin/layer-posix", &st) == 0 && S_ISREG(st.st_mode) &&
              (st.st_mode & 07777) == 0755 && st.st_dev == LAYERED_DEVICE);
+    return 0;
+}
+
+/* The room of a name of the layered root is the data volume's, where what is written goes, and
+ * `df` finds the file system of a name through /proc/mounts by its st_dev (stafeto#1678). */
+static int room_is(const struct statvfs *got, const struct statvfs *want) {
+    return got->f_blocks == want->f_blocks && got->f_bsize == want->f_bsize &&
+           got->f_frsize == want->f_frsize;
+}
+
+static int the_room_of_the_root_is_the_volumes(void) {
+    struct statvfs data, tmp, at;
+    LP_CHECK(statvfs("/data", &data) == 0 && data.f_blocks > 0 && data.f_bavail > 0);
+    LP_CHECK(statvfs("/tmp", &tmp) == 0 && !room_is(&tmp, &data));
+    /* A link that leads out of the root answers for the file system it comes to. */
+    struct statvfs run, var;
+    struct stat at_run, at_var, opened;
+    LP_CHECK(mkdir("/run", 0755) == 0 || errno == EEXIST);
+    LP_CHECK(statvfs("/run", &run) == 0 && !room_is(&run, &data));
+    LP_CHECK(statvfs("/var/run", &var) == 0 && room_is(&var, &run));
+    LP_CHECK(stat("/run", &at_run) == 0 && stat("/var/run", &at_var) == 0 && at_var.st_dev == at_run.st_dev);
+    int out = open("/var/run", O_RDONLY | O_DIRECTORY);
+    LP_CHECK(out >= 0 && fstatvfs(out, &var) == 0 && room_is(&var, &run));
+    LP_CHECK(fstat(out, &opened) == 0 && opened.st_dev == at_run.st_dev && close(out) == 0);
+
+    static const char *const names[] = {"/", "/etc", "/etc/layer-own", "/lower/keep"};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        LP_CHECK(statvfs(names[i], &at) == 0 && room_is(&at, &data));
+        int fd = open(names[i], O_RDONLY);
+        LP_CHECK(fd >= 0 && fstatvfs(fd, &at) == 0 && room_is(&at, &data) && close(fd) == 0);
+    }
+    /* Each file system that `df` lists, and the one it names for a path. */
+    static const struct {
+        const char *path, *mount;
+    } wanted[] = {{"/lower/keep", "/"}, {"/etc", "/"}, {"/data", "/data"}, {"/tmp", "/tmp"}};
+    for (unsigned i = 0; i < sizeof wanted / sizeof *wanted; i++) {
+        struct stat st, dir;
+        LP_CHECK(stat(wanted[i].path, &st) == 0);
+        FILE *table = setmntent("/proc/mounts", "r");
+        LP_CHECK(table != NULL);
+        int found = 0;
+        struct mntent *m;
+        while (!found && (m = getmntent(table)) != NULL)
+            found = stat(m->mnt_dir, &dir) == 0 && dir.st_dev == st.st_dev &&
+                    !strcmp(m->mnt_dir, wanted[i].mount);
+        endmntent(table);
+        LP_CHECK(found);
+    }
     return 0;
 }
 
@@ -1645,6 +1695,7 @@ static int first(void) {
     }
     run_check("a file of the layer of the user is read", upper_file);
     run_check("a lower file is read", lower_file);
+    run_check("the room of the root is the data volume's", the_room_of_the_root_is_the_volumes);
     run_check("pathnames of 4000 bytes on the layered root", long_paths_on_the_layered_root);
     run_check("a short relative path with a long current directory", long_cwd_with_a_short_relative_path);
     run_check("the 32nd supplementary group counts on the layered root", group_32_of_the_layered_root);
@@ -2500,7 +2551,9 @@ static int more_files_than_places_for_copies_are_all_copied(void) {
     for (int i = 0; i < FILES_MORE; i++) {
         snprintf(tasks[i].path, sizeof tasks[i].path, "/race/f%02d", i);
         tasks[i].result = -1;
-        LP_CHECK(pthread_create(&threads[i], &attr, more_writer, &tasks[i]) == 0);
+        int made = pthread_create(&threads[i], &attr, more_writer, &tasks[i]);
+        if (made != 0) printf("layer-posix: pthread_create of thread %d of %d gives %d\n", i, FILES_MORE, made);
+        LP_CHECK(made == 0);
     }
     int bad = 0;
     for (int i = 0; i < FILES_MORE; i++) {
@@ -2970,6 +3023,12 @@ static int a_write_to_the_root_goes_to_memory(void) {
      * nothing is copied up. */
     LP_CHECK(FAILS(open("/etc/layer-lower", O_WRONLY), EROFS));
     LP_CHECK(unlink("/bare-dir/moved") == 0 && rmdir("/bare-dir") == 0);
+    /* statvfs of the root answers with the figures of the file system in memory (stafeto#1678):
+     * there is no volume to ask. */
+    struct statvfs root;
+    LP_CHECK(statvfs("/", &root) == 0 && root.f_blocks > 0);
+    int motd = open("/etc/layer-lower", O_RDONLY);
+    LP_CHECK(motd >= 0 && fstatvfs(motd, &root) == 0 && close(motd) == 0);
     return 0;
 }
 

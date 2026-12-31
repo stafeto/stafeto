@@ -207,6 +207,10 @@ break-layerd-queued-unlent = []
 # (`cargo test -p layerd --features break-layerd-jobs-unreserved` fails
 # `an_aged_session_gets_the_next_free_place_before_newcomers`).
 break-layerd-jobs-unreserved = []
+# `break-layerd-jobs-age-lost`: each admission of a session ends its age, so the threads of one program
+# wait `AGED_MS` one after another (`cargo test -p layerd --features break-layerd-jobs-age-lost` fails
+# `an_aged_session_that_got_a_place_is_aged_at_its_next_refusal`).
+break-layerd-jobs-age-lost = []
 # `break-layerd-freeze-waits-seal`: the reply of FREEZE waits for the seal of its layer, as before #839
 # (`cargo xtask layer-load` tells the reply at the commit over its bound).
 break-layerd-freeze-waits-seal = []

@@ -65,6 +65,8 @@ unsafe extern "C" {
     static el0_pair_here: u8;
     static el0_pair_other: u8;
     static el0_pair_unmapper: u8;
+    static el0_stale_reader: u8;
+    static el0_stale_unmapper: u8;
     static el0_mark_then_exit: u8;
     static el0_fault_load: u8;
     static el0_fault_pc: u8;
@@ -527,6 +529,11 @@ const EL0_TESTS: &[El0Test] = &[
         name: "lazy_pair_touch_races_mem_unmap_of_the_same_page",
         start: lazy_pair::start_unmap,
         done: lazy_pair::done_unmap,
+    },
+    El0Test {
+        name: "lazy_pair_read_after_mem_unmap_on_another_cpu_faults",
+        start: lazy_pair::start_stale,
+        done: lazy_pair::done_stale,
     },
     El0Test {
         name: "lazy_pair_failed_map_page_after_place_races_a_touch_of_the_same_page",

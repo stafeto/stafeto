@@ -172,6 +172,36 @@ pub fn limit_retry(call: PathCall, errno: i32) -> bool {
     errno == errno::EMFILE && !matches!(call, PathCall::Open)
 }
 
+/// The bytes and the slashes of the longest path the layer service walks in the step of a request
+/// (`layerd::names::SYNC_BYTES` and `SYNC_COMPONENTS`).
+const SHORT_BYTES: usize = 96;
+const SHORT_SLASHES: usize = 3;
+
+/// Whether the layer service may give the request a place among its jobs, so that it may answer
+/// STARTING for lack of one (`turns` holds these back). An open, a stat, an access and an fstat of
+/// a short path take a place for some names, which the program cannot tell; a readlink takes one
+/// for a long path alone; a change always.
+pub fn takes_job(request: &[u8]) -> bool {
+    use n::NameMethod;
+    let mut r = proto_wire::Reader::new(request);
+    let Ok(header) = proto_wire::Header::read(&mut r) else {
+        return false;
+    };
+    match NameMethod::from_number(header.method) {
+        Some(
+            NameMethod::Open
+            | NameMethod::Stat
+            | NameMethod::Access
+            | NameMethod::Change
+            | NameMethod::Fstat,
+        ) => true,
+        Some(NameMethod::Readlink) => n::read_readlink(r).is_ok_and(|path| {
+            path.len() > SHORT_BYTES || path.iter().filter(|&&b| b == b'/').count() > SHORT_SLASHES
+        }),
+        _ => false,
+    }
+}
+
 /// What a status that says "ask again" asks of the caller of a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Again {
@@ -615,6 +645,34 @@ pub fn clone_plan(held: impl IntoIterator<Item = Held>) -> ClonePlan {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_request_that_may_take_a_job_is_held_back() {
+        use proto_fs::names::{self as n, NameMethod};
+        let request = |f: &dyn Fn(&mut proto_wire::Writer)| {
+            let mut w = proto_wire::Writer::new();
+            f(&mut w);
+            takes_job(w.as_bytes())
+        };
+        for method in [NameMethod::Close, NameMethod::ReadDir, NameMethod::Rewind] {
+            assert!(!request(&|w| n::write_handle(method, 3, w).unwrap()));
+        }
+        assert!(request(
+            &|w| n::write_handle(NameMethod::Fstat, 3, w).unwrap()
+        ));
+        assert!(request(&|w| n::write_open(0, b"/etc/x", w).unwrap()));
+        assert!(request(&|w| n::write_stat(0, b"/etc/x", w).unwrap()));
+        // A readlink takes a job for the paths the service walks in steps.
+        let long = |n: usize| [&b"/"[..], &[b'x'; 128][..n - 1]].concat();
+        for path in [&b"/a/b/c"[..], b"/a/b/c/d", &long(96), &long(97)] {
+            assert_eq!(
+                request(&|w| n::write_readlink(path, w).unwrap()),
+                layerd::names::Prewalk::long(path),
+                "{path:?}"
+            );
+        }
+        assert!(!takes_job(b""));
+    }
+
     extern crate std;
     use super::*;
     use std::vec::Vec;

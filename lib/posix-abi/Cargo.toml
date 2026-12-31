@@ -15,6 +15,10 @@ bench = false
 # Deliberate break (`cargo xtask posix-ipc-break-fork-ended`): a fork copies the stacks and
 # blocks of the threads that ended into the child.
 break-fork-copies-ended = []
+# Deliberate breaks (`cargo xtask posix-procs cwd-break`): fchdir refuses a directory of /proc,
+# and a relative path does not leave /proc by "..".
+break-proc-fchdir = []
+break-proc-dot-dot = ["posix-fs/break-proc-dot-dot"]
 # Deliberate break (`cargo xtask posix-threads-break-lock-hook`): posix-sync/break-lock-hook.
 break-lock-hook = ["posix-sync/break-lock-hook"]
 # Deliberate break (`cargo xtask posix-threads-break-lock-wait`): posix-sync/break-lock-wait-spin.
@@ -188,6 +192,9 @@ break-session-description-look = ["posix-fs/break-session-description-look"]
 # Deliberate breakage (cargo xtask layer-posix building breaks): the answer BUILDING is taken for a paced
 # retry inside the window of 6.2 s, as STARTING is, and the wait for the event READY is not made.
 break-posix-build-window = ["layer"]
+# Deliberate breakage (cargo xtask layer-posix breaks): statvfs of a name of the layered root gives
+# the figures of the file service.
+break-layer-statvfs = ["layer"]
 break-posix-walking-no-retry = ["layer"]
 break-posix-walking-no-wait = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix statstorm breaks): a stat, an access or a readlink that the

@@ -944,7 +944,7 @@ fn one_cpu_boot(
 ) -> Result<(), String> {
     println!("net-try: host client {}", host_ssh()?);
     let tag = fault.map_or("sound", |_| "broken");
-    let dir = crate::target_dir().join(format!("net-try-{row}-{tag}"));
+    let dir = crate::row_lock::own(&format!("net-try-{row}-{tag}"))?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -964,7 +964,7 @@ fn one_cpu_boot(
     }
     let kernel = probe_kernel(&programs)?;
     let image = image_with_programs(&programs)?;
-    let esp = crate::target_dir().join(format!("efi-disk-net-try-{row}-{tag}.raw"));
+    let esp = crate::row_lock::own(&format!("efi-disk-net-try-{row}-{tag}.raw"))?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -1167,7 +1167,7 @@ fn cores_probe(n: u32) -> Result<(), String> {
     unsafe { std::env::set_var("STAFETO_ALL_CPUS", "1") };
     CORES.store(n, std::sync::atomic::Ordering::SeqCst);
     println!("net-try: host client {}", host_ssh()?);
-    let dir = crate::target_dir().join("net-try-cores");
+    let dir = crate::row_lock::own("net-try-cores")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -1180,7 +1180,7 @@ fn cores_probe(n: u32) -> Result<(), String> {
     crate::net_build()?;
     let kernel = probe_kernel(&crate::aws_qemu_program_list(true, false))?;
     let image = build_image(true)?;
-    let esp = crate::target_dir().join("efi-disk-net-try-cores.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try-cores.raw")?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -1278,7 +1278,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     println!("net-try: host client {}", host_ssh()?);
     // The key of the run goes first: the script of the image that writes it is made once, from
     // the key as it is when the lists of the image are first read.
-    let dir = crate::target_dir().join("net-try");
+    let dir = crate::row_lock::own("net-try")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -1335,7 +1335,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     let (ssh_port, http, https, fast) = (port_of(22), port_of(80), port_of(443), port_of(8080));
     let client = Client {
         port: ssh_port,
-        dir: dir.clone(),
+        dir: dir.to_path_buf(),
     };
 
     let mut cmd = qemu::on_cpus(2, || qemu::command(machine, &kernel.image, Some(&image)));
@@ -1411,6 +1411,15 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
             ));
         }
         println!("net-try: the login with the probe key runs a command");
+        // The shipping image on a machine with no data volume: df answers for the root
+        // (stafeto#1678) and /data is not listed.
+        let mounts = guest_ok(&client, &good, "df && cat /proc/mounts", SSH_WITHIN)?;
+        if !mounts.lines().any(|l| l.ends_with("% /")) || mounts.contains(" /data ") {
+            return Err(format!(
+                "with no volume df and /proc/mounts said {mounts:?}"
+            ));
+        }
+        println!("net-try: df answers for the root of a machine with no data volume");
         let mut ssh = client.command("root", Some(&good), true);
         ssh.arg("echo root-in");
         let root = run_for(ssh, b"", SSH_WITHIN)?;
@@ -1627,7 +1636,7 @@ fn persist_cases(kernel: &Artifacts, dir: &Path, good: &Path) -> Result<(), Stri
 /// `cargo xtask net-try layered-pkg`: the package cases alone (`layered_pkg_cases`) on the layered
 /// image, in a run of their own.
 fn layered_pkg_probe() -> Result<(), String> {
-    let dir = crate::target_dir().join("net-try-layered");
+    let dir = crate::row_lock::own("net-try-layered")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -1679,7 +1688,7 @@ fn layered_pkg_cases(
     )?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-net-try-layered.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try-layered.raw")?;
     let artifacts = Artifacts {
         boot_image: image.to_path_buf(),
         ..kernel.clone()
@@ -1973,7 +1982,7 @@ fn file_sha256(path: &Path) -> Result<String, String> {
 /// What every boot of `persist` shares.
 struct Rig<'a> {
     firmware: efi::Firmware,
-    esp: PathBuf,
+    esp: crate::row_lock::Owned,
     elf: &'a Path,
     good: &'a Path,
     dir: &'a Path,
@@ -2124,7 +2133,7 @@ fn persist(
 ) -> Result<Option<(PathBuf, String)>, String> {
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-net-try.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try.raw")?;
     let artifacts = Artifacts {
         boot_image: image.to_path_buf(),
         ..kernel.clone()
@@ -2230,11 +2239,21 @@ fn persist(
     );
 
     // 3. No second controller: the record is left out, the key is new.
-    let bare = boot(
+    // The image has a data service and the machine no volume: df answers (stafeto#1678) and
+    // lists no /data.
+    let bare = boot_with_volume(
+        &rig,
         &Volume::Absent,
         "absent",
         &[("the record left out", "init: left out: ")],
+        &|client, key| as_user(client, key, "df && cat /proc/mounts"),
     )?;
+    if !bare.extra.contains(" /proc proc ") || bare.extra.contains(" /data ") {
+        return Err(format!(
+            "with no volume df and /proc/mounts said {:?}",
+            bare.extra
+        ));
+    }
     if !bare.said("init: left out: datadisk") || !bare.said("datafs: no disk: ") {
         return Err("the boot with no volume did not leave datadisk out".into());
     }
@@ -2458,7 +2477,7 @@ fn layered_persist(
 ) -> Result<(), String> {
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-net-try-layered.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try-layered.raw")?;
     let artifacts = Artifacts {
         boot_image: image.to_path_buf(),
         ..kernel.clone()
@@ -2561,11 +2580,29 @@ pub fn is_walk_image(name: &str) -> bool {
 const WALKED: &str = "datafs: no window of a clean stop: the volume is walked";
 const HOME_WAITS: &str =
     "datakey: the volume is walked after a stop that was not clean, the home of user waits for it";
+const HOME_LATER: &str = "datakey: the volume is walked, the home of user is made after the walk";
+const HOME_AGAIN: &str = "datakey: the home of user was looked at again after the walk";
+/// The end of the service on a layered root: the home was the last thing it stayed for.
+const DATAKEY_ENDED: &str = "init: datakey ended: exit code 0";
 const HOME_MADE: &str = "datakey: /data/home/user made, owner 1000:100";
 const HOME_LOST: &str = "datakey: the home of user could not be made";
 const HOMES_OPENED: &str = "datakey: /data/home was closed to its accounts, its mode is 0711 now";
 /// The line of the boot script that makes the home `datakey` did not.
 const SCRIPT_MADE: &str = "ec2-key: /data/home/user is made empty on the data volume";
+
+/// `datakey` met a walk that outlasted its wait, and came back to the home after it.
+fn home_looked_again(lines: &[String]) -> Result<(), String> {
+    let said = |text: &str| lines.iter().any(|l| l.contains(text));
+    for text in [WALKED, HOME_LATER, HOME_AGAIN, DATAKEY_ENDED] {
+        if !said(text) {
+            return Err(format!("no line {text:?}"));
+        }
+    }
+    if said(HOME_LOST) {
+        return Err(format!("a line {HOME_LOST:?}"));
+    }
+    Ok(())
+}
 
 /// `datakey` met the walk, waited for it and made the home; the boot script found it.
 fn home_waited(lines: &[String]) -> Result<(), String> {
@@ -2591,11 +2628,14 @@ fn home_waited(lines: &[String]) -> Result<(), String> {
 /// 1. No `/home` on the volume: `datakey` waits for the walk and makes the home.
 /// 2. `/home` with the mode 0700 (the boot script of 0.9.2 left it so) and a home that is still root's (a cut
 ///    before its change of owner): `datakey` repairs both.
-/// 3. The break `break-datakey-no-wait`: `datakey` gives the home up as before 0.10.0, which the check of
-///    case 1 must catch. The boot script makes the home then, and the login must work all the same.
+/// 3. A walk that outlasts the wait of `datakey` (the feature `break-datakey-no-wait` waits for nothing):
+///    `datakey` looks at the home again at a later look, after the walk.
+/// 4. The break `break-datakey-home-once` with the same: `datakey` gives the home up until the next
+///    boot, which the check of case 3 must catch. The boot script makes the home then, and the login
+///    must work all the same.
 fn home_walk() -> Result<(), String> {
     use crate::data_image::LayerEntry;
-    let dir = crate::target_dir().join("net-try-walk");
+    let dir = crate::row_lock::own("net-try-walk")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -2604,23 +2644,26 @@ fn home_walk() -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-net-try-walk.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try-walk.raw")?;
     let volume = dir.join("walk-volume.raw");
     let closed = [
         LayerEntry::dir("/home", 0o700, 0, 0),
         LayerEntry::dir("/home/user", 0o700, 0, 0),
     ];
-    for (case, homes, no_wait) in [
-        ("walk-no-home", &[][..], false),
-        ("walk-closed-home", &closed[..], false),
-        ("walk-break", &[][..], true),
+    let late: &[&str] = &["break-datakey-no-wait"];
+    let once: &[&str] = &["break-datakey-no-wait", "break-datakey-home-once"];
+    for (case, homes, datakey) in [
+        ("walk-no-home", &[][..], &[][..]),
+        ("walk-closed-home", &closed[..], &[][..]),
+        ("walk-late", &[][..], late),
+        ("walk-break", &[][..], once),
     ] {
         let mut programs = crate::aws_qemu_program_list(true, false);
         for p in &mut programs {
             if p.1 == "datafsd" {
                 p.3 = &["probe-slow-walk"];
-            } else if p.1 == "datakey" && no_wait {
-                p.3 = &["break-datakey-no-wait"];
+            } else if p.1 == "datakey" && !datakey.is_empty() {
+                p.3 = datakey;
             }
         }
         let mut kernel = probe_kernel(&programs)?;
@@ -2663,14 +2706,19 @@ fn home_walk() -> Result<(), String> {
                 ));
             }
         }
-        if no_wait {
-            match verdict {
-                Err(why) if said(WALKED) && said(HOME_LOST) && said(SCRIPT_MADE) => println!(
-                    "net-try {case}: the check caught the service that does not wait ({why}), and the home the boot script made let the key in: ok"
+        if !datakey.is_empty() {
+            let looked = home_looked_again(&boot.lines);
+            let caught = case == "walk-break" && said(HOME_LOST) && said(SCRIPT_MADE);
+            match (case, looked) {
+                ("walk-late", Ok(())) => println!(
+                    "net-try {case}: datakey made the home after a walk that outlasted its wait: ok"
                 ),
-                other => {
+                ("walk-break", Err(why)) if said(WALKED) && caught => println!(
+                    "net-try {case}: the check caught the service that gives the home up ({why}), and the home the boot script made let the key in: ok"
+                ),
+                (_, other) => {
                     return Err(format!(
-                        "net-try {case}: the service that does not wait was not caught as expected: {other:?}, {:?}",
+                        "net-try {case}: not as expected: {other:?}, {:?}",
                         boot.lines
                             .iter()
                             .filter(|l| l.contains("datakey") || l.contains("ec2-key"))
@@ -2711,6 +2759,12 @@ mod tests {
         assert!(home_waited(&lines(&[WALKED, HOME_LOST, SCRIPT_MADE])).is_err());
         // A walk that was over before the service asked shows nothing.
         assert!(home_waited(&lines(&[WALKED, HOME_MADE])).is_err());
+        assert!(
+            home_looked_again(&lines(&[WALKED, HOME_LATER, HOME_AGAIN, DATAKEY_ENDED])).is_ok()
+        );
+        // A service that stays when the home is made.
+        assert!(home_looked_again(&lines(&[WALKED, HOME_LATER, HOME_AGAIN])).is_err());
+        assert!(home_looked_again(&lines(&[WALKED, HOME_LOST, SCRIPT_MADE])).is_err());
     }
 
     #[test]

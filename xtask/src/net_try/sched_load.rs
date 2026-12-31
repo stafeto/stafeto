@@ -227,7 +227,7 @@ fn steps(client: &Client, key: &Path, program: &[u8], cpu: u32) -> Result<(), St
 }
 
 fn run_on(cpus: u32, only_pauses: bool) -> Result<(), String> {
-    let dir = crate::target_dir().join(format!("sched-load-{cpus}"));
+    let dir = crate::row_lock::own(&format!("sched-load-{cpus}"))?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -250,7 +250,7 @@ fn run_on(cpus: u32, only_pauses: bool) -> Result<(), String> {
     )?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-sched-load.raw");
+    let esp = crate::row_lock::own("efi-disk-sched-load.raw")?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()

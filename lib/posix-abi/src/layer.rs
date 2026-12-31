@@ -194,6 +194,8 @@ pub unsafe fn init(session: Option<Handle<Channel>>) {
 pub unsafe fn after_fork(session: Option<Handle<Channel>>) {
     SESSION.store(session.map_or(0, |s| s.into_raw().0), Ordering::Release);
     CLOSE_FAILED.store(false, Ordering::Release);
+    // The turns are of the parent's threads.
+    TURNS.with(|turns| *turns = posix_fs::turns::Turns::new());
     // The description of a directory is the parent's too, and its position is shared: what the
     // parent had read ahead into its buffer is the parent's.
     DIRS.with(|cells| {
@@ -521,6 +523,117 @@ fn bind(session: rt::abi::Handle) -> Result<(), i32> {
     }
 }
 
+// ---------------------------------------------------------------- the turns of the threads
+
+/// The threads of the program that have waited long for a place among the jobs of the service
+/// (`posix_fs::turns`), under its lock, and their number, which a request looks at first.
+struct TurnTable {
+    lock: posix_sync::LayerLock,
+    turns: core::cell::UnsafeCell<posix_fs::turns::Turns>,
+    count: AtomicU32,
+}
+
+// SAFETY: `turns` is used under `lock` alone.
+unsafe impl Sync for TurnTable {}
+
+static TURNS: TurnTable = TurnTable {
+    lock: posix_sync::LayerLock::raising(),
+    turns: core::cell::UnsafeCell::new(posix_fs::turns::Turns::new()),
+    count: AtomicU32::new(0),
+};
+
+impl TurnTable {
+    fn with<R>(&self, f: impl FnOnce(&mut posix_fs::turns::Turns) -> R) -> R {
+        let _held = self.lock.lock();
+        // SAFETY: the lock is held, and `f` does not take it again.
+        let turns = unsafe { &mut *self.turns.get() };
+        let result = f(turns);
+        self.count.store(turns.len() as u32, Ordering::Release);
+        result
+    }
+}
+
+/// The place of one call in the order of its program's threads; it leaves the table when it goes.
+struct Turn {
+    /// The first refusal of the call for lack of a place, in ms.
+    since: Option<u64>,
+    /// The time the call has been held back, in ms.
+    held: u64,
+}
+
+/// The thread, the level it runs at now (a mutex it holds may lend it one) and the time in ms.
+fn turn_of() -> (u64, u8, u64) {
+    let block = crate::threads::own_block();
+    (
+        core::ptr::from_ref(block) as u64,
+        posix_thread::effective_level(block),
+        crate::threads::sleep::now_ns() / 1_000_000,
+    )
+}
+
+impl Turn {
+    /// A thread that left a call by `siglongjmp` out of a handler, or an ended thread whose block
+    /// this one took, may have left an entry: it goes before the call begins.
+    fn new() -> Turn {
+        let turn = Turn {
+            since: None,
+            held: 0,
+        };
+        turn.forget_own();
+        turn
+    }
+
+    /// The entry of this thread leaves the table.
+    fn forget_own(&self) {
+        if TURNS.count.load(Ordering::Acquire) != 0 {
+            let key = turn_of().0;
+            TURNS.with(|turns| turns.leave(key));
+        }
+    }
+
+    /// Waits while a thread of the program that has waited longer, or a higher one, is to send its
+    /// request first, up to `posix_fs::turns::HOLD_MS` in all for the call; how long this wait was,
+    /// in ns. A request that takes no job of the service does not wait. `firm`: at any handler.
+    fn wait(&mut self, request: &[u8], firm: bool) -> Result<u64, i32> {
+        if TURNS.count.load(Ordering::Acquire) == 0 || !pure::takes_job(request) {
+            return Ok(0);
+        }
+        let start = turn_of().2;
+        let mut waited = 0;
+        while TURNS.count.load(Ordering::Acquire) != 0 {
+            let (key, level, now) = turn_of();
+            waited = now - start;
+            if TURNS.with(|turns| turns.may_send(key, level, now, self.held + waited, self.since)) {
+                break;
+            }
+            crate::data::pause_for(1_000_000, firm)?;
+        }
+        self.held += waited;
+        Ok(waited * 1_000_000)
+    }
+
+    /// The service answered that it has no place for the request now.
+    fn refused(&mut self) {
+        let (key, level, now) = turn_of();
+        let since = *self.since.get_or_insert(now);
+        if now - since >= posix_fs::turns::AGED_MS {
+            TURNS.with(|turns| turns.refused(key, level, since, now));
+        }
+    }
+
+    /// The call waits for a place no more.
+    fn leave(&mut self) {
+        self.since = None;
+        self.forget_own();
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.forget_own();
+    }
+}
+
 /// One request to the session, and its reply: AUTHENTICATING binds and asks once more, a busy or
 /// starting service is asked again, a service that went drops the session (EIO, once the resends of a
 /// request that only reads, each to the next instance, have spent their window of 6.2 s from the
@@ -561,7 +674,15 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
     let interruptible = interruptible && !firm;
     let mut busy = Busy::new().firm(firm);
     let mut sweep = posix_fs::session::Sweep::new(take, false);
+    let mut turn = Turn::new();
     loop {
+        // The turn comes first: a session looked at before a long hold may be dead at the send.
+        // The window of the retries and of the resends does not count the hold.
+        let held_ns = turn.wait(request, firm || !interruptible)?;
+        if held_ns != 0 {
+            busy.held(held_ns);
+            first_closed = first_closed.map(|first| first + held_ns);
+        }
         let session = if take {
             ensure(firm)?
         } else {
@@ -644,6 +765,13 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             return Ok(Got { raw, handle });
         }
         why!("call answered with status {status}");
+        // A place is what STARTING and the busy status refuse; any other answer ends the wait.
+        let refused = status == pure::STARTING || status == crate::data::busy_code();
+        if refused {
+            turn.refused();
+        } else {
+            turn.leave();
+        }
         // The file is copied up: the wait is the copy's, and the same request goes again.
         if status == proto_fs::COPYING && take {
             match pure::copying_ticket(raw.bytes()) {
@@ -1352,7 +1480,12 @@ pub fn stat(abs: &Abs, follow: bool) -> Result<proto_fs::NodeInfo, i32> {
                     proto_fs::REDIRECT_DATA => crate::data::stat(&volume_of(&path)?)?,
                     _ => return Err(EIO.into()),
                 };
-                Ok(pure::stamp(info))
+                // A link that led out of the root ends at a name of the service that owns it.
+                Ok(if pure::belongs(path.bytes()) {
+                    pure::stamp(info)
+                } else {
+                    info
+                })
             }
         }
     })
@@ -1789,7 +1922,9 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
                     let fd =
                         crate::open_image(path.bytes(), flags & !(O_SYNC | O_SEARCH), mode, umask)
                             .map_err(ram)?;
-                    mark(fd);
+                    if pure::belongs(path.bytes()) {
+                        mark(fd);
+                    }
                     Ok(Opened::Fd(fd))
                 }
                 // A name the layered root passes through to the data file service.

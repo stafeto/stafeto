@@ -407,7 +407,9 @@ impl AddressSpace {
                 }
             }
         });
-        tlb::forget_range(&self.tag, va, pages, &mut Cpu);
+        if !cfg!(feature = "break-lazy-unmap-tlb") {
+            tlb::forget_range(&self.tag, va, pages, &mut Cpu);
+        }
     }
 
     /// `protect_pages` for the pages of a lazy object (spec 7.3): a page

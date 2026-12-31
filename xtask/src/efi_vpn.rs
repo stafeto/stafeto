@@ -372,7 +372,7 @@ pub(crate) fn steps_with(
 }
 
 /// Builds the disk of the VPN image: the loader of `vpn-identity`, the kernel and the image.
-fn disk(broken: bool) -> Result<std::path::PathBuf, String> {
+fn disk(broken: bool) -> Result<crate::row_lock::Owned, String> {
     let a: Artifacts = probe_kernel(programs(broken))?;
     let name = if broken {
         "boot-vpn-identity-break.img"
@@ -385,11 +385,11 @@ fn disk(broken: bool) -> Result<std::path::PathBuf, String> {
         ..a
     };
     let loader = efi::build_loader(&["vpn-identity"])?;
-    let path = crate::target_dir().join(if broken {
+    let path = crate::row_lock::own(if broken {
         "efi-disk-vpn-identity-break.raw"
     } else {
         "efi-disk-vpn-identity.raw"
-    });
+    })?;
     efi::make_disk(&loader, &a, &path)?;
     Ok(path)
 }
@@ -398,7 +398,7 @@ fn disk(broken: bool) -> Result<std::path::PathBuf, String> {
 pub fn run() -> Result<(), String> {
     crate::relibc()?;
     let disk = disk(false)?;
-    let work = crate::target_dir().join("efi-identity-tpm");
+    let work = crate::row_lock::own("efi-identity-tpm")?;
     let (a, f) = (work.join("a"), work.join("failed"));
     new_state(&a, None)?;
     new_state(&f, Some(&profile_without(&[0x155])))?;
@@ -434,7 +434,8 @@ pub fn run() -> Result<(), String> {
 pub fn break_key() -> Result<(), String> {
     crate::relibc()?;
     let disk = disk(true)?;
-    let a = crate::target_dir().join("efi-identity-tpm-break").join("a");
+    let work = crate::row_lock::own("efi-identity-tpm-break")?;
+    let a = work.join("a");
     new_state(&a, None)?;
     match boot(&disk, &a, "identity", Expect::Tpm, true, "vpn-break") {
         Err(e) if e.contains("the key of the tunnel changed after a restart of wgd") => {
