@@ -4108,6 +4108,9 @@ commands:
             a disk of zeros is formatted, the full scenario of installations, refusals,
             changes and removals runs on a disk of zeros and again after a restart;
             steps: the service's steps under -icount
+            reconnect: the disk service crashed at rest and in installations, followed by the
+            package service; reconnect-break and other-disk: the run without the following,
+            and a new instance that shows another disk
             doom [--hvf]: Doom (freedoom and doomgeneric from target/pkg) installed on
             a disk of zeros and found after a restart, the start time of the service,
             on QEMU's emulation or under HVF
@@ -16931,6 +16934,16 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("store-probe busy-break", || {
             store_probe::command(&["busy-break".into()])
         }),
+        // The disk service crashed under the package service, which follows it (stafeto#1688).
+        job("store-probe reconnect", || {
+            store_probe::command(&["reconnect".into()])
+        }),
+        job("store-probe reconnect-break", || {
+            store_probe::command(&["reconnect-break".into()])
+        }),
+        job("store-probe other-disk", || {
+            store_probe::command(&["other-disk".into()])
+        }),
         job("nvme-persist", || store_probe::nvme_persist(&[])),
         job("nvme-persist breaks", || {
             store_probe::nvme_persist(&["breaks".to_string()])
@@ -22111,6 +22124,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "pkgd/crash",
     "pkgd/no-ready",
     "pkgd/break-pkgd-busy-yields",
+    "pkgd/probe-disk-crash",
+    "pkgd/probe-other-disk",
+    "pkgd/break-follow-none",
     "datafsd/steps",
     "datafsd/crash",
     "layerd/steps",

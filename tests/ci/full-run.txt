@@ -346,6 +346,9 @@ lane 0: blk-probe GICv3
 lane 0: blk-faults
 lane 0: store-probe
 lane 0: store-probe busy-break
+lane 0: store-probe reconnect
+lane 0: store-probe reconnect-break
+lane 0: store-probe other-disk
 lane 0: nvme-persist
 lane 0: nvme-persist breaks
 lane 0: nvme-persist lba4096

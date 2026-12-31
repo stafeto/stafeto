@@ -1262,10 +1262,20 @@ disk, the full scenario and `deaf`), `store-probe steps` and `store-crash`.
 
 **The wait for the disk.** The worker waits for the notification of the disk service at most 10 s for a
 request and asks again every 50 ms. When an ask made after the 10 s finds no answer
-(`pkgd: the disk service did not answer in time`), or a call finds the service gone
-(`pkgd: the disk service ended`), the disk is dead for this run of `pkgd`, the job that waits ends with `IO` and drops its
-group, and every later request that needs the disk is `IO` at once. The disk service that restarts is
-not followed: the machine is restarted (the reconnection the design note promised is not made; it is a task before the tool `pkg`). STATUS says `no store` (flag 8) once the disk is dead and when the start of the worker failed, and a change is `IO` at its gate; the service says READY in both cases. `cargo xtask store-probe deaf` builds the disk service to go
+(`pkgd: the disk service did not answer in time`), the disk is dead for this run of `pkgd`, the job that waits ends with `IO` and drops its
+group, and every later request that needs the disk is `IO` at once. Such a service is not followed: the machine is restarted.
+
+**A disk service that init started again** (stafeto#1688). A request that the service left unanswered because it ended is sent again to the new
+instance on a new connection, by the rules `datafs` has (`lib/blk-follow`): two times at most for one request and 15 s in all, and the
+package service prints `pkgd: connected to the disk service again`. The new instance has to show the same disk: the number of sectors, the
+block size, the flags, the name of the device, and the current superblock as it was last flushed. Anything else, a service init no longer
+starts, and the limits above end the store for this run: `pkgd: the disk is lost until the machine starts again: <why>`, the job ends with
+`IO`, and so does every later one. An installation or a removal that meets the restart goes on and succeeds. A program of an installed
+package is started as ever while the disk service is away and after the disk is lost: `pkgd` holds each package in memory and the file
+service serves its layer from there, so no start reads the disk. `cargo xtask store-probe reconnect` crashes the disk service before the
+first write of an installation, with a write and a flush in it, and with a read of VERIFY_STORE in it; `store-probe reconnect-break` is the
+same without the following and must fail, `store-probe other-disk` makes the package service remember another superblock and must end with
+the disk lost. STATUS says `no store` (flag 8) once the disk is dead and when the start of the worker failed, and a change is `IO` at its gate; the service says READY in both cases. `cargo xtask store-probe deaf` builds the disk service to go
 deaf at the first write of a package's data and `pkgd` with a wait of 3 s: the installation is `IO`
 after the deadline, the store is as it was and free, and the next one is `IO` at once. `store-probe no-store` builds the disk service deaf from its first read: the start fails, STATUS says no store and an installation is `IO` at once. The jobs of the
 CI add `init-wait` and `pkg-slot` below.

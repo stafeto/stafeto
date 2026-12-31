@@ -14,6 +14,8 @@
 
 use crate::shared::*;
 use abi::{Access, MESSAGE_MAX, Rights, Source};
+use blk_follow::{self as follow, Connect, End, Fault as LinkFault, Identity, Link};
+use core::cell::Cell;
 use core::fmt::Write as _;
 use core::sync::atomic::Ordering::{Acquire, Release};
 use pkgd::commit::{self, Device, Failed, Point, Start};
@@ -44,7 +46,7 @@ const CELL_BLOCKS: u64 = CELL_BYTES as u64 / BLOCK as u64;
 const BLOCK_SECTORS: u32 = (BLOCK / SECTOR) as u32;
 
 /// The raw handles of the main thread's, kept for this thread.
-pub const HANDLES: usize = 6;
+pub const HANDLES: usize = 7;
 pub static RAW: [core::sync::atomic::AtomicU64; HANDLES] =
     [const { core::sync::atomic::AtomicU64::new(0) }; HANDLES];
 pub const PROCESS: usize = 0;
@@ -54,6 +56,8 @@ pub const MAIN_CHANNEL: usize = 3;
 pub const WAKE: usize = 4;
 /// The channel the main thread kicks: the thread waits on it for a job.
 pub const JOBS: usize = 5;
+/// The channel to init, for the connection to a new instance of the disk service.
+pub const INIT: usize = 6;
 
 pub fn view<K>(i: usize) -> core::mem::ManuallyDrop<Handle<K>> {
     Handle::borrowed(abi::Handle(RAW[i].load(Acquire)))
@@ -124,11 +128,26 @@ pub struct Disk {
     own: Handle<Channel>,
     /// The timer on `own` that ends the wait for an answer of the disk service (`finish`).
     timer: Handle<rt::handle::Timer>,
-    /// The disk service did not answer in time: a request may still be with it and its cell
-    /// will be written whenever it answers, so no request goes to it any more (this start of
-    /// the service; the disk service that restarts is not followed, a restart of the machine
-    /// is).
+    /// No request goes to the disk service any more: it did not answer in time (a request may
+    /// still be with it, and its cell will be written whenever it answers), or it ended and was
+    /// not followed (`blk_follow`). Only a restart of the machine brings the store back.
     dead: core::sync::atomic::AtomicBool,
+    /// The memory object of the shared buffer, for the BUFFER of a new instance.
+    buffer: Handle<Memory>,
+    /// What the disk showed when the store was opened; its table is the current superblock.
+    known: Option<Identity>,
+    /// The block of the current superblock (0 or 1).
+    superblock: u64,
+    /// The superblock that was written and is not flushed: its block and first bytes.
+    pending: Option<(u64, [u8; follow::TABLE_BYTES])>,
+    /// Whether a write was taken since the last FLUSH that succeeded.
+    unflushed: bool,
+    /// The requests of each kind since the store was opened (read, write, flush).
+    #[cfg(feature = "probe-disk-crash")]
+    sends: [Cell<u32>; 3],
+    /// Whether the request now being sent is one the probe counts: the store is open.
+    #[cfg(feature = "probe-disk-crash")]
+    armed: Cell<bool>,
     /// A copy of `own` with NOTIFY for each cell, labelled by the cell plus one.
     notify: [Handle<Channel>; CELLS as usize],
     sectors: u64,
@@ -199,12 +218,7 @@ impl Disk {
             None => sys::send(&self.session, request),
             Some(h) => sys::send_handles(&self.session, request, [h]).map_err(|r| r.error),
         };
-        let reply = sent.inspect_err(|&error| {
-            if error == abi::Error::PeerClosed {
-                rt::println!("pkgd: the disk service ended");
-                self.lost(error);
-            }
-        })?;
+        let reply = sent?;
         let mut buffer = [0; MESSAGE_MAX];
         match long::Reply::read(reply.bytes(&mut buffer))? {
             long::Reply::Ready(_) => Ok(Got::Ready),
@@ -214,7 +228,16 @@ impl Disk {
         }
     }
 
+    /// Sends a READ or a WRITE: the key of its operation.
     fn io(&self, method: Blk, cell: u32, count: u32, sector: u64) -> Result<u64, Status> {
+        let kind = usize::from(matches!(method, Blk::Write));
+        self.crash_probe(kind, false);
+        let key = self.send_io(method, cell, count, sector)?;
+        self.crash_probe(kind, true);
+        Ok(key)
+    }
+
+    fn send_io(&self, method: Blk, cell: u32, count: u32, sector: u64) -> Result<u64, Status> {
         let mut w = Writer::new();
         method.header().write(&mut w)?;
         w.u32(cell)?;
@@ -263,6 +286,167 @@ impl Disk {
         Status::Kernel(error)
     }
 
+    /// The disk service is crashed before a request goes to it or after it went: its first write
+    /// (at rest, nothing is with the service), the fourth write and the third flush (in an
+    /// installation, the request with the service), and the first read.
+    #[cfg(feature = "probe-disk-crash")]
+    fn crash_probe(&self, kind: usize, after: bool) {
+        if !self.armed.get() {
+            return;
+        }
+        if !after {
+            self.sends[kind].set(self.sends[kind].get() + 1);
+        }
+        let n = self.sends[kind].get();
+        let now = matches!(
+            (kind, n, after),
+            (1, 1, false) | (1, 4, true) | (2, 3, true) | (0, 1, true)
+        );
+        if now {
+            rt::println!(
+                "pkgd: probe: the disk service is crashed at {} {n}",
+                ["read", "write", "flush"][kind]
+            );
+            // The service faults and answers nothing: the call ends with its session.
+            let _ = sys::send(&self.session, &Blk::Crash.header().bytes());
+        }
+    }
+
+    #[cfg(not(feature = "probe-disk-crash"))]
+    fn crash_probe(&self, _: usize, _: bool) {}
+
+    /// Sends a FLUSH and waits for it.
+    fn flush_once(&self) -> Result<(), Status> {
+        self.crash_probe(2, false);
+        let Got::Wait(key) = self.call(&Blk::Flush.header().bytes(), None)? else {
+            return Err(Status::BadSize);
+        };
+        self.crash_probe(2, true);
+        self.finish(key, 0)
+    }
+
+    /// A request of the store, sent again to a new instance of the disk service when its service
+    /// ended with it (`blk_follow`).
+    fn request(
+        &mut self,
+        mut send: impl FnMut(&mut Disk) -> Result<(), Status>,
+    ) -> Result<(), Failed> {
+        let known = self.known.take();
+        #[cfg(feature = "probe-disk-crash")]
+        self.armed.set(known.is_some());
+        let done = follow::request(self, known.as_ref(), |disk| {
+            send(disk).map_err(|status| {
+                if status == Status::Kernel(abi::Error::PeerClosed) && !disk.dead.load(Acquire) {
+                    LinkFault::Gone
+                } else {
+                    LinkFault::Failed
+                }
+            })
+        });
+        self.known = known;
+        #[cfg(feature = "probe-disk-crash")]
+        self.armed.set(false);
+        match done {
+            Ok(()) => Ok(()),
+            Err(End::Failed) => Err(Failed),
+            Err(End::Lost(why)) => {
+                if !self.dead.load(Acquire) {
+                    rt::println!(
+                        "pkgd: the disk is lost until the machine starts again: {}",
+                        why.text()
+                    );
+                    self.lost(abi::Error::PeerClosed);
+                }
+                Err(Failed)
+            }
+        }
+    }
+
+    /// BUFFER: the shared buffer, for the instance the session is with.
+    fn hand_buffer(&self) -> Result<(), Status> {
+        let copy = sys::handle_duplicate(
+            &self.buffer,
+            Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
+        )
+        .map_err(Status::Kernel)?;
+        let mut w = Writer::new();
+        proto_blk::write_buffer(proto_blk::BUFFER_SIZE, &mut w)?;
+        let reply =
+            sys::send_handles(&self.session, w.as_bytes(), [copy.erase()]).map_err(|r| r.error)?;
+        let mut buffer = [0; MESSAGE_MAX];
+        match Status::from_code(proto_wire::Reader::new(reply.bytes(&mut buffer)).u32()?) {
+            Status::Ok => Ok(()),
+            refused => Err(refused),
+        }
+    }
+
+    /// INFO, the name and the superblock of the instance the session is with.
+    fn describe(&self) -> Result<Identity, Connect> {
+        let mut buffer = [0; MESSAGE_MAX];
+        let reply =
+            sys::send(&self.session, &Blk::Info.header().bytes()).map_err(|e| ended(e.into()))?;
+        let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| Connect::Refused)?;
+        let reply =
+            sys::send(&self.session, &Blk::Id.header().bytes()).map_err(|e| ended(e.into()))?;
+        let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
+        let mut name = [0; follow::NAME_BYTES];
+        match r.u32().map(Status::from_code) {
+            Ok(Status::Ok) => {
+                let len = name.len();
+                name.copy_from_slice(r.bytes(len).map_err(ended)?);
+            }
+            // The driver still asks its device: the next try finds the answer.
+            Ok(Status::Unknown(proto_blk::BUSY)) => return Err(Connect::Gone),
+            // A service without ID gives no name.
+            Ok(Status::UnknownMethod) => {}
+            _ => return Err(Connect::Refused),
+        }
+        // Into the second cell: the first may hold the bytes of a WRITE that is sent again.
+        let mut table = [0; follow::TABLE_BYTES];
+        self.send_io(
+            Blk::Read,
+            1,
+            (table.len() / SECTOR) as u32,
+            self.superblock * u64::from(BLOCK_SECTORS),
+        )
+        .and_then(|key| self.finish(key, 1))
+        .map_err(ended)?;
+        // SAFETY: cell 1 of the mapped buffer, READY: the service wrote it and no request of
+        // this cell is in flight.
+        unsafe { core::ptr::copy_nonoverlapping(Self::cell(1), table.as_mut_ptr(), table.len()) };
+        Ok(Identity {
+            sectors: info.sectors,
+            block: info.block,
+            flags: info.flags,
+            name,
+            table,
+        })
+    }
+
+    /// Keeps what the disk shows now: the store is open with its superblock in `block`, and a
+    /// new instance of the disk service is taken for the same disk when it shows this.
+    fn remember(&mut self, block: u64) {
+        self.superblock = block;
+        // A driver that still asks its device for the name answers BUSY: a few tries.
+        for _ in 0..3 {
+            match self.describe() {
+                Ok(found) => {
+                    #[cfg(feature = "probe-other-disk")]
+                    let found = {
+                        let mut found = found;
+                        found.table[0] ^= 1;
+                        found
+                    };
+                    self.known = Some(found);
+                    return;
+                }
+                Err(Connect::Gone) => self.pause(),
+                Err(Connect::Refused) => break,
+            }
+        }
+        rt::println!("pkgd: the disk is not known again after a restart");
+    }
+
     fn cell(cell: usize) -> *mut u8 {
         (BUFFER_AT + cell * CELL_BYTES as usize) as *mut u8
     }
@@ -272,29 +456,50 @@ impl Disk {
         debug_assert!(bytes.len().is_multiple_of(BLOCK) && bytes.len() <= CELL_BYTES as usize);
         // SAFETY: cell 0 of the mapped buffer; no request of it is in flight.
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), Self::cell(0), bytes.len()) };
-        let key = self
-            .io(
-                Blk::Write,
-                0,
-                (bytes.len() / SECTOR) as u32,
-                first * u64::from(BLOCK_SECTORS),
-            )
-            .map_err(|_| Failed)?;
-        self.finish(key, 0).map_err(|_| Failed)
+        self.write_cell((bytes.len() / SECTOR) as u32, first)
+    }
+
+    /// Writes the `count` sectors of cell 0 from block `first`.
+    fn write_cell(&mut self, count: u32, first: u64) -> Result<(), Failed> {
+        self.request(|disk| {
+            let key = disk.io(Blk::Write, 0, count, first * u64::from(BLOCK_SECTORS))?;
+            disk.finish(key, 0)
+        })?;
+        self.unflushed = true;
+        Ok(())
     }
 
     /// Reads `blocks` blocks from `first` into `to(chunk_start_block, bytes)`,
-    /// four cells in flight; `done` sees each chunk as it lands.
+    /// four cells in flight; `done` sees each chunk as it lands, once and in order: after a
+    /// restart of the disk service the read goes on from the first chunk it did not see.
     fn read_run(
-        &self,
+        &mut self,
         first: u64,
         blocks: u64,
         mut sink: impl FnMut(u64, &[u8]),
     ) -> Result<(), Failed> {
+        let mut chunks = 0;
+        self.request(|disk| disk.read_chunks(first, blocks, &mut chunks, &mut sink))
+    }
+
+    /// The chunks of `read_run` from `chunks` on, which counts those `sink` has seen.
+    fn read_chunks(
+        &self,
+        first: u64,
+        blocks: u64,
+        chunks: &mut u64,
+        sink: &mut impl FnMut(u64, &[u8]),
+    ) -> Result<(), Status> {
+        let from = *chunks;
+        let why: Cell<Option<Status>> = Cell::new(None);
+        let failed = |status| {
+            why.set(why.get().or(Some(status)));
+            Failed
+        };
         commit::read_cells::<{ CELLS as usize }>(
-            blocks.div_ceil(CELL_BLOCKS),
+            blocks.div_ceil(CELL_BLOCKS) - from,
             |issued, cell| {
-                let at = issued * CELL_BLOCKS;
+                let at = (from + issued) * CELL_BLOCKS;
                 let count = (blocks - at).min(CELL_BLOCKS) as u32 * BLOCK_SECTORS;
                 self.io(
                     Blk::Read,
@@ -302,19 +507,74 @@ impl Disk {
                     count,
                     (first + at) * u64::from(BLOCK_SECTORS),
                 )
-                .map_err(|_| Failed)
+                .map_err(failed)
             },
-            |key, cell| self.finish(key, cell).map_err(|_| Failed),
+            |key, cell| self.finish(key, cell).map_err(failed),
             |taken, cell| {
-                let at = taken * CELL_BLOCKS;
+                let at = (from + taken) * CELL_BLOCKS;
                 let len = (blocks - at).min(CELL_BLOCKS) as usize * BLOCK;
                 // SAFETY: the cell lies in the mapped buffer, READY: the service wrote it and
                 // no request of this cell is in flight.
                 sink(at, unsafe {
                     core::slice::from_raw_parts(Self::cell(cell), len)
                 });
+                *chunks += 1;
             },
         )
+        .map_err(|_| why.get().unwrap_or(Status::BadSize))
+    }
+}
+
+/// What a send to an instance that is looked at says: the instance ended, or it refuses.
+fn ended(status: Status) -> Connect {
+    if status == Status::Kernel(abi::Error::PeerClosed) {
+        Connect::Gone
+    } else {
+        Connect::Refused
+    }
+}
+
+impl Link for Disk {
+    fn now_ns(&self) -> u64 {
+        rt::time::ticks_to_ns(rt::time::now())
+    }
+
+    /// CONNECT through init, which makes the call wait while the service starts again and refuses
+    /// one that broke; the old session goes.
+    fn connect(&mut self) -> Result<Identity, Connect> {
+        let init = view::<Channel>(INIT);
+        let session = rt::service::connect(&init, "blk").map_err(|status| {
+            if status == Status::Kernel(abi::Error::LimitReached) {
+                Connect::Gone
+            } else {
+                Connect::Refused
+            }
+        })?;
+        let old = core::mem::replace(&mut self.session, core::mem::ManuallyDrop::new(session));
+        drop(core::mem::ManuallyDrop::into_inner(old));
+        self.hand_buffer().map_err(ended)?;
+        let found = self.describe()?;
+        // With no write of this service unflushed, a FLUSH the new instance answers IO owes
+        // nothing to this service (stafeto#1712), and the answer is dropped here.
+        if !self.unflushed && self.flush {
+            let _ = self.flush_once();
+        }
+        rt::println!("pkgd: connected to the disk service again");
+        Ok(found)
+    }
+
+    /// A short sleep before the next try.
+    fn pause(&mut self) {
+        let until = rt::time::ticks_to_ns(rt::time::now()) + DISK_PAUSE_NS;
+        if sys::timer_set(&self.timer, until).is_err() {
+            return;
+        }
+        while !rt::time::reached(until) {
+            if sys::receive(&self.own).is_err() {
+                break;
+            }
+        }
+        let _ = sys::timer_cancel(&self.timer);
     }
 }
 
@@ -330,22 +590,26 @@ impl Device for Disk {
     fn write(&mut self, block: u64, data: &[u8; BLOCK]) -> Result<(), Failed> {
         // SAFETY: cell 0 of the mapped buffer; no request of it is in flight.
         unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), Self::cell(0), BLOCK) };
-        let key = self
-            .io(
-                Blk::Write,
-                0,
-                BLOCK_SECTORS,
-                block * u64::from(BLOCK_SECTORS),
-            )
-            .map_err(|_| Failed)?;
-        self.finish(key, 0).map_err(|_| Failed)
+        self.write_cell(BLOCK_SECTORS, block)?;
+        if block < store::SUPERS {
+            let mut table = [0; follow::TABLE_BYTES];
+            table.copy_from_slice(&data[..follow::TABLE_BYTES]);
+            self.pending = Some((block, table));
+        }
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<(), Failed> {
-        match self.call(&Blk::Flush.header().bytes(), None) {
-            Ok(Got::Wait(key)) => self.finish(key, 0).map_err(|_| Failed),
-            _ => Err(Failed),
+        let done = self.request(|disk| disk.flush_once());
+        let pending = self.pending.take();
+        done?;
+        self.unflushed = false;
+        // A flushed superblock is what the disk has to show from now on.
+        if let (Some((block, table)), Some(known)) = (pending, self.known.as_mut()) {
+            self.superblock = block;
+            known.table = table;
         }
+        Ok(())
     }
 
     fn attach(&mut self, slot: usize) -> Result<(), u32> {
@@ -436,6 +700,9 @@ const DISK_WAIT_NS: u64 = 3_000_000_000;
 /// How often the wait asks again: a service that ended sends no notification.
 const DISK_ASK_NS: u64 = 50_000_000;
 
+/// The pause before the next try of a connection to a disk service that is starting again.
+const DISK_PAUSE_NS: u64 = 20_000_000;
+
 /// The disk service: the buffer of four cells and its INFO.
 fn connect_disk(process: &Handle<Process>) -> Result<Disk, Fail> {
     let session = view::<Channel>(BLK_SESSION);
@@ -449,20 +716,6 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, Fail> {
         Access::ReadWrite,
     )
     .map_err(|_| "the buffer is not mapped")?;
-    let copy = sys::handle_duplicate(
-        &object,
-        Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
-    )
-    .map_err(|_| "no copy")?;
-    let mut w = Writer::new();
-    proto_blk::write_buffer(proto_blk::BUFFER_SIZE, &mut w).map_err(|_| "request")?;
-    let reply = sys::send_handles(&session, w.as_bytes(), [copy.erase()]).map_err(|_| "BUFFER")?;
-    let mut buffer = [0; MESSAGE_MAX];
-    if proto_wire::Reader::new(reply.bytes(&mut buffer)).u32() != Ok(0) {
-        return Err("the disk service refused the buffer");
-    }
-    let reply = sys::send(&session, &Blk::Info.header().bytes()).map_err(|_| "INFO")?;
-    let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| "INFO reply")?;
     // A wait channel, whose slots never lend their level to the worker.
     let own = sys::channel_create_wait(LEVEL).map_err(|_| "no channel")?;
     let label = |cell: u64| {
@@ -478,15 +731,34 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, Fail> {
     // The kernel serves an expiry at the level of the timer: one at the worker's own level would
     // wait for a busy real-time thread also while the worker is lent a higher level.
     let timer = sys::timer_create(&own, levels::PKGD_WORKER.ceiling).map_err(|_| "no timer")?;
-    Ok(Disk {
+    let mut disk = Disk {
         session,
         notify,
         own,
         timer,
         dead: core::sync::atomic::AtomicBool::new(false),
-        sectors: info.sectors,
-        flush: info.flush(),
-    })
+        buffer: object,
+        known: None,
+        superblock: 0,
+        pending: None,
+        unflushed: false,
+        #[cfg(feature = "probe-disk-crash")]
+        sends: Default::default(),
+        #[cfg(feature = "probe-disk-crash")]
+        armed: Cell::new(false),
+        sectors: 0,
+        flush: false,
+    };
+    disk.hand_buffer().map_err(|status| match status {
+        Status::Kernel(_) => "BUFFER",
+        _ => "the disk service refused the buffer",
+    })?;
+    let mut buffer = [0; MESSAGE_MAX];
+    let reply = sys::send(&disk.session, &Blk::Info.header().bytes()).map_err(|_| "INFO")?;
+    let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| "INFO reply")?;
+    disk.sectors = info.sectors;
+    disk.flush = info.flush();
+    Ok(disk)
 }
 
 /// A number for the next layer: from 1 to the greatest the file service takes and round
@@ -743,6 +1015,7 @@ impl Worker {
                 READ_ONLY.store(false, Release);
                 self.set_state(scratch, opened);
                 finish_counts(&opened, &self.disk);
+                self.disk.remember(u64::from(opened.copy));
                 return Ok(());
             }
             Start::Blank => {
@@ -786,6 +1059,7 @@ impl Worker {
         }
         DISK_PACKAGES.store(disk_count, Release);
         finish_counts(&opened, &self.disk);
+        self.disk.remember(u64::from(opened.copy));
         Ok(())
     }
 

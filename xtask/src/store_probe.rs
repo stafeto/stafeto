@@ -118,6 +118,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
             .and_then(|()| no_store()),
         Some("steps") => steps(),
         Some("full") => full(false),
+        Some("reconnect") => reconnect(None),
+        Some("reconnect-break") => reconnect(Some("break-follow-none")),
+        Some("other-disk") => other_disk(),
         Some("deaf") => deaf(),
         Some("no-store") => no_store(),
         Some("full-steps") => full(true),
@@ -545,6 +548,24 @@ fn run_on(
     disk: &Path,
     steps: bool,
 ) -> Result<Vec<String>, String> {
+    let lines = all_lines(machine, image, disk, steps)?;
+    if let Some(failed) = lines.iter().find(|l| l.starts_with("store-probe: failed")) {
+        return Err(failed.clone());
+    }
+    // The probe's exit code is 0 where nothing failed.
+    if !lines.iter().any(|l| l.contains(ENDED)) {
+        return Err(format!("the run did not end with `{ENDED}`"));
+    }
+    Ok(lines)
+}
+
+/// The lines of a run to the end of the probe, whether it passed or not.
+fn all_lines(
+    machine: &qemu::Machine,
+    image: &Path,
+    disk: &Path,
+    steps: bool,
+) -> Result<Vec<String>, String> {
     let kernel = probe_kernel(&PROGRAMS)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(image));
     cmd.args(qemu::HEADLESS).args(qemu::store(disk, None));
@@ -561,14 +582,6 @@ fn run_on(
         Some("init: store-probe ended: "),
         &kernel.elf,
     )?;
-    if let Some(failed) = output
-        .lines
-        .iter()
-        .find(|l| l.starts_with("store-probe: failed"))
-    {
-        return Err(failed.clone());
-    }
-    qemu::expect_stopped_on(&output, ENDED)?;
     Ok(apart(&output.lines))
 }
 
@@ -3047,6 +3060,115 @@ fn no_store() -> Result<(), String> {
         "store-probe no-store: {}",
         said.trim_start_matches("store-probe: ")
     );
+    Ok(())
+}
+
+/// The programs of the full scenario with a disk service that has CRASH and a package service
+/// that sends it, with the further feature `more` of the package service.
+fn crashing_programs(more: &[&'static str]) -> &'static [ImageProgram] {
+    let mut pkgd = vec!["probe-disk-crash"];
+    pkgd.extend_from_slice(more);
+    // With the measuring scenario, which alone has the VERIFY_STORE that reads the disk after
+    // the start.
+    let mut programs = PROGRAMS_STEPS.to_vec();
+    pkgd.push("steps");
+    let pkgd: &'static [&'static str] = Box::leak(pkgd.into_boxed_slice());
+    for program in &mut programs {
+        match program.0 {
+            "virtio-blk" => program.3 = &["crash", "steps"],
+            "pkgd" => program.3 = pkgd,
+            _ => {}
+        }
+    }
+    Box::leak(programs.into_boxed_slice())
+}
+
+const CRASHED: &str = "pkgd: probe: the disk service is crashed at ";
+const AGAIN: &str = "pkgd: connected to the disk service again";
+const LOST: &str = "pkgd: the disk is lost until the machine starts again: ";
+
+/// The full scenario with the disk service crashed at rest, before the first write of an
+/// installation, and with a request in it during the installations (stafeto#1688): the same
+/// lines as without, and the machine finds on the disk what the scenario left.
+fn reconnect(broken: Option<&'static str>) -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
+        relibc()?;
+    }
+    let world = make_world(&hello_elf()?, true, "full-steps")?;
+    let programs = crashing_programs(broken.as_slice());
+    let name = match broken {
+        None => "boot-store-reconnect.img",
+        Some(_) => "boot-store-reconnect-broken.img",
+    };
+    let image = image_with(name, programs, world.files.clone(), None)?;
+    let file = Disk::new("reconnect");
+    write_disk(&file, None)?;
+    let first = run(&image, &file.0, false);
+    if let Some(feature) = broken {
+        let why = match first {
+            Err(why) => why,
+            Ok(_) => return Err(format!("store-probe reconnect: {feature} was not caught")),
+        };
+        println!("store-probe reconnect: {feature} is caught: {why}");
+        return Ok(());
+    }
+    let first = first?;
+    expect(&first, &full_lines(&world, true))?;
+    let count = |what: &str| first.iter().filter(|l| l.contains(what)).count();
+    let (crashed, again) = (count(CRASHED), count(AGAIN));
+    // Two writes, a flush and a read.
+    if crashed != 4 || again != 4 || count(LOST) != 0 {
+        return Err(format!(
+            "store-probe reconnect: {crashed} crashes and {again} connections, 4 of each are asked for, and no disk lost: {:?}",
+            first
+                .iter()
+                .filter(|l| l.starts_with("pkgd: "))
+                .collect::<Vec<_>>()
+        ));
+    }
+    let (generation, free, disk) = status_numbers(&first, "final status")?;
+    let second = run(
+        &image_with("boot-store-full.img", &PROGRAMS, world.files.clone(), None)?,
+        &file.0,
+        false,
+    )?;
+    expect(
+        &second,
+        &[
+            "store-probe: restart: hello runs, big, the settings and the serial are in place, wide and keyb are not".to_string(),
+            "store-probe: ok".to_string(),
+            format!("store-probe: status generation={generation} free={free} disk={}", disk - 1),
+        ],
+    )?;
+    println!(
+        "store-probe reconnect: {crashed} crashes of the disk service, at rest and in installations; the full scenario passes and the next boot finds its packages: ok"
+    );
+    Ok(())
+}
+
+/// A new instance whose disk does not show what the package service remembers is refused.
+fn other_disk() -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
+        relibc()?;
+    }
+    let world = make_world(&hello_elf()?, true, "full-steps")?;
+    let programs = crashing_programs(&["probe-other-disk"]);
+    let image = image_with(
+        "boot-store-other-disk.img",
+        programs,
+        world.files.clone(),
+        None,
+    )?;
+    let file = Disk::new("other-disk");
+    write_disk(&file, None)?;
+    let lines = all_lines(&qemu::VIRT, &image, &file.0, false)?;
+    expect(
+        &lines,
+        &[format!(
+            "{LOST}the new instance of its service serves another disk"
+        )],
+    )?;
+    println!("store-probe other-disk: a disk that shows another superblock is refused: ok");
     Ok(())
 }
 

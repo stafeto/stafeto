@@ -14,12 +14,12 @@ bench = false
 
 [features]
 # The breaks of following a disk service that was started again (`follow`): each fails a host test.
-break-follow-none = []
-break-follow-no-repeat = []
-break-follow-any-disk = []
-break-follow-unbounded = []
+break-follow-none = ["blk-follow/break-follow-none"]
+break-follow-no-repeat = ["blk-follow/break-follow-no-repeat"]
+break-follow-any-disk = ["blk-follow/break-follow-any-disk"]
+break-follow-unbounded = ["blk-follow/break-follow-unbounded"]
 # A deadline judges a thread that busy programs kept off the CPU: the disk that answered is lost.
-break-follow-starved-lost = []
+break-follow-starved-lost = ["blk-follow/break-follow-starved-lost"]
 # `break-datafs-walk-unsynced`: a walk beside the changes syncs the files by the mark of their
 # pending times and passes over one whose copy of a tail failed, so that it hands out blocks of an
 # open file; `tests_unsynced` catches it.
@@ -233,6 +233,7 @@ break-datafs-walking-unanswered = []
 break-datafs-window-ignored = []
 
 [dependencies]
+blk-follow = { path = "../blk-follow" }
 gpt = { path = "../gpt" }
 littlefs = { path = "../../third-party/littlefs" }
 proto-data = { path = "../../proto/data" }
