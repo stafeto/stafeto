@@ -3124,21 +3124,48 @@ fn a_truncate_by_path_grows_by_one_slice_at_the_most() {
     assert!(core.volume.writing.is_empty());
     change(&mut core, 0, ChangeOp::Truncate, 0, "/etc/own.conf", "").unwrap();
     assert!(node(&core, path).unwrap().data.is_empty());
-    // A lower file is copied first, and the request sent again meets the same bound.
-    let far = 1 << 30;
-    let reply = change(&mut core, 0, ChangeOp::Truncate, far, "/etc/copyme", "").unwrap();
+    // A lower file meets the same bound before a byte of it is copied.
+    let size = 7;
+    let far = size + SLICE + 1;
+    assert_eq!(
+        change(
+            &mut core,
+            0,
+            ChangeOp::Truncate,
+            far,
+            "/usr/share/doc/readme",
+            ""
+        )
+        .err(),
+        Some(st(f::FILE_TOO_LARGE))
+    );
+    assert_eq!((core.copies.in_work(), core.copies.reserved), (0, 0));
+    assert!(node(&core, "/.layers/00/usr/share/doc/readme").is_none());
+    // A gap of one slice past its size is taken: the file is copied and then grows.
+    let to = size + SLICE;
+    let reply = change(
+        &mut core,
+        0,
+        ChangeOp::Truncate,
+        to,
+        "/usr/share/doc/readme",
+        "",
+    )
+    .unwrap();
     let ticket = copying(&reply);
     settle(&mut core);
     assert_eq!(core.copy_wait(ticket), Wait::Over(0));
-    let size = node(&core, "/.layers/00/etc/copyme").unwrap().data.len();
-    assert_eq!(
-        change(&mut core, 0, ChangeOp::Truncate, far, "/etc/copyme", "").err(),
-        Some(st(f::FILE_TOO_LARGE))
-    );
-    assert_eq!(
-        node(&core, "/.layers/00/etc/copyme").unwrap().data.len(),
-        size
-    );
+    change(
+        &mut core,
+        0,
+        ChangeOp::Truncate,
+        to,
+        "/usr/share/doc/readme",
+        "",
+    )
+    .unwrap();
+    let copy = node(&core, "/.layers/00/usr/share/doc/readme").unwrap();
+    assert_eq!(copy.data.len() as u64, to);
 }
 
 #[test]
@@ -6451,6 +6478,7 @@ mod ops_tests {
                     uid: 0,
                     gid: 0,
                     ino: 5,
+                    size: 0,
                     atime: 0,
                     mtime: 0,
                 },

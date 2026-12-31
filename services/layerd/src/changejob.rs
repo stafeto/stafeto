@@ -376,6 +376,12 @@ fn asks_again(status: &Status) -> bool {
 /// descriptor and grows in slices.
 const TRUNCATE_GAP: u64 = (d::CELL_BYTES / 4) as u64;
 
+/// Whether a truncation to `to` of a file of `size` bytes is past `TRUNCATE_GAP`
+/// (`break-layerd-truncate-gap` says never).
+fn gap_too_long(to: u64, size: u64) -> bool {
+    to.saturating_sub(size) > TRUNCATE_GAP && !cfg!(feature = "break-layerd-truncate-gap")
+}
+
 const NO_STAGE: Stage = Stage::Attr;
 const STAGES: usize = 12;
 
@@ -550,6 +556,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
                 uid: 0,
                 gid: 0,
                 ino: 0,
+                size: 0,
                 atime: 0,
                 mtime: 0,
             },
@@ -1341,6 +1348,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     uid: s.uid,
                     gid: s.gid,
                     ino: s.ino,
+                    size: s.size,
                     atime: s.atime,
                     mtime: s.mtime,
                 }));
@@ -2643,6 +2651,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 // The rights are those of the lower attributes: the request that fails fails now,
                 // before a byte is copied.
                 Self::attr_plan(c, job, 0, Kind::File, &attr, ls.ino)?;
+                if job.op == ChangeOp::Truncate && gap_too_long(job.a_val, ls.size) {
+                    return fail(proto_fs::FILE_TOO_LARGE);
+                }
                 self.plan_copy(job, ls, crate::copy::Kind::Whole)
             }
             5 => {
@@ -4122,8 +4133,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 1 => {
                     match self.volume.stat(&job.b.plain[..n]) {
                         Ok(stat) => {
-                            job.attr.long = plan.size.saturating_sub(stat.size) > TRUNCATE_GAP
-                                && !cfg!(feature = "break-layerd-truncate-gap");
+                            job.attr.long = gap_too_long(plan.size, stat.size);
                             job.dsub = if job.attr.long { 3 } else { 2 };
                         }
                         Err(e) => {
