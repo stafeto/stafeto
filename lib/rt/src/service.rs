@@ -258,7 +258,8 @@ impl<'a> Request<'a> {
     /// effective priority when the request met the service and the ceiling
     /// of the service's process, which the kernel tells in the result of
     /// `receive` and no client can set. A client whose budget ended in its
-    /// send gives the level it sent at. Never 0.
+    /// send gives the level it sent at, as far as its base or its boost
+    /// still reaches. Never 0.
     pub fn level(&self) -> u8 {
         self.level
     }

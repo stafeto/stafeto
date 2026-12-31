@@ -421,7 +421,8 @@ impl<T> Node<T> {
     /// The level of the call counts up to what the thread has by itself now,
     /// its base or its boost: the base may have changed since, and the level
     /// may have been that of a sender that queued for the thread (`client`)
-    /// and has left.
+    /// and has left. In that last case the thread called with its budget gone,
+    /// and it tells its base: `low` would be exact (stafeto#1826).
     #[inline(always)]
     pub fn asks_at(&self) -> u8 {
         let level = self.link.level;
