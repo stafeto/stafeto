@@ -1119,6 +1119,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_request_tells_its_level,
     ),
     (
+        "a_request_whose_send_ends_the_budget_tells_the_level_it_was_sent_at",
+        calls::a_request_whose_send_ends_the_budget_tells_the_level_it_was_sent_at,
+    ),
+    (
         "a_notification_tells_its_level",
         calls::a_notification_tells_its_level,
     ),

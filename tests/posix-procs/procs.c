@@ -190,6 +190,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <nl_types.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stddef.h>
@@ -3873,6 +3874,52 @@ static int turns_cpus(void) {
     return 0;
 }
 
+/* A program that started with equal IDs and changes them keeps its environment. */
+static int drop_ids_role(void) {
+    if (secure_getenv("TMPDIR") == NULL || seteuid(65534) != 0) return 1;
+    return getuid() == 0 && geteuid() == 65534 && secure_getenv("TMPDIR") != NULL ? 0 : 2;
+}
+
+/* The variables of the caller that name files (#1807): a program with a set-ID bit takes none of
+ * them, and the same program without the bit takes all four. */
+#define CALLER_DIR "/tmp/caller-env"
+
+/* tempnam and ctime are deprecated and read the environment all the same. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static int caller_env_role(void) {
+    int secure = getauxval(23) != 0, bad = 0;
+    struct tm at;
+    time_t zero = 0;
+    /* The zone of the caller is an hour ahead; the zone of the system here is UTC. */
+    tzset();
+    int zone = localtime_r(&zero, &at) != NULL && at.tm_hour == 1;
+    int catalog = catopen("caller", 0) != (nl_catd)-1;
+    int mask = getdate("2020-02-03") != NULL;
+    char *named = tempnam(NULL, "x");
+    int directory = named != NULL && strncmp(named, CALLER_DIR "/", sizeof CALLER_DIR) == 0;
+    free(named);
+    int variable = secure_getenv("TMPDIR") != NULL;
+    /* Universal time has no zone of the caller, and a time past the calendar is an error (#1811). */
+    struct tm universal;
+    time_t never = LLONG_MAX;
+    int utc = gmtime_r(&zero, &universal) != NULL && universal.tm_hour == 0 && universal.tm_gmtoff == 0;
+    errno = 0;
+    int end = gmtime_r(&never, &universal) == NULL && errno == EOVERFLOW;
+    errno = 0;
+    end = end && localtime_r(&never, &universal) == NULL && errno == EOVERFLOW && ctime(&never) == NULL;
+    if (!utc || !end) {
+        printf("posix-procs: callerenv gmtime universal %d, a time past the calendar refused %d\n", utc, end);
+        bad |= 32;
+    }
+    int all[] = {zone, catalog, mask, directory, variable};
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) bad |= (all[i] == secure) << i;
+    printf("posix-procs: callerenv secure %d takes TZ %d NLSPATH %d DATEMSK %d TMPDIR %d secure_getenv %d\n",
+           secure, zone, catalog, mask, directory, variable);
+    return bad;
+}
+#pragma clang diagnostic pop
+
 static int role(const char *name) {
     if (strcmp(name, "execloop") == 0) return execloop_role();
 #if PROCFS
@@ -4013,6 +4060,8 @@ static int role(const char *name) {
                (int)geteuid(), getauxval(23), fd);
         return ok ? 0 : 1;
     }
+    if (strcmp(name, "callerenv") == 0) return caller_env_role();
+    if (strcmp(name, "dropids") == 0) return drop_ids_role();
     if (strcmp(name, "setidspawn") == 0) return setid_spawn();
     if (strcmp(name, "nobody") == 0) {
         int ok = getuid() == 65534 && geteuid() == 65534 && getauxval(23) == 0;
@@ -4665,6 +4714,11 @@ static void execs(void) {
     expect("spawn of ghostexec", posix_spawn(&pid, "/bin/procs-child", NULL, NULL, ghost, envp), 0);
     reap("an old image that ends before ExecCommit", pid, 7, 0);
     expect("ExecCommit with no exec", stafeto_probe_exec_commit(), EIO);
+    char *drop[] = {"procs-child", "dropids", NULL};
+    char *own[] = {"TMPDIR=/tmp", NULL};
+    pid = -1;
+    expect("spawn of dropids", posix_spawn(&pid, "/bin/procs-child", NULL, NULL, drop, own), 0);
+    reap("a program that gives its rights up keeps its environment", pid, 0, 0);
     windows();
 }
 
@@ -4679,6 +4733,39 @@ static void execs_nobody(void) {
     run_role("/bin/procs-child", "execoutlive", NULL);
 }
 
+static int caller_file(const char *path, const void *bytes, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int ok = fd >= 0 && write(fd, bytes, len) == (ssize_t)len;
+    return fd >= 0 && close(fd) == 0 && ok;
+}
+
+static void caller_env(void) {
+    /* A TZif file of one type: 3600 s ahead, "ONE". */
+    static const char zone[] = "TZif\0" "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+                               "\0\0\0\0" "\0\0\0\0" "\0\0\0\0" "\0\0\0\0" "\0\0\0\1" "\0\0\0\4"
+                               "\0\0\x0e\x10\0\0" "ONE";
+    /* A catalog of messages with no set: the magic number, no sets, no size, both tables at 0. */
+    static const char catalog[20] = "\xff\x88\xff\x89";
+    char *envp[] = {"TZ=" CALLER_DIR "/zone", "NLSPATH=" CALLER_DIR "/%N", "DATEMSK=" CALLER_DIR "/mask",
+                    "TMPDIR=" CALLER_DIR, NULL};
+    char *argv[] = {"procs-child", "callerenv", NULL};
+    const char *files[] = {"/bin/procs-child", "/bin/procs-setid"};
+    int made = mkdir(CALLER_DIR, 0755) == 0 && caller_file(CALLER_DIR "/zone", zone, sizeof zone) &&
+               caller_file(CALLER_DIR "/mask", "%Y-%m-%d\n", 9) &&
+               caller_file(CALLER_DIR "/caller", catalog, sizeof catalog);
+    expect("the files a caller names", made, 1);
+    for (int i = 0; i < 2; i++) {
+        pid_t pid = -1;
+        expect("spawn of callerenv", spawn_file(&pid, files[i], argv, envp, NULL), 0);
+        reap(i == 0 ? "a program takes the files its caller names" : "a set-ID program takes no file its caller names",
+             pid, 0, 0);
+    }
+    unlink(CALLER_DIR "/zone");
+    unlink(CALLER_DIR "/mask");
+    unlink(CALLER_DIR "/caller");
+    expect("rmdir of the caller's directory", rmdir(CALLER_DIR), 0);
+}
+
 /* Stage 7 once the probe is nobody: set-ID files. */
 static void files_nobody(void) {
     run_role("/bin/procs-setid", "setid", NULL);
@@ -4688,6 +4775,7 @@ static void files_nobody(void) {
     run_role("/bin/procs-setid", "setid", &attr);
     posix_spawnattr_destroy(&attr);
     run_role("/bin/procs-setid", "setidspawn", NULL);
+    caller_env();
     /* A set-ID file that the loader opens and cannot load: its SetId goes
      * with the attempt, and the next child of the same place is nobody. */
     char *child[] = {"procs-child", "child", NULL};

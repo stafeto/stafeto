@@ -4440,6 +4440,280 @@ static int walking_opens(void) {
     return 0;
 }
 
+/* ---- what the layer service lends the data file service (`layer-posix lend-lock | lend-walk | lend-kill`,
+ * stafeto#1784, stafeto#1764), one CPU ----
+ * A SCHED_FIFO 20 thread comes to wait behind work of an ordinary program while a SCHED_FIFO 10
+ * loop is busy: the work goes on at the level of who waits for it. */
+#define LEND_ROUNDS 3
+/* The watch of the data file service raises a starved worker after 5 s: a wait that is lent the
+ * level takes far less, a wait that is not takes at least one such look. */
+#define LEND_LOCK_LIMIT_MS 3000
+#define LEND_LOCK_BUSY_MS 60000
+
+static volatile int lend_busy_stop;
+
+static int lend_fifo(int priority) {
+    struct sched_param level = {0};
+    level.sched_priority = priority;
+    return pthread_setschedparam(pthread_self(), SCHED_FIFO, &level);
+}
+
+/* The busy loop of a lend: it is made ahead of the moment it is for, sleeps until then and spins,
+ * so that the thread that measures makes no call of its own between the two. */
+struct lend_busy {
+    struct timespec from;
+    long ms;
+};
+
+static void *lend_busy_ten(void *arg) {
+    struct lend_busy *b = arg;
+    if (lend_fifo(10) != 0 || clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &b->from, NULL) != 0)
+        return (void *)1;
+    long end = mono_ms() + b->ms;
+    while (!lend_busy_stop && mono_ms() < end) {
+    }
+    return NULL;
+}
+
+/* Starts the busy loop for `ms` after `after_ms` from now, and sleeps until a millisecond after its
+ * start. With `body`, an ordinary thread that runs it is started before the sleep: it comes after
+ * the loop is made, so that nothing of the two is created while its work is under way. */
+static int lend_busy_after(pthread_t *t, struct lend_busy *b, long after_ms, long ms,
+                           pthread_t *other, void *(*body)(void *)) {
+    struct timespec at;
+    lend_busy_stop = 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &at) != 0) return 1;
+    at.tv_nsec += after_ms * 1000000L;
+    at.tv_sec += at.tv_nsec / 1000000000L;
+    at.tv_nsec %= 1000000000L;
+    b->from = at;
+    b->ms = ms;
+    if (pthread_create(t, NULL, lend_busy_ten, b) != 0) return 1;
+    if (body != NULL) {
+        pthread_attr_t attr;
+        struct sched_param ordinary = {0};
+        if (pthread_attr_init(&attr) != 0 ||
+            pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) != 0 ||
+            pthread_attr_setschedpolicy(&attr, SCHED_OTHER) != 0 ||
+            pthread_attr_setschedparam(&attr, &ordinary) != 0 ||
+            pthread_create(other, &attr, body, NULL) != 0 || pthread_attr_destroy(&attr) != 0)
+            return 1;
+    }
+    at.tv_nsec += 1000000L;
+    at.tv_sec += at.tv_nsec / 1000000000L;
+    at.tv_nsec %= 1000000000L;
+    return clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &at, NULL);
+}
+
+/* An ordinary program makes one directory. The data file service of this row takes 300 ms of its
+ * worker for a name with `lend-slow` in it (`probe-slow-change`), so the change is there, at the
+ * level of the ordinary programs, when the loop and the higher change come. */
+/* Each round makes new names and removes none: a removal leaves work of the layer service's own,
+ * whose requests of level 33 raise the data file service's worker for one unit of work, here the
+ * slow change. */
+static char lend_slow_name[32], lend_b_name[32];
+
+static void *lend_changes_ordinary(void *unused) {
+    (void)unused;
+    int rc = mkdir(lend_slow_name, 0755);
+    return rc == 0 ? NULL : (void *)1;
+}
+
+/* The slow change takes 300 ms of the data file service and the higher one comes 100 ms after it
+ * began, so the higher one waits some 200 ms: less than this says that it met no change in hand. */
+#define LEND_LOCK_MIN_MS 100
+
+#define LEND_CHECK(expr)                                                                         \
+    do {                                                                                        \
+        if (!(expr)) {                                                                          \
+            printf("layer-posix: check failed at line %d: %s (errno %d)\n", __LINE__, #expr, errno); \
+            lend_busy_stop = 1;                                                     \
+            return (void *)20;                                                                  \
+        }                                                                                       \
+    } while (0)
+
+static void *lend_lock_waiter(void *unused) {
+    (void)unused;
+    void *bad = NULL;
+    long longest = 0;
+    int met = 0;
+    for (int round = 0; met < LEND_ROUNDS && longest < LEND_LOCK_LIMIT_MS; round++) {
+        LEND_CHECK(round < 3 * LEND_ROUNDS);
+        /* A beat of the layer service passes, so that no level of this thread's earlier changes is
+         * still lent. */
+        nanosleep(&(struct timespec){0, 600000000}, NULL);
+        pthread_t ordinary, busy;
+        struct lend_busy spin;
+        snprintf(lend_slow_name, sizeof lend_slow_name, "/etc/lend-slow-%d", round);
+        snprintf(lend_b_name, sizeof lend_b_name, "/etc/lend-b-%d", round);
+        LEND_CHECK(lend_fifo(20) == 0);
+        /* The loop stands below this thread: it runs while this thread waits in the call. */
+        LEND_CHECK(lend_busy_after(&busy, &spin, 100, LEND_LOCK_BUSY_MS, &ordinary,
+                                   lend_changes_ordinary) == 0);
+        long began = mono_ms();
+        LEND_CHECK(mkdir(lend_b_name, 0755) == 0);
+        long took = mono_ms() - began;
+        lend_busy_stop = 1;
+        LEND_CHECK(pthread_join(busy, &bad) == 0 && bad == NULL);
+        LEND_CHECK(pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){0}) == 0);
+        LEND_CHECK(pthread_join(ordinary, &bad) == 0 && bad == NULL);
+        printf("layer-posix: lend-lock: round %d: mkdir took %ld ms\n", round, took);
+        /* A shorter call did not meet the ordinary change (the host stood still before it took the
+         * lock): it tells nothing, and the round is made again. */
+        met += took >= LEND_LOCK_MIN_MS;
+        if (took > longest) longest = took;
+    }
+    printf("layer-posix: lend-lock: the longest mkdir took %ld ms\n", longest);
+    LEND_CHECK(longest < LEND_LOCK_LIMIT_MS);
+    return NULL;
+}
+
+static int lend_run(void *(*body)(void *), const char *name) {
+    pthread_t t;
+    void *bad = NULL;
+    if (pthread_create(&t, NULL, body, NULL) != 0 || pthread_join(t, &bad) != 0 || bad != NULL) return 20;
+    printf("layer-posix: %s checks passed\n", name);
+    return 0;
+}
+
+static struct walking_open lend_ordinary_open;
+
+/* The data file service ends and walks its volume, as in the role "walking". Returns the helper
+ * that ends it, 0 for a failure. */
+static pid_t lend_die(void) {
+    char *argv[] = {"layer-names", "data-die", "unclean", NULL};
+    pid_t helper = 0;
+    if (posix_spawn(&helper, "/bin/layer-names", NULL, NULL, argv, environ) != 0) return 0;
+    nanosleep(&(struct timespec){1, 0}, NULL);
+    /* An open, so that the layer service calls the data file service: an instance from before the
+     * end learns of it here, and the open goes on until the new one serves. */
+    for (int i = 0; i < 600; i++) {
+        int fd = open("/walk-a", O_RDONLY);
+        if (fd >= 0) return close(fd) == 0 ? helper : 0;
+        nanosleep(&(struct timespec){0, 100000000}, NULL);
+    }
+    return 0;
+}
+
+/* An ordinary program meets the walk first (the layer service asks the data file service for its
+ * end at that program's level) and waits for its end. */
+static int lend_meet_walk(pthread_t *ordinary) {
+    lend_ordinary_open = (struct walking_open){0, 0, 0, 0, 0, "/walk-a"};
+    if (pthread_create(ordinary, NULL, walking_open_thread, &lend_ordinary_open) != 0) return 1;
+    nanosleep(&(struct timespec){1, 0}, NULL);
+    return lend_ordinary_open.done;
+}
+
+/* One walk with a change that waits for its end: the time of the change, -1 for a failure. With
+ * `busy_ms` the change is at SCHED_FIFO 20 and a loop at SCHED_FIFO 10 runs for that long from
+ * 600 ms after it began; with 0 it is an ordinary one with nothing beside it. */
+static long lend_walk_once(long busy_ms) {
+    pthread_t ordinary, busy;
+    struct lend_busy spin;
+    void *bad = NULL;
+    pid_t helper = lend_die();
+    if (helper == 0 || lend_meet_walk(&ordinary) != 0) return -(long)__LINE__;
+    if (busy_ms != 0 && (lend_fifo(20) != 0 || lend_busy_after(&busy, &spin, 600, busy_ms, NULL, NULL) != 0))
+        return -(long)__LINE__;
+    long began = mono_ms();
+    if (mkdir("/etc/lend-walk", 0755) != 0) return -(long)__LINE__;
+    long took = mono_ms() - began;
+    lend_busy_stop = 1;
+    if (busy_ms != 0 && (pthread_join(busy, &bad) != 0 || bad != NULL)) return -(long)__LINE__;
+    if (pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){0}) != 0) return -(long)__LINE__;
+    if (pthread_join(ordinary, &bad) != 0 || lend_ordinary_open.rc != 0) {
+        printf("layer-posix: lend: the ordinary open ended with errno %d\n", lend_ordinary_open.err);
+        return -(long)__LINE__;
+    }
+    if (wait_ok(helper) != 0 || rmdir("/etc/lend-walk") != 0) return -(long)__LINE__;
+    return took;
+}
+
+static void *lend_walk_waiter(void *unused) {
+    (void)unused;
+    /* The measure of this machine: the same walk and the same change with nothing beside it. */
+    long alone = lend_walk_once(0);
+    printf("layer-posix: lend-walk: alone: mkdir during the walk took %ld ms\n", alone);
+    LEND_CHECK(alone >= 0);
+    /* Half as long again, and 3 s for the steps of the two builds of the index to differ. With
+     * the lend the walk runs at the level 20 as it does alone at the level 2; with none it waits
+     * for the end of the loop, which spins for twice the bound. */
+    long bound = alone * 3 / 2 + 3000;
+    long took = lend_walk_once(2 * bound);
+    printf("layer-posix: lend-walk: mkdir during the walk took %ld ms, bound %ld ms\n", took, bound);
+    LEND_CHECK(took >= 0);
+    LEND_CHECK(took <= bound);
+    return NULL;
+}
+
+/* A SCHED_FIFO 20 program waits for the end of the walk and is killed: nothing of its level is left,
+ * and a loop at SCHED_FIFO 10 keeps its CPU while the walk goes on. What the walk takes from the loop
+ * is measured twice in one walk, with the program waiting and after it was killed, and the second has
+ * to be a tenth of the first at most: how much the walk takes depends on the machine. The measure
+ * is the CPU time of the loop's thread, so time the host gives to others is no loss of the loop. */
+#define LEND_KILL_WINDOW_MS 1500
+/* With the program waiting the walk takes this much of the loop at least, in thousandths. */
+#define LEND_KILL_SEEN 20
+
+static long long lend_clock(clockid_t clock) {
+    struct timespec now = {0, 0};
+    clock_gettime(clock, &now);
+    return now.tv_sec * 1000000000LL + now.tv_nsec;
+}
+
+static void *lend_kill_spin(void *lost) {
+    if (lend_fifo(10) != 0) return (void *)1;
+    long long start = lend_clock(CLOCK_MONOTONIC), ran = lend_clock(CLOCK_THREAD_CPUTIME_ID), at;
+    while ((at = lend_clock(CLOCK_MONOTONIC)) - start < LEND_KILL_WINDOW_MS * 1000000LL) {}
+    ran = lend_clock(CLOCK_THREAD_CPUTIME_ID) - ran;
+    *(long *)lost = 1000 - (long)(ran * 1000 / (at - start));
+    return NULL;
+}
+
+/* The thousandths of a window that a loop at SCHED_FIFO 10 loses, -1 for a failure. */
+static long lend_kill_lost(void) {
+    pthread_t spin;
+    void *bad = NULL;
+    long lost = -1;
+    if (pthread_create(&spin, NULL, lend_kill_spin, &lost) != 0) return -1;
+    return pthread_join(spin, &bad) == 0 && bad == NULL ? lost : -1;
+}
+
+static void *lend_kill_waiter(void *unused) {
+    (void)unused;
+    pthread_t ordinary;
+    void *bad = NULL;
+    pid_t helper = lend_die();
+    LEND_CHECK(helper != 0 && lend_meet_walk(&ordinary) == 0);
+    pid_t waiter = fork();
+    LEND_CHECK(waiter >= 0);
+    if (waiter == 0) {
+        if (lend_fifo(20) != 0) _exit(2);
+        mkdir("/etc/lend-kill", 0755);
+        _exit(3);
+    }
+    /* The waiter is answered WALKING and waits, and the walk runs at its level. */
+    nanosleep(&(struct timespec){0, 500000000}, NULL);
+    long waited = lend_kill_lost();
+    int status = 0;
+    LEND_CHECK(waitpid(waiter, &status, WNOHANG) == 0);
+    LEND_CHECK(kill(waiter, SIGKILL) == 0 && waitpid(waiter, &status, 0) == waiter);
+    LEND_CHECK(WIFSIGNALED(status));
+    long killed = lend_kill_lost();
+    /* The walk went on through both windows. */
+    LEND_CHECK(!lend_ordinary_open.done);
+    printf("layer-posix: lend-kill: the walk took %ld thousandths of the loop's CPU, %ld after the kill\n", waited, killed);
+    LEND_CHECK(waited >= LEND_KILL_SEEN && killed >= 0);
+    LEND_CHECK(killed * 10 <= waited);
+    LEND_CHECK(pthread_join(ordinary, &bad) == 0 && lend_ordinary_open.rc == 0);
+    LEND_CHECK(wait_ok(helper) == 0);
+    return NULL;
+}
+
+static int lend_lock_first(void) { return lend_run(lend_lock_waiter, "lend-lock"); }
+static int lend_walk_first(void) { return lend_run(lend_walk_waiter, "lend-walk"); }
+static int lend_kill_first(void) { return lend_run(lend_kill_waiter, "lend-kill"); }
+
 static int walking_first(void) {
     run_check("an open with O_TRUNC waits for the walk of the data file service and a signal ends the wait of another", walking_opens);
     if (failures != 0) {
@@ -4842,6 +5116,9 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "restart") == 0) return restart_first();
     if (argc > 1 && strcmp(argv[1], "building") == 0) return building_first();
     if (argc > 1 && strcmp(argv[1], "walking") == 0) return walking_first();
+    if (argc > 1 && strcmp(argv[1], "lend-lock") == 0) return lend_lock_first();
+    if (argc > 1 && strcmp(argv[1], "lend-walk") == 0) return lend_walk_first();
+    if (argc > 1 && strcmp(argv[1], "lend-kill") == 0) return lend_kill_first();
     if (argc > 1 && strcmp(argv[1], "bare") == 0) return bare_first();
     if (argc > 1 && strcmp(argv[1], "growth") == 0) return growth_first();
     if (argc > 1 && strcmp(argv[1], "write") == 0) return write_first();

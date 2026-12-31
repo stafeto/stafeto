@@ -93,6 +93,7 @@ pub fn firmware() -> Result<Firmware, String> {
 /// one step for them, since builds with other features write the same file.
 pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _tree = crate::tree_lock::hold()?;
     let _guard = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -117,7 +118,8 @@ pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
     };
     let copy = crate::target_dir().join(format!("efi-loader-{tag}.efi"));
     copy_whole(&built, &copy)?;
-    Ok(copy)
+    // The caller reads a copy of this run: the name above is also another run's.
+    crate::private_image(&format!("efi-loader-{tag}.efi"), &copy)
 }
 
 /// The disk with the loader as the removable-media default, the kernel and

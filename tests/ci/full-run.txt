@@ -433,6 +433,12 @@ lane 0: layer-posix building starved
 lane 0: layer-posix building starved break
 lane 0: layer-posix building late
 lane 0: layer-posix building late break
+lane 0: layer-posix lend-lock
+lane 0: layer-posix lend-lock breaks
+lane 0: layer-posix lend-walk
+lane 0: layer-posix lend-walk breaks
+lane 0: layer-posix lend-kill
+lane 0: layer-posix lend-kill breaks
 lane 0: layer-posix statstorm
 lane 0: layer-posix statstorm breaks
 lane 0: layer-posix restartloop

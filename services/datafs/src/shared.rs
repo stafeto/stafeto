@@ -109,10 +109,10 @@ pub fn state(i: usize) -> &'static AtomicU8 {
 /// the reply that says WALKING goes out and clears it first when the walk is over, and only then
 /// wakes the request thread (`datafs::walkwait`).
 pub static WALK_PENDING: AtomicBool = AtomicBool::new(false);
-/// The request thread raises the worker to its ceiling while this is set: the look at the worker's
-/// progress sets it (`watch_worker`), the worker clears it after its next unit of work and wakes
-/// the request thread.
-pub static BOOST: AtomicBool = AtomicBool::new(false);
+/// The request thread raises the worker to its ceiling while this is set, for one job: a request above
+/// the programs or the look at the worker's progress sets it (`queue`, `watch_worker`), the worker
+/// ends it after a unit of work of that job and wakes the request thread.
+pub static BOOST: datafs::watch::Raise = datafs::watch::Raise::new();
 /// True until the worker has opened the volume or given up.
 pub static STARTING: AtomicBool = AtomicBool::new(true);
 /// The volume is mounted: requests may be served.
@@ -158,6 +158,16 @@ pub static LIVE_OWNERS: [AtomicU64; p::LEASES] = [const { AtomicU64::new(0) }; p
 /// A job waits in the queue, runnable or parked.
 pub fn waiting_job(i: usize) -> bool {
     matches!(state(i).load(Ordering::Acquire), QUEUED | PARKED)
+}
+
+/// The job with `ticket` is QUEUED: it waits for nothing but the worker, by the worker's last look at
+/// the queue.
+pub fn ready_ticket(ticket: u64) -> bool {
+    (0..JOBS).any(|i| {
+        state(i).load(Ordering::Acquire) == QUEUED
+            // SAFETY: the ticket is set before the state is released and read through the atomic.
+            && unsafe { (*job(i)).ticket.load(Ordering::Acquire) } == ticket
+    })
 }
 
 /// A job is QUEUED: the main thread has queued it and the worker has not taken it.

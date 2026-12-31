@@ -36,6 +36,9 @@ break-iostats-walk = ["datafs/break-iostats-walk"]
 # cache`): the sleep of a read of an EBS volume with the CPU free, whatever the disk service behind is. With
 # `count`, the line of the counters also says the cache hits and the CPU the worker used.
 probe-disk-delay = []
+# `cargo xtask layer-posix lend-lock`: a MKDIR or a RENAME of a name with `lend-slow` in it takes 300 ms of the
+# worker's own time.
+probe-slow-change = []
 # The probe of a restart of the service: an OPEN of the name `.die` at the root ends the service with the
 # exit code 1 (init starts it again), so that a program can see the descriptors of the old instance
 # answer EIO and the new instance take new opens.
@@ -148,6 +151,10 @@ break-datafs-worker-unboosted = ["datafs/break-datafs-worker-unboosted"]
 # A step of a growth or of a walk does not end a raise of the worker, which goes on at its ceiling
 # until a job ends (`cargo xtask data-posix grow-lend break`).
 break-datafs-raise-kept = []
+# `cargo xtask layer-posix lend-lock|lend-walk breaks`: the service ignores what the layer service
+# lends it (stafeto#1784), or lends nothing through a walk (stafeto#1764).
+break-datafs-lend-ignored = ["datafs/break-datafs-lend-ignored"]
+break-datafs-walk-lend-dropped = ["datafs/break-datafs-walk-lend-dropped"]
 # The timer of the waits for the disk stands at the worker's own level, so its expiry waits for a
 # busy real-time thread also while the worker is raised (`cargo xtask data-posix crash-lend break`).
 break-datafs-disk-timer-low = []

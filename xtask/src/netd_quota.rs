@@ -81,6 +81,7 @@ fn record_tables(record: &Record, program_tables: u64) -> u64 {
 /// record's quota against its need.
 pub fn check() -> Result<(), String> {
     let elf = {
+        let _tree = super::tree_lock::hold()?;
         let _building = super::BUILD_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);

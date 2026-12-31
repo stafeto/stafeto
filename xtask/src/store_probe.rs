@@ -431,6 +431,7 @@ fn wide_files() -> Vec<(String, Vec<u8>)> {
 
 /// The ELF file of `store-probe`, which is the program the package `hello` holds.
 pub(crate) fn hello_elf() -> Result<Vec<u8>, String> {
+    let _tree = crate::tree_lock::hold()?;
     let mut cmd = cargo();
     cmd.arg("build").args(BOOT_PROFILE.args());
     cmd.args(["--target", PROGRAM_TARGET, "--package", "store-probe"]);

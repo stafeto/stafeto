@@ -301,6 +301,7 @@ fn layers(hello: &[u8], steps: bool) -> Vec<Layer> {
 
 /// The ELF file of `layer-user`, which is the program the layer `good` holds.
 fn hello_elf() -> Result<Vec<u8>, String> {
+    let _tree = crate::tree_lock::hold()?;
     let mut cmd = cargo();
     cmd.arg("build").args(BOOT_PROFILE.args());
     cmd.args(["--target", PROGRAM_TARGET, "--package", "layer-user"]);

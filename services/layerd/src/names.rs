@@ -813,16 +813,18 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     pub(crate) fn set_ranks(&mut self) {
         let mut order = [0u8; MAX_LINES];
         let mut n = 0;
-        for l in self.composition.layers() {
+        // At most one layer is the target of a SQUASH (`Composition::parse`).
+        let layers = self.composition.layers();
+        let target = layers.iter().find(|t| t.state == LayerState::Squash);
+        for l in layers {
             if matches!(l.state, LayerState::Frozen | LayerState::Live) {
                 order[n] = l.number;
                 n += 1;
-                for t in self.composition.layers() {
-                    if t.state == LayerState::Squash && t.parent == Some(l.number) && n < MAX_LINES
-                    {
-                        order[n] = t.number;
-                        n += 1;
-                    }
+                if let Some(t) = target.filter(|t| t.parent == Some(l.number))
+                    && n < MAX_LINES
+                {
+                    order[n] = t.number;
+                    n += 1;
                 }
             }
         }

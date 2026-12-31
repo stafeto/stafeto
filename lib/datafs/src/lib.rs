@@ -25,6 +25,7 @@ pub mod cost;
 pub mod follow;
 pub mod fs;
 pub mod idle;
+pub mod lends;
 #[cfg(any(test, feature = "model"))]
 pub mod mem;
 pub mod reads;

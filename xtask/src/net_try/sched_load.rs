@@ -61,6 +61,7 @@ fn programs() -> Vec<crate::ImageProgram> {
 
 /// The program of `sched-recipe`, stripped.
 pub(super) fn loop_program(features: &[&str]) -> Result<Vec<u8>, String> {
+    let _tree = crate::tree_lock::hold()?;
     let mut cmd = crate::cargo();
     cmd.arg("build").args(BOOT_PROFILE.args());
     cmd.args([

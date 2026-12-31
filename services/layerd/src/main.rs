@@ -457,6 +457,14 @@ fn main(_: u64) -> u64 {
     ) else {
         return NOT_REGISTERED;
     };
+    let Ok(ended_step) = sys::handle_label(
+        &channel,
+        Rights::NOTIFY | Rights::TRANSFER,
+        LABEL_COPY,
+        level,
+    ) else {
+        return NOT_REGISTERED;
+    };
     // The worker thread of the copies up: sessions of its own with the two file services, and the
     // notification it gives the loop when a copy has ended.
     let Ok(worker_files) = rt::fs::Files::connect(&s.parent) else {
@@ -669,6 +677,8 @@ fn main(_: u64) -> u64 {
         level,
         step,
         walk_step,
+        ended_step,
+        pumped: false,
         order_step,
         order_kicked: false,
         holding: false,
@@ -699,6 +709,7 @@ fn main(_: u64) -> u64 {
         data_lend: rt::lend::Lend::new(datathread::base(), levels::LAYERD.ceiling),
         data_held: layerd::lent::Held::new(),
         changes_lend: rt::lend::Lend::new(changethread::base(), levels::LAYERD.ceiling),
+        data_told: layerd::lent::Told::default(),
         data_sticky: 0,
         changes_sticky: 0,
         build_lent: 0,
@@ -1008,6 +1019,12 @@ struct Layerd {
     step: Handle<Channel>,
     /// A notification of the service to itself: the next step of a long walk.
     walk_step: Handle<Channel>,
+    /// A notification of the service to itself: what follows the end of a write of COMPOSITION
+    /// (`copies_ended`), in a step of its own.
+    ended_step: Handle<Channel>,
+    /// This step has looked for the next work of the hasher (`hash_pump`), or left that to
+    /// `ended_step`: the `maintenance` after it does not look a second time.
+    pumped: bool,
     /// A notification of the service to itself: the start of the order that waits first. At most
     /// one is on its way (`order_kicked`), and a step starts or refuses one order.
     order_step: Handle<Channel>,
@@ -1061,6 +1078,8 @@ struct Layerd {
     data_lend: rt::lend::Lend,
     data_held: layerd::lent::Held<1>,
     changes_lend: rt::lend::Lend,
+    /// What the data file service was told of who waits behind the change thread (`lent::Told`).
+    data_told: layerd::lent::Told,
     /// The highest level the data thread and the change thread were lent since the last beat.
     data_sticky: u8,
     changes_sticky: u8,
@@ -1987,10 +2006,23 @@ impl Layerd {
         let posted = self.core.volume.take_posted_levels();
         self.data_sticky = self.data_sticky.max(posted[0]);
         self.changes_sticky = self.changes_sticky.max(posted[1]);
+        // Who waits behind the orders of the change thread lends it its level, and the data file
+        // service is told, where an order sent already keeps the level it came with
+        // (`lent::Told` says when the call is made).
+        let waiting = self.waiting_level();
+        if let Some(level) =
+            self.data_told
+                .due(waiting, changethread::answered(), self.walk_goes_on())
+        {
+            changethread::lend_data(level);
+        }
+        if self.core.hash.walk_on {
+            wants.walk_write = waiting;
+        }
         // An order the build posted before a program came to wait for it goes on at that program's
         // level too.
         wants.data = layerd::lent::data(self.data_sticky, self.build_lent);
-        wants.changes = self.changes_sticky;
+        wants.changes = self.changes_sticky.max(waiting);
         // Nothing moved since the last look and no change of level waits for the kernel: this is
         // the case in the step of nearly every request.
         let now = (wants.worker(), wants.hasher(), wants.data, wants.changes);
@@ -2043,6 +2075,31 @@ impl Layerd {
                 uptime_ms()
             );
         }
+    }
+
+    /// The level of who waits behind the orders of the change thread (`lent::waiting`).
+    fn waiting_level(&self) -> u8 {
+        let walking = self.walk_goes_on();
+        let walk = if walking {
+            self.waiters.highest_level_of(copy::Event::Walk)
+        } else {
+            0
+        };
+        layerd::lent::waiting(
+            walking,
+            walk,
+            self.core.change_locked(),
+            changethread::level_behind(),
+            self.jobs
+                .iter()
+                .enumerate()
+                .filter_map(|(place, job)| match job {
+                    Some(job) if matches!(job.stage, Stage::Changing) => {
+                        Some((job.level, self.changes[place].holds_lock()))
+                    }
+                    _ => None,
+                }),
+        )
     }
 
     /// The level of the build of the index now (`lent::build`).
@@ -2129,7 +2186,20 @@ impl Layerd {
                 rt::println!("layerd: a copy that is not in work ended");
             }
         }
-        self.freeze_ended();
+        // The end of a write (its line and its result), and the levels of the threads with the look
+        // for the next work, are each a step of its own: together they came near the gate (#1817).
+        self.pumped = true;
+        if self.freeze_ended() {
+            // The lock of the changes is free: a change that waited for it goes on, and so do the
+            // moves of a SQUASH.
+            if self.has_jobs() {
+                let _ = sys::notify(&self.walk_step, 1);
+            }
+            let _ = sys::notify(&self.ended_step, 1);
+            return;
+        }
+        #[cfg(feature = "steps")]
+        rt::service::step_detail(1110);
         self.lend_sync();
         if self.core.state == State::Starting && self.core.build_waits() && !self.core.raising() {
             let _ = sys::notify(&self.step, 1);
@@ -2141,24 +2211,29 @@ impl Layerd {
 
     /// The worker has ended a write of COMPOSITION. A FREEZE switches the live layer, lets the lock
     /// go and starts the wait for the seal of the layer it froze; any other write (a seal, a flag,
-    /// the raise of the root) is the loop's own (`hashing`).
-    fn freeze_ended(&mut self) {
+    /// the raise of the root) is the loop's own (`hashing`). True when a write has ended: the caller
+    /// looks for the next work (`hash_pump`, `kick_squash`).
+    fn freeze_ended(&mut self) -> bool {
         let Some(ended) = worker::collect_freeze() else {
-            return;
+            return false;
         };
         // The data service walks its volume and did nothing: the write stays ordered for the changes
         // that depend on it (they answer WALKING), the thread is free, and the write is sent again 50 ms
         // later or at the next notice after it.
+        let walk_known = self.core.hash.walk_on;
         if self
             .core
             .commit_returned(ended.code, rt::time::now(), walk_retry_ticks())
         {
+            if !walk_known {
+                rt::println!("layerd: a write of COMPOSITION came back WALKING");
+            }
             drop(ended);
             self.answer_waiting_changes_walking();
             if self.has_jobs() {
                 let _ = sys::notify(&self.walk_step, 1);
             }
-            return;
+            return false;
         }
         self.note_hold();
         // The hasher waits while a write is ordered or under way: it goes on now.
@@ -2189,14 +2264,7 @@ impl Layerd {
             if self.core.state == State::Starting {
                 let _ = sys::notify(&self.step, 1);
             }
-            // The lock of the changes is free: a change that waited for it goes on, and so do the
-            // moves of a SQUASH.
-            if self.has_jobs() {
-                let _ = sys::notify(&self.walk_step, 1);
-            }
-            self.hash_pump();
-            self.kick_squash();
-            return;
+            return true;
         }
         if self
             .layer_op
@@ -2204,7 +2272,7 @@ impl Layerd {
             .is_some_and(|o| o.phase == OpPhase::Commit)
         {
             self.layer_op_committed(ended);
-            return;
+            return true;
         }
         let result = self.core.freeze_done(&ended);
         drop(ended);
@@ -2252,7 +2320,7 @@ impl Layerd {
                 self.freeze_op = None;
             }
         }
-        self.hash_pump();
+        true
     }
 
     /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
@@ -2315,7 +2383,6 @@ impl Layerd {
             return;
         };
         let read_only_failed = ended.read_only_failed;
-        let mut pump = false;
         match op.kind {
             OpKind::Rollback => match self.core.rollback_done(&ended) {
                 Ok(live) => {
@@ -2339,7 +2406,6 @@ impl Layerd {
                 Ok(()) => {
                     rt::println!("layerd: {} layers are being removed", op.count);
                     self.layer_op_result(Ok(op.count));
-                    pump = true;
                 }
                 Err(code) => {
                     rt::println!("layerd: the removal failed with the code {code}");
@@ -2348,9 +2414,6 @@ impl Layerd {
             },
         }
         drop(ended);
-        if pump {
-            self.hash_pump();
-        }
         if read_only_failed {
             rt::println!("layerd: READ_ONLY for a layer was refused");
         }
@@ -2799,7 +2862,8 @@ impl Layerd {
         {
             return Go::Busy;
         }
-        if self.core.seal_pending_in(from, to) {
+        // A flag `damaged` that is not written yet is not in the range the SQUASH reads.
+        if self.core.seal_pending_in(from, to) || self.core.flags_pending() {
             return Go::Busy;
         }
         if let Err(code) = self.core.squash_start(from, to, Some(label)) {
@@ -3466,6 +3530,8 @@ impl Layerd {
                     copy::ReadyWait::Over(_) => Answer::Status(Status::Ok),
                     copy::ReadyWait::Held => {
                         self.walk_waiters += 1;
+                        // The program waits for the end of the walk: its level is lent to it.
+                        self.lend_sync();
                         st(l::WALKING)
                     }
                     copy::ReadyWait::Full(_) => {
@@ -3503,6 +3569,11 @@ impl Layerd {
     }
 
     fn maintenance_body(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        let mut pumped = core::mem::take(&mut self.pumped);
+        // Each beat of a walk says the level of who waits for its end once more (`lent::Told`).
+        if notice.source == abi::Source::Timer && self.walk_goes_on() {
+            self.data_told.beat();
+        }
         // The beat: a thread that served orders goes back to the level of the orders it still
         // owes, and to its base with none.
         if notice.source == abi::Source::Timer
@@ -3547,6 +3618,11 @@ impl Layerd {
                 || self.changes_lend.pending().is_some(),
             commit_busy: worker::commit_busy(),
             build_moved: self.build_wants() != self.build_lent,
+            waiting_moved: self.data_told.moved(
+                self.waiting_level(),
+                changethread::answered(),
+                self.walk_goes_on(),
+            ),
         };
         if look.due() {
             self.lend_sync();
@@ -3608,10 +3684,13 @@ impl Layerd {
         {
             self.prev_check_ns = self.last_check_ns;
             self.last_check_ns = now;
+            pumped = false;
         }
         layerd::stamps::end(18, t_w4);
         let t_w5 = layerd::stamps::begin();
-        self.hash_pump();
+        if !pumped {
+            self.hash_pump();
+        }
         layerd::stamps::end(19, t_w5);
     }
 

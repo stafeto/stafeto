@@ -1291,6 +1291,8 @@ fn service_breaks() -> Result<(), String> {
 /// `cargo xtask lent-breaks` (part of `budget-breaks`): the kernel tests of the level that
 /// `receive` tells (spec 6.6) fail on a kernel whose request tells the receiver's own base
 /// (`break-lent-level`), and on one whose wait channel lends a level (`break-lent-notice`);
+/// the test of a budget that ends in a send fails on one that tells the level the budget left
+/// (`break-lent-low`);
 /// the test of the CLIENT_GONE that waits for a portion fails on a kernel that wakes a
 /// receiver with a budget at once (`break-gone-at-once`), and the test of the portions of the
 /// stage Close on one that leaves a sender's handles out of the weight of its head
@@ -1306,6 +1308,11 @@ pub fn lent_breaks() -> Result<(), String> {
             Variant::LentNoticeTest,
             "a_notification_tells_its_level",
             "a wait channel that lends a level",
+        ),
+        (
+            Variant::LentLowTest,
+            "a_request_whose_send_ends_the_budget_tells_the_level_it_was_sent_at",
+            "a request that tells the level a spent budget left its client",
         ),
         (
             Variant::GoneAtOnceTest,

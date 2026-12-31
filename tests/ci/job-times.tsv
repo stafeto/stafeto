@@ -531,4 +531,10 @@
 120	layer-posix building starved break
 35	layer-posix building late
 130	layer-posix building late break
+30	layer-posix lend-lock
+120	layer-posix lend-lock breaks
+60	layer-posix lend-walk
+330	layer-posix lend-walk breaks
+60	layer-posix lend-kill
+60	layer-posix lend-kill breaks
 90	store-probe busy-break

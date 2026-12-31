@@ -92,6 +92,7 @@ fn size(run: &mut qemu::Run) -> Result<(), String> {
 /// (stafeto#1787). `vi` keeps every line.
 fn storm(run: &mut qemu::Run) -> Result<(), String> {
     const EDITS: usize = 300;
+    const STORM_STEP: Duration = Duration::from_secs(300);
     // A small terminal, so that the drawings do not fill the console.
     run.send("echo line >/data/s.txt; stty cols 60")?;
     run.expect("# ", DIALOG_STEP)?;
@@ -105,21 +106,18 @@ fn storm(run: &mut qemu::Run) -> Result<(), String> {
     }
     // No escape goes before `:wq`: `yyp` leaves `vi` in the command mode, and while it draws it would read an
     // escape together with the keys after it, an unknown sequence that BusyBox drops whole.
-    // The changes of the size take as long as the host makes them, and every key waits behind drawings.
+    // The changes of the size take as long as the host makes them, and every key waits behind drawings: on a slow
+    // machine of the ci 300 drawings took more than a minute.
     let quit = |run: &mut qemu::Run| {
-        run.expect(&format!(" {}/", EDITS + 1), DIALOG_STEP * 6)?;
+        run.expect(&format!(" {}/", EDITS + 1), STORM_STEP)?;
         run.type_raw(b":wq\r")?;
-        run.expect(&format!("' {}L, ", EDITS + 1), DIALOG_STEP * 6)?;
-        run.expect("# ", DIALOG_STEP * 6)
+        run.expect(&format!("' {}L, ", EDITS + 1), STORM_STEP)?;
+        run.expect("# ", STORM_STEP)
     };
     quit(run).map_err(|e| format!("vi beside changes of the size: {e}"))?;
     run.send("wait; stty rows 24 cols 80; wc -l /data/s.txt")?;
     let want = format!("{} /data/s.txt", EDITS + 1);
-    run.expect_line(
-        "the lines of the storm",
-        |l| l.trim() == want,
-        DIALOG_STEP * 6,
-    )?;
+    run.expect_line("the lines of the storm", |l| l.trim() == want, STORM_STEP)?;
     run.expect("# ", DIALOG_STEP)
 }
 

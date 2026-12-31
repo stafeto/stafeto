@@ -45,6 +45,8 @@ static KICK: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
 /// The turns the thread took at its kicks (`witness`).
 static TURNS: AtomicU64 = AtomicU64::new(0);
+/// The orders the data file service answered (`lent::Told`).
+static ANSWERED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static SESSION: AtomicU64 = AtomicU64::new(0);
 /// When the thread wrote its last answer, for the line of the time the loop takes to come to it.
 #[cfg(feature = "steps")]
@@ -53,6 +55,39 @@ pub static FINISHED_AT: AtomicU64 = AtomicU64::new(0);
 /// The base level the thread stands at.
 pub fn base() -> u8 {
     BASE.load(Acquire)
+}
+
+/// How many orders the data file service has answered: the lent level goes with an answered order,
+/// so the loop says it again when this moves.
+pub fn answered() -> u32 {
+    ANSWERED.load(Acquire)
+}
+
+/// The level of the orders posted behind the one in flight (`Orders::level_behind`).
+pub fn level_behind() -> u8 {
+    ORDERS.level_behind()
+}
+
+/// Tells the data file service on the session of this thread the level of who waits behind its
+/// orders (LEND, stafeto#1784). The loop calls it while the thread is in its `send`, and waits for
+/// the answer, which comes at once. 0 takes the level away.
+pub fn lend_data(level: u8) {
+    let raw = SESSION.load(Acquire);
+    if raw == 0 {
+        return;
+    }
+    let session = Handle::<Channel>::borrowed(abi::Handle(raw));
+    let mut request = proto_wire::Writer::new();
+    if proto_data::lend(level, &mut request).is_err() {
+        return;
+    }
+    let Ok(reply) = sys::send(&session, request.as_bytes()) else {
+        return;
+    };
+    let mut bytes = [0u8; abi::MESSAGE_MAX];
+    if reply.bytes(&mut bytes).get(..4) != Some(&[0; 4]) {
+        rt::println!("layerd: the data file service refused the level of a waiter");
+    }
 }
 
 /// Whether the thread runs (the build and the jobs may post).
@@ -218,6 +253,7 @@ extern "C" fn run(_: u64) -> ! {
             #[cfg(feature = "break-layerd-walk-end-lost")]
             pause(2_000_000_000);
         }
+        ANSWERED.fetch_add(1, Release);
         ORDERS.finish(place, &answer[..n], handle);
         #[cfg(feature = "steps")]
         FINISHED_AT.store(rt::time::now(), Release);

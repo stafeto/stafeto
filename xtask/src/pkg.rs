@@ -242,6 +242,7 @@ fn build_outputs(selected: &[&Package]) -> Result<(), String> {
         for package in &statics {
             cmd.args(["--package", package]);
         }
+        let _tree = crate::tree_lock::hold()?;
         let _building = crate::BUILD_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -722,6 +723,14 @@ pub struct Built {
 /// index of one run hold the same bytes.
 static BUILT: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
 
+/// The next image builds its packages again: another run of the tree may have written them.
+pub fn forget_built() {
+    BUILT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
 /// The package files of the layers of an image, as the container of the
 /// image holds them: the name (`<name>-<version>-<release>.stpkg`) and the
 /// bytes. A package the run has not built is built first (once, with the
@@ -818,6 +827,8 @@ fn list_or_dash(list: &[String]) -> String {
 
 /// Builds the packages `names` (all with files if empty).
 pub fn build(opts: &Options) -> Result<Vec<Built>, String> {
+    // The programs are built here and read from under `target/` below.
+    let _tree = crate::tree_lock::hold()?;
     let all = packages::load()?;
     let has_files = |p: &Package| !(p.files.is_empty() && p.dirs.is_empty());
     let selected: Vec<&Package> = if opts.names.is_empty() {

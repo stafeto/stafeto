@@ -68,6 +68,8 @@ pub struct FakeVolume {
     /// The next call of this name (`unlink`, `truncate`, ...) answers WALKING once, while the caller
     /// asked for no wait.
     pub walking_at: Option<&'static str>,
+    /// The next call of this name is refused with this status, once.
+    pub refuse_at: Option<(&'static str, Status)>,
     no_wait: bool,
     waited: Option<std::string::String>,
     /// The waits given, for a test that wants to see the path was taken twice.
@@ -164,6 +166,9 @@ impl FakeVolume {
 
     fn check(&mut self, call: &str) -> R<()> {
         self.calls.push(call.into());
+        if let Some((_, status)) = self.refuse_at.take_if(|(name, _)| *name == call) {
+            return Err(status);
+        }
         if self.no_wait && self.walking_at == Some(call) {
             self.walking_at = None;
             return Err(st(d::WALKING));
@@ -581,6 +586,12 @@ impl Volume for FakeVolume {
         }
         self.nodes.remove(from);
         self.nodes.insert(to.to_vec(), node);
+        // An open file follows its name.
+        for (path, _) in self.handles.values_mut() {
+            if path == from {
+                *path = to.to_vec();
+            }
+        }
         Ok(())
     }
 
