@@ -2171,6 +2171,7 @@ pub mod never;
 pub mod normal;
 pub mod pc_probe;
 pub mod pi5;
+pub mod ping_flood;
 pub mod pkg;
 pub mod ramfs;
 pub mod screen;
@@ -2189,6 +2190,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-never-policy") as usize
     + cfg!(feature = "table-late-connect") as usize
     + cfg!(feature = "table-watch-slow") as usize
+    + cfg!(feature = "table-ping-flood") as usize
     + cfg!(feature = "table-cycle") as usize
     + cfg!(feature = "table-mac") as usize
     + cfg!(feature = "table-ceiling") as usize
@@ -2355,6 +2357,7 @@ const _: () = assert!(
     feature = "table-never-policy",
     feature = "table-late-connect",
     feature = "table-watch-slow",
+    feature = "table-ping-flood",
     feature = "table-cycle",
     feature = "table-ceiling",
     feature = "table-budget-journal",
@@ -2667,6 +2670,8 @@ pub const TABLE: &[Record] = test::TABLE;
 pub const TABLE: &[Record] = late::TABLE;
 #[cfg(feature = "table-watch-slow")]
 pub const TABLE: &[Record] = watch_slow::TABLE;
+#[cfg(feature = "table-ping-flood")]
+pub const TABLE: &[Record] = ping_flood::TABLE;
 #[cfg(feature = "table-never-policy")]
 pub const TABLE: &[Record] = never::TABLE;
 #[cfg(feature = "table-cycle")]

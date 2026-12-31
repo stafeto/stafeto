@@ -329,6 +329,18 @@ Measured at the ceiling of nginx-fast (AWS c6g.medium, 2026-12-18, #969): the me
 
 The switch gives the entries of the consumers' rings at most a share S of each millisecond, set below the kernel budget of the thread: S is `levels::consumer_share_ns`, the budget less 150 us for the wire (`levels::SWITCH_WIRE_RESERVE_NS`) and at least a quarter of the budget (250 us of 400 us; 37.5 us in the image of the frame probe); a service with no budget keeps 800 us. The service counts it by the wall time around each entry, which is never less than the thread's own time now that only `init`, the console driver and the interrupts stand above the switch.
 
+## PING to init
+
+Init answers every request at 63 on CPU 0 and sets no limit to the PINGs of a session. `cargo xtask ping-flood` measures what threads of one program on the other CPUs take from CPU 0 when they send PING without a pause: a thread at 40 on CPU 0 counts the time it ran in 500 ms. The run of 2026-12-31 on a MacBook, four CPUs of QEMU:
+
+| Pingers on CPUs 1 to 3 | The thread on CPU 0, TCG | HVF |
+|---|---|---|
+| none | 81 to 85 % | 78 to 100 % |
+| one on each CPU | 11 % | 46 % |
+| four on each CPU | 0 % | 0 % |
+
+With threads in the place of the pingers that spin and send nothing, the thread on CPU 0 kept its share (81 % on TCG). So one program can take the whole of CPU 0 from every level below 63 for as long as it sends. The probe prints the figure in every run of ci and sets no bound on it.
+
 ## Large frames in the step of the switch (step 4 of the parity plan)
 
 With `jumbo 1` in `netd.conf` the ENA device is given the MTU of the VPC (9 001) and the consumers' interfaces take frames up to 9 015 bytes. Without the row nothing here applies: every length, ring layout and bound is the old one. The QEMU Virtio path has no large frames, and the images that count steps (`steps`) never meet one.

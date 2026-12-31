@@ -22,7 +22,7 @@
 //! services and the client of the probe `late-connect` (late.rs), `N`, `S` and `M` those of the probe
 //! `never-policy` (policy.rs), `I`, `O` and `R` the services and the client of the probe
 //! `watch-slow` (late.rs), `a` the client that prints the Ethernet address init gave it (the
-//! table `table-mac`). A service registers
+//! table `table-mac`), `F` the client of the probe `ping-flood` (flood.rs). A service registers
 //! its channel with init (rt::service::register) and serves it with its
 //! heartbeat (rt::service::run). The program ends with the code of its
 //! role, or FAILED when its start data did not come.
@@ -34,6 +34,7 @@ mod burner;
 mod checker;
 mod device;
 mod echo;
+mod flood;
 mod late;
 mod long;
 mod policy;
@@ -80,6 +81,7 @@ const NAPPER: u8 = b'N';
 const STUCK: u8 = b'S';
 const MORTAL: u8 = b'M';
 const ADDRESS: u8 = b'a';
+const FLOOD: u8 = b'F';
 
 /// The code of a role that could not do its part.
 const FAILED: u64 = 1;
@@ -138,6 +140,7 @@ fn main(_: u64) -> u64 {
         Some(&EARLY_CONNECT) => late::early_connect(s),
         Some(&EARLY_WORK) => late::early_work(s),
         Some(&WINDOW) => late::window(s),
+        Some(&FLOOD) => flood::run(s),
         Some(&GHOST) => late::ghost(s),
         Some(&HOLD) => late::hold(s),
         Some(&IDLE) => late::idle(s),
