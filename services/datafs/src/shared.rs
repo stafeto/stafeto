@@ -160,6 +160,16 @@ pub fn waiting_job(i: usize) -> bool {
     matches!(state(i).load(Ordering::Acquire), QUEUED | PARKED)
 }
 
+/// The job with `ticket` is QUEUED: it waits for nothing but the worker, by the worker's last look at
+/// the queue.
+pub fn ready_ticket(ticket: u64) -> bool {
+    (0..JOBS).any(|i| {
+        state(i).load(Ordering::Acquire) == QUEUED
+            // SAFETY: the ticket is set before the state is released and read through the atomic.
+            && unsafe { (*job(i)).ticket.load(Ordering::Acquire) } == ticket
+    })
+}
+
 /// A job is QUEUED: the main thread has queued it and the worker has not taken it.
 pub fn queued_job() -> bool {
     (0..JOBS).any(|i| state(i).load(Ordering::Acquire) == QUEUED)

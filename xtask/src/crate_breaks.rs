@@ -278,6 +278,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the step after an older job ended the raise",
     ),
     (
+        "datafs/break-datafs-raise-by-ticket",
+        "watch::tests::a_later_job_that_runs_first_leaves_the_raise",
+        "a part of a lease ended the raise of a job it went before",
+    ),
+    (
+        "datafs/break-datafs-raise-beat",
+        "watch::tests::a_beat_leaves_the_raise_of_a_job_that_is_not_begun",
+        "a beat ended the raise of a job that waits",
+    ),
+    (
         "datafs/break-datafs-worker-unboosted",
         "watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck",
         "assertion failed: must_boost(false, 6 * S, 0, 0, [0])",

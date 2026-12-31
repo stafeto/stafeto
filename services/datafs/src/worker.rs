@@ -1396,6 +1396,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             let job = unsafe { &mut *job(i) };
             // The raise this unit of work ends (`Raise::end_of_unit`): a step gives the job a new ticket.
             let ticket = job.ticket.load(Acquire);
+            BOOST.unit_begins(ticket);
             let request = &job.request[..job.request_len];
             // The time of this job, and the look at the binding of its session (rule 1): a moved
             // generation of the client's record asks Vouch again with the stored copy.
@@ -1468,7 +1469,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 }
                 job.ticket.store(next_ticket(), Release);
                 stats::job_end();
-                end_raise(wake, |raise| raise.end_of_unit(ticket));
+                end_raise(wake, |raise| raise.end_of_unit(ticket, ready_ticket));
                 continue;
             }
             // A growth of a file by a gap runs in steps too (`Server::grow_step`, stafeto#1671):
@@ -1485,7 +1486,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         stretch::end();
                         job.ticket.store(next_ticket(), Release);
                         stats::job_end();
-                        end_raise(wake, |raise| raise.end_of_unit(ticket));
+                        end_raise(wake, |raise| raise.end_of_unit(ticket, ready_ticket));
                         continue;
                     }
                     datafs::server::Growth::Refused(status) => refused = Some(status),
@@ -1825,7 +1826,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             state(i).store(DONE, Release);
             idle.last_job = ended;
             // The notification below ends a raise too.
-            BOOST.end_of_unit(ticket);
+            BOOST.end_of_unit(ticket, ready_ticket);
             LIVE_FAILED.store(false, Release);
             if STOPPING.load(Acquire) {
                 STOP_JOBS.fetch_add(1, Release);
@@ -1845,13 +1846,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             {
                 if vwalk.active {
                     walk_slice(server, fs, &mut vwalk, &mut idle);
-                    end_raise(wake, |raise| raise.end_of_unit(ticket));
+                    end_raise(wake, |raise| raise.end_of_unit(ticket, ready_ticket));
                 } else if server.work_owed(fs) {
                     #[cfg(feature = "read-cost")]
                     let cost_t = readcost::now();
                     let tail = tail_slice(server, fs);
                     if tail {
-                        end_raise(wake, |raise| raise.end_of_unit(ticket));
+                        end_raise(wake, |raise| raise.end_of_unit(ticket, ready_ticket));
                     }
                     #[cfg(feature = "read-cost")]
                     readcost::add(readcost::AF_TAIL, cost_t);
@@ -1860,7 +1861,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         let cost_l = readcost::now();
                         let live = live_slice(server, fs, true);
                         if live {
-                            end_raise(wake, |raise| raise.end_of_unit(ticket));
+                            end_raise(wake, |raise| raise.end_of_unit(ticket, ready_ticket));
                         }
                         #[cfg(feature = "read-cost")]
                         readcost::add(readcost::AF_LIVE, cost_l);

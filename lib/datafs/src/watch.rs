@@ -52,25 +52,37 @@ impl Progress {
     }
 }
 
-/// The raise of the worker to its ceiling: 0 for none, else the ticket of the job it is for (tickets
-/// start at 1 and only grow). The request thread sets it, for a request above the programs and for
-/// the oldest job of a worker that stays quiet; the worker ends it with the first unit of work of
-/// that job or of a later one.
+/// The raise of the worker to its ceiling, for one job: the ticket of that job (tickets start at 1),
+/// 0 for none. The request thread sets it, for a request above the programs and for the oldest job of
+/// a worker that stays quiet; the worker ends it with the first unit of work of that job.
 ///
 /// The request thread may queue a job and raise the worker at any instant, so also between the end
-/// of a job and the step of idle work that follows it. A unit therefore ends only a raise it answers
-/// for: the end of any raise would leave the new job at the level of the programs, beneath a busy
-/// real-time thread, until the watch raises it after `BOOST_NS`.
+/// of a job and the step of idle work that follows it, and the worker may run a later job first (a
+/// part of the holder of a lease takes the place of an older job that waits for the file). A unit of
+/// other work therefore leaves the raise of a job that is ready to run: without it the job would stay
+/// at the level of the programs, beneath a busy real-time thread, until the watch raises the worker
+/// after `BOOST_NS`. A job that waits for a lease or a copy keeps no raise.
 ///
-/// The jobs before the raised one run at the ceiling too, one unit each (a job in steps goes behind
-/// it after a step), since it waits for them. The first heartbeat that sees progress since the raise
-/// ends it whatever waits (`watch_worker`), which bounds that time.
-pub struct Raise(AtomicU64);
+/// The cost: the work that goes before the raised job runs at the ceiling too, above the real-time
+/// programs, since the job waits for it. On one CPU, where the worker has no budget, ordinary programs
+/// can put 16 jobs there (`admit::ROOT_JOBS`, 8, for each of two trees) and the parts of calls that
+/// hold a lease: one unit of each (a job in steps goes behind the raised one after a step). A longer
+/// unit loses the raise at a heartbeat (`Beats`). With two CPUs the budget of the worker bounds all of
+/// it. Of two raised jobs the later keeps the raise: when it runs first, the other waits for the watch.
+pub struct Raise {
+    /// The ticket of the raised job.
+    raised: AtomicU64,
+    /// The ticket of the last job the worker began a unit of.
+    begun: AtomicU64,
+}
 
 impl Raise {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Raise {
-        Raise(AtomicU64::new(0))
+        Raise {
+            raised: AtomicU64::new(0),
+            begun: AtomicU64::new(0),
+        }
     }
 
     /// The ticket of a raise with no job of its own (a client held for the end of a walk): the next
@@ -80,12 +92,12 @@ impl Raise {
     /// Raises the worker for the job `ticket`, which is in the table already, or for `ANY`. A raise
     /// for a later job stays.
     pub fn set(&self, ticket: u64) {
-        self.0.fetch_max(ticket, Ordering::AcqRel);
+        self.raised.fetch_max(ticket, Ordering::AcqRel);
     }
 
     /// Ends any raise: the request thread's.
     pub fn clear(&self) {
-        self.0.store(0, Ordering::Release);
+        self.raised.store(0, Ordering::Release);
     }
 
     pub fn is_set(&self) -> bool {
@@ -94,14 +106,32 @@ impl Raise {
 
     /// The raise the worker sees before it looks at the queue, for `end_of_idle_step`.
     pub fn seen(&self) -> u64 {
-        self.0.load(Ordering::Acquire)
+        self.raised.load(Ordering::Acquire)
+    }
+
+    /// The worker begins a unit of the job `ticket`.
+    pub fn unit_begins(&self, ticket: u64) {
+        self.begun.store(ticket, Ordering::Release);
     }
 
     /// A unit of the job that had `ticket` when it was chosen is made, or an idle step right after
-    /// that job. Whether a raise ended.
-    pub fn end_of_unit(&self, ticket: u64) -> bool {
+    /// that job. `ready` says whether a job with the ticket given is in the table and waits for
+    /// nothing but the worker. Whether a raise ended.
+    pub fn end_of_unit(&self, ticket: u64, ready: impl FnOnce(u64) -> bool) -> bool {
         let raised = self.seen();
-        (raised <= ticket || cfg!(feature = "break-datafs-raise-any")) && self.end(raised)
+        if raised == 0 {
+            return false;
+        }
+        // The break `break-datafs-raise-by-ticket` takes the order of the tickets for the order the
+        // jobs run in.
+        let ends = if cfg!(feature = "break-datafs-raise-any") {
+            true
+        } else if cfg!(feature = "break-datafs-raise-by-ticket") {
+            raised <= ticket
+        } else {
+            raised == ticket || raised == Self::ANY || !ready(raised)
+        };
+        ends && self.end(raised)
     }
 
     /// An idle step is made after a look at the queue that found nothing to run; `seen` is the raise
@@ -118,9 +148,46 @@ impl Raise {
     fn end(&self, raised: u64) -> bool {
         raised != 0
             && self
-                .0
+                .raised
                 .compare_exchange(raised, 0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
+    }
+}
+
+/// The look of the heartbeats at a raise: the first beat that sees progress since the raise ends it,
+/// so that a long unit of work (a walk made in one piece) does not go on at the ceiling. A raised job
+/// that is ready and not begun keeps it for as long as the worker begins a unit between two beats;
+/// with none begun a long unit stands before the job, and the second beat ends the raise.
+pub struct Beats {
+    /// The unit in hand at the last beat with this raise; None at the first.
+    begun: Option<u64>,
+}
+
+impl Beats {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Beats {
+        Beats { begun: None }
+    }
+
+    /// The worker is raised, and was not before.
+    pub fn restart(&mut self) {
+        self.begun = None;
+    }
+
+    /// A beat, with the worker raised; `progress` says whether a disk call or a job completed since
+    /// the raise, `ready` is as for `Raise::end_of_unit`. Whether the beat ends the raise.
+    pub fn must_end(
+        &mut self,
+        raise: &Raise,
+        progress: bool,
+        ready: impl FnOnce(u64) -> bool,
+    ) -> bool {
+        let raised = raise.seen();
+        let begun = raise.begun.load(Ordering::Acquire);
+        let same = self.begun.replace(begun) == Some(begun);
+        let waits =
+            begun != raised && !same && !cfg!(feature = "break-datafs-raise-beat") && ready(raised);
+        progress && !waits
     }
 }
 
@@ -192,33 +259,48 @@ mod tests {
         const _: () = assert!(BOOST_NS * 2 < STUCK_NS);
     }
 
+    /// The job is in the table and ready.
+    fn ready(_: u64) -> bool {
+        true
+    }
+
+    /// The job is parked, or done.
+    fn away(_: u64) -> bool {
+        false
+    }
+
     #[test]
     fn a_raise_ends_with_the_unit_of_its_job() {
         let raise = Raise::new();
-        assert!(!raise.is_set() && !raise.end_of_unit(4) && !raise.end_of_idle_step(0));
+        assert!(!raise.is_set() && !raise.end_of_unit(4, away) && !raise.end_of_idle_step(0));
         raise.set(5);
         assert!(raise.is_set());
-        assert!(raise.end_of_unit(5) && !raise.is_set());
-        // The job of the raise waits for a lease and a later one runs.
+        assert!(raise.end_of_unit(5, ready) && !raise.is_set());
+        // The job of the raise waits for a lease and another runs.
         raise.set(5);
-        assert!(raise.end_of_unit(6) && !raise.is_set());
+        assert!(raise.end_of_unit(6, away) && !raise.is_set());
         // It waits and nothing can run: one idle step at the ceiling.
         raise.set(5);
         let seen = raise.seen();
         assert!(raise.end_of_idle_step(seen) && !raise.is_set());
+        // A client held for the walk: any unit ends it.
+        raise.set(Raise::ANY);
+        assert!(raise.end_of_unit(6, ready) && !raise.is_set());
     }
 
     #[test]
     fn a_raise_outlives_the_units_before_its_job() {
         let raise = Raise::new();
         // Job 4 ends, the request thread queues job 5 and raises, and the idle step after job 4 ends.
-        assert!(!raise.end_of_unit(4));
+        assert!(!raise.end_of_unit(4, ready));
         raise.set(5);
         assert!(
-            !raise.end_of_unit(4) && raise.is_set(),
+            !raise.end_of_unit(4, ready) && raise.is_set(),
             "the step after an older job ended the raise"
         );
-        assert!(raise.end_of_unit(5));
+        // A client held for the walk leaves the raise of the job alone.
+        raise.set(Raise::ANY);
+        assert!(!raise.end_of_unit(4, ready) && raise.end_of_unit(5, ready));
         // The queue is empty at the look, and job 6 comes during the idle step.
         let seen = raise.seen();
         raise.set(6);
@@ -226,16 +308,48 @@ mod tests {
             !raise.end_of_idle_step(seen) && raise.is_set(),
             "the idle step ended the raise of a job that came during it"
         );
-        // A client held for the walk leaves the raise of the job alone, and alone it is any unit's.
-        raise.set(Raise::ANY);
-        assert!(!raise.end_of_unit(5) && raise.end_of_unit(6));
-        raise.set(Raise::ANY);
-        assert!(raise.end_of_unit(6));
         // The same with an older raise in sight before the look.
-        raise.set(6);
         let seen = raise.seen();
         raise.set(7);
         assert!(!raise.end_of_idle_step(seen) && raise.is_set());
+    }
+
+    #[test]
+    fn a_later_job_that_runs_first_leaves_the_raise() {
+        // Job 3 waits for a lease, job 5 is raised and ready, and the part 9 of the holder takes the
+        // place of job 3.
+        let raise = Raise::new();
+        raise.set(5);
+        assert!(
+            !raise.end_of_unit(9, |ticket| ticket == 5) && raise.is_set(),
+            "a part of a lease ended the raise of a job it went before"
+        );
+        assert!(raise.end_of_unit(5, away));
+    }
+
+    #[test]
+    fn a_beat_leaves_the_raise_of_a_job_that_is_not_begun() {
+        let (raise, mut beats) = (Raise::new(), Beats::new());
+        raise.unit_begins(4);
+        raise.set(6);
+        beats.restart();
+        assert!(!beats.must_end(&raise, false, ready), "no progress yet");
+        // Job 5 goes before it, and progress is made.
+        raise.unit_begins(5);
+        assert!(
+            !beats.must_end(&raise, true, ready),
+            "a beat ended the raise of a job that waits"
+        );
+        // Job 5 is long: the next beat finds it in hand still.
+        assert!(beats.must_end(&raise, true, ready), "a long unit keeps it");
+        // The first beat after the raise knows no unit before.
+        beats.restart();
+        assert!(!beats.must_end(&raise, true, ready));
+        // The job itself is begun and long, or it is parked.
+        raise.unit_begins(6);
+        assert!(beats.must_end(&raise, true, ready), "its own long unit");
+        raise.unit_begins(7);
+        assert!(beats.must_end(&raise, true, away), "a parked job");
     }
 
     #[test]

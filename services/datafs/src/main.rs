@@ -195,6 +195,7 @@ fn main(_: u64) -> u64 {
         ready: false,
         since: 0,
         raised_at: 0,
+        beats: datafs::watch::Beats::new(),
         started_ns: rt::time::ticks_to_ns(rt::time::now()),
     };
     let config = Config {
@@ -353,6 +354,8 @@ struct Datafs {
     since: u64,
     /// The instant of the last raise of the worker (`raise`).
     raised_at: u64,
+    /// The look of the heartbeats at the raise.
+    beats: datafs::watch::Beats,
 }
 
 /// A SESSION request of the root channel that waits for a job: the answer to give, the identity
@@ -425,9 +428,13 @@ impl Datafs {
         let queued = queued.into_iter().flatten();
         // A worker kept off the CPU by a busy real-time thread is raised until a unit of work
         // of its oldest job is made: a long job does not run at the ceiling. A unit that takes longer (a walk
-        // made in one piece) loses the raise at the first beat that sees a disk call of it.
+        // made in one piece) loses the raise at the first beat that sees a disk call of it, or at
+        // the second when the raised job still waits behind it (`datafs::watch::Beats`).
         if BOOST.is_set() {
-            if progress > self.raised_at {
+            if self
+                .beats
+                .must_end(&BOOST, progress > self.raised_at, ready_ticket)
+            {
                 BOOST.clear();
                 self.relend();
             }
@@ -466,6 +473,9 @@ impl Datafs {
     /// for `Raise::ANY` (`BOOST`).
     fn raise(&mut self, ticket: u64) {
         self.raised_at = now_ns();
+        if !BOOST.is_set() {
+            self.beats.restart();
+        }
         BOOST.set(ticket);
     }
 
