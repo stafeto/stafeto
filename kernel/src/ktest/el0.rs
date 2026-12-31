@@ -3269,7 +3269,7 @@ fn done_budgeted_server(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
     }
 }
 
-/// A thread at CLOSER with a budget of 1 ms spins past it, falls to 1 and
+/// A thread at CLOSER with a budget of 1 ms spins for 50 ms, falls to 1 and
 /// closes the only handle to an object; the alarm wakes a thread at 2 while
 /// portions are left.
 fn start_demoted_close(f: &mut Fixture) -> Result<(), &'static str> {
@@ -3287,7 +3287,9 @@ fn start_demoted_close(f: &mut Fixture) -> Result<(), &'static str> {
     unsafe { crate::budget::release(b, CAUSE) };
     bound.map_err(|_| "a budget did not bind")?;
     let h = last_object(f, p)?;
-    set_args(closer, &[h, 5 * ms]);
+    // Fifty times the budget: a host that holds the timer's interrupt back for some
+    // milliseconds still delivers it within the spin.
+    set_args(closer, &[h, 50 * ms]);
     f.interrupt_after = Some(INTERRUPT_AFTER);
     Ok(())
 }
