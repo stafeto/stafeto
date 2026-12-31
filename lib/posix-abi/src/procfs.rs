@@ -986,6 +986,29 @@ pub fn open(path: &[u8], flags: i32) -> Result<i32, i32> {
 /// a process's files this way. `None` for an absolute name, any other
 /// descriptor and a path too long.
 pub fn relative(dirfd: i32, name: &[u8]) -> Option<Absolute> {
+    joined(dirfd, name).filter(Absolute::is_under)
+}
+
+/// The path of `name` read against a directory of a process when it comes out of the nodes under
+/// `/proc` (`..` to `/proc`, `../..` and what lies beyond): the services answer it as an
+/// absolute path. `None` for a path that stays under `/proc` (`relative`) and for any other
+/// descriptor. The directory `/proc` itself is one of the file service, which takes its `..`.
+#[inline(never)]
+pub fn leaving(dirfd: i32, name: &[u8]) -> Option<Absolute> {
+    let fd = u32::try_from(dirfd).ok()?;
+    if cfg!(feature = "break-proc-leaving") || name.first().is_none_or(|&b| b == b'/') {
+        return None;
+    }
+    crate::shared::held(fd, |_, target| match target {
+        posix_fs::Target::Proc(_) => Ok(()),
+        _ => Err(EIO),
+    })
+    .ok()?;
+    joined(dirfd, name).filter(|path| !path.is_under())
+}
+
+/// `name` against a descriptor of `/proc`, made absolute.
+fn joined(dirfd: i32, name: &[u8]) -> Option<Absolute> {
     use posix_fs::Target;
     if name.is_empty() || name[0] == b'/' {
         return None;
@@ -1020,7 +1043,7 @@ pub fn relative(dirfd: i32, name: &[u8]) -> Option<Absolute> {
     let (head, tail) = (text.len, name.len());
     text.bytes[head..head + tail].copy_from_slice(name);
     text.len += tail;
-    absolute(&text.bytes[..text.len]).filter(Absolute::is_under)
+    absolute(&text.bytes[..text.len])
 }
 
 /// `stat` of `/proc/<pid>` (a directory of the process's effective user),

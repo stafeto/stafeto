@@ -484,6 +484,21 @@ pub fn mksockat(dirfd: c_int, path: &[u8], mode: u32, umask: u32) -> Result<(), 
     })
 }
 
+/// The start of a path against a directory of a process of `/proc` that comes out of the nodes
+/// under `/proc` (`procfs::leaving`): the absolute path, which `left` holds. Any other pair goes
+/// as it is.
+macro_rules! out_of_proc {
+    ($dirfd:ident, $path:ident) => {
+        #[cfg(feature = "procfs")]
+        let left = crate::procfs::leaving($dirfd, $path);
+        #[cfg(feature = "procfs")]
+        let ($dirfd, $path) = match &left {
+            Some(absolute) => (AT_FDCWD, absolute.bytes()),
+            None => ($dirfd, $path),
+        };
+    };
+}
+
 /// The node under `/proc` that `path` names against `dirfd`.
 #[cfg(feature = "procfs")]
 fn proc_path(dirfd: c_int, path: &[u8]) -> Option<crate::procfs::Absolute> {
@@ -495,6 +510,7 @@ fn proc_path(dirfd: c_int, path: &[u8]) -> Option<crate::procfs::Absolute> {
 }
 
 pub fn faccessat(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> Result<(), c_int> {
+    out_of_proc!(dirfd, path);
     follow_path_as(dirfd, path, true, flags & AT_EACCESS == 0, |dirfd, path| {
         faccessat_once(dirfd, path, mode, flags)
     })
@@ -511,6 +527,7 @@ pub fn symlinkat(target: &[u8], new_dirfd: c_int, linkpath: &[u8]) -> Result<(),
 }
 
 pub fn readlinkat(dirfd: c_int, path: &[u8], out: &mut [u8]) -> Result<usize, c_int> {
+    out_of_proc!(dirfd, path);
     follow_path(dirfd, path, false, |dirfd, path| {
         readlinkat_once(dirfd, path, out)
     })
@@ -559,6 +576,7 @@ pub fn fstatat(
 ) -> Result<proto_fs::NodeInfo, c_int> {
     match path.filter(|path| !path.is_empty()) {
         Some(path) => {
+            out_of_proc!(dirfd, path);
             let follow = flags & AT_SYMLINK_NOFOLLOW == 0 || path.last() == Some(&b'/');
             follow_path(dirfd, path, follow, |dirfd, path| {
                 fstatat_once(dirfd, Some(path), flags)

@@ -3614,6 +3614,38 @@ static void proc_names(void) {
     expect("realpath of a missing process", realpath(missing, out) == NULL ? errno : 0, ENOENT);
 }
 
+/* openat from a directory of a process goes up to /proc and out of it (stafeto#1824). The caller
+ * made a directory at /proc. */
+static void proc_parents(void) {
+    char dir[32], name[64];
+    struct stat proc, above, root;
+    snprintf(dir, sizeof dir, "/proc/%d", (int)getpid());
+    snprintf(name, sizeof name, "../../proc/%d/stat", (int)getpid());
+    int held = open(dir, O_RDONLY | O_DIRECTORY);
+    int up = openat(held, "..", O_RDONLY | O_DIRECTORY);
+    expect("openat of .. of a directory of a process", up >= 0 ? 0 : errno, 0);
+    expect("it is /proc",
+           up >= 0 && fstat(up, &above) == 0 && stat("/proc", &proc) == 0 && above.st_ino == proc.st_ino &&
+               above.st_dev == proc.st_dev, 1);
+    int again = openat(up, "mounts", O_RDONLY);
+    expect("a file of /proc from the parent", again >= 0, 1);
+    close(again);
+    close(up);
+    int top = openat(held, "../..", O_RDONLY | O_DIRECTORY);
+    expect("openat of ../.. of a directory of a process", top >= 0 && fstat(top, &above) == 0 && stat("/", &root) == 0 && above.st_ino == root.st_ino, 1);
+    close(top);
+    int passwd = openat(held, "../../etc/passwd", O_RDONLY);
+    expect("openat out of /proc", passwd >= 0 ? 0 : errno, 0);
+    close(passwd);
+    expect("fstatat of .. of a directory of a process",
+           fstatat(held, "..", &above, 0) == 0 && stat("/proc", &proc) == 0 && above.st_ino == proc.st_ino, 1);
+    expect("faccessat out of /proc", faccessat(held, "../../etc/passwd", R_OK, 0) ? errno : 0, 0);
+    int back = openat(held, name, O_RDONLY);
+    expect("out of /proc and in again", back >= 0 ? 0 : errno, 0);
+    close(back);
+    close(held);
+}
+
 static int proc_fd_role(void) {
     int fd = atoi(argv_seen[2]);
     char text[8] = {0};
@@ -3745,6 +3777,7 @@ static int proc_descriptions(void) {
         posix_spawn_file_actions_destroy(&actions);
         expect("back to the root", chdir("/"), 0);
         proc_names();
+        proc_parents();
         expect("the directory at /proc gone", rmdir("/proc"), 0);
     }
 
