@@ -1141,10 +1141,18 @@ const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     programs
 };
 /// `posix-procs cwd-break`: a layer that takes no directory of /proc for fchdir and no ".." out
-/// of one.
+/// of one, and whose access, readlink, realpath and openat of ".." do not know /proc; a file
+/// service that follows no link into /proc.
 const POSIX_CWD_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_NAMES_PROGRAMS;
-    programs[5].3 = &["pending-open", "names-probe", "procfs", "break-proc-cwd"];
+    programs[1].3 = &["signal-probe", "break-ramfs-proc-link"];
+    programs[5].3 = &[
+        "pending-open",
+        "names-probe",
+        "procfs",
+        "break-proc-cwd",
+        "break-proc-names",
+    ];
     programs
 };
 /// `posix-procs places-break`: a RAM file service whose users take any free place of its table
@@ -11610,6 +11618,10 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
     let failed = [
         "posix-procs: fchdir of the directory of a process gave 0 ",
         "posix-procs: a path out of /proc after chdir gave 0 ",
+        "posix-procs: access of /proc/cpuinfo gave 2 ",
+        "posix-procs: chmod of a file of /proc gave 2 ",
+        "posix-procs: openat of .. of a directory of a process gave 20 ",
+        "posix-procs: open through a link into /proc gave 2 ",
     ]
     .into_iter()
     .try_for_each(|start| {
@@ -11622,7 +11634,8 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
     });
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
-    failed.map(|_| println!("posix-procs cwd-break: break-proc-cwd is caught"))
+    failed
+        .map(|_| println!("posix-procs cwd-break: break-proc-cwd, break-proc-names and break-ramfs-proc-link are caught"))
 }
 
 /// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
@@ -13482,7 +13495,9 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// catopen, getdate, tempnam and the reader of zone files, and their code is linked into it.
 /// With the current directory below `/proc` (#1785) and the turns before the layer service
 /// (#1815) it is 602, measured with `process-steps 4`: the text of the probe and of the layer.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 26;
+/// With the calls on paths that know /proc (#1822, #1823, #1824) it is 606, measured with
+/// `process-steps 4`: the cases of the probe (procs.c) and the layer.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 30;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
@@ -15322,6 +15337,11 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
             r#"/"#,
             r#"ramfs / ramfs rw 0 0"#,
         ],
+    ),
+    // /etc/mtab is a link into /proc, and reads through it give the mounts.
+    (
+        r#"readlink /etc/mtab; head -1 /etc/mtab"#,
+        &[r#"/proc/mounts"#, r#"ramfs / ramfs rw 0 0"#],
     ),
     // An applet the shell runs itself leaves its state in the shared buffer
     // of BusyBox, and ps, forked by the shell, reads it: the shell image
@@ -22164,6 +22184,10 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-fork-lock-call",
     "posix-abi/break-proc-fchdir",
     "posix-abi/break-proc-dot-dot",
+    "posix-abi/break-proc-access",
+    "posix-abi/break-proc-leaving",
+    "posix-abi/break-layer-proc-link",
+    "ramfs/break-ramfs-proc-link",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
