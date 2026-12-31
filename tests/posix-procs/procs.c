@@ -4515,7 +4515,9 @@ static void users_case(const struct share *share) {
     if (share->counter == REFUSED_OF_USER) {
         /* 160 records of user 1000: the holders and their forks; a holder that made nothing
          * changed its user with the share full. */
-        USERS_EXPECT("the records of user 1000", all.made + all.holders - 1, 160);
+        /* {CHILD_MAX} is what the forks of the user reach. */
+        USERS_EXPECT("the records of user 1000", all.made + all.holders - 1,
+                     (int)sysconf(_SC_CHILD_MAX));
     } else if (share->counter == REFUSED_OF_USER_LOADERS) {
         USERS_EXPECT("the loads they hold", all.made, share->made);
         USERS_EXPECT("an exec of a holder", all.exec, EAGAIN);

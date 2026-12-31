@@ -549,7 +549,7 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   is small for user 0 whose programs have a larger quota;
   a server that forks as user 0 for a user (an SSH server before it drops its
   user) takes from the reserve;
-  and `sysconf(_SC_CHILD_MAX)` of the pinned relibc still answers 65536.
+  and `sysconf(_SC_CHILD_MAX)` answers 160 as the limit does.
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
   (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the
