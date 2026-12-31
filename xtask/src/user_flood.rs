@@ -249,6 +249,8 @@ pub fn run(_: &[String]) -> Result<(), String> {
         Ok(()) => machines.push(&qemu::HVF_V3),
         Err(why) => println!("user-flood: HVF skipped: {why}"),
     }
+    // The bounds are judged once both machines have printed their tables.
+    let mut failures = Vec::new();
     for m in machines {
         let outcome = qemu::on_cpus(CPUS, || {
             let mut cmd = qemu::command(m, &kernel.image, Some(&image));
@@ -290,13 +292,11 @@ pub fn run(_: &[String]) -> Result<(), String> {
         }
         let past: Vec<String> = past(&phases).into_iter().map(|(_, said)| said).collect();
         if !past.is_empty() {
-            return Err(format!(
-                "{}user-flood on {}: {}",
-                crate::ci::TIMING_MARK,
-                m.name,
-                past.join("; ")
-            ));
+            failures.push(format!("user-flood on {}: {}", m.name, past.join("; ")));
         }
+    }
+    if !failures.is_empty() {
+        return Err(format!("{}{}", crate::ci::TIMING_MARK, failures.join("; ")));
     }
     timer_boots()?;
     allowance_break()
