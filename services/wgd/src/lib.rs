@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 #[cfg(feature = "boot-peers")]
 mod boot;
 #[cfg(feature = "boot-peers")]
-pub use boot::public_text;
+pub use boot::{Refusal, build_name, public_text};
 mod admit;
 pub use admit::Admit;
 #[cfg(test)]
