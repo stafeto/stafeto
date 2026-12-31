@@ -235,12 +235,14 @@ fn register_images(
         .then(|| register_disks(s, version, public))
         .transpose()
         .map_err(|e| {
-            if images.vpn {
+            if !images.vpn {
+                e
+            } else if s.dir.join(MAIN_ID).exists() {
                 format!(
                     "{e}; the VPN image is not registered: run with a fresh session and --image vpn"
                 )
             } else {
-                e
+                format!("{e}; no image is registered: run both again with a fresh session")
             }
         })?;
     let vpn = images
@@ -683,6 +685,20 @@ mod tests {
             assert!(!error.contains("run again"), "{tag}: {error}");
             fs::remove_dir_all(&s.dir).unwrap();
         }
+    }
+
+    #[test]
+    fn a_main_image_that_was_never_registered_asks_for_both_again() {
+        let s = session("main-none");
+        let error = preview_of(&s, false, Some("register-image")).unwrap_err();
+        assert!(error.contains("run both again"), "{error}");
+        assert!(!error.contains("--image vpn"), "{error}");
+        fs::remove_dir_all(&s.dir).unwrap();
+        let s = session("main-there");
+        let error = preview_of(&s, true, Some("modify-image-attribute")).unwrap_err();
+        assert!(error.contains("--image vpn"), "{error}");
+        assert!(!error.contains("run both again"), "{error}");
+        fs::remove_dir_all(&s.dir).unwrap();
     }
 
     #[test]
