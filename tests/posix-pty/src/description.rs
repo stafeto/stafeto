@@ -10,14 +10,23 @@ use rt::sys;
 use core::cell::UnsafeCell;
 use rt::handle::{Channel, Handle};
 
-struct CloneChain(UnsafeCell<[Option<Handle<Channel>>; 255]>);
+/// The places of the terminal service's table of clones.
+const PLACES: usize = 320;
+/// The clones of the chain at least: a full table, less the clones the
+/// image's processes hold.
+const FULL_LEAST: usize = 300;
+
+struct CloneChain(UnsafeCell<[Option<Handle<Channel>>; PLACES]>);
 // SAFETY: the single-threaded clone role alone calls the helpers. Its
 // forked child never touches the inherited array and ends with _exit.
 unsafe impl Sync for CloneChain {}
-static CLONES: CloneChain = CloneChain(UnsafeCell::new([const { None }; 255]));
+static CLONES: CloneChain = CloneChain(UnsafeCell::new([const { None }; PLACES]));
 
-/// Fill the probe's own root with a chain inheriting exactly 32 real
-/// descriptions, verify the final session, then leave one place for fork.
+/// Fill the table of clones with a chain that inherits exactly 32 real
+/// descriptions, leave places for a fork, then verify the last session
+/// that is left. Each CLONE brings the identity of the superuser, whose
+/// clones have no share and no bound of a tree, so the refusal is that of
+/// the full table.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_pty_clone_full(fd: u32) -> i32 {
     let result = posix_abi::shared::held(fd, |transport, target| {
@@ -35,11 +44,12 @@ pub extern "C" fn stafeto_pty_clone_full(fd: u32) -> i32 {
             .header()
             .write(&mut first)
             .map_err(|_| 5)?;
-        first.u32(count as u32).map_err(|_| 5)?;
+        first
+            .u32(count as u32 | proto_wire::clones::CLONE_ASKS)
+            .map_err(|_| 5)?;
         for id in &ids[..count] {
             first.u32(*id).map_err(|_| 5)?;
         }
-        let next = proto_tty::Method::Clone.header().bytes();
         // SAFETY: only this single-threaded role accesses CLONES. The
         // child created afterwards does not access these parent handles.
         let chain = unsafe { &mut *CLONES.0.get() };
@@ -53,8 +63,7 @@ pub extern "C" fn stafeto_pty_clone_full(fd: u32) -> i32 {
             } else {
                 chain[used - 1].as_ref().ok_or(5)?
             };
-            let bytes = if used == 0 { first.as_bytes() } else { &next };
-            match rt::service::clone_session(from, bytes) {
+            match posix_abi::loader_probe::clone_identified(from, first.as_bytes()) {
                 Ok(channel) => {
                     if used == chain.len() {
                         return Err(5);
@@ -66,10 +75,16 @@ pub extern "C" fn stafeto_pty_clone_full(fd: u32) -> i32 {
                 Err(_) => return Err(5),
             }
         }
-        if used < 250 {
+        if used < FULL_LEAST {
             return Err(5);
         }
-        let last = chain[used - 1].as_ref().ok_or(5)?;
+        // The table of sessions has as many places as the table of clones,
+        // and each link that sent a CLONE holds one. The last link sent
+        // nothing and the one before it holds a place of the sessions: both
+        // go, and the child of the fork gets a clone and a session.
+        chain[used - 1] = None;
+        chain[used - 2] = None;
+        let last = chain[used - 3].as_ref().ok_or(5)?;
         for id in &ids[..count] {
             let mut query = Writer::new();
             proto_tty::Method::Stat
@@ -83,7 +98,6 @@ pub extern "C" fn stafeto_pty_clone_full(fd: u32) -> i32 {
                 return Err(5);
             }
         }
-        chain[used - 1] = None;
         Ok(used as i32)
     });
     result.unwrap_or(-1)
