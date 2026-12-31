@@ -490,11 +490,26 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   one such user at its share leaves the `fork` and set-ID starts of user 0,
   and the `fork` of another user, the places they need in this service. What
   still stops a start: several users other than 0 can together take every
-  place outside the 32, after which only user 0 starts programs; a change of
-  real user ID moves the places of a process with no check; and the process
-  service has no limit for a user on its 256 records (stafeto#719). The pipe
+  place outside the 32, after which only user 0 starts programs; and a change of
+  real user ID moves the places of a process with no check. The pipe
   service counts its clones by the tree of processes with no share for a
   user (below).
+- A share of the process service for one user (stafeto#719), by real user ID,
+  so a set-ID program counts for its caller. A user other than 0 has 160
+  processes at most, zombies and loads among them, and takes none of the last
+  48 of the 256 records (EAGAIN). The 16 places of the loaders and the pool of
+  memory are shared by all users other than 0 together: they leave 4 places
+  free (EAGAIN) and 4 quotas of the caller's record in the pool (ENOMEM), for
+  `fork`, `posix_spawn` and `exec`. So `posix-procs` shows that one user at its
+  share leaves user 0 a `fork` and a set-ID start in each of the three cases;
+  another user forks beside a full share of records, and is refused beside
+  a full share of places or of the pool. Programs that `init` loads skip the
+  checks. What stays open: a change of real user ID moves a process with no
+  check, so a user may pass 160; a load has no time limit, so a user may hold
+  its places for as long as it lives; the reserve of the pool is measured by
+  the quota of the caller's record, so it is small for user 0 whose programs
+  have a larger quota; several users together take what the first one leaves;
+  and `sysconf(_SC_CHILD_MAX)` of the pinned relibc still answers 65536.
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
   (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the
