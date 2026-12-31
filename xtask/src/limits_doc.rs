@@ -215,6 +215,42 @@ mod tests {
                     source_const("services/ramfs/src/places.rs", "RESERVE"),
                 ),
                 (
+                    "Clones of the pipe service, and of the terminal service, one user other than 0 holds, by its real user ID",
+                    proto_wire::clones::USER_MOST as u64,
+                ),
+                (
+                    "Places of the table of clones of each of those services that users other than 0 leave free for user 0",
+                    proto_wire::clones::RESERVE as u64,
+                ),
+                (
+                    "Clones of each of those services that the requests with no vouched identity take, all of them together",
+                    proto_wire::clones::UNNAMED_MOST as u64,
+                ),
+                (
+                    "Clones of each of those services that replace dead or forged sessions in VERIFY_SESSION, all of them together",
+                    proto_wire::clones::REPLACEMENT_MOST as u64,
+                ),
+                (
+                    "Processes one real user ID other than 0 has at once, zombies and processes being loaded among them",
+                    source_const("services/process/src/records.rs", "USER_PROCESSES"),
+                ),
+                (
+                    "Records of the process service that users other than 0 leave free for user 0",
+                    source_const("services/process/src/records.rs", "RECORD_RESERVE"),
+                ),
+                (
+                    "Places of the loaders, of 16, that users other than 0 leave free for user 0",
+                    source_const("services/process/src/loaders.rs", "LOADER_RESERVE"),
+                ),
+                (
+                    "Places of the loaders one real user ID other than 0 holds at once, committed loads that wait for their take among them",
+                    source_const("services/process/src/loaders.rs", "LOADERS_OF_USER"),
+                ),
+                (
+                    "Quotas of the caller's record that a start by a user other than 0 leaves in the pool of the process service",
+                    source_const("services/process/src/loaders.rs", "USER_RESERVE_QUOTAS"),
+                ),
+                (
                     "Sessions of the data file service",
                     datafs::server::SESSIONS as u64,
                 ),

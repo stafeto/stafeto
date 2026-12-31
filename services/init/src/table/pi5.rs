@@ -1260,11 +1260,20 @@ const SHELL_NET_LAUNCHER: Record = Record {
     ..super::aws::LAUNCHER
 };
 
-/// The process service of the release's image: the one of EC2 without the two places of the
-/// grant of the worker of `nginx-fast`, which a board with 1 GiB has no memory for.
+/// The quotas of a command in the pool of the release's image: those of EC2 without the two
+/// added there for the superuser (#719), which a board with 1 GiB has no memory for, so users
+/// other than 0 have two quotas less here.
+#[cfg(feature = "pi5-shell-net")]
+const SHELL_NET_COMMANDS: u64 = 24;
+
+/// The process service of the release's image: the one of EC2 with a pool of
+/// `SHELL_NET_COMMANDS` quotas of a command and without the two places of the grant of the worker
+/// of `nginx-fast`, which a board with 1 GiB has no memory for.
 #[cfg(feature = "pi5-shell-net")]
 const SHELL_NET_PROCESS_SERVICE: Record = Record {
-    quota: super::aws::PROCESS_SERVICE.quota - super::fstack::AWS_GRANT_PAGES * crate::PAGE,
+    quota: super::aws::PROCESS_SERVICE.quota
+        - (super::aws::COMMANDS - SHELL_NET_COMMANDS) * super::aws::COMMAND_QUOTA
+        - super::fstack::AWS_GRANT_PAGES * crate::PAGE,
     args: super::net::NET_PROCESS_SERVICE.args,
     ..super::aws::PROCESS_SERVICE
 };

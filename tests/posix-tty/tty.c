@@ -1423,11 +1423,14 @@ static int spawned(int first, int second) {
     return 0;
 }
 
+#include "clones.c"
+
 /* The role "run". */
 static int run(void) {
     say("posix-tty: begin\n");
     struct termios saved;
     int status;
+    if ((status = clone_shares()) != 0) return status;
     if ((status = identity()) != 0) return status;
     if ((status = errors()) != 0) return status;
     if ((status = settings(&saved)) != 0) return status;
@@ -1463,6 +1466,7 @@ int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "terminal-child") == 0) return terminal_child(atoi(argv[2]), atoi(argv[3]), 1);
     if (argc == 4 && strcmp(argv[1], "terminal-exec") == 0) return terminal_child(atoi(argv[2]), atoi(argv[3]), 0);
     if (argc == 4 && strcmp(argv[1], "spawned") == 0) return spawned(atoi(argv[2]), atoi(argv[3]));
+    if (argc == 2 && strcmp(argv[1], "nothing") == 0) return 0;
     if (argc == 2 && strcmp(argv[1], "run") == 0) return run();
     char *args[] = {"posix-tty", "run", NULL};
     char *no_environment[] = {NULL};

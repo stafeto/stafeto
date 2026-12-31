@@ -676,6 +676,12 @@ fn gdb_args(files: &Files, port: u16, script: Option<&Path>) -> Vec<String> {
         "set remotetimeout 60".to_owned(),
         // No file of this machine stands for one of the guest.
         "set sysroot /nonexistent".to_owned(),
+        // The debug information names the tree by a fixed name.
+        format!(
+            "set substitute-path {} \"{}\"",
+            crate::build_paths::TREE,
+            crate::root().display()
+        ),
         format!("file \"{}\"", files.program.display()),
     ];
     if let Some(library) = &files.library {

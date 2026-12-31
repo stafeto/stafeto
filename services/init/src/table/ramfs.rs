@@ -725,7 +725,15 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
         // The pool of the children from files (5c): 32 of the probe's
         // quota at once and one that fails its load, with the service's
         // reserve (posix_process_service::loaders::RESERVE).
-        quota: POSIX_ABI_TABLE[1].quota + 33 * FORKTHREADS_QUOTA + 384 * PAGE,
+        // `procs-users`: more than 256 bare children of fork at once, past the records of
+        // the service (#719), on a guest of 2 GiB.
+        quota: POSIX_ABI_TABLE[1].quota
+            + 384 * PAGE
+            + if cfg!(feature = "procs-users") {
+                270 * FORKTHREADS_QUOTA
+            } else {
+                33 * FORKTHREADS_QUOTA
+            },
         ..POSIX_ABI_TABLE[1]
     },
     POSIX_ABI_TABLE[2],
@@ -735,6 +743,8 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
         program: "posix-procs",
         args: if cfg!(feature = "procs-free") {
             b"posix-procs\0free\0"
+        } else if cfg!(feature = "procs-users") {
+            b"posix-procs\0users\0"
         } else {
             b"posix-procs\0"
         },

@@ -4,3 +4,20 @@
 # the version in packages/<package>.toml, or when it is older than 180 days.
 freetype CVE-2026-95512 2026-12-23 the finding is in the CID font driver (src/cid), which tools/build-freetype.py does not compile
 dropbear CVE-2026-159627 2026-12-27 the finding is in svr_remotestreamlocalreq (src/svr-streamfwd.c), which tools/dropbear/localoptions.h compiles out (DROPBEAR_SVR_REMOTESTREAMFWD 0)
+# The advisory of OpenSSL of 29 December 2026 is repaired in 3.5.11, announced for 26 January 2027;
+# the lines of openssl end with that bump. It also repairs two findings of the advisory of
+# 22 December. OSV reports CVE-2026-72896 alone for 3.5.10, and the check refuses a line for an
+# id it does not report, so the other five stand here as text,
+# looked at on 2026-12-31:
+#   CVE-2026-107495 (CCM, additional data in several calls): curl, nginx, cwrelay and TLS pass it in
+#     one call, `openssl speed` too, and `openssl enc` takes no AEAD cipher.
+#   CVE-2026-133887 (RSA X9.31 verification of a crafted key): curl, nginx and cwrelay select no
+#     X9.31 padding; `openssl rsautl -x931` and `openssl pkeyutl` with that padding do when a user
+#     asks, and so do `openssl dgst -verify ... -sigopt rsa_padding_mode:x931` and, by reading the
+#     code, `-vfyopt` of `openssl req`, `x509`, `ca` and `verify`; that one command then crashes.
+#   CVE-2026-136763 (GOST key exchange): built with no-gost and no-engine.
+#   CVE-2026-95690 (memory of the DTLS handshake): no-dgram compiles DTLS out (OPENSSL_NO_DTLS in
+#     configuration.h).
+#   CVE-2026-120664 (cost of the RFC 3779 checks): built with no-rfc3779 (OPENSSL_NO_RFC3779 in
+#     configuration.h).
+openssl CVE-2026-72896 2026-12-31 the fault needs a CCM key installed before the lengths of nonce or tag are set: TLS sets them first, curl, nginx and cwrelay call CCM through TLS alone, openssl speed installs the key again after it sets them and openssl enc takes no AEAD cipher; ends with 3.5.11, announced for 2027-01-26

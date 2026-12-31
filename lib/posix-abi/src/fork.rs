@@ -29,8 +29,8 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use proto_loader::{Fork, Method, REGIONS_MAX, Region, TRANSFER_SIZE};
-use proto_wire::{Status, Writer};
-use rt::abi::{Access, Rights};
+use proto_wire::{Reader, Status, Writer};
+use rt::abi::{Access, MESSAGE_MAX, Rights};
 use rt::handle::{Channel, Handle, Memory, Outgoing};
 
 static PROBE_LOADING_PID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -606,6 +606,41 @@ pub fn probe_abort(pid: &mut i32) -> i32 {
     }
 }
 
+/// Loads of ForkStart the caller leaves open, with no commit and no abort,
+/// until the service refuses one: the client that holds places of the
+/// loaders (#719). The copies of C are kept, so the loads end with the
+/// process alone. The number held in the low byte and the errno of the
+/// refusal above it (0 for none in `HELD_MOST` calls).
+pub fn probe_hold_loads() -> i32 {
+    use proto_process::Method::ForkStart;
+    const HELD_MOST: i32 = 8;
+    let start = proto_process::ForkStart {
+        level: crate::threads::own_block()
+            .base_level
+            .load(Ordering::Relaxed) as u8,
+        ignored: 0,
+        caught: 0,
+        flags: 0,
+    };
+    let mut w = Writer::new();
+    if ForkStart.header().write(&mut w).is_err() || start.write(&mut w).is_err() {
+        return EIO << 8;
+    }
+    for held in 0..HELD_MOST {
+        let mut buffer = [0; rt::abi::MESSAGE_MAX];
+        let Ok(mut reply) = crate::process::send_again(&w) else {
+            return held | EIO << 8;
+        };
+        let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
+        let status = Status::from_code(r.u32().unwrap_or(proto_wire::BAD_SIZE));
+        if status != Status::Ok {
+            return held | start_errno(status) << 8;
+        }
+        core::mem::forget(reply.handles.take::<Channel>(0));
+    }
+    HELD_MOST
+}
+
 /// How many shared objects the memory map holds, for the probes.
 pub fn probe_shared_objects() -> u64 {
     crate::allocation::regions(|map| map.objects().filter(|(_, o)| o.shared).count() as u64)
@@ -954,18 +989,93 @@ pub(crate) fn pipes_clone(
     pipes: rt::abi::Handle,
     ends: &[proto_pipe::Endpoint],
 ) -> Result<Handle<Channel>, i32> {
-    let mut w = Writer::new();
-    proto_pipe::Method::Clone
-        .header()
-        .write(&mut w)
-        .and_then(|()| w.u32(ends.len() as u32))
-        .map_err(|_| EIO)?;
-    for end in ends {
-        end.write(&mut w).map_err(|_| EIO)?;
-    }
     // The session lives as long as the process's files.
-    rt::service::clone_session(&Handle::<Channel>::borrowed(pipes), w.as_bytes())
-        .map_err(clone_errno)
+    clone_asking(
+        &Handle::<Channel>::borrowed(pipes),
+        &crate::ipc::IDENTITY_SENT,
+        proto_pipe::ipc::NEED_ID,
+        |asks, w| {
+            proto_pipe::Method::Clone
+                .header()
+                .write(w)
+                .and_then(|()| w.u32(ends.len() as u32 | asks))
+                .map_err(|_| EIO)?;
+            ends.iter()
+                .try_for_each(|end| end.write(w).map_err(|_| EIO))
+        },
+    )
+}
+
+/// CLONE through `session` of a service that counts the clones of a user by the identity the
+/// process service vouched for (#1835). `write` makes the request, with `asks` (CLONE_ASKS,
+/// or 0 for a process with no identity session) in its count word. The identity goes with the
+/// request until the service has it (`sent`), and again when the service answers `need_id`,
+/// as the session of a child of fork does.
+pub(crate) fn clone_asking(
+    session: &Handle<Channel>,
+    sent: &AtomicBool,
+    need_id: u32,
+    write: impl Fn(u32, &mut Writer) -> Result<(), i32>,
+) -> Result<Handle<Channel>, i32> {
+    let identity = crate::process::identity();
+    let asks = identity.map_or(0, |_| proto_wire::clones::CLONE_ASKS);
+    let mut request = Writer::new();
+    write(asks, &mut request)?;
+    let mut attach = !sent.load(Ordering::Acquire);
+    let mut pause_ms = 1;
+    loop {
+        let result = match identity.filter(|_| attach) {
+            Some(identity) => clone_with(session, request.as_bytes(), identity),
+            None => rt::service::clone_session(session, request.as_bytes()),
+        };
+        match result {
+            Err(status) if status.code() == need_id && !attach && identity.is_some() => {
+                sent.store(false, Ordering::Release);
+                attach = true;
+            }
+            // The identity went with the request and the service could not have it vouched
+            // for now: the request goes again, with pauses of 1 to 16 ms, and then EAGAIN.
+            Err(status) if status.code() == need_id && identity.is_some() => {
+                if pause_ms > 16 {
+                    return Err(crate::constants::EAGAIN);
+                }
+                // fork has no EINTR: a signal only makes the pause shorter.
+                let _ = crate::threads::sleep::pause(pause_ms * 1_000_000);
+                pause_ms *= 2;
+            }
+            Ok(clone) => {
+                if attach && identity.is_some() {
+                    sent.store(true, Ordering::Release);
+                }
+                return Ok(clone);
+            }
+            Err(status) => return Err(clone_errno(status)),
+        }
+    }
+}
+
+/// CLONE with a copy of `identity` (NOTIFY, TRANSFER and DUPLICATE) as the request's handle.
+#[inline(never)]
+pub(crate) fn clone_with(
+    session: &Handle<Channel>,
+    request: &[u8],
+    identity: &Handle<Channel>,
+) -> Result<Handle<Channel>, Status> {
+    let rights = rt::abi::Rights::NOTIFY | rt::abi::Rights::TRANSFER | rt::abi::Rights::DUPLICATE;
+    let mut reply = loop {
+        let copy = rt::sys::handle_duplicate(identity, rights).map_err(Status::Kernel)?;
+        match rt::sys::send_handles(session, request, [copy.erase()]) {
+            // The request was still queued: the service never saw it.
+            Err(refused) if refused.error == rt::abi::Error::Interrupted => continue,
+            Err(refused) => return Err(Status::Kernel(refused.error)),
+            Ok(reply) => break reply,
+        }
+    };
+    let mut buffer = [0; MESSAGE_MAX];
+    match Status::from_code(Reader::new(reply.bytes(&mut buffer)).u32()?) {
+        Status::Ok => reply.handles.take::<Channel>(0).map_err(Status::Kernel),
+        status => Err(status),
+    }
 }
 
 /// Whether this caller has the executable resume region required by fork.
@@ -1065,6 +1175,10 @@ fn child() -> Result<(), &'static str> {
         crate::wfd::after_fork();
         #[cfg(feature = "wfc")]
         crate::wfc::after_fork();
+        // The child's sessions with the pipe and terminal services are new: neither has the
+        // identity of this process.
+        crate::ipc::IDENTITY_SENT.store(false, Ordering::Release);
+        crate::terminal::IDENTITY_SENT.store(false, Ordering::Release);
         // The child's session with the network service is the clone the
         // parent made, which holds the descriptions the child keeps.
         crate::net::after_fork(handle(raw(Slot::Net)));

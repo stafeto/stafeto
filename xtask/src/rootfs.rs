@@ -1250,6 +1250,27 @@ pub fn ena_notice() -> Vec<RootFile> {
     ]
 }
 
+/// Whether `name` is the VPN image, the released one or that of its check of writes.
+pub fn is_vpn_image(name: &str) -> bool {
+    matches!(name, "boot-aws-vpn.img" | "boot-vpn-writes.img")
+}
+
+/// Where the offer of the source lies in an image with the notices of the system.
+pub const SOURCE_OFFER: &str = "/usr/share/licenses/stafeto/SOURCE";
+
+/// The text of `SOURCE_OFFER`: where the corresponding source of the system is.
+fn source_offer(version: &str, commit: &str) -> String {
+    format!(
+        "stafeto {version}, built at commit {commit}. The system is under GPL-3.0-or-later\n\
+         (LICENSE beside this file).\n\n\
+         The corresponding source is the archive stafeto-{version}-gpl-sources.tar.xz. It also\n\
+         holds the sources of the GPL packages in this image and of relibc:\n\n\
+         https://github.com/stafeto/stafeto/releases/tag/v{version}\n\
+         https://releases.stafeto.org/v{version}/stafeto-{version}-gpl-sources.tar.xz\n\n\
+         The tree at https://github.com/stafeto/stafeto holds the commit named above.\n"
+    )
+}
+
 /// Where the notice of the ENA driver lies in an image.
 pub const ENA_NOTICE: &str = "/usr/share/licenses/stafeto/ena-NOTICE";
 
@@ -1285,6 +1306,13 @@ pub fn system_notices(relibc: &'static [u8]) -> Result<Vec<RootFile>, String> {
             ),
         ));
     }
+    let offer = source_offer(env!("CARGO_PKG_VERSION"), &crate::rtbench2::commit());
+    files.push(of(
+        SOURCE_OFFER,
+        0o644,
+        ROOT,
+        Source::Bytes("stafeto-source", leak(offer).as_bytes()),
+    ));
     files.push(of(
         leak(format!("{base}/relibc-THIRD-PARTY-NOTICES")),
         0o644,
@@ -2614,6 +2642,11 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-kept.img",
     "boot-posix-procs-places.img",
     "boot-posix-procs-places-bind.img",
+    "boot-posix-procs-users.img",
+    "boot-posix-procs-user-records.img",
+    "boot-posix-procs-user-loaders.img",
+    "boot-posix-procs-user-loaders-each.img",
+    "boot-posix-procs-user-pool.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
     "boot-posix-procs-fork-stop.img",
@@ -2646,6 +2679,10 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-tty-steps.img",
     "boot-posix-tty-control-steps.img",
     "boot-posix-tty-vz.img",
+    "boot-posix-tty-clones-clock.img",
+    "boot-posix-tty-clones-identity.img",
+    "boot-posix-tty-clones-pipe.img",
+    "boot-posix-tty-clones-terminal.img",
     "rtbench-posix.img",
     "rtbench-posix-vz.img",
     "rtbench-posix-short.img",
@@ -3528,6 +3565,11 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-kept.img"
         | "boot-posix-procs-places.img"
         | "boot-posix-procs-places-bind.img"
+        | "boot-posix-procs-users.img"
+        | "boot-posix-procs-user-records.img"
+        | "boot-posix-procs-user-loaders.img"
+        | "boot-posix-procs-user-loaders-each.img"
+        | "boot-posix-procs-user-pool.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
         | "boot-posix-procs-fork-stop.img"
@@ -4019,7 +4061,11 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "boot-posix-tty.img"
         | "boot-posix-tty-steps.img"
         | "boot-posix-tty-control-steps.img"
-        | "boot-posix-tty-vz.img" => posix_tty(),
+        | "boot-posix-tty-vz.img"
+        | "boot-posix-tty-clones-clock.img"
+        | "boot-posix-tty-clones-identity.img"
+        | "boot-posix-tty-clones-pipe.img"
+        | "boot-posix-tty-clones-terminal.img" => posix_tty(),
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
@@ -4058,7 +4104,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     }
     // The VPN image has seven native programs and none of them reads an account database: its
     // files are `/etc/netd.conf` and the notice of the ENA driver.
-    if matches!(name, "boot-aws-vpn.img" | "boot-vpn-writes.img") {
+    if is_vpn_image(name) {
         files.insert(0, dir("/etc"));
     } else {
         files.extend(accounts());
@@ -5063,6 +5109,13 @@ mod tests {
                 | "boot-posix-procs-places.img"
                 | "boot-posix-procs-places-bind.img"
                 | "boot-posix-jobs.img" => &crate::POSIX_PROCS_PROGRAMS,
+                "boot-posix-procs-users.img" => &crate::POSIX_USERS_PROGRAMS,
+                "boot-posix-procs-user-records.img" => &crate::POSIX_USER_RECORDS_BREAK_PROGRAMS,
+                "boot-posix-procs-user-loaders.img" => &crate::POSIX_USER_LOADERS_BREAK_PROGRAMS,
+                "boot-posix-procs-user-loaders-each.img" => {
+                    &crate::POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS
+                }
+                "boot-posix-procs-user-pool.img" => &crate::POSIX_USER_POOL_BREAK_PROGRAMS,
                 "boot-sporadic.img" => &crate::SPORADIC_PROGRAMS,
                 "boot-sched-recipe.img" => &crate::SCHED_RECIPE_PROGRAMS,
                 "boot-sched-recipe-break.img" => &crate::SCHED_RECIPE_BREAK_PROGRAMS,
@@ -5091,6 +5144,10 @@ mod tests {
                 "boot-posix-tty-steps.img" => &crate::POSIX_TTY_STEPS_PROGRAMS,
                 "boot-posix-tty-control-steps.img" => &crate::POSIX_TTY_CONTROL_PROGRAMS,
                 "boot-posix-tty-vz.img" => &crate::POSIX_TTY_VZ_PROGRAMS,
+                "boot-posix-tty-clones-clock.img"
+                | "boot-posix-tty-clones-identity.img"
+                | "boot-posix-tty-clones-pipe.img"
+                | "boot-posix-tty-clones-terminal.img" => &crate::POSIX_TTY_PROGRAMS,
                 "rtbench-posix.img" | "rtbench-posix-short.img" => &crate::RTBENCH_POSIX_PROGRAMS,
                 "rtbench-posix-vz.img" => &crate::RTBENCH_POSIX_VZ_PROGRAMS,
                 other => panic!("no programs known for {other}"),

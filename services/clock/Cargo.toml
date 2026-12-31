@@ -31,4 +31,8 @@ rate-stats = ["rt/rate-stats"]
 # The probes of the publication (tests): 5 ms between the words of a place and the store of the
 # counter, and the deliberate break of the check of the counter before that store.
 publish-delay = []
+# Deliberate breaks of the shared session (#1835): each clone takes one of 320 places; the
+# shared session keeps the identity a process showed.
+break-clock-clone-places = []
+break-clock-shared-identity = []
 break-publish-late = []
