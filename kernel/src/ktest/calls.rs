@@ -8658,6 +8658,11 @@ pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'stat
 /// syndrome and FAR for an SError, whose FAR is not valid, and with neither
 /// for a FIQ, which writes none; the windows of the running process follow.
 pub fn the_report_of_an_serror_starts_with_the_syndrome(_: &Boot) -> Result<(), &'static str> {
+    // The report that stops the machine decodes no syndrome of a FIQ.
+    use crate::arch::exceptions::syndrome_of;
+    if syndrome_of(10, 0xbe00_0011).is_some() || syndrome_of(11, 0xbe00_0011).is_none() {
+        return Err("the syndrome of a FIQ or an SError is taken wrong");
+    }
     with_caller(|c| {
         let (w, _) = window_of(c, RTC, 1)?;
         let (t, th) = target_of(c)?;

@@ -407,8 +407,19 @@ fn print_x(x: &[u64; 31], out: &mut dyn Write) {
     }
 }
 
+/// The syndrome of the exception of vector `index`, read from ESR_EL1: none for a FIQ, which
+/// leaves the register with that of an earlier exception.
+pub(crate) fn syndrome_of(index: u64, esr_el1: u64) -> Option<u64> {
+    // The four vectors of each group: sync, irq, fiq, serror.
+    (index & 3 != 2).then_some(esr_el1)
+}
+
 /// Names the fault of an abort and panics with the exception's syndrome.
 fn stop(index: u64, syndrome: u64, far: u64, elr: u64) -> ! {
+    let vector = VECTOR_NAMES[(index & 15) as usize];
+    let Some(syndrome) = syndrome_of(index, syndrome) else {
+        ::core::panic!("unexpected exception {vector}: no syndrome, ELR={elr:#x}");
+    };
     let class = esr::ec(syndrome);
     if matches!(
         class,
@@ -423,8 +434,7 @@ fn stop(index: u64, syndrome: u64, far: u64, elr: u64) -> ! {
         }
     }
     ::core::panic!(
-        "unexpected exception {}: {} (EC {class:#x}) ESR={syndrome:#x} ELR={elr:#x} FAR={far:#x}",
-        VECTOR_NAMES[(index & 15) as usize],
+        "unexpected exception {vector}: {} (EC {class:#x}) ESR={syndrome:#x} ELR={elr:#x} FAR={far:#x}",
         esr::class_name(class),
     );
 }
