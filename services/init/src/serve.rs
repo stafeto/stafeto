@@ -78,6 +78,7 @@ use rt::handle::{Any, Channel, MsiDevice, Outgoing, Process, Resource, Thread, T
 use rt::loader::Spawned;
 use rt::service::{Answer, Notice, Pending, Request, Service, Session};
 use rt::startup::Giver;
+use rt::sys::Token;
 use rt::{Handle, println, sys, time};
 
 /// The CONNECT requests that wait for one service at most.
@@ -3705,8 +3706,17 @@ static TOLD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(
 /// The waiting replies of the requests past the allowance of their record (init::allowance):
 /// a queue for each record and one for the labels no record holds, and a place for every thread
 /// of the system, since a thread has one request on the way at most.
-type Requests =
-    Allowances<(Pending, Status), { MAX_RECORDS + 1 }, { abi::SYSTEM_THREADS as usize }>;
+type Requests = Allowances<Owed, { MAX_RECORDS + 1 }, { abi::SYSTEM_THREADS as usize }>;
+
+/// A reply that waits, 16 bytes.
+struct Owed {
+    token: Token,
+    /// The serial of the client's label, its low 32 bits, which no two labels share (init gives
+    /// each serial once).
+    serial: u32,
+    /// The code of the status of the reply.
+    status: u16,
+}
 
 static HELD: Room<Requests> = Room::new(Requests::new());
 
@@ -3737,10 +3747,10 @@ fn past_allowance(bytes: &[u8]) -> Status {
 }
 
 impl Init {
-    /// Answers a request that waited with its status.
-    fn answer_held((reply, status): (Pending, Status)) {
+    /// Answers a request that waited with `status`.
+    fn answer_held(token: Token, status: Status) {
         // A client that went takes no reply.
-        let _ = reply.answer(&proto_wire::reply(status), Outgoing::new());
+        let _ = token.reply(&proto_wire::reply(status));
     }
 
     /// Takes a request of `label` from the allowance of its record: None when it has to wait,
@@ -3764,12 +3774,17 @@ impl Init {
             let name = place.map_or("a label of no record", |p| table::table()[p].name);
             println!("init: {name}: requests past its allowance wait");
         }
-        if let Some((refused, _)) = self.limit.held.hold(record, (reply, past_allowance(bytes))) {
-            if cfg!(feature = "break-init-held-lost") {
-                core::mem::forget(refused);
-            } else {
-                Self::answer_held((refused, Status::Kernel(Error::LimitReached)));
-            }
+        let status = past_allowance(bytes);
+        let token = reply.into_token()?;
+        let owed = Owed {
+            token,
+            serial: label as u32,
+            status: status.code() as u16,
+        };
+        if let Some(refused) = self.limit.held.hold(record, owed)
+            && !cfg!(feature = "break-init-held-lost")
+        {
+            Self::answer_held(refused.token, Status::Kernel(Error::LimitReached));
         }
         None
     }
@@ -3812,26 +3827,26 @@ impl Init {
     /// A period came: the replies that waited go, as far as the allowances reach.
     fn period(&mut self) {
         self.limit.armed = false;
-        self.limit.held.release(now(), |held| {
-            if cfg!(feature = "break-init-held-lost") {
-                core::mem::forget(held);
-            } else {
-                Self::answer_held(held);
-            }
-        });
-        if self.limit.held.waiting() {
-            // A failed arm would leave the clients waiting: they get their replies now.
-            if !self.arm_periods(now()) {
-                self.limit.held.remove(|_| true, Self::answer_held);
-            }
+        self.limit.held.release(now(), Self::send_held);
+        // A failed arm would leave the clients waiting: they get their replies now.
+        if self.limit.held.waiting() && !self.arm_periods(now()) {
+            self.limit.held.remove(|_| true, Self::send_held);
+        }
+    }
+
+    /// Sends a reply that waited.
+    fn send_held(owed: Owed) {
+        if !cfg!(feature = "break-init-held-lost") {
+            Self::answer_held(owed.token, Status::from_code(u32::from(owed.status)));
         }
     }
 
     /// Drops the waiting replies of `label`: its client went, or its instance ended.
     fn forget_held(&mut self, label: u64) {
-        self.limit
-            .held
-            .remove(|(reply, _)| reply.label() == label, drop);
+        self.limit.held.remove(
+            |owed| owed.serial == label as u32,
+            |owed| Self::answer_held(owed.token, Status::Kernel(Error::PeerClosed)),
+        );
     }
 }
 

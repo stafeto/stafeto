@@ -9,6 +9,8 @@
 //! pure, over the item that waits (init's is the right to reply and the status of the reply), so
 //! that the host tests it.
 
+use core::mem::MaybeUninit;
+
 /// The requests a record sends at once.
 pub const BURST: u64 = if cfg!(feature = "break-init-allowance-four") {
     4
@@ -24,8 +26,9 @@ pub const PORTION: usize = 8;
 /// From one release of the waiting replies to the next: `PORTION` requests of the rate.
 pub const PERIOD_NS: u64 = PORTION as u64 * EACH_NS;
 
-/// No place.
-const END: u16 = u16::MAX;
+/// No place. A link is a place plus one, so that all of an empty pool is zero bytes and the
+/// whole of it lies in `.bss` of init's image.
+const END: u16 = 0;
 
 #[derive(Clone, Copy)]
 struct Queue {
@@ -35,15 +38,13 @@ struct Queue {
     tail: u16,
 }
 
-struct Place<T> {
-    item: Option<T>,
-    next: u16,
-}
-
 /// The allowances of `R` records and the `P` places the waiting items share.
 pub struct Allowances<T, const R: usize, const P: usize> {
     queues: [Queue; R],
-    places: [Place<T>; P],
+    /// The items of the places: a place in a queue holds one, and no other place does.
+    items: [MaybeUninit<T>; P],
+    /// The place after each, in its queue or among the free ones.
+    next: [u16; P],
     /// The first free place, a list through `next`.
     free: u16,
     /// The places never used yet begin here.
@@ -53,19 +54,15 @@ pub struct Allowances<T, const R: usize, const P: usize> {
 
 impl<T, const R: usize, const P: usize> Allowances<T, R, P> {
     pub const fn new() -> Self {
-        assert!(P < END as usize);
+        assert!(P < u16::MAX as usize);
         Self {
             queues: [Queue {
                 full_at: 0,
                 head: END,
                 tail: END,
             }; R],
-            places: [const {
-                Place {
-                    item: None,
-                    next: END,
-                }
-            }; P],
+            items: [const { MaybeUninit::uninit() }; P],
+            next: [END; P],
             free: END,
             unused: 0,
             waiting: 0,
@@ -113,56 +110,57 @@ impl<T, const R: usize, const P: usize> Allowances<T, R, P> {
                 None => return Some(item),
             },
         };
-        self.places[usize::from(at)] = Place {
-            item: Some(item),
-            next: END,
-        };
-        let queue = &mut self.queues[record];
-        match queue.tail {
-            END => queue.head = at,
-            tail => self.places[usize::from(tail)].next = at,
+        self.items[place(at)].write(item);
+        self.next[place(at)] = END;
+        match self.queues[record].tail {
+            END => self.queues[record].head = at,
+            tail => self.next[place(tail)] = at,
         }
         self.queues[record].tail = at;
         self.waiting += 1;
         out
     }
 
+    /// The link of a place for a new item.
     fn take_place(&mut self) -> Option<u16> {
         match self.free {
             END if usize::from(self.unused) < P => {
                 self.unused += 1;
-                Some(self.unused - 1)
+                Some(self.unused)
             }
             END => None,
             at => {
-                self.free = self.places[usize::from(at)].next;
+                self.free = self.next[place(at)];
                 Some(at)
             }
         }
     }
 
-    fn give_back(&mut self, at: u16) {
-        self.places[usize::from(at)].next = self.free;
+    /// Takes the item at `at` out of the queue of `record`, `before` the link ahead of it, and
+    /// frees its place.
+    fn unlink(&mut self, record: usize, before: u16, at: u16) -> T {
+        let next = self.next[place(at)];
+        match before {
+            END => self.queues[record].head = next,
+            before => self.next[place(before)] = next,
+        }
+        if next == END {
+            self.queues[record].tail = before;
+        }
+        self.next[place(at)] = self.free;
         self.free = at;
+        self.waiting -= 1;
+        // SAFETY: `at` was in a queue, so `hold` wrote its item and nothing read it since: the
+        // place leaves the queue here, once.
+        unsafe { self.items[place(at)].assume_init_read() }
     }
 
     /// The oldest item of `record`, which leaves its queue.
     fn pop(&mut self, record: usize) -> Option<T> {
-        let at = self.queues[record].head;
-        if at == END {
-            return None;
+        match self.queues[record].head {
+            END => None,
+            at => Some(self.unlink(record, END, at)),
         }
-        let place = &mut self.places[usize::from(at)];
-        let item = place.item.take();
-        let next = place.next;
-        let queue = &mut self.queues[record];
-        queue.head = next;
-        if next == END {
-            queue.tail = END;
-        }
-        self.give_back(at);
-        self.waiting -= 1;
-        item
     }
 
     /// A period came at `now`: gives `answer` the oldest items of each record, `PORTION` of a
@@ -197,25 +195,10 @@ impl<T, const R: usize, const P: usize> Allowances<T, R, P> {
             let mut at = self.queues[record].head;
             let mut before = END;
             while at != END {
-                let next = self.places[usize::from(at)].next;
-                if self.places[usize::from(at)]
-                    .item
-                    .as_ref()
-                    .is_some_and(&gone)
-                {
-                    let item = self.places[usize::from(at)].item.take();
-                    match before {
-                        END => self.queues[record].head = next,
-                        b => self.places[usize::from(b)].next = next,
-                    }
-                    if next == END {
-                        self.queues[record].tail = before;
-                    }
-                    self.give_back(at);
-                    self.waiting -= 1;
-                    if let Some(item) = item {
-                        drop_it(item);
-                    }
+                let next = self.next[place(at)];
+                // SAFETY: a place in a queue holds its item.
+                if gone(unsafe { self.items[place(at)].assume_init_ref() }) {
+                    drop_it(self.unlink(record, before, at));
                 } else {
                     before = at;
                 }
@@ -223,6 +206,11 @@ impl<T, const R: usize, const P: usize> Allowances<T, R, P> {
             }
         }
     }
+}
+
+/// The place a link names.
+fn place(link: u16) -> usize {
+    usize::from(link - 1)
 }
 
 impl<T, const R: usize, const P: usize> Default for Allowances<T, R, P> {

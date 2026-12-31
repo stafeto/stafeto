@@ -331,6 +331,13 @@ impl Pending {
         self.label
     }
 
+    /// The token alone, for a service that keeps many owed replies in little memory: it
+    /// answers each one itself (Token::reply), and a token it drops leaves its client waiting
+    /// for good.
+    pub fn into_token(mut self) -> Option<Token> {
+        self.token.take()
+    }
+
     /// Replies `bytes`, the status first, and `handles`, as
     /// Token::reply_handles; when the kernel refused the reply before it
     /// reached the request, the client gets the error as its status.
