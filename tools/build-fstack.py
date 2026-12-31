@@ -149,7 +149,7 @@ def relibc_commit() -> str:
 
 
 def stamp_text() -> str:
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     own = sha256(b"".join((PORT / name).read_bytes()
                           for name in (*OWN, "stafeto.patch", "fstack.ini")))
     own.update(b"".join(source.read_bytes() for source in PROBE_SOURCES))

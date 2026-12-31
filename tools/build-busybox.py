@@ -554,7 +554,7 @@ def build(utilities: bool, suid: bool = False, broken: bool = False) -> None:
     headers = sorted(COMPAT.rglob("*.h"))
     compatibility = sha256(b"".join(path.read_bytes() for path in headers)).hexdigest()
     # The script is part of the stamp: a patch it makes changes the objects.
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     own = sorted(OWN.rglob("*.c")) if utilities else []
     own_sources = sha256(b"".join(path.read_bytes() for path in own)).hexdigest()
     config_stamp = f"{VERSION} {SHA256} {PATCH} {sha256(" ".join(EXCLUDED_OBJECTS + BASE_OBJECTS + DIRECTORIES + names).encode()).hexdigest()} {compatibility} {own_sources} {script} relibc {relibc_commit()} unwind {" ".join(UNWIND_CFLAGS)} {PIC} ntpd-break={broken}\n"

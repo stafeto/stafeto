@@ -86,7 +86,7 @@ def engine_files(source: Path) -> list[str]:
 
 
 def main() -> None:
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     port = sha256(b"".join(p.read_bytes() for p in PORT + PORT_HEADERS)).hexdigest()
     libc = RELIBC / "lib" / "libc.a"
     if not (RELIBC / "include" / "stdio.h").exists() or not libc.exists():
