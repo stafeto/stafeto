@@ -167,8 +167,15 @@ impl Told {
     /// The level to tell now that `waiting` is the level of those who wait, if `moved`.
     pub fn due(&mut self, waiting: u8, ended: u32, walking: bool) -> Option<u8> {
         let tell = self.moved(waiting, ended, walking);
+        // The break `break-layerd-lend-kept` keeps the level it told: a waiter of a lower level
+        // that comes later does not take it down either.
+        let level = if cfg!(feature = "break-layerd-lend-kept") {
+            waiting.max(self.level)
+        } else {
+            waiting
+        };
         *self = Told {
-            level: waiting,
+            level,
             ended,
             walking,
             beat: false,

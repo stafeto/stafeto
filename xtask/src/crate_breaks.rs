@@ -285,7 +285,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     (
         "layerd/break-layerd-posted-unlent",
         "lent::tests::each_reason_makes_the_step_look_and_none_does_not",
-        "Look { posted: true, pending: false, commit_busy: false, build_moved: false }",
+        "Look { posted: true, pending: false, commit_busy: false, build_moved: false, waiting_moved: false }",
     ),
     (
         "layerd/break-layerd-remove-main",

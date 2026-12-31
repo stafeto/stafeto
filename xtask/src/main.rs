@@ -13311,7 +13311,10 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// static `posix-procs` grows by 3,244 bytes and crosses a page boundary,
 /// about 2.1 KiB of it the placement cases of the probe (procs.c) and the rest
 /// the layer. The read-only and writable segments keep their pages.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 14;
+/// With the variables of the caller (#1807) it is 601, measured with `process-steps 4` against
+/// 585 with the earlier procs.c and the same relibc (pin-6719da5b): the static probe calls
+/// catopen, getdate, tempnam and the reader of zone files, and their code is linked into it.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 25;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
