@@ -66,8 +66,9 @@ pub enum How {
     Lent,
     /// Raised to the level of the client it works for, cut at its ceiling.
     ToClient,
-    /// The request thread itself, at the level of the client it works for, under its budget.
-    AtClient,
+    /// Raises itself to the level of the client it works for and has no budget: the kernel holds
+    /// it at the `free` of its record.
+    ToClientCut,
     /// Asks for `level` and has no budget: the kernel holds it at the `free` of its record.
     CutAtFree,
     /// Stands at `other` once its budget is bound, at `level` with none.
@@ -92,7 +93,9 @@ impl How {
             How::Fixed => "fixed",
             How::Lent => "base level, lent the level of the highest request it serves",
             How::ToClient => "raised to the client's level",
-            How::AtClient => "the request thread at the client's level, under its budget",
+            How::ToClientCut => {
+                "raised to the client's level, held at the free level of its record"
+            }
             How::CutAtFree => "asks for this level, held at the free level of its record",
             How::WithBudget => "the other level once the budget is bound",
             How::ByJob => "set by the highest job",
@@ -226,14 +229,15 @@ pub const POSIX_REAPER: Row = row(
     How::CutAtFree,
     "services/process/src/reaper.rs",
 );
-/// The copy of a program's image, made on the loop's thread at the client's level.
+/// The copy of a program's image for a record of init's table, made on the adopter's thread at
+/// the client's level.
 pub const POSIX_COPY: Row = row(
     "posix-copy",
     52,
     52,
     0,
     None,
-    How::AtClient,
+    How::ToClientCut,
     "services/process/src/make.rs",
 );
 /// The thread of the process service that takes a restarted service's POSIX processes back.
