@@ -12684,6 +12684,41 @@ fn call_wait_max(tag: &str, kind: usize) -> u64 {
     }
 }
 
+/// The services of the image of `process-steps` that divide their waits, by their tags.
+const STEPS_WAITERS: [(&str, &str); 4] = [
+    ("1", "posix"),
+    ("2", "ramfs"),
+    ("4", "pipe"),
+    ("11", "entropy"),
+];
+
+/// The most a wait of a budgeted service of the image of `table` may last in `process-steps`, in
+/// ticks: the call, the wait for the replenishment of the caller (T - C) and the C of each other
+/// budgeted service, which may take it above 32 inside the wait. The C of the process service is
+/// left out: it is the callee, and its answer is the call. A service with no budget keeps
+/// CALL_WAIT_MAX.
+fn steps_wait_max(table: &[init::table::Record], tag: &str) -> u64 {
+    let Some((_, name)) = STEPS_WAITERS.iter().find(|(t, _)| *t == tag) else {
+        return CALL_WAIT_MAX;
+    };
+    let budget = |record: &init::table::Record| record.budgets.first().map(|b| (b.c_ns, b.t_ns));
+    let Some((c_ns, t_ns)) = table.iter().find(|r| r.name == *name).and_then(budget) else {
+        return CALL_WAIT_MAX;
+    };
+    let others: u64 = table
+        .iter()
+        .filter(|r| r.name != *name && r.name != "posix")
+        .filter_map(budget)
+        .map(|(c, _)| c / TICK_NS)
+        .sum();
+    CALL_WAIT_MAX + (t_ns - c_ns) / TICK_NS + others
+}
+
+/// A regression gate on every wait of `process-steps`, in ticks, chosen above the greatest seen
+/// with the budgets (79,327, FinishBinding of the RAM file service in the grid run); the bound of
+/// `steps_wait_max` is far above what the runs reach.
+const STEPS_WAIT_CHOSEN: u64 = 100_000;
+
 /// The kinds of the lines of the pipe service (tag 4), by the numbers of
 /// proto_pipe::Method.
 const PIPE_STEP_KINDS: [(usize, &str); 15] = [
@@ -13932,10 +13967,16 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
     // the heartbeat of every service must have been counted: without them
     // the accounting of waits is lost and the own parts above would hold the
     // waits again.
-    check_waits(
+    let tags = ["1", "2", "4", "6", "10", "11"];
+    let table = init::table::ramfs::POSIX_STEPS_TABLE;
+    check_waits_by(&outcome.lines, &tags, "process-steps", &|tag, _| {
+        steps_wait_max(table, tag)
+    })?;
+    check_waits_by(
         &outcome.lines,
-        &["1", "2", "4", "6", "10", "11"],
-        "process-steps",
+        &tags,
+        "process-steps (chosen gate)",
+        &|_, _| STEPS_WAIT_CHOSEN,
     )?;
     check_heartbeats(&outcome.lines)?;
     let ram_waits = longest_waits(&outcome.lines, "2");

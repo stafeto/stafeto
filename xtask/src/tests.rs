@@ -1353,6 +1353,21 @@ fn a_service_with_a_budget_may_wait_t_minus_c_more_in_its_own_calls() {
     assert!(check_waits(&line(355_813), &["5"], "t").is_err());
 }
 
+#[test]
+fn the_waits_of_process_steps_follow_the_budgets_of_its_table() {
+    let table = init::table::ramfs::POSIX_STEPS_TABLE;
+    // FinishBinding: the RAM file service's T - C and the C of pipe, clock and entropy.
+    assert_eq!(
+        steps_wait_max(table, "2"),
+        48_000 + 296_875 + 4_687 + 2 * 3_125
+    );
+    assert!(table.iter().all(|r| r.name != "tty"));
+    // init and the entropy device's driver have no budget.
+    for tag in ["6", "10"] {
+        assert_eq!(steps_wait_max(table, tag), CALL_WAIT_MAX);
+    }
+}
+
 /// The lines of a run for `getlimit_bound`: five services above the
 /// client with a step of kind 64 of 10,000 and a wait of 4,000, init with
 /// a notice of 8,000 and a heartbeat of 3,000.
