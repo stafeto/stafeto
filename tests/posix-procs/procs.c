@@ -3670,6 +3670,18 @@ static void proc_parents(void) {
     close(made);
     expect("the file is made beside the target of the link", stat("/pl-dir/made", &above) ? errno : 0, 0);
     expect("no file is made at the root", stat("/made", &above) == -1 ? errno : 0, ENOENT);
+    /* The same walk when a link leads into /proc and out again. */
+    char walk[64];
+    snprintf(walk, sizeof walk, "/proc/%d/../../pl-link/../linked", (int)getpid());
+    expect("a link into /proc and out again", symlink(walk, "/pl-out"), 0);
+    made = open("/pl-out", O_WRONLY | O_CREAT, 0644);
+    expect("open with O_CREAT through a link out of /proc", made >= 0 ? 0 : errno, 0);
+    close(made);
+    expect("the walk of the link ends beside its target", stat("/pl-dir/linked", &above) ? errno : 0, 0);
+    expect("the link makes no file at the root", stat("/linked", &above) == -1 ? errno : 0, ENOENT);
+    unlink("/linked");
+    unlink("/pl-dir/linked");
+    unlink("/pl-out");
     unlink("/made");
     unlink("/pl-dir/made");
     unlink("/pl-dir/target");

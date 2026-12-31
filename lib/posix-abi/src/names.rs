@@ -441,7 +441,17 @@ fn follow_redirects<T>(
                 if used > proto_fs::LINKS_MAX {
                     return Err(ELOOP);
                 }
-                length = posix_path::simplify(&found[..redirect.length], &mut next);
+                let text = &found[..redirect.length];
+                // A path below /proc goes as written: a `..` after a link in it goes up from
+                // where the link leads (`Files::resolve` applies those of the directories of
+                // processes).
+                length = if text.starts_with(b"/proc/") {
+                    next[..text.len()].copy_from_slice(text);
+                    next[text.len()] = 0;
+                    text.len()
+                } else {
+                    posix_path::simplify(text, &mut next)
+                };
                 redirected = true;
             }
         }
