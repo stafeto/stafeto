@@ -573,6 +573,8 @@ static int row_no_such_category(void) {
     return setlocale(-1, NULL) == NULL && setlocale(100, NULL) == NULL;
 }
 
+/* Rows 41, 46 and 47 passed before the locales by category too: they guard
+ * what must stay. The others failed there. */
 static int locales(void) {
     static const struct {
         int code;

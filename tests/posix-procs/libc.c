@@ -650,7 +650,8 @@ static int lc_wait_usage(void) {
 
 /* Six threads in wait4 for any child: five children end at once, the sixth
  * runs on. A thread that finds an ended child taken by another waits for the
- * next one, and each thread gets a child of its own. */
+ * next one, and each thread gets a child of its own. The race needs several
+ * CPUs: the row catches the earlier fault in `posix-procs smp 4`. */
 #define LC_REAPERS 6
 static void *lc_reap_any(void *arg) {
     struct rusage usage;
