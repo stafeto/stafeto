@@ -298,6 +298,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
             walking_breaks(machine, Some(args[2].as_str()))
         }
         Some("restartloop") if args.len() == 1 => restartloop(machine),
+        Some("clone-share") if args.len() == 1 => clone_share(machine),
+        Some("clone-share") if args.len() == 2 && args[1] == "break" => clone_share_break(machine),
         Some("poison") if args.len() == 1 => poison(machine),
         Some("poison") if args.len() == 2 && args[1] == "breaks" => poison_breaks(machine),
         Some("diechain") if args.len() == 1 => diechain(machine),
@@ -332,7 +334,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break] | late [break]] | walking [breaks] | lend-lock [breaks] | lend-walk [breaks] | lend-kill [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break] | late [break]] | walking [breaks] | lend-lock [breaks] | lend-walk [breaks] | lend-kill [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | clone-share [break] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1785,6 +1787,65 @@ pub fn diechain(machine: &qemu::Machine) -> Result<(), String> {
         "layer-posix diechain on {}: no call failed across three instances that ended at their first request (in {seconds} s): ok",
         machine.name
     );
+    Ok(())
+}
+
+const PASSED_CLONE_SHARE: &str = "layer-posix: clone share checks passed";
+
+/// Boots the probe of the users' shares of the layer service's sessions.
+fn clone_share_boot(
+    machine: &qemu::Machine,
+    layerd: &'static [&'static str],
+) -> Result<(qemu::Outcome, u64), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-cloneshare"],
+            layerd,
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    for l in output.lines.iter().filter(|l| l.contains("clone-share:")) {
+        println!("{l}");
+    }
+    Ok((output, seconds))
+}
+
+/// `layer-posix clone-share`: a user that takes every session the layer service gives it, by
+/// CLONE and by SESSION, leaves the superuser and another user their forks (#1837).
+pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = clone_share_boot(machine, &[])?;
+    if !output.lines.iter().any(|l| l.contains(PASSED_CLONE_SHARE)) {
+        return Err(format!(
+            "layer-posix clone-share: a check failed; last lines: {:?}",
+            &output.lines[output.lines.len().saturating_sub(20)..]
+        ));
+    }
+    println!(
+        "layer-posix clone-share on {}: in {seconds} s: ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// `layer-posix clone-share break`: with no share of a user (`break-layerd-clone-share`) the
+/// superuser's fork beside the clones fails.
+pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = clone_share_boot(machine, &["break-layerd-clone-share"])?;
+    let superuser_refused = output.lines.iter().any(|l| {
+        l.contains("beside the clones a fork of the superuser: errno ")
+            && !l.contains("a fork of the superuser: errno 0,")
+    });
+    if !superuser_refused {
+        return Err(format!(
+            "layer-posix clone-share break: the superuser still forked; last lines: {:?}",
+            &output.lines[output.lines.len().saturating_sub(20)..]
+        ));
+    }
+    println!("layer-posix clone-share break: caught in {seconds} s");
     Ok(())
 }
 

@@ -17541,6 +17541,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         // A request that ends the service every time: four instances end, then EIO, and init marks
         // nothing broken (#916); and the break with no limit.
+        // The shares of the users in the layer service's sessions (#1837), and the break that
+        // takes them away.
+        job("layer-posix clone-share", || {
+            layer_posix::clone_share(&qemu::VIRT)
+        }),
+        job("layer-posix clone-share break", || {
+            layer_posix::clone_share_break(&qemu::VIRT)
+        }),
         job("layer-posix poison", || layer_posix::poison(&qemu::VIRT)),
         job("layer-posix poison breaks", || {
             layer_posix::poison_breaks(&qemu::VIRT)

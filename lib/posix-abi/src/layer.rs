@@ -193,6 +193,7 @@ pub unsafe fn init(session: Option<Handle<Channel>>) {
 /// The child's only thread, before anything else of the layer runs.
 pub unsafe fn after_fork(session: Option<Handle<Channel>>) {
     SESSION.store(session.map_or(0, |s| s.into_raw().0), Ordering::Release);
+    BOUND.store(false, Ordering::Release);
     CLOSE_FAILED.store(false, Ordering::Release);
     // The turns are of the parent's threads.
     TURNS.with(|turns| *turns = posix_fs::turns::Turns::new());
@@ -231,7 +232,7 @@ pub static stafeto_layer_client: u8 = 1;
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// Why a try to take the session did not end it.
-enum Attempt {
+pub(crate) enum Attempt {
     /// The process service has no root (UNREGISTERED) yet.
     NoRoot,
     /// The table of init has no layer service (ABSENT): none will come.
@@ -243,7 +244,7 @@ enum Attempt {
 }
 
 /// The root of the service from the process service (TakeRoot).
-fn take_root() -> Result<Handle<Channel>, Attempt> {
+pub(crate) fn take_root() -> Result<Handle<Channel>, Attempt> {
     TAKEN[0].fetch_add(1, Ordering::Relaxed);
     let mut request = Writer::new();
     proto_process::take_root(proto_process::ROOT_LAYER, &mut request)
@@ -275,7 +276,7 @@ fn take_root() -> Result<Handle<Channel>, Attempt> {
 
 /// Whether a status asks the caller to ask again: the service has no job free, or it builds its
 /// index.
-fn is_busy(status: u32) -> bool {
+pub(crate) fn is_busy(status: u32) -> bool {
     if status == pure::STARTING {
         STARTING_ANSWERS.fetch_add(1, Ordering::Relaxed);
         return true;
@@ -334,7 +335,7 @@ pub fn starting_answers() -> u32 {
 
 /// A session from the root: SESSION with a copy of the identity session, which the service vouches
 /// for before it answers. One try.
-fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
+pub(crate) fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
     TAKEN[1].fetch_add(1, Ordering::Relaxed);
     let request = NameMethod::Session.header().bytes();
     let copy = crate::data::identity_copy().map_err(Attempt::Failed)?;
@@ -377,6 +378,10 @@ static TAKE: posix_sync::LayerLock = posix_sync::LayerLock::new();
 /// with no layer service answers ABSENT there); after that a session that died is taken again by the
 /// call that needs it, which waits under the rules of its operation (`ensure`).
 static HAD_SESSION: AtomicBool = AtomicBool::new(false);
+/// Whether the service is known to have bound the session to an identity: SESSION answers a bound
+/// one, BIND binds it. A CLONE of an unbound session counts for the unnamed (#1837), so the layer
+/// binds before it clones.
+static BOUND: AtomicBool = AtomicBool::new(false);
 
 /// The same for a process service that has no root of the layer service yet (UNREGISTERED): the
 /// service registers its root before it builds its index. A root that does not come in five
@@ -392,7 +397,7 @@ fn pause(firm: bool) -> Result<(), i32> {
 
 /// The session of the process: the one it has, or one taken now. `firm`: the waits go to their
 /// end at any handler (the operation has no EINTR in POSIX), the window bounds them.
-fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
+pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
     take(firm).map_err(|failed| match failed {
         Taking::Absent => EIO,
         Taking::Errno(errno) => errno,
@@ -424,6 +429,7 @@ fn take(firm: bool) -> Result<rt::abi::Handle, Taking> {
             match take_root().and_then(|root| take_session(&root)) {
                 Ok(session) => {
                     let raw = session.into_raw();
+                    BOUND.store(true, Ordering::Release);
                     SESSION.store(raw.0, Ordering::Release);
                     HAD_SESSION.store(true, Ordering::Release);
                     return Ok(raw);
@@ -469,6 +475,7 @@ fn forget(raw: rt::abi::Handle) {
         .is_ok()
     {
         REBIRTHS.fetch_add(1, Ordering::AcqRel);
+        BOUND.store(false, Ordering::Release);
         CLOSE_FAILED.store(false, Ordering::Release);
         DIRS.with(|cells| {
             for dir in cells.iter_mut().flatten() {
@@ -500,7 +507,7 @@ struct Got {
 
 /// BIND with a copy of the identity session: INVALID_ARGUMENT for a session that is bound already
 /// (a thread of the process was first) counts as done.
-fn bind(session: rt::abi::Handle) -> Result<(), i32> {
+pub(crate) fn bind(session: rt::abi::Handle) -> Result<(), i32> {
     TAKEN[2].fetch_add(1, Ordering::Relaxed);
     let request = NameMethod::Bind.header().bytes();
     let channel = Handle::<Channel>::borrowed(session);
@@ -514,8 +521,10 @@ fn bind(session: rt::abi::Handle) -> Result<(), i32> {
         };
         let mut buffer = [0; MESSAGE_MAX];
         match Reader::new(reply.bytes(&mut buffer)).u32() {
-            Ok(0) => return Ok(()),
-            Ok(proto_fs::INVALID_ARGUMENT) => return Ok(()),
+            Ok(0 | proto_fs::INVALID_ARGUMENT) => {
+                BOUND.store(true, Ordering::Release);
+                return Ok(());
+            }
             Ok(status) if is_busy(status) && busy.wait()? => {}
             Ok(status) => return Err(errno_of(status)),
             Err(_) => return Err(EIO),
@@ -2289,7 +2298,13 @@ pub fn clone_for_child(
     }
     let mut w = Writer::new();
     n::write_clone(plan.handles(), &mut w).map_err(write_failed)?;
-    let channel = Handle::<Channel>::borrowed(session().ok_or(EIO)?);
+    let session = session().ok_or(EIO)?;
+    if !BOUND.load(Ordering::Acquire) {
+        // A BIND that fails leaves the clone to the share of the unnamed; the CLONE says what
+        // is wrong with the service.
+        let _ = bind(session);
+    }
+    let channel = Handle::<Channel>::borrowed(session);
     let mut busy = Busy::new();
     loop {
         let mut reply = match rt::sys::send(&channel, w.as_bytes()) {

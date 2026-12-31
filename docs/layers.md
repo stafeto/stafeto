@@ -42,7 +42,9 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 | Directories of the volume open at once | 32 | ENFILE |
 | Clones of one process tree in the data file service | 32 | EAGAIN |
 | Sessions of the layer service | 192 | ENFILE for a CLONE, which leaves the last 4 places free |
-| Sessions one process holds in the layer service | 16 | ENFILE |
+| Sessions of one user other than 0 in the layer service | 112 | ENFILE for a CLONE or a SESSION; such a user leaves 32 places free (#1837) |
+| Sessions cloned before a BIND, for user 0 or for nobody | 32 | ENFILE for the CLONE of a session that was not bound |
+| Sessions one process holds in the layer service | 16 | ENFILE; an unbound session pays for its clones itself, and BIND moves a session to its process without a check |
 | Places of a table of sessions kept for the root of a service | 4 | only the root's own session and the clones a verification through the root makes take them |
 | Directory descriptions in the layer service | 128 | ENFILE |
 | Directory descriptions one session of the layer service holds | 16 | ENFILE |

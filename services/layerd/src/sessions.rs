@@ -6,8 +6,13 @@
 //! and the last `ROOT_PLACES` stay for SESSION through the root, the request with which a loader
 //! gives a started program its session (a program of any user, a set-ID program among them). A
 //! process whose CLONEs fill the other places cannot stop the next start.
+//!
+//! Each place counts for a real user ID, the one the process service vouched for (#1837): a user
+//! other than 0 holds `USER_MOST` places at most and leaves `RESERVE` free, which holds the root's
+//! places. A CLONE of a session that no identity was bound to, made for user 0 or for nobody, counts
+//! for `UNNAMED`: a program of the 0.11 series clones before it binds.
 
-use proto_wire::clones::ROOT_PLACES;
+use proto_wire::clones::{OTHER_USERS_MIN, ROOT_PLACES, UNNAMED};
 
 /// The sessions the loop and the table of identities keep: a session for each process that uses
 /// the layered root, and the root's own. A session of a process that never sends a request holds
@@ -15,6 +20,16 @@ use proto_wire::clones::ROOT_PLACES;
 pub const SESSIONS: usize = 192;
 /// The sessions one process holds at most (one for the process and some for its clones).
 pub const PER_PROCESS: usize = 16;
+/// The places of one user other than 0 at most.
+pub const USER_MOST: usize = 112;
+/// The places that the users other than 0 leave free.
+pub const RESERVE: usize = 32;
+/// The places of `UNNAMED` at most.
+pub const UNNAMED_MOST: usize = 32;
+const _: () = assert!(
+    USER_MOST + UNNAMED_MOST + RESERVE + OTHER_USERS_MIN <= SESSIONS && ROOT_PLACES <= RESERVE,
+    "a user's share, the unnamed and the reserve leave places to the other users"
+);
 const _: () = assert!(
     PER_PROCESS + ROOT_PLACES < SESSIONS,
     "a process's share and the places kept for the root fit the table"
@@ -42,9 +57,31 @@ pub fn admit(held: usize, free: usize, root: bool) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Whether `user`, who holds `held` places, may have another when `free` are free.
+pub fn user_room(user: u32, held: usize, free: usize) -> bool {
+    let most = match user {
+        0 => return true,
+        UNNAMED => UNNAMED_MOST,
+        _ => USER_MOST,
+    };
+    free > RESERVE && held < most
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The users other than 0 stop at their shares and at the reserve; user 0 does not.
+    #[test]
+    fn a_user_stops_at_its_share_and_at_the_reserve() {
+        assert!(user_room(1000, USER_MOST - 1, SESSIONS - USER_MOST));
+        assert!(!user_room(1000, USER_MOST, SESSIONS - USER_MOST));
+        assert!(user_room(UNNAMED, UNNAMED_MOST - 1, SESSIONS));
+        assert!(!user_room(UNNAMED, UNNAMED_MOST, SESSIONS));
+        assert!(!user_room(1001, 0, RESERVE), "the reserve");
+        assert!(user_room(1001, 0, RESERVE + 1));
+        assert!(user_room(0, SESSIONS, 1));
+    }
 
     /// A table filled by clones of many processes still has its places for the root's SESSION.
     #[test]

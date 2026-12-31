@@ -458,6 +458,8 @@ lane 0: layer-posix restartloop
 lane 0: layer-posix restartloop breaks
 lane 0: layer-posix diechain
 lane 0: layer-posix diechain breaks
+lane 0: layer-posix clone-share
+lane 0: layer-posix clone-share break
 lane 0: layer-posix poison
 lane 0: layer-posix poison breaks
 lane 0: layer-posix freeze

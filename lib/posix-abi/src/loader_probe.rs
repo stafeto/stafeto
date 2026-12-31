@@ -483,3 +483,106 @@ pub fn places_fill() -> i32 {
     }
     made
 }
+
+/// The probe of the users' shares in the layer service's sessions (#1837).
+#[cfg(feature = "layer")]
+pub mod layer_fill {
+    use crate::constants::EIO;
+    use crate::layer;
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use proto_fs::names as n;
+    use proto_wire::{Reader, Writer};
+    use rt::abi::MESSAGE_MAX;
+    use rt::handle::{Channel, Handle};
+
+    // ---------------------------------------------------------------- the probe of the shares
+
+    /// The sessions a probe of the shares keeps (`probe_fill`).
+    static FILLED: [AtomicU64; 200] = [const { AtomicU64::new(0) }; 200];
+
+    /// What `probe_fill` takes: a chain of CLONE with no descriptions from the process's session as it
+    /// stands (0) or bound first (1), SESSION through the root (2), or CLONE from the process's own
+    /// session alone, unbound (3).
+    pub const FILL_CHAIN: u32 = 0;
+    pub const FILL_BOUND_CHAIN: u32 = 1;
+    pub const FILL_SESSION: u32 = 2;
+    pub const FILL_OWN: u32 = 3;
+
+    /// The probe of the users' shares (`cargo xtask layer-posix clone-share`): takes sessions until
+    /// the service refuses, and keeps them. Returns how many, with the errno of the refusal in
+    /// `refusal`; -1 when it could not ask.
+    pub fn probe_fill(kind: u32, refusal: &mut i32) -> i32 {
+        *refusal = 0;
+        let Ok(own) = layer::ensure(true) else {
+            return -1;
+        };
+        if kind == FILL_BOUND_CHAIN && layer::bind(own).is_err() {
+            return -1;
+        }
+        let root = match kind {
+            FILL_SESSION => match layer::take_root() {
+                Ok(root) => Some(root),
+                Err(_) => return -1,
+            },
+            _ => None,
+        };
+        let mut w = Writer::new();
+        if n::write_clone(&[], &mut w).is_err() {
+            return -1;
+        }
+        // A chain goes on from the last session an earlier fill kept.
+        let mut last = own;
+        if kind == FILL_CHAIN {
+            for kept in &FILLED {
+                match kept.load(Ordering::Relaxed) {
+                    0 => break,
+                    raw => last = rt::abi::Handle(raw),
+                }
+            }
+        }
+        let mut made = 0;
+        for kept in FILLED
+            .iter()
+            .filter(|kept| kept.load(Ordering::Relaxed) == 0)
+        {
+            let taken = match &root {
+                Some(root) => match layer::take_session(root) {
+                    Ok(session) => Ok(session),
+                    Err(layer::Attempt::Failed(errno)) => Err(errno),
+                    Err(_) => Err(EIO),
+                },
+                None => probe_clone(last, w.as_bytes()),
+            };
+            match taken {
+                Ok(session) => {
+                    let raw = session.into_raw();
+                    if kind != FILL_OWN {
+                        last = raw;
+                    }
+                    kept.store(raw.0, Ordering::Relaxed);
+                    made += 1;
+                }
+                Err(errno) => {
+                    *refusal = errno;
+                    break;
+                }
+            }
+        }
+        made
+    }
+
+    fn probe_clone(from: rt::abi::Handle, request: &[u8]) -> Result<Handle<Channel>, i32> {
+        let channel = Handle::<Channel>::borrowed(from);
+        let mut busy = crate::data::Busy::new();
+        loop {
+            let mut reply = rt::sys::send(&channel, request).map_err(|_| EIO)?;
+            let mut buffer = [0; MESSAGE_MAX];
+            match Reader::new(reply.bytes(&mut buffer)).u32() {
+                Ok(0) => return reply.handles.take::<Channel>(0).map_err(|_| EIO),
+                Ok(status) if layer::is_busy(status) && busy.wait()? => {}
+                Ok(status) => return Err(posix_fs::layer::errno_of(status)),
+                Err(_) => return Err(EIO),
+            }
+        }
+    }
+}

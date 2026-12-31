@@ -490,7 +490,12 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   the clock for its `fork` (stafeto#1835). The network service holds the
   clones of one user to 192 of the 324 places of a stack instance
   (stafeto#1837); the first `fork` of a process with a socket waits for the
-  answer of a thread that asks who it is, at least 1 ms.
+  answer of a thread that asks who it is, at least 1 ms. In the layer service
+  one user other than 0 holds 112 of the 192 sessions, so a user can have 112
+  processes with files of the layered root open. Two hostile users can fill
+  the table down to the 32 places kept for user 0. Sessions that were cloned
+  before they were bound share 32 places, which every program of the 0.11
+  series that forks before its first name takes from.
   In the RAM file service a session and the image of a program each take a
   place. A place counts for the real user ID that the process service
   vouched for: a clone counts for its creator until a process binds it, and
