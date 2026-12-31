@@ -1,6 +1,10 @@
 # WireGuard on one vCPU
 
-The VPN image of stafeto carried one TCP stream at 560 Mbit/s in both directions on an AWS c6g.medium, which was the rate the sender was capped at. These are the figures of one session on 26 December 2026. They hold no comparison with another server, which #886 still has to make.
+The VPN image of stafeto carried one TCP stream at 560 Mbit/s in both directions on an AWS c6g.medium, which was the rate the sender was capped at. These are the figures of one session on 26 December 2026. Linux is faster: in another series of the same day it carried 37 % more on the same instance type (the section below).
+
+## Beside Linux
+
+By the medians of 4 boots of each system on a c6g.medium, Linux carried 37 % more: 1470 against 1073 Mbit/s up and 1473 against 1079 Mbit/s down, one TCP stream of 5 s in each direction in each boot, with a c6g.xlarge as the other end. The details and limits are in [the notes of 0.11.0](releases/0.11.0.md#the-vpn-tunnel-beside-linux). The figures of the sections below are from the earlier session, with a send ring of 64 frames in the tunnel service (256 since).
 
 ## Setup
 

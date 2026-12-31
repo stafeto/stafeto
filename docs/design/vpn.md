@@ -1,5 +1,7 @@
 # WireGuard peer protocol (#886)
 
+The guide of the image and its threat note are in [docs/vpn.md](../vpn.md).
+
 ## W1: one configured peer
 
 `lib/wg` implements the [WireGuard protocol](https://www.wireguard.com/protocol/)

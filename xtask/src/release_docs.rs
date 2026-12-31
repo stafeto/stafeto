@@ -322,6 +322,9 @@ mod tests {
         let mut docs = documents();
         docs.push("docs/layers.md".to_owned());
         docs.push("docs/data.md".to_owned());
+        docs.push("docs/vpn.md".to_owned());
+        docs.push("docs/vpn-bench.md".to_owned());
+        docs.push("SECURITY.md".to_owned());
         for doc in docs {
             let text = text_of(&doc);
             let dir = Path::new(&doc).parent().unwrap().to_owned();

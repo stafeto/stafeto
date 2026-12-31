@@ -4,6 +4,10 @@
 
 Only the latest release series receives security fixes. That is the series 0.11, from release 0.11.0. There are no installed systems to keep running, so fixes are not backported to older series.
 
+## The VPN image
+
+What the VPN image protects, what it does not, and what its console prints is in [docs/vpn.md, "Threats and limits"](docs/vpn.md#threats-and-limits).
+
 ## Reporting a vulnerability
 
 Report it in one of two ways: send an email to security@stafeto.org, or open a private report on GitHub (the tab Security of the repository, "Report a vulnerability"). Either way, include:
