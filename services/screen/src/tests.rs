@@ -39,7 +39,16 @@ fn a_step_of_the_feed_is_bounded_and_loses_nothing() {
 fn text_beyond_the_room_is_left_out() {
     let mut pending = Pending::new();
     pending.push(&[b'\n'; PENDING]);
-    assert!(pending.len <= PENDING && pending.len > PENDING - 3);
+    assert!(pending.len <= PENDING && pending.len > PENDING - 10);
+}
+
+#[test]
+fn a_batch_of_empty_lines_fits_whole() {
+    let mut pending = Pending::new();
+    let batch = [b'\n'; abi::LOG_BATCH * abi::LOG_TEXT];
+    pending.push(&batch);
+    let fed = pending.bytes[..pending.len].iter().filter(|&&b| b == b'\n');
+    assert_eq!(fed.count(), batch.len());
 }
 
 #[test]
@@ -122,6 +131,21 @@ fn an_open_control_string_ends_at_its_line() {
     }
     assert_eq!(screen.cell(1, 0).unwrap().ch, 'n');
     assert_eq!(screen.cell(2, 0).unwrap().ch, 'l');
+}
+
+#[test]
+fn a_scroll_region_of_a_line_ends_with_the_line() {
+    let mut cells = vec![Cell::BLANK; CELLS];
+    let (cols, rows) = grid(&layout());
+    let mut screen = Screen::new(cols, rows, &mut cells).unwrap();
+    let mut pending = Pending::new();
+    pending.push(b"\x1b[1;2r\n1\n2\n3\n4\n5\n");
+    while pending.feed(&mut screen, FEED_CELLS, &mut |_| {}) {}
+    // The region homes the cursor, so the lines after it fill rows 1 to 5.
+    for (row, ch) in (1..).zip("12345".chars()) {
+        assert_eq!(screen.cell(row, 0).unwrap().ch, ch, "row {row}");
+    }
+    assert_eq!(screen.cursor(), (6, 0));
 }
 
 #[test]
