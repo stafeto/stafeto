@@ -3202,7 +3202,7 @@ fn ready_does_not_wait_for_the_job_and_a_request_is_served_between_its_steps() {
         before_ready < 400,
         "{before_ready} reads before READY: the job did not wait for the first request"
     );
-    rig.server = Box::new(server);
+    *rig.server = server;
     rig.bind(OWNER, user(1000, 100, &[]));
     // One entry a step: each step is short, and requests between them are answered.
     let (mut steps, mut longest) = (0u32, 0u64);

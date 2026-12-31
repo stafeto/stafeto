@@ -160,9 +160,7 @@ pub fn clones_break(machine: &qemu::Machine) -> Result<(), String> {
     cmd.args(qemu::ICOUNT);
     let output = run_until(cmd, crate::BOOT_TIMEOUT, Some(B_ENDS), &kernel.elf)?;
     if !output.lines.iter().any(|l| l == REFUSED) {
-        return Err(format!(
-            "entropy clones-break: break-entropy-own-clones was not caught"
-        ));
+        return Err("entropy clones-break: break-entropy-own-clones was not caught".to_owned());
     }
     println!("entropy clones-break: break-entropy-own-clones is caught");
     Ok(())
@@ -1128,7 +1126,7 @@ mod tests {
     const B: &str =
         "entropy-probe: key 0202020202020202020202020202020202020202020202020202020202020202";
 
-    const GOOD: [&str; 21] = [
+    const GOOD: [&str; 22] = [
         DRIVER_LINE,
         SEEDED,
         WAITED,
