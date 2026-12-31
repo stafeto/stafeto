@@ -472,8 +472,7 @@ fn main(_: u64) -> u64 {
     let refused = !nvme_blk::matches(&found.serial, &found.vendor_name, &want);
     #[cfg(feature = "probe-mismatch-faults")]
     if refused && nvme_blk::more(own) {
-        // SAFETY: an undefined instruction, the fault this probe is for.
-        unsafe { core::arch::asm!("udf #0") };
+        fault();
     }
     #[cfg(feature = "probe-mismatch-fails")]
     if refused && nvme_blk::more(own) {
@@ -1059,15 +1058,10 @@ const METHODS: &[u16] = &[
     Method::Id.number(),
 ];
 
-/// CRASH: a load from page 0 ends the service with a fault while the controller still has its
-/// queues; init stops the controller before it lets the DMA objects go, and starts the service
-/// again.
-#[cfg(feature = "crash")]
-fn crash(r: &Request<'_>) -> Answer {
-    if r.body().finish().is_err() {
-        return Answer::Status(Status::BadSize);
-    }
-    // SAFETY: the load is the fault the method exists for; the thread never runs after it.
+/// Ends the service with a fault: a load from page 0, after which the thread never runs.
+#[cfg(any(feature = "crash", feature = "probe-mismatch-faults"))]
+fn fault() {
+    // SAFETY: the load is the fault the callers exist for.
     unsafe {
         core::arch::asm!(
             "ldr {t}, [{a}]",
@@ -1076,6 +1070,17 @@ fn crash(r: &Request<'_>) -> Answer {
             options(nostack, readonly),
         )
     };
+}
+
+/// CRASH: a load from page 0 ends the service with a fault while the controller still has its
+/// queues; init stops the controller before it lets the DMA objects go, and starts the service
+/// again.
+#[cfg(feature = "crash")]
+fn crash(r: &Request<'_>) -> Answer {
+    if r.body().finish().is_err() {
+        return Answer::Status(Status::BadSize);
+    }
+    fault();
     Answer::Status(Status::Kernel(Error::BadState))
 }
 
