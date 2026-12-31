@@ -1387,10 +1387,11 @@ files = [
         assert_eq!(mesa.build_depends, ["libcxx"]);
         assert!(mesa.files.is_empty());
         // The Wayland stack (plan G8v): libwayland links libffi, weston links
-        // libwayland and libxkbcommon; none installs a file yet.
+        // libwayland, libxkbcommon, pixman and libffi, whose notices travel with it;
+        // none installs a file yet.
         assert_eq!(get("wayland").build_depends, ["libffi"]);
         let weston = get("weston");
-        assert_eq!(weston.build_depends, ["wayland", "xkbcommon"]);
+        assert_eq!(weston.build_depends, ["wayland", "xkbcommon", "pixman", "libffi"]);
         assert_eq!(weston.group(), Group::Game);
         for name in ["libffi", "wayland", "xkbcommon", "weston"] {
             assert!(get(name).files.is_empty(), "{name}");

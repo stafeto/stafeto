@@ -63,7 +63,9 @@ def matches(path: Path, expected: str) -> bool:
 
 
 def is_gpl(expression: str) -> bool:
-    """Whether the licence expression names a GPL family licence."""
+    """Whether the licence expression names a GPL family licence. One with an
+    exception that asks for no source (Bison's, on weston's parser) counts
+    too: shipping the source does no harm."""
     return re.search(r"GPL", expression) is not None
 
 
