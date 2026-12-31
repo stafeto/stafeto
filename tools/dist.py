@@ -457,7 +457,7 @@ def pack(args: argparse.Namespace) -> None:
     write_tar_xz(out / f"{board.name}.tar.xz", board)
     for name in (kernel_archive(version), kit_archive(version), sources_archive(version)):
         shutil.copy(staged / name, out / name)
-    disks = [staged / f"aws-{kind}.raw.xz" for kind in ("root", "data")]
+    disks = [staged / f"aws-{kind}.raw.xz" for kind in ("root", "data", "vpn")]
     if any(disk.exists() for disk in disks):
         for disk in disks:
             shutil.copy(disk, out / f"stafeto-{version}-{disk.name}")

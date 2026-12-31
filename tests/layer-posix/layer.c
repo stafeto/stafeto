@@ -1656,6 +1656,55 @@ static int the_numbers_go_on_and_the_owners_are_kept(void) {
 
 static int failures;
 
+/* One way through a link to /proc/mounts, which begins with the line of the layered root. */
+static int leads_to_the_mounts(const char *path) {
+    char buf[PATH_MAX], head[8] = {0};
+    struct stat st;
+    int fd = open(path, O_RDONLY);
+    LP_CHECK(fd >= 0 && read(fd, head, 7) == 7 && !memcmp(head, "overlay", 7) && close(fd) == 0);
+    LP_CHECK(stat(path, &st) == 0 && S_ISREG(st.st_mode));
+    LP_CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode));
+    LP_CHECK(access(path, R_OK) == 0 && FAILS(access(path, W_OK), EROFS));
+    LP_CHECK(readlink(path, buf, sizeof buf) == 12 && !memcmp(buf, "/proc/mounts", 12));
+    LP_CHECK(realpath(path, buf) != NULL && !strcmp(buf, "/proc/mounts"));
+    LP_CHECK(FAILS(open(path, O_RDONLY | O_NOFOLLOW), ELOOP));
+    LP_CHECK(FAILS(open(path, O_WRONLY), EROFS));
+    /* No file of /proc is a program. */
+    pid_t child;
+    char *argv[] = {"mtab", NULL};
+    LP_CHECK(posix_spawn(&child, path, NULL, NULL, argv, NULL) == EACCES);
+    LP_CHECK(FAILS(chmod(path, 0644), EROFS));
+    return 0;
+}
+
+/* A symbolic link into /proc is followed (stafeto#1823): /etc/mtab of the lower set, and links of
+ * the layer of the user and of /tmp. */
+static int links_into_proc(void) {
+    char pid[32], path[PATH_MAX];
+    struct stat st;
+    LP_CHECK(leads_to_the_mounts("/etc/mtab") == 0);
+    int etc = open("/etc", O_RDONLY | O_DIRECTORY);
+    int fd = openat(etc, "mtab", O_RDONLY);
+    LP_CHECK(fd >= 0 && close(fd) == 0 && close(etc) == 0);
+    FILE *table = setmntent("/etc/mtab", "r");
+    LP_CHECK(table != NULL && getmntent(table) != NULL);
+    endmntent(table);
+    LP_CHECK(symlink("/proc/mounts", "/etc/w-mounts") == 0);
+    LP_CHECK(leads_to_the_mounts("/etc/w-mounts") == 0 && unlink("/etc/w-mounts") == 0);
+    LP_CHECK(symlink("/proc/mounts", "/tmp/w-mounts") == 0);
+    LP_CHECK(leads_to_the_mounts("/tmp/w-mounts") == 0 && unlink("/tmp/w-mounts") == 0);
+    snprintf(path, sizeof path, "/proc/%d", (int)getpid());
+    snprintf(pid, sizeof pid, "%s", path);
+    LP_CHECK(symlink(pid, "/etc/w-pid") == 0);
+    LP_CHECK(stat("/etc/w-pid", &st) == 0 && S_ISDIR(st.st_mode));
+    LP_CHECK(stat("/etc/w-pid/stat", &st) == 0 && S_ISREG(st.st_mode));
+    fd = open("/etc/w-pid/status", O_RDONLY);
+    LP_CHECK(fd >= 0 && close(fd) == 0);
+    LP_CHECK(chdir("/etc/w-pid") == 0 && getcwd(path, sizeof path) != NULL && !strcmp(path, pid));
+    LP_CHECK(chdir("/") == 0 && unlink("/etc/w-pid") == 0);
+    return 0;
+}
+
 static void run_check(const char *name, int (*check)(void)) {
     int code = check();
     if (code == 0) {
@@ -1729,6 +1778,7 @@ static int first(void) {
     run_check("a set-ID program is given the service's session", slot_checks);
     run_check("a set-ID program keeps the genuine session and binds it", setid_keeps_the_genuine_session);
     run_check("the directory of the layers is hidden from programs", layers_directory_is_hidden);
+    run_check("a link into /proc is followed", links_into_proc);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;
@@ -3342,6 +3392,33 @@ static int the_stack_is_the_same_after_a_restart(void) {
         LP_CHECK(has_bytes(name, "m\n"));
     }
     LP_CHECK(run_helper("list", "2", "2") == 0);
+    return 0;
+}
+
+/* The third boot: the service checks its two sealed layers at the first quiet moment, and a FREEZE
+ * meets that check (`probe-slow-check` holds its first job at the hasher). The host looks for the
+ * line of the check that gave way to the seal, and for the seal of the layer 02 ahead of the check
+ * of the layer 00. */
+static int a_freeze_beside_the_check_of_the_service_is_answered(void) {
+    nanosleep(&(struct timespec){5, 0}, NULL);
+    LP_CHECK(run_helper("freeze", "third", "reply") == 0);
+    return 0;
+}
+
+/* One session takes no result of two freezes: it gets no third key, and another session does. */
+static int a_session_that_takes_no_result_holds_two_and_another_is_served(void) {
+    LP_CHECK(run_helper("hoard", NULL, NULL) == 0);
+    return 0;
+}
+
+static int sealfirst_first(void) {
+    run_check("a freeze beside the check of the service is answered", a_freeze_beside_the_check_of_the_service_is_answered);
+    run_check("a session that takes no result holds two and another is served", a_session_that_takes_no_result_holds_two_and_another_is_served);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: seal first checks passed\n");
     return 0;
 }
 
@@ -5186,6 +5263,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "copyreread") == 0) return copyreread_first();
     if (argc > 1 && strcmp(argv[1], "freeze") == 0) return freeze_first();
     if (argc > 1 && strcmp(argv[1], "freezereread") == 0) return freezereread_first();
+    if (argc > 1 && strcmp(argv[1], "sealfirst") == 0) return sealfirst_first();
     if (argc > 1 && strcmp(argv[1], "rollback") == 0) return rollback_first();
     if (argc > 1 && strcmp(argv[1], "rollbackreread") == 0) return rollbackreread_first();
     if (argc > 1 && strcmp(argv[1], "copyrace") == 0) return race_first();

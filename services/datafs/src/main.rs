@@ -79,6 +79,16 @@ fn serve_line() {
     );
 }
 
+/// No session: the worker makes it (`worker::connect_disk`). The break connects here, before
+/// REGISTER, where init's hold of the call keeps this thread from registering and beating.
+fn early_session(_parent: &Handle<Channel>) -> abi::Handle {
+    #[cfg(feature = "break-datafs-connect-first")]
+    if let Ok(session) = rt::service::connect(_parent, "datadisk") {
+        return session.into_raw();
+    }
+    abi::Handle(0)
+}
+
 fn main(_: u64) -> u64 {
     let Ok(mut s) = rt::startup() else {
         return NO_START_DATA;
@@ -92,9 +102,6 @@ fn main(_: u64) -> u64 {
     let work = rt::budget::take(&mut s, worker::WORK);
     let args = ServiceArgs::read(s.args()).ok();
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
-    // The record `datadisk` is optional: a machine without a data volume has none, and the service
-    // answers every request with "not mounted" (the worker finds no session of a disk).
-    let blk = rt::service::connect(&s.parent, "datadisk").ok();
     let Ok(channel) = sys::channel_create(1) else {
         return NOT_REGISTERED;
     };
@@ -132,10 +139,9 @@ fn main(_: u64) -> u64 {
     };
     for (i, raw) in [
         (worker::PROCESS, s.process.raw()),
-        (
-            worker::BLK_SESSION,
-            blk.map_or(abi::Handle(0), |h| h.into_raw()),
-        ),
+        // The worker connects to the disk service: init holds that call until the service is
+        // ready, and this thread registers and beats meanwhile (stafeto#431).
+        (worker::BLK_SESSION, early_session(&s.parent)),
         (worker::WAKE, done.into_raw()),
         (worker::PARENT, s.parent.raw()),
     ] {

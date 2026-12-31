@@ -141,7 +141,11 @@ sends to PID 1 with `kill` or `sigqueue` asks init for an orderly stop of
 the whole system: `SIGTERM` restarts the machine and the other two power it
 off, the meanings BusyBox `init` gives them. On the Raspberry Pi 5,
 released image included, a power off restarts the board (`docs/pi5-boot.md`). A script that runs `kill 1` as
-root therefore restarts the machine. `reboot -f` and `poweroff -f` go
+root therefore restarts the machine. A caller that is not root is told
+`only root may stop the system`. Before the stop `reboot` prints a line
+about the starts in a row, from the fourth start and in the safe modes, and
+`poweroff` on a Raspberry Pi 5 says that the board restarts.
+`reboot -f` and `poweroff -f` go
 the same way, so they do not help when the process service hangs: then the
 power button or a stop from outside remains. Any other user gets `EPERM`, and
 `kill(-1)` leaves PID 1 alone. The clock service asks the process service for
@@ -488,12 +492,18 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   a program under another effective ID counts for its caller. A user other
   than 0 holds 192 places at most and leaves 32 free, which user 0 takes. So
   one such user at its share leaves the `fork` and set-ID starts of user 0,
-  and the `fork` of another user, the places they need in this service. What
-  still stops a start: several users other than 0 can together take every
-  place outside the 32, after which only user 0 starts programs; and a change of
-  real user ID moves the places of a process with no check. The pipe
-  service counts its clones by the tree of processes with no share for a
-  user (below).
+  and the `fork` of another user, the places they need in this service. A
+  user at its share is refused its own starts and `exec` (EAGAIN); an `exec`
+  whose image still fit and whose new session does not ends the process with
+  status 127.
+  What still stops a start of others: several users other than 0 can together
+  take every place outside the 32, after which only user 0 starts programs, and
+  a change of real user ID moves the places of a process with no check. In the
+  clock service a client has 48 clones and a tree has no bound, so a chain of
+  clones by one process takes all 320, and a clone of the clock is the first
+  step of every `fork` (stafeto#1835). The terminal and pipe services bound a
+  tree at 255 clones, and all the logins below one program of `init` are one
+  tree (stafeto#1835). The share of the process service for one user is below.
 - A share of the process service for one user (stafeto#719), by real user ID,
   so a set-ID program counts for its caller. A user other than 0 has 160
   processes at most, zombies and loads among them, and takes none of the last

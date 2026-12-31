@@ -30,6 +30,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use init::ethernet::ADDRESS_LEN;
 use init::framebuffer;
 use init::overrun;
+use init::resolve;
 use init::ssh_key;
 use init::table::{
     self, At, BOOT_IMAGE, CLOCK_SERVICE, Confirm, ENTROPY_SERVICE, Gate, MAX_DMA, MAX_RECORDS,
@@ -1710,6 +1711,12 @@ pub fn set_args(
     own[..first.len()].copy_from_slice(first);
     own[first.len()..len].copy_from_slice(record.args);
     let mut end = len;
+    // A disk service that looks for its volume is told whether init has a further function.
+    if record.name == resolve::MOVING
+        && table::find(table::table(), record.name.as_bytes()).is_some_and(resolve::has_next)
+    {
+        own[first.len()] |= resolve::MORE;
+    }
     if record.mac_alias.is_some() {
         let place = table::find(table::table(), record.name.as_bytes());
         let word = place.map_or(0, |p| ADDRESSES[p].load(Ordering::Acquire));
@@ -1764,7 +1771,11 @@ pub fn take_stuck(place: usize) -> bool {
 /// is marked broken (`take_stuck`).
 fn stop(place: usize, mut gone: Instance) {
     let record = &table::table()[place];
-    let stopped = init::device::stop(record, &mut Hw);
+    let mut stopped = init::device::stop(record, &mut Hw);
+    // The probe of a stop that does not confirm while the record looks for its function.
+    if cfg!(feature = "probe-walk-stuck") && resolve::looking(place) {
+        stopped = false;
+    }
     if !record.release.is_empty() {
         let what = if stopped {
             "stopped and confirmed"

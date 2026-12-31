@@ -1,0 +1,21 @@
+[package]
+name = "blk-follow"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Following a disk service of stafeto that init started again: the rules its clients share"
+
+[lib]
+bench = false
+test = false
+
+[features]
+# The breaks of following a disk service that was started again: each fails a host test of datafs.
+break-follow-none = []
+break-follow-no-repeat = []
+break-follow-any-disk = []
+break-follow-unbounded = []
+# A deadline judges a thread that busy programs kept off the CPU: the disk that answered is lost.
+break-follow-starved-lost = []

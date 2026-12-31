@@ -1141,10 +1141,18 @@ const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     programs
 };
 /// `posix-procs cwd-break`: a layer that takes no directory of /proc for fchdir and no ".." out
-/// of one.
+/// of one, and whose access, readlink, realpath and openat of ".." do not know /proc; a file
+/// service that follows no link into /proc.
 const POSIX_CWD_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_NAMES_PROGRAMS;
-    programs[5].3 = &["pending-open", "names-probe", "procfs", "break-proc-cwd"];
+    programs[1].3 = &["signal-probe", "break-ramfs-proc-link"];
+    programs[5].3 = &[
+        "pending-open",
+        "names-probe",
+        "procfs",
+        "break-proc-cwd",
+        "break-proc-names",
+    ];
     programs
 };
 /// `posix-procs places-break`: a RAM file service whose users take any free place of its table
@@ -4162,12 +4170,15 @@ commands:
   data-probe the data file service in QEMU: a table with store and data, littlefs formatted, a series of synced file operations, the same tree after a new start of QEMU
   data-crash [N] kill the data file service's machine in 12 places of its series of writes (or after sector N) and start it again on the same disk: every synced step is there and no file is torn
   sd-probe      the disk service over a partition of an SD card (services/sd-blk) on QEMU: the block probe, a restart under writes, a card taken out, refused cards, the data volume; `sd-breaks` its deliberate breaks
-  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe reconnect` crashes of the disk service that the data service follows, `data-probe reconnect breaks` its breaks; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
+  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe reconnect` crashes of the disk service that the data service follows, `data-probe reconnect breaks` its breaks; `data-probe walk` the disk service on NVMe finds the data volume among three controllers (before and after a third volume, which keeps every byte), `data-probe walk breaks` the same without the check of the name, which must fail; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
             a disk of zeros is formatted, the full scenario of installations, refusals,
             changes and removals runs on a disk of zeros and again after a restart;
             steps: the service's steps under -icount
+            reconnect: the disk service crashed at rest and in installations, followed by the
+            package service; reconnect-break and other-disk: the run without the following,
+            and a new instance that shows another disk
             doom [--hvf]: Doom (freedoom and doomgeneric from target/pkg) installed on
             a disk of zeros and found after a restart, the start time of the service,
             on QEMU's emulation or under HVF
@@ -4526,7 +4537,7 @@ commands:
   budget-break-unbound the share probe of the network service fails on the image with no budget bound
   its-breaks the deliberate breaks of the ITS command counter and the portions of teardown fail their host tests
   rp1-window-breaks the planted faults of the RAM kept from the RP1's USB and of its window
-  uart-breaks the deliberate break of the driver (break-uart-poll) fails the host test of the polled 16550
+  uart-breaks the deliberate breaks of the driver fail the host tests of the 16550: break-uart-poll, break-uart-no-receive-interrupt
   aws       the disk of the EFI loader on EC2 with guards: check, image, boot, dump, neighbour, clean, sweep
   help      this text";
 
@@ -5925,6 +5936,18 @@ fn uart_breaks() -> Result<(), String> {
         "assertion failed: polls(KIND_16550)",
     )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
+    caught::host_break(
+        &[
+            "-p",
+            "uart",
+            "--lib",
+            "--features",
+            "break-uart-no-receive-interrupt",
+        ],
+        "view16550::tests::a_paste_of_a_kib_at_line_rate_arrives_whole",
+        "bytes dropped at the port",
+    )?;
+    println!("uart-breaks: break-uart-no-receive-interrupt is caught by the host tests");
     Ok(())
 }
 
@@ -11583,7 +11606,7 @@ fn posix_procs_places_break(machine: &qemu::Machine) -> Result<(), String> {
         "boot-posix-procs-places.img",
         &[
             "posix-procs: the chain of user 1000 stops below its share gave 0 ",
-            "posix-procs: a set-ID start beside the holder gave ",
+            "posix-procs: a set-ID start beside the holder gave 11 ",
         ],
     )?;
     println!("posix-procs places-break: break-ramfs-places-share is caught");
@@ -11591,14 +11614,18 @@ fn posix_procs_places_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// `cargo xtask posix-procs places-bind-break`: with `break-ramfs-places-bind` the starts with a
-/// forged Files channel pass the share of their user (#718). The pool's room for user 0 (#719)
-/// ends them before the table of places is full, so the superuser's set-ID start goes through.
+/// forged Files channel pass the share of their user (#718). Its one failed check is the count of
+/// those starts: the programs take the memory of the machine before the whole table.
 fn posix_procs_places_bind_break(machine: &qemu::Machine) -> Result<(), String> {
     posix_procs_share_caught(
         machine,
         &POSIX_PLACES_BIND_BREAK_PROGRAMS,
         "boot-posix-procs-places-bind.img",
-        &["posix-procs: the forged starts of user 1000 end at its share gave 0 "],
+        &[
+            // The holder reports, with a chain of its own.
+            "posix-procs: places: user 1000 holds 1",
+            "posix-procs: the forged starts of user 1000 end at its share gave 0 ",
+        ],
     )?;
     println!("posix-procs places-bind-break: break-ramfs-places-bind is caught");
     Ok(())
@@ -11740,6 +11767,10 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
     let failed = [
         "posix-procs: fchdir of the directory of a process gave 0 ",
         "posix-procs: a path out of /proc after chdir gave 0 ",
+        "posix-procs: access of /proc/cpuinfo gave 2 ",
+        "posix-procs: chmod of a file of /proc gave 2 ",
+        "posix-procs: openat of .. of a directory of a process gave 20 ",
+        "posix-procs: open through a link into /proc gave 2 ",
     ]
     .into_iter()
     .try_for_each(|start| {
@@ -11752,7 +11783,8 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
     });
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
-    failed.map(|_| println!("posix-procs cwd-break: break-proc-cwd is caught"))
+    failed
+        .map(|_| println!("posix-procs cwd-break: break-proc-cwd, break-proc-names and break-ramfs-proc-link are caught"))
 }
 
 /// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
@@ -13613,7 +13645,12 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// catopen, getdate, tempnam and the reader of zone files, and their code is linked into it.
 /// With the current directory below `/proc` (#1785) and the turns before the layer service
 /// (#1815) it is 602, measured with `process-steps 4`: the text of the probe and of the layer.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 26;
+/// With the calls on paths that know /proc (#1822, #1823, #1824) it is 606, measured with
+/// `process-steps 4`: the cases of the probe (procs.c) and the layer.
+/// With the rows of the places of a user (#718) it is 607, measured with `process-steps 7` and
+/// `grid` in the full run of batch 140 (`process-steps 4` gives 606). 612 leaves five pages for
+/// the next rows of the probe, and 28 of the quota of 640 stay above it.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
@@ -15454,6 +15491,11 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
             r#"ramfs / ramfs rw 0 0"#,
         ],
     ),
+    // /etc/mtab is a link into /proc, and reads through it give the mounts.
+    (
+        r#"readlink /etc/mtab; head -1 /etc/mtab"#,
+        &[r#"/proc/mounts"#, r#"ramfs / ramfs rw 0 0"#],
+    ),
     // An applet the shell runs itself leaves its state in the shared buffer
     // of BusyBox, and ps, forked by the shell, reads it: the shell image
     // forks ls and cat.
@@ -17182,6 +17224,16 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("store-probe busy-break", || {
             store_probe::command(&["busy-break".into()])
         }),
+        // The disk service crashed under the package service, which follows it (stafeto#1688).
+        job("store-probe reconnect", || {
+            store_probe::command(&["reconnect".into()])
+        }),
+        job("store-probe reconnect-break", || {
+            store_probe::command(&["reconnect-break".into()])
+        }),
+        job("store-probe other-disk", || {
+            store_probe::command(&["other-disk".into()])
+        }),
         job("nvme-persist", || store_probe::nvme_persist(&[])),
         job("nvme-persist breaks", || {
             store_probe::nvme_persist(&["breaks".to_string()])
@@ -17283,6 +17335,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // instance (stafeto#1683).
         job("data-probe reconnect", data_probe::reconnect),
         job("data-probe reconnect breaks", data_probe::reconnect_breaks),
+        job("data-probe walk", || data_probe::walk(false)),
+        job("data-probe walk breaks", || data_probe::walk(true)),
         // The service built to stop after a chosen sector of its series, the machine killed there and
         // started again on the same disk: every synced step is there and no file is torn.
         job("data-crash", || data_probe::crash(&[])),
@@ -22204,6 +22258,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-band-no-budget",
     "init/break-gpio-stop-blind",
+    "init/break-console-line-strict",
     "init/break-gate-window-blind",
     "init/break-watch-band-thread",
     "gpio/hang",
@@ -22225,6 +22280,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "screen/probe-crash",
     "screen/probe-discard",
     "screen/break-screen-draw-per-line",
+    "screen/break-screen-keep-region",
     "virtio-input/probe-crash",
     "tty/probe-crash",
     "screen/break-screen-log-seen",
@@ -22278,6 +22334,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/probe-gem-no-iack",
     "uart/crash",
     "uart/restart-probe",
+    "uart/break-uart-no-receive-interrupt",
     "virtio-console/crash",
     "init/dma-watch",
     "test-init/break-place-sent-late",
@@ -22305,6 +22362,10 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-fork-lock-call",
     "posix-abi/break-proc-fchdir",
     "posix-abi/break-proc-dot-dot",
+    "posix-abi/break-proc-access",
+    "posix-abi/break-proc-leaving",
+    "posix-abi/break-layer-proc-link",
+    "ramfs/break-ramfs-proc-link",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
@@ -22356,12 +22417,20 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "nvme-blk/break-nvme-identity",
     "nvme-blk/break-nvme-write-offset",
     "nvme-blk/probe-controller-down",
+    "nvme-blk/probe-slow-disk",
+    "nvme-blk/probe-slow-fail",
+    "nvme-blk/probe-mismatch-fails",
+    "nvme-blk/probe-mismatch-faults",
     "nvme-blk/break-nvme-exit-with-cache",
     "datafsd/probe-disk-crash-stop",
+    "datafsd/break-datafs-connect-first",
     "pkgd/steps",
     "pkgd/crash",
     "pkgd/no-ready",
     "pkgd/break-pkgd-busy-yields",
+    "pkgd/probe-disk-crash",
+    "pkgd/probe-other-disk",
+    "pkgd/break-follow-none",
     "datafsd/steps",
     "datafsd/crash",
     "layerd/steps",
@@ -22380,6 +22449,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-search",
     "layerd/break-layerd-no-mark",
     "layerd/break-layerd-sticky",
+    "layerd/break-layerd-truncate-gap",
     "layerd/break-layerd-one-step",
     "layerd/break-layerd-change-one-step",
     "layerd/break-layerd-slots",
@@ -22489,6 +22559,11 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-queued-unlent",
     "layerd/break-layerd-build-data-unlent",
     "layerd/break-layerd-own-check-holds",
+    "layerd/break-layerd-freeze-stops-check",
+    "layerd/break-layerd-seal-behind-check",
+    "layerd/break-layerd-held-unbounded",
+    "layerd/break-layerd-check-yields-for-ever",
+    "layerd/break-layerd-check-before-key",
     "layerd/break-layerd-sealed-unlent",
     "layerd/break-layerd-beat-drops-lend",
     "layerd/break-layerd-posted-unlent",
@@ -22527,6 +22602,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-consumer-share-over-budget",
     "netd/break-switch-timer-cancel",
     "netd/break-epoch-unconfirmed",
+    "netd/break-txwd-restamp-always",
+    "netd/break-txwd-restamp-kept",
     "netd/break-net-bytes-consumer",
     "netd/break-conn-scan-whole",
     "netd/break-census-unasked",
@@ -22546,6 +22623,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-boot-kill-behind-worker",
     "netd/break-join-answers-early",
     "init/probe-beat-spin",
+    "init/probe-walk-stuck",
+    "init/break-search-unbounded",
     "init/break-rp1-plain",
     "init/break-datakey-plain",
     "posix-abi/break-protect-unprivileged",

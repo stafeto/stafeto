@@ -43,6 +43,8 @@ break-beat-spin = []
 # failures in a minute again (`cargo test -p init --lib --features break-init-follow-counted` fails
 # `the_ends_of_the_data_service_never_mark_the_layer_service_broken`).
 break-init-follow-counted = []
+# A refused line of the polled console fails its REGISTER: caught by a host test of the table.
+break-console-line-strict = []
 # A heartbeat of the file service during the stop gives it no more time (`nvme-persist stop-handlers slow`).
 break-stop-no-more-time = []
 # A table whose budgets take all of a CPU passes the check (`cargo xtask budget-breaks`).
@@ -540,6 +542,11 @@ table-store-probe = []
 # The store probe on an NVMe disk found by the walk of QEMU's PCI bus under edk2 (xtask nvme-persist):
 # the disk service is the NVMe service and the platform is the one of the machines of `xtask efi`.
 nvme-store = []
+# The first stop of the data volume's disk service that looks for its function does not confirm
+# (`data-probe walk`).
+probe-walk-stuck = []
+# The search of that record has no bound (`data-probe walk breaks`).
+break-search-unbounded = []
 # The package service with a client that waits 3 s for its READY (xtask init-wait).
 table-init-wait = []
 # The package service and the probe of its session in fork, spawn and exec (xtask pkg-slot).

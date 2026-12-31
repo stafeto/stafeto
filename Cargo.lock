@@ -65,6 +65,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "blk-follow"
+version = "0.1.0"
+
+[[package]]
 name = "blk-probe"
 version = "0.1.0"
 dependencies = [
@@ -376,6 +380,7 @@ name = "datafs"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "blk-follow",
  "cc",
  "gpt",
  "littlefs",
@@ -1408,6 +1413,7 @@ name = "pkgd"
 version = "0.12.0-pre.0"
 dependencies = [
  "abi",
+ "blk-follow",
  "bootimg",
  "levels",
  "pkgfmt",

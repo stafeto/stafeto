@@ -221,6 +221,9 @@
 54	posix-lock-core
 63	posix-map EL2
 116	store-probe steps
+11	store-probe reconnect
+6	store-probe reconnect-break
+6	store-probe other-disk
 80	layer-posix boot breaks
 132	net-ssh
 19	data-posix
@@ -540,3 +543,5 @@
 60	layer-posix lend-kill
 60	layer-posix lend-kill breaks
 90	store-probe busy-break
+240	data-probe walk
+345	data-probe walk breaks

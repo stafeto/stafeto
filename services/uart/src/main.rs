@@ -44,7 +44,7 @@ use uart::input::{self, Input, RX_RING};
 use uart::irq::{self, Irq, RX_PASS};
 use uart::output::Output;
 use uart::regs::{
-    ALL, CR, CR_ON, DR, FR, FR_BUSY, FR_RXFE, FR_TXFF, ICR, IFLS, IFLS_HALF, IMSC, LCR_H,
+    ALL, CR, CR_ON, DR, FR, FR_BUSY, FR_RXFE, FR_TXFF, ICR, IFLS, IFLS_HALF, IMSC, INPUT, LCR_H,
     LCR_H_FEN, LCR_H_WLEN_8, MIS,
 };
 use uart::view16550::{Bus, POLL_NS, View, layout, polls};
@@ -204,6 +204,11 @@ impl Regs {
         }
     }
 
+    /// Whether the last status read of a 16550 found no port there.
+    fn dead(&self) -> bool {
+        self.view.as_ref().is_some_and(View::dead)
+    }
+
     /// Whether the transmit FIFO is full: a 16550 reads its status once for a FIFO of bytes.
     fn tx_full(&self) -> bool {
         match &self.view {
@@ -279,8 +284,8 @@ fn main(_: u64) -> u64 {
         return NOT_REGISTERED;
     };
     // The kind of the console is the ninth byte of the arguments: 1 is a
-    // 16550 polled every POLL_NS, with no interrupt bound; the shift and the
-    // width of its registers follow (uart::view16550::layout).
+    // 16550, polled every POLL_NS beside the interrupt the record may bind; the
+    // shift and the width of its registers follow (uart::view16550::layout).
     let own = args.map_or(&[][..], |a| a.own);
     let kind = own.get(8).copied().unwrap_or(0);
     let layout = layout(own).filter(|_| polls(kind));
@@ -355,6 +360,7 @@ fn main(_: u64) -> u64 {
             first_reasons: [0; REASONS],
         },
         irqs: Irq::new(),
+        port_line: irq::PortLine::new(),
         stop_by: None,
         state,
     };
@@ -374,15 +380,20 @@ fn main(_: u64) -> u64 {
         .and_then(|a| a.own.get(..8))
         .and_then(|b| b.try_into().ok())
         .map_or(0, u64::from_le_bytes);
-    if poll {
-        uart.say(format_args!("uart: 16550 at {base:#x}, polling\n"));
-    } else {
-        let line = uart
-            .irq
-            .as_ref()
-            .and_then(|i| sys::irq_info(i).ok())
-            .map_or(0, |info| info.line);
-        uart.say(format_args!("uart: pl011 at {base:#x}, line {line}\n"));
+    let line = uart
+        .irq
+        .as_ref()
+        .and_then(|i| sys::irq_info(i).ok())
+        .map(|info| info.line);
+    match (poll, line) {
+        (true, Some(line)) => uart.say(format_args!(
+            "uart: 16550 at {base:#x}, line {line}, polling too\n"
+        )),
+        (true, None) => uart.say(format_args!("uart: 16550 at {base:#x}, polling\n")),
+        (false, line) => uart.say(format_args!(
+            "uart: pl011 at {base:#x}, line {}\n",
+            line.unwrap_or(0)
+        )),
     }
     let heartbeat = Heartbeat {
         to: &s.parent,
@@ -473,7 +484,7 @@ struct Uart {
     clones: &'static mut Clones<CLONES>,
     regs: Regs,
     irq: Option<Handle<Interrupt>>,
-    /// A 16550 with no interrupt: the timer of 10 ms does the work of one.
+    /// A 16550: the timer of 10 ms does the work of an interrupt too.
     poll: bool,
     log: Handle<Resource>,
     timer: Handle<Timer>,
@@ -507,6 +518,8 @@ struct Uart {
     #[cfg(feature = "quiet-probe")]
     probe: Probe,
     irqs: Irq,
+    /// What the interrupts of a polled port's line found.
+    port_line: irq::PortLine,
     /// Init asked the driver to stop: the time by which it exits whether
     /// or not the log reached the port (`stop`).
     stop_by: Option<u64>,
@@ -680,12 +693,34 @@ impl Uart {
         self.refresh_drain();
         let State { output, input, .. } = &mut *self.state;
         let end = self.irqs.end(mis, input.is_full(), output.is_idle());
-        self.regs.write(ICR, end.icr);
-        self.regs.write(IMSC, end.imsc);
-        self.regs.read(IMSC);
-        // The binding lives as long as the driver.
-        self.ack();
+        irq::finish(
+            end,
+            |reg, value| self.regs.write(reg, value),
+            |reg| self.regs.read(reg),
+            // The binding lives as long as the driver.
+            || self.ack(),
+        );
         self.defer_output(false);
+    }
+
+    /// Watches the line of a polled port (uart::irq::PortLine): says the first input it brought,
+    /// and lets it go once it brings none or the port is dead, so that the binding closes and the
+    /// poll alone takes input.
+    fn watch_line(&mut self) {
+        let input = self.regs.read(MIS) & INPUT != 0;
+        match self.port_line.interrupt(input, self.regs.dead()) {
+            irq::Seen::Nothing => {}
+            irq::Seen::FirstInput => {
+                self.say_log(format_args!("uart: input came on the port's interrupt\n"));
+            }
+            irq::Seen::GiveUp => {
+                if self.irq.take().is_some() {
+                    self.say_log(format_args!(
+                        "uart: the port's line brings no input, polling alone\n"
+                    ));
+                }
+            }
+        }
     }
 
     /// The read that waits gets what came.
@@ -1338,6 +1373,9 @@ impl Service<HELD> for Uart {
             (Source::Interrupt, _) => {
                 #[cfg(feature = "steps")]
                 rt::service::step_detail(1);
+                if self.poll {
+                    self.watch_line();
+                }
                 self.interrupt()
             }
             (Source::Timer, TX_TIMER_LABEL)

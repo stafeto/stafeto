@@ -512,10 +512,11 @@ pub fn verdict_ran(all: &[One]) -> Result<(), String> {
 
 /// The starvation gate of the one-CPU probe: each budget's account over the phase holds
 /// (`verdict_ran`), the victim made its cycles, and half of its windows or more have clean
-/// samples. The three checks of its worst window (`terms::Account::breaches`, stafeto/stafeto#493)
-/// are printed; they become hard after three runs of ci in which every phase keeps them.
+/// samples. A worst window that breaks one of the three checks of its account
+/// (`terms::Account::breaches`, stafeto/stafeto#493) fails the row, with every breach named.
 pub fn verdict_starve(all: &[One]) -> Result<(), String> {
     verdict_ran(all)?;
+    let mut breaches = Vec::new();
     for (name, o) in SERVICES.iter().zip(all) {
         if o.cycles < 100 {
             return Err(format!(
@@ -554,8 +555,15 @@ pub fn verdict_starve(all: &[One]) -> Result<(), String> {
             w.windows,
         );
         for broken in a.breaches(w.e) {
-            println!("service-budget: {name}: BREACH (printed): {broken}");
+            println!("service-budget: {name}: BREACH: {broken}");
+            breaches.push(format!("{name}: {broken}"));
         }
+    }
+    if !breaches.is_empty() {
+        return Err(format!(
+            "the victim's worst window breaks its account: {}",
+            breaches.join("; ")
+        ));
     }
     Ok(())
 }
@@ -754,15 +762,12 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
         let lines = run_image_on(name, programs, 1)
             .map_err(|e| format!("the one-CPU probe with {what}: {e}"))?;
         let all = parse_one(&lines).map_err(|e| format!("the one-CPU probe with {what}: {e}"))?;
-        let caught = SERVICES.iter().zip(&all).find_map(|(service, o)| {
-            let w = o.worst.as_ref()?;
-            let broken = w.account.breaches(w.e);
-            let found = broken.into_iter().find(|b| b.contains(word))?;
-            Some(format!("{service}: {found}"))
-        });
-        match caught {
-            Some(found) => println!("budget-breaks: the gate sees {what} ({found})"),
-            None => return Err(format!("the gate sees nothing of {what}")),
+        // The row itself fails, on a breach that names what the break does.
+        match verdict_starve(&all) {
+            Err(why) if why.contains("breaks its account") && why.contains(word) => {
+                println!("budget-breaks: the gate fails with {what} ({why})")
+            }
+            other => return Err(format!("the gate passes {what}: {other:?}")),
         }
     }
     for (what, variant, key) in [
@@ -952,6 +957,16 @@ mod tests {
         assert_eq!(w.account.left(w.e), -8);
         assert!(w.account.breaches(w.e).is_empty());
         assert!(verdict_starve(&[one.clone(), one.clone(), one]).is_ok());
+    }
+
+    /// A breach of the worst window fails the row, and each service's is named.
+    #[test]
+    fn a_breach_of_the_worst_window_fails_the_row() {
+        let mut one = parse_starve_only(&run_lines(2175), "tty").unwrap();
+        one.worst.as_mut().unwrap().account.loss += 10_000;
+        let why = verdict_starve(&[one.clone(), one.clone(), one]).unwrap_err();
+        assert!(why.contains("breaks its account"), "{why}");
+        assert!(why.contains("ramfs: ") && why.contains("tty: "), "{why}");
     }
 
     /// The bound counts the budgets of the probe's table by `terms::BUDGETS`, and the cap on

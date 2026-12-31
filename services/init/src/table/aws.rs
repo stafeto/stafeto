@@ -30,6 +30,8 @@ const MS: u64 = 1_000_000;
 /// The console port of the SPCR of a t4g.small: a 16550 with byte
 /// registers one apart (`boot/firmware-tree/tests/fixtures/graviton-t4g`).
 pub const SPCR_PORT: u64 = 0x090a_0000;
+/// The interrupt of the console port, level-triggered: GSIV 37 of the SPCR (INTID 37, SPI 5).
+const SPCR_LINE: u32 = 37;
 /// The ECAM of a t4g.small as its MCFG names it: segment 0, buses 0 to 255
 /// from 0x20000000 (`fixtures/graviton-t4g/04-MCFG.bin`).
 pub const ECAM: Ecam = Ecam {
@@ -264,7 +266,20 @@ const ARGS: [u8; 11] = {
     ]
 };
 
-/// The driver of the console: its window over the port, no binding.
+/// What a refused binding of a line of `record` does. The console of the 16550 polls its port
+/// as well, so it starts without the line and the machine keeps its shell; every other record
+/// fails its REGISTER with the error.
+pub fn refused_line<E>(record: &Record, error: E) -> Result<(), E> {
+    let polled = record.program == "uart" && record.args.get(8) == Some(&KIND_16550);
+    if polled && !cfg!(feature = "break-console-line-strict") {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// The driver of the console: its window over the port and the binding of the port's line, on
+/// which it takes input; it polls the port as well.
 pub const CONSOLE: Record = Record {
     name: "uart",
     program: "uart",
@@ -290,7 +305,12 @@ pub const CONSOLE: Record = Record {
         write_combine: false,
         at: crate::table::At::Fixed,
     }],
-    bindings: &[],
+    bindings: &[Binding {
+        name: "irq",
+        line: SPCR_LINE,
+        edge: false,
+        of: None,
+    }],
     connects: &[],
     args: &ARGS,
     dma: &[],
@@ -439,9 +459,9 @@ pub const LAUNCHER: Record = Record {
 pub const EBS_NVME_ID: u32 = 0x1d0f_8061;
 /// The walk index of the data volume: the root volume is the function 0 (00:04.0) and the volume
 /// attached as `/dev/sdf` the function 1 (00:1f.0) in the measurement of the fixtures
-/// (`nvme-map.txt`). The index only places the record; the name EBS writes into Identify
-/// Controller decides which volume the service serves, so a volume in the wrong function is left
-/// alone.
+/// (`nvme-map.txt`). The index is a hint: the name EBS writes into Identify Controller decides
+/// which volume the service serves, and init tries the other functions for it
+/// (`resolve::places`).
 const DATA_INDEX: u8 = 1;
 /// The own arguments of `datadisk` after the addresses of its DMA objects: the kind 2 (the name of
 /// the block device in Identify Controller bytes 3072..3104) and the name `sdf`.
@@ -954,6 +974,7 @@ mod tests {
                 let known = match r.name {
                     "net" => b.of.is_some_and(|(id, _)| id == ENA_ID),
                     "power" => b.line == GPIO_LINE && b.of.is_none(),
+                    "uart" => b.line == SPCR_LINE && b.of.is_none(),
                     _ => false,
                 };
                 if !known {
@@ -1022,6 +1043,18 @@ mod tests {
         );
     }
 
+    /// A machine that refuses the console's line still gets its console, which polls.
+    #[test]
+    fn a_refused_line_of_the_polled_console_is_left_out() {
+        assert_eq!(refused_line(&CONSOLE, 7), Ok(()), "the console fails");
+        assert_eq!(refused_line(&POWER, 7), Err(7));
+        // The console of a PL011 has no poll to go on with.
+        let mut pl011 = CONSOLE;
+        pl011.args = &ARGS_OF_A_PL011;
+        assert_eq!(refused_line(&pl011, 7), Err(7));
+    }
+    const ARGS_OF_A_PL011: [u8; 8] = [0; 8];
+
     #[test]
     fn the_console_window_is_the_address_of_the_spcr_of_a_t4g() {
         let spcr = include_bytes!(
@@ -1035,7 +1068,13 @@ mod tests {
         // The access size of the SPCR is one byte, the registers one apart.
         assert_eq!((CONSOLE.args[9], CONSOLE.args[10]), (0, 1));
         assert_eq!(spcr[43], 1, "GAS access size: byte");
-        assert!(CONSOLE.bindings.is_empty());
+        // GSIV of the SPCR, with the interrupt type of an Arm GIC.
+        assert_eq!(spcr[52], 8);
+        let gsiv = u32::from_le_bytes(spcr[54..58].try_into().unwrap());
+        let [irq] = CONSOLE.bindings else {
+            panic!("the console binds one line");
+        };
+        assert_eq!((irq.name, irq.line, irq.edge), ("irq", gsiv, false));
     }
 
     #[test]
@@ -1198,7 +1237,12 @@ mod tests {
                 assert_eq!(r.bindings.len(), 1);
             } else {
                 assert!(r.windows.iter().all(|w| w.base == SPCR_PORT));
-                assert!(r.bindings.is_empty());
+                assert_eq!(
+                    r.bindings.len(),
+                    usize::from(r.name == "uart"),
+                    "{}",
+                    r.name
+                );
             }
         }
     }

@@ -1465,6 +1465,7 @@ pub(crate) fn load_errno(code: u32) -> i32 {
         proto_loader::PERMISSION => EPERM,
         proto_loader::NOT_DIRECTORY => ENOTDIR,
         proto_loader::NO_CONTROLLING => ENXIO,
+        proto_loader::AGAIN => EAGAIN,
         _ => EIO,
     };
     if code == proto_loader::NO_STATIC_TLS {
@@ -2774,8 +2775,11 @@ fn commit(
         (Slot::Data, data),
         (Slot::Layer, layer),
     ];
-    if give_sessions(c, sessions) != 0 {
-        return Err(EIO);
+    match give_sessions(c, sessions) {
+        0 => {}
+        // The file service had no place for the child's session.
+        proto_loader::AGAIN => return Err(crate::constants::EAGAIN),
+        _ => return Err(EIO),
     }
     let packet_probe = TERMINAL_PACKET_PROBE.load(Ordering::Acquire);
     for (packet_index, packet) in shadow.terminal_opens[..shadow.terminal_count]

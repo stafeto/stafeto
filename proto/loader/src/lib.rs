@@ -454,7 +454,7 @@ pub const PARENT: u64 = 1;
 pub const SERVICE: u64 = 2;
 
 /// The codes of a reply to Go that is no "the image is ready": ENOENT,
-/// EACCES, ENOEXEC, ENOMEM, E2BIG, ENAMETOOLONG, EPERM, EIO, ENOTDIR.
+/// EACCES, ENOEXEC, ENOMEM, E2BIG, ENAMETOOLONG, EPERM, EIO, ENOTDIR, EAGAIN.
 pub const NO_ENTRY: u32 = 600;
 pub const ACCESS: u32 = 601;
 pub const NOT_EXEC: u32 = 602;
@@ -468,6 +468,8 @@ pub const NO_CONTROLLING: u32 = 609;
 /// The program has a `PT_TLS` and libc.so lacks the mark of two static
 /// templates (`dynlink::STATIC_TLS_MARK`): ENOEXEC.
 pub const NO_STATIC_TLS: u32 = 610;
+/// The RAM file service has no place for a session of the start or of the exec: EAGAIN.
+pub const AGAIN: u32 = 611;
 
 /// Terminal effects run in order through the child's verified session.
 pub const TERMINAL_OPENS: usize = 32;

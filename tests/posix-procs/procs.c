@@ -3589,6 +3589,153 @@ static void proc_threads(void) {
     expect("one entry again after the joins", proc_task_entries(), 1);
 }
 
+/* access, readlink and realpath answer for what open and stat know under /proc (stafeto#1822),
+ * as Linux does on a /proc mounted read only. */
+static void proc_names(void) {
+    char dir[32], file[48], missing[48], out[PATH_MAX];
+    snprintf(dir, sizeof dir, "/proc/%d", (int)getpid());
+    snprintf(file, sizeof file, "/proc/%d/stat", (int)getpid());
+    snprintf(missing, sizeof missing, "/proc/%d/stat", 999999999);
+    expect("access of /proc/cpuinfo", access("/proc/cpuinfo", R_OK) ? errno : 0, 0);
+    expect("access of the directory of a process", access(dir, R_OK | X_OK) ? errno : 0, 0);
+    expect("access of a file of a process", access(file, F_OK) ? errno : 0, 0);
+    expect("access to write below /proc", access("/proc/cpuinfo", W_OK) ? errno : 0, EROFS);
+    expect("access to run a file of /proc", access("/proc/cpuinfo", X_OK) ? errno : 0, EACCES);
+    expect("access past a file of /proc", access("/proc/cpuinfo/", F_OK) ? errno : 0, ENOTDIR);
+    expect("access of a missing process", access(missing, F_OK) ? errno : 0, ENOENT);
+    int held = open(dir, O_RDONLY | O_DIRECTORY);
+    expect("faccessat against a directory of a process", faccessat(held, "stat", R_OK, 0) ? errno : 0, 0);
+    expect("readlink of a file of /proc", readlink("/proc/cpuinfo", out, sizeof out) == -1 ? errno : 0, EINVAL);
+    expect("readlinkat of a file of a process", readlinkat(held, "stat", out, sizeof out) == -1 ? errno : 0, EINVAL);
+    expect("readlink of the directory of a process", readlink(dir, out, sizeof out) == -1 ? errno : 0, EINVAL);
+    expect("readlink of a missing process", readlink(missing, out, sizeof out) == -1 ? errno : 0, ENOENT);
+    expect("open of a file of /proc with a slash", open("/proc/cpuinfo/", O_RDONLY) == -1 ? errno : 0, ENOTDIR);
+    expect("openat of a file of a process with a slash", openat(held, "stat/", O_RDONLY) == -1 ? errno : 0, ENOTDIR);
+    struct stat st;
+    expect("stat of a file of /proc with a slash", stat("/proc/cpuinfo/", &st) == -1 ? errno : 0, ENOTDIR);
+    expect("chmod of a file of /proc", chmod("/proc/cpuinfo", 0644) == -1 ? errno : 0, EROFS);
+    expect("chown of a file of /proc", chown("/proc/cpuinfo", 0, 0) == -1 ? errno : 0, EROFS);
+    expect("utimensat of a file of /proc", utimensat(AT_FDCWD, "/proc/cpuinfo", NULL, 0) == -1 ? errno : 0, EROFS);
+    expect("chmod of a missing process", chmod(missing, 0644) == -1 ? errno : 0, ENOENT);
+    close(held);
+    expect("realpath of a file of /proc", realpath("/proc//cpuinfo", out) && !strcmp(out, "/proc/cpuinfo"), 1);
+    expect("realpath of the directory of a process", realpath(dir, out) && !strcmp(out, dir), 1);
+    expect("realpath of a missing process", realpath(missing, out) == NULL ? errno : 0, ENOENT);
+}
+
+/* openat from a directory of a process goes up to /proc and out of it (stafeto#1824). The caller
+ * made a directory at /proc. */
+static void proc_parents(void) {
+    char dir[32], name[64];
+    struct stat proc, above, root;
+    snprintf(dir, sizeof dir, "/proc/%d", (int)getpid());
+    snprintf(name, sizeof name, "../../proc/%d/stat", (int)getpid());
+    int held = open(dir, O_RDONLY | O_DIRECTORY);
+    int up = openat(held, "..", O_RDONLY | O_DIRECTORY);
+    expect("openat of .. of a directory of a process", up >= 0 ? 0 : errno, 0);
+    expect("it is /proc",
+           up >= 0 && fstat(up, &above) == 0 && stat("/proc", &proc) == 0 && above.st_ino == proc.st_ino &&
+               above.st_dev == proc.st_dev, 1);
+    int again = openat(up, "mounts", O_RDONLY);
+    expect("a file of /proc from the parent", again >= 0, 1);
+    close(again);
+    close(up);
+    int top = openat(held, "../..", O_RDONLY | O_DIRECTORY);
+    expect("openat of ../.. of a directory of a process", top >= 0 && fstat(top, &above) == 0 && stat("/", &root) == 0 && above.st_ino == root.st_ino, 1);
+    close(top);
+    int passwd = openat(held, "../../etc/passwd", O_RDONLY);
+    expect("openat out of /proc", passwd >= 0 ? 0 : errno, 0);
+    close(passwd);
+    expect("fstatat of .. of a directory of a process",
+           fstatat(held, "..", &above, 0) == 0 && stat("/proc", &proc) == 0 && above.st_ino == proc.st_ino, 1);
+    expect("faccessat out of /proc", faccessat(held, "../../etc/passwd", R_OK, 0) ? errno : 0, 0);
+    int back = openat(held, name, O_RDONLY);
+    expect("out of /proc and in again", back >= 0 ? 0 : errno, 0);
+    close(back);
+    /* What comes out of /proc is walked by the file service: a `..` after a link goes up from
+     * where the link leads, and a name that is missing stops the walk. */
+    expect("a directory for the walk", mkdir("/pl-dir", 0755) | mkdir("/pl-dir/sub", 0755), 0);
+    expect("a link to it", symlink("/pl-dir/sub", "/pl-link"), 0);
+    int made = open("/pl-dir/target", O_WRONLY | O_CREAT, 0644);
+    expect("a file beside its target", made >= 0, 1);
+    close(made);
+    int through = openat(held, "../../pl-link/../target", O_RDONLY);
+    expect("openat out of /proc through a link and ..", through >= 0 ? 0 : errno, 0);
+    close(through);
+    expect("fstatat out of /proc through a link and ..",
+           fstatat(held, "../../pl-link/../target", &above, 0) ? errno : 0, 0);
+    expect("openat out of /proc past a missing name",
+           openat(held, "../../pl-missing/../etc/passwd", O_RDONLY) == -1 ? errno : 0, ENOENT);
+    made = openat(held, "../../pl-link/../made", O_WRONLY | O_CREAT, 0644);
+    expect("openat with O_CREAT out of /proc through a link and ..", made >= 0 ? 0 : errno, 0);
+    close(made);
+    expect("the file is made beside the target of the link", stat("/pl-dir/made", &above) ? errno : 0, 0);
+    expect("no file is made at the root", stat("/made", &above) == -1 ? errno : 0, ENOENT);
+    /* The same walk when a link leads into /proc and out again. */
+    char walk[64];
+    snprintf(walk, sizeof walk, "/proc/%d/../../pl-link/../linked", (int)getpid());
+    expect("a link into /proc and out again", symlink(walk, "/pl-out"), 0);
+    made = open("/pl-out", O_WRONLY | O_CREAT, 0644);
+    expect("open with O_CREAT through a link out of /proc", made >= 0 ? 0 : errno, 0);
+    close(made);
+    expect("the walk of the link ends beside its target", stat("/pl-dir/linked", &above) ? errno : 0, 0);
+    expect("the link makes no file at the root", stat("/linked", &above) == -1 ? errno : 0, ENOENT);
+    unlink("/linked");
+    unlink("/pl-dir/linked");
+    unlink("/pl-out");
+    unlink("/made");
+    unlink("/pl-dir/made");
+    unlink("/pl-dir/target");
+    unlink("/pl-link");
+    expect("the walk's directories go", rmdir("/pl-dir/sub") | rmdir("/pl-dir"), 0);
+    close(held);
+}
+
+/* A symbolic link into /proc is followed (stafeto#1823). */
+static void proc_links(void) {
+    char dir[32], out[PATH_MAX], head[8] = {0};
+    struct stat st;
+    snprintf(dir, sizeof dir, "/proc/%d", (int)getpid());
+    expect("a link to /proc/mounts", symlink("/proc/mounts", "/proc-link"), 0);
+    expect("a link to a process", symlink(dir, "/proc-pid"), 0);
+    expect("a directory for a relative link", mkdir("/proc-rel", 0755), 0);
+    expect("a relative link into /proc", symlink("../proc/mounts", "/proc-rel/l"), 0);
+    int fd = open("/proc-link", O_RDONLY);
+    expect("open through a link into /proc", fd >= 0 ? 0 : errno, 0);
+    expect("it reads the mounts", fd >= 0 && read(fd, head, 6) == 6 && !memcmp(head, "ramfs ", 6), 1);
+    close(fd);
+    expect("stat through a link into /proc", stat("/proc-link", &st) ? errno : S_ISREG(st.st_mode) ? 0 : -1, 0);
+    expect("lstat of the link", lstat("/proc-link", &st) == 0 && S_ISLNK(st.st_mode), 1);
+    expect("access through a link into /proc", access("/proc-link", R_OK) ? errno : 0, 0);
+    expect("realpath through a link into /proc", realpath("/proc-link", out) && !strcmp(out, "/proc/mounts"), 1);
+    expect("O_NOFOLLOW of a link into /proc", open("/proc-link", O_RDONLY | O_NOFOLLOW) == -1 ? errno : 0, ELOOP);
+    expect("open to write through the link", open("/proc-link", O_WRONLY) == -1 ? errno : 0, EROFS);
+    expect("chmod through a link into /proc", chmod("/proc-link", 0644) == -1 ? errno : 0, EROFS);
+    expect("chown through a link into /proc", chown("/proc-link", 0, 0) == -1 ? errno : 0, EROFS);
+    expect("utimensat through a link into /proc",
+           utimensat(AT_FDCWD, "/proc-link", NULL, 0) == -1 ? errno : 0, EROFS);
+    fd = open("/proc-rel/l", O_RDONLY);
+    expect("a relative link into /proc is followed", fd >= 0 ? 0 : errno, 0);
+    close(fd);
+    expect("stat below a link to a process", stat("/proc-pid/stat", &st) ? errno : 0, 0);
+    fd = open("/proc-pid/status", O_RDONLY);
+    expect("open below a link to a process", fd >= 0 ? 0 : errno, 0);
+    close(fd);
+    int root = open("/", O_RDONLY | O_DIRECTORY);
+    fd = openat(root, "proc-link", O_RDONLY);
+    expect("openat through a link into /proc", fd >= 0 ? 0 : errno, 0);
+    close(fd);
+    close(root);
+    expect("a loop of links through /proc",
+           symlink("/proc/../proc-loop", "/proc-loop") == 0 && open("/proc-loop", O_RDONLY) == -1 ? errno : 0, ELOOP);
+    expect("the loop goes", unlink("/proc-loop"), 0);
+    pid_t child;
+    char *argv[] = {"mtab", NULL};
+    /* No file of /proc is a program. */
+    expect("spawn through a link into /proc", posix_spawn(&child, "/proc-link", NULL, NULL, argv, NULL), EACCES);
+    expect("the links go", unlink("/proc-link") | unlink("/proc-pid") | unlink("/proc-rel/l") | rmdir("/proc-rel"), 0);
+}
+
 static int proc_fd_role(void) {
     int fd = atoi(argv_seen[2]);
     char text[8] = {0};
@@ -3719,6 +3866,9 @@ static int proc_descriptions(void) {
         expect("and that child stands in /bin", status, 0);
         posix_spawn_file_actions_destroy(&actions);
         expect("back to the root", chdir("/"), 0);
+        proc_names();
+        proc_parents();
+        proc_links();
         expect("the directory at /proc gone", rmdir("/proc"), 0);
     }
 
@@ -3984,11 +4134,12 @@ extern int stafeto_probe_places_drop(int count);
 int stafeto_probe_loader_start(unsigned mode);
 void stafeto_probe_loader_disable(void);
 
-/* What `placeshog` came to: the clones of its chain, the programs it started with a forged
- * Files channel at its share, the error that ended them, and the error of one such start with
- * room below the share. */
+/* What a holder came to. `placeshog`: the clones of its chain, the programs it started with a
+ * forged Files channel at its share, the error that ended them, the error of an exec at its share
+ * and that of one forged start with room below the share. `placesfill`: its clones and the error
+ * of its fork after them. */
 struct taken {
-    int clones, starts, refusal, below;
+    int clones, starts, refusal, exec, below;
 };
 
 /* The most of those programs the holder starts. */
@@ -4016,7 +4167,7 @@ static int places_wait_role(void) {
  * for Files and no clone of the session, whose sessions the loader makes with no clone behind
  * them; then one more such start once the chain has given some places back. */
 static int places_hog_role(void) {
-    struct taken said = {-2, 0, 0, -1};
+    struct taken said = {-2, 0, 0, 0, -1};
     if (setuid(1000) == 0) {
         said.clones = stafeto_probe_places_fill();
         if (stafeto_probe_loader_start(10) != 0) return 2;
@@ -4026,6 +4177,12 @@ static int places_hog_role(void) {
             if (said.refusal != 0) break;
             said.starts++;
         }
+        /* An exec takes a place for the session of its image. It comes after the starts: an exec
+         * that goes through takes the holder and its report with it. */
+        char *next[] = {"procs-child", "exit7", NULL};
+        char *none[] = {NULL};
+        execve("/bin/procs-child", next, none);
+        said.exec = errno;
         stafeto_probe_places_drop(3);
         /* The places come back in the service's own work. */
         for (int try = 0; try < 50; try++) {
@@ -4034,6 +4191,22 @@ static int places_hog_role(void) {
             pause_ms(10);
         }
         stafeto_probe_loader_disable();
+    }
+    if (write(10, &said, sizeof said) != sizeof said) return 3;
+    close(10);
+    return places_wait_release() == 0 ? 0 : 4;
+}
+
+/* User 1001, when user 1000 holds its share: a chain of clones up to the places kept for user 0,
+ * after which its fork is refused. */
+static int places_fill_role(void) {
+    struct taken said = {-2, 0, 0, 0, 0};
+    if (setuid(1001) == 0) {
+        said.clones = stafeto_probe_places_fill();
+        pid_t pid = fork();
+        if (pid == 0) _exit(0);
+        if (pid < 0) said.refusal = errno;
+        else waitpid(pid, NULL, 0);
     }
     if (write(10, &said, sizeof said) != sizeof said) return 3;
     close(10);
@@ -4054,10 +4227,11 @@ static int places_other_role(void) {
     return failures ? 1 : 0;
 }
 
-/* A holder, started by the caller; it ends, with its programs, once `*release` is closed. */
-static pid_t places_hog(struct taken *said, int *release) {
+/* A holder in the role `role`, started by the caller; it ends, with its programs, once
+ * `*release` is closed. */
+static pid_t places_hog(const char *role, struct taken *said, int *release) {
     int up[2], down[2];
-    *said = (struct taken){-3, 0, 0, -1};
+    *said = (struct taken){-3, 0, 0, 0, -1};
     *release = -1;
     if (pipe(up) != 0 || pipe(down) != 0) return -1;
     posix_spawn_file_actions_t actions;
@@ -4069,32 +4243,48 @@ static pid_t places_hog(struct taken *said, int *release) {
     posix_spawn_file_actions_addclose(&actions, down[0]);
     posix_spawn_file_actions_addclose(&actions, down[1]);
     pid_t pid = -1;
-    expect("spawn of a holder of places", spawn(&pid, "placeshog", &actions, NULL), 0);
+    expect("spawn of a holder of places", spawn(&pid, role, &actions, NULL), 0);
     posix_spawn_file_actions_destroy(&actions);
     close(up[1]);
     close(down[0]);
     if (pid <= 0 || read(up[0], said, sizeof *said) != sizeof *said) said->clones = -3;
     close(up[0]);
+    /* No later holder keeps the release of this one open. */
+    fcntl(down[1], F_SETFD, FD_CLOEXEC);
     *release = down[1];
     return pid;
 }
 
 /* A superuser's child of init's client, as an SSH server is: a user below it that holds its share
- * stops neither its forks and set-ID starts nor another user's forks, and the places come back
- * when the holder ends by exit or by SIGKILL. */
+ * stops neither its forks and set-ID starts nor another user's forks, the places kept for user 0
+ * serve it when another user has taken the rest, and the places come back when the holder ends by
+ * exit or by SIGKILL. */
 static int places_root_role(void) {
     struct taken first;
     int release = -1;
-    pid_t hog = places_hog(&first, &release);
+    pid_t hog = places_hog("placeshog", &first, &release);
     printf("posix-procs: places: user 1000 holds %d clones and %d forged starts (then %d), "
-           "below the share %d\n",
-           first.clones, first.starts, first.refusal, first.below);
+           "exec %d, below the share %d\n",
+           first.clones, first.starts, first.refusal, first.exec, first.below);
     expect("the chain of user 1000 stops below its share",
            first.clones > 32 && first.clones <= 192, 1);
     expect("the forged starts of user 1000 end at its share",
            first.starts < 2 && first.refusal != 0, 1);
+    expect("the error of a forged start of user 1000 at its share", first.refusal, EAGAIN);
+    expect("an exec by user 1000 at its share", first.exec, EAGAIN);
     expect("a forged start of user 1000 below its share", first.below, 0);
 
+    run_role("/bin/procs-child", "placesother", NULL);
+
+    struct taken rest;
+    int rest_release = -1;
+    pid_t filler = places_hog("placesfill", &rest, &rest_release);
+    printf("posix-procs: places: user 1001 holds %d clones beside it, then its fork gave %d\n",
+           rest.clones, rest.refusal);
+    expect("user 1001 takes what users have left", rest.clones > 0 && rest.clones < 192, 1);
+    expect("a fork by user 1001 with the places of users taken", rest.refusal, EAGAIN);
+
+    /* What is left is kept for user 0. */
     pid_t child = fork();
     if (child == 0) _exit(7);
     expect("a fork by the superuser beside the holder", child < 0 ? errno : 0, 0);
@@ -4105,7 +4295,8 @@ static int places_root_role(void) {
     int e = posix_spawn(&setid, "/bin/procs-setid", NULL, NULL, argv, envp);
     expect("a set-ID start beside the holder", e, 0);
     if (e == 0) reap("the set-ID program beside the holder", setid, 7, 0);
-    run_role("/bin/procs-child", "placesother", NULL);
+    close(rest_release);
+    if (filler > 0) reap("the holder of the rest", filler, 0, 0);
 
     close(release);
     if (hog > 0) reap("the first holder of places", hog, 0, 0);
@@ -4114,7 +4305,7 @@ static int places_root_role(void) {
     for (int round = 0; round < 2 && !failures; round++) {
         struct taken again;
         for (int try = 0;; try++) {
-            hog = places_hog(&again, &release);
+            hog = places_hog("placeshog", &again, &release);
             if (again.clones == first.clones || try == 50) break;
             close(release);
             reap("a short holder of places", hog, 0, 0);
@@ -4524,6 +4715,7 @@ static int role(const char *name) {
     if (strcmp(name, "usersloads3") == 0) return users_hog_role(1003, 1);
     if (strcmp(name, "usersexeced") == 0) return users_execed_role();
     if (strcmp(name, "usersother") == 0) return users_other_role();
+    if (strcmp(name, "placesfill") == 0) return places_fill_role();
 #endif
     if (strcmp(name, "nobody") == 0) {
         int ok = getuid() == 65534 && geteuid() == 65534 && getauxval(23) == 0;
