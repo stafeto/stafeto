@@ -115,7 +115,7 @@ impl Stage {
             Stage::Retire => 9,
             Stage::RenameMain => 10,
             Stage::UnlinkOldLink => 11,
-            Stage::OpenFile { .. } => 12,
+            Stage::OpenFile => 12,
             Stage::Attr => 13,
             Stage::CopyReserve => 14,
             Stage::CopyIn => 15,
@@ -152,6 +152,8 @@ enum Stage {
         kind: Kind,
         created: Created,
         lower: Option<u64>,
+        /// An OPEN that creates made it: it is opened and its pass taken before it gets its name.
+        open: bool,
     },
     /// The mark of the leaf of a leg in `dir`: the volume.
     Mark { dir: DirRef, b: bool },
@@ -169,8 +171,8 @@ enum Stage {
     RenameMain,
     /// The file of the link a file went over is removed.
     UnlinkOldLink,
-    /// The file made by an OPEN that creates is opened and its pass taken.
-    OpenFile { check: bool },
+    /// The file an OPEN that creates found there is opened and its pass taken.
+    OpenFile,
     /// An attribute operation.
     Attr,
     /// The copy of a file of the lower set is queued: its ticket is the answer (COPYING).
@@ -1620,7 +1622,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         self.work.unlock(job.id);
                         job.locked = false;
                         job.lockless = true;
-                        job.push(Stage::OpenFile { check: true });
+                        job.push(Stage::OpenFile);
                         Self::begin_commit(job);
                         return Ok(None);
                     }
@@ -1704,6 +1706,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                             kind: Kind::Link,
                             created,
                             lower: None,
+                            open: false,
                         });
                     }
                     _ => {
@@ -1719,6 +1722,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                             kind: Kind::File,
                             created,
                             lower: None,
+                            open: class == Class::Create,
                         });
                     }
                 }
@@ -1727,9 +1731,6 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         dir: DirRef::A,
                         b: false,
                     });
-                }
-                if class == Class::Create {
-                    job.push(Stage::OpenFile { check: false });
                 }
                 job.pc = 0;
                 job.dsub = 0;
@@ -2686,6 +2687,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         mode: 0o644,
                     },
                     lower: Some(ls.ino),
+                    open: false,
                 });
                 if job.op == ChangeOp::Rename {
                     job.ticket = crate::copy::DONE_TICKET;
@@ -2915,8 +2917,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     fn scrub_fail(&mut self, job: &ChangeJob<V, L>, dir: bool, e: Status) -> Stop {
-        // The answer of an order is not there yet: nothing failed, the step asks again.
-        if crate::volume::is_wait(&e) {
+        // The answer of an order is not there yet, or the data service walks its volume: nothing
+        // failed, the step asks again and needs the item.
+        if crate::volume::is_wait(&e) || e == Status::Unknown(d::WALKING) {
             return Stop::Status(e);
         }
         let (work, len) = Self::work_path_of(job.work);
@@ -2948,7 +2951,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 kind,
                 created,
                 lower,
-            } => self.stage_file(job, kind, created, lower),
+                open,
+            } => self.stage_file(job, kind, created, lower, open),
             Stage::Mark { dir, b } => self.stage_mark(job, dir, b),
             Stage::IndexMark { dir, b } => {
                 let fields = Fields {
@@ -3023,7 +3027,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 self.unlink_or_hold(&path[..n])?;
                 Ok(Flow::CallDone)
             }
-            Stage::OpenFile { check } => self.stage_open_file(c, job, check),
+            Stage::OpenFile => self.stage_open_file(c, job),
             Stage::Attr => self.stage_attr(job),
             Stage::CopyReserve => self.stage_copy_reserve(job),
             Stage::CopyIn => self.stage_copy_in(job),
@@ -3442,6 +3446,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         kind: Kind,
         created: Created,
         lower: Option<u64>,
+        open: bool,
     ) -> F<Flow> {
         let link = kind == Kind::Link;
         let parent = job.dir_a;
@@ -3539,6 +3544,43 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 6 => {
                     let (work, wl) = Self::work_path_of(job.work);
                     if let Err(e) = self.volume.chmod(&work[..wl], mode) {
+                        return Err(self.scrub_fail(job, false, e));
+                    }
+                    job.dsub = if open { 40 } else { 7 };
+                    return Ok(Flow::Call);
+                }
+                // The pass of an OPEN that creates is taken while the file has no name yet. The data
+                // service refuses an OPEN or an EXPORT when its places are taken, and the program is
+                // told so with nothing made: a file that is there already would answer EEXIST to a
+                // program that asks again with O_EXCL.
+                40 => {
+                    let (work, wl) = Self::work_path_of(job.work);
+                    // The file is empty, and an open with no cut waits for nobody.
+                    let flags = Self::wire_flags(job.flags) & !proto_data::TRUNCATE;
+                    match self.volume.open(&work[..wl], flags, 0) {
+                        Ok(handle) => job.handle = handle,
+                        Err(e) => return Err(self.scrub_fail(job, false, e)),
+                    }
+                    job.err = None;
+                    job.dsub = 41;
+                    return Ok(Flow::Call);
+                }
+                41 => {
+                    match self.volume.export(job.handle) {
+                        Ok(pass) => job.pass = Some(pass),
+                        Err(e) if crate::volume::is_wait(&e) => return Err(Stop::Status(e)),
+                        Err(e) => job.err = Some(e),
+                    }
+                    job.dsub = 42;
+                    return Ok(Flow::Call);
+                }
+                42 => {
+                    if let Err(e) = self.volume.close(job.handle)
+                        && crate::volume::is_wait(&e)
+                    {
+                        return Err(Stop::Status(e));
+                    }
+                    if let Some(e) = job.err.take() {
                         return Err(self.scrub_fail(job, false, e));
                     }
                     job.dsub = 7;
@@ -3794,20 +3836,16 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         Ok(Flow::CallDone)
     }
 
-    /// The file an OPEN that creates made: opened, its pass taken and the description closed.
-    fn stage_open_file(
-        &mut self,
-        c: &Client<'_>,
-        job: &mut ChangeJob<V, L>,
-        check: bool,
-    ) -> F<Flow> {
+    /// The file an OPEN that creates found there: opened, its pass taken and the description closed
+    /// (`stage_file` takes the pass of a file it makes).
+    fn stage_open_file(&mut self, c: &Client<'_>, job: &mut ChangeJob<V, L>) -> F<Flow> {
         // A job that holds no lock (the file was there already) must not open a writer while a
         // FREEZE is ordered.
         if job.lockless && (job.dsub == 0 || job.dsub == 10) {
             self.freeze_refuses(job.flags).map_err(Stop::Status)?;
         }
         match job.dsub {
-            0 if check => {
+            0 => {
                 // A file that was there: the rights of the open are read from the volume.
                 let mut path = [0u8; 512];
                 let n = self.leg_vpath(&job.a, job.a.parts.len, false, &mut path)?;
@@ -3815,20 +3853,16 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 job.dsub = 10;
                 Ok(Flow::Call)
             }
-            0 | 10 => {
+            10 => {
                 let mut path = [0u8; 512];
                 let n = self.leg_vpath(&job.a, job.a.parts.len, false, &mut path)?;
-                // A file this job made is empty, and an open with no cut waits for nobody who writes
-                // to it by now. The one that was there answers WALKING to the program, which asks again
-                // after a pause: the job would ask at once for as long as the file grows (#1702).
-                let mut flags = Self::wire_flags(job.flags);
-                let refused = if job.dsub == 10 {
-                    open_from_volume
-                } else {
-                    flags &= !proto_data::TRUNCATE;
-                    from_volume
-                };
-                job.handle = self.volume.open(&path[..n], flags, 0).map_err(refused)?;
+                // A file that has a writer answers WALKING to the program, which asks again after a
+                // pause: the job would ask at once for as long as the file grows (#1702).
+                let flags = Self::wire_flags(job.flags);
+                job.handle = self
+                    .volume
+                    .open(&path[..n], flags, 0)
+                    .map_err(open_from_volume)?;
                 job.err = None;
                 job.dsub = 1;
                 Ok(Flow::Call)

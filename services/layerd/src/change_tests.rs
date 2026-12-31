@@ -394,7 +394,8 @@ fn a_file_is_made_with_its_owner_its_mode_and_a_number_of_the_layer() {
     )
     .unwrap();
     assert_eq!(OpenAnswer::read(&reply), Ok(OpenAnswer::Pass));
-    assert_eq!(pass.as_deref(), Some(&b"/.layers/00/shared/mine"[..]));
+    // The pass was taken while the file was in work/, before it got its name.
+    assert!(pass.unwrap().starts_with(b"/.layers/work/"));
     let made = node(&core, "/.layers/00/shared/mine").unwrap();
     assert_eq!((made.uid, made.gid, made.mode), (1000, 100, 0o640));
     assert!(made.ino & UPPER_INO_TAG != 0 && made.ino & (1 << 63) == 0);
@@ -403,7 +404,7 @@ fn a_file_is_made_with_its_owner_its_mode_and_a_number_of_the_layer() {
         core.volume
             .opens
             .iter()
-            .any(|(p, fl)| p == b"/.layers/00/shared/mine"
+            .any(|(p, fl)| p.starts_with(b"/.layers/work/")
                 && fl & d::WRITE != 0
                 && fl & d::READ != 0)
     );
@@ -446,6 +447,45 @@ fn a_file_is_made_with_its_owner_its_mode_and_a_number_of_the_layer() {
         .is_some()
     );
     assert_eq!(node(&core, "/.layers/00/shared/mine").unwrap().mode, 0o640);
+}
+
+/// The data service refuses the OPEN or the EXPORT of the file a create made (its places are taken),
+/// or the rename that gives it its name: the program is told so, and nothing is left under the
+/// name, so that the same request with O_EXCL goes through once there is a place.
+#[test]
+fn a_create_whose_pass_is_refused_leaves_no_file() {
+    for (call, code, said) in [
+        ("open", d::TOO_MANY_OPEN, f::TOO_MANY_OPEN_FILES),
+        ("open", d::TABLE_FULL, f::TOO_MANY_FILES_IN_SYSTEM),
+        ("export", d::TOO_MANY_OPEN, f::TOO_MANY_OPEN_FILES),
+        ("export", d::TABLE_FULL, f::TOO_MANY_FILES_IN_SYSTEM),
+        ("rename", d::NO_SPACE, f::NO_SPACE),
+    ] {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        let flags = creating(f::WRITE_ONLY, 0o644) | f::EXCLUSIVE;
+        // The first create of an instance writes the counter of the numbers, with calls of its own.
+        open(&mut core, 0, flags, "/etc/before").unwrap();
+        core.volume.refuse_at = Some((call, st(code)));
+        assert_eq!(
+            open(&mut core, 0, flags, "/etc/fresh").err(),
+            Some(st(said)),
+            "{call}"
+        );
+        assert!(core.volume.refuse_at.is_none(), "{call} was made");
+        assert!(node(&core, "/.layers/00/etc/fresh").is_none(), "{call}");
+        assert!(!listing(&mut core, "/etc").contains(&"fresh".to_owned()));
+        assert!(!core.change_locked());
+        while core.reap_step() {}
+        assert!(core.volume.children(b"/.layers/work").is_empty(), "{call}");
+        assert!(
+            core.volume.writing.is_empty(),
+            "{call}: a description stays"
+        );
+        assert!(open(&mut core, 0, flags, "/etc/fresh").unwrap().1.is_some());
+        assert!(node(&core, "/.layers/00/etc/fresh").is_some());
+    }
 }
 
 #[test]
