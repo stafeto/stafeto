@@ -96,7 +96,8 @@ PersistentKeepalive = 25
 
 - The first `Address` is the address of this device in the user data. The second is a private IPv6 address, different on each device, so that the client has IPv6 on the tunnel for `::/0` to take.
 - `DNS` must be a resolver with a public address. The resolver of your VPC is closed to the tunnel.
-- The tunnel carries IPv4 only. `::/0` sends the device's IPv6 traffic into the tunnel, where the server drops it, so that it does not leave around the tunnel. Neither `::/0` nor the IPv6 address has been tried on a client: check on yours that no IPv6 traffic goes around the tunnel.
+- The tunnel carries IPv4 only. `::/0` sends the device's IPv6 traffic into the tunnel, where the server drops it, so that it does not leave around the tunnel. Neither `::/0` nor the IPv6 address has been tried on a client: check on yours that no IPv6 traffic goes around the tunnel. A program that connects to a literal IPv6 address gets no answer and waits for its own timeout.
+- `wg-quick` on a Linux host with IPv6 disabled cannot add the IPv6 address: remove that address and `::/0` there. The tunnel then takes no IPv6 traffic, so make sure IPv6 is off on every interface of the host: on an interface that still has it, IPv6 traffic goes around the tunnel and shows the address of the device.
 - Set no `PresharedKey`: the server has none, and the handshake would fail.
 - The server never starts a handshake. `PersistentKeepalive` keeps the path through your router open and is optional.
 
@@ -134,7 +135,7 @@ The server keeps its key, so devices that stay in the list need no change.
 
 The key comes from the NitroTPM of the instance. No file holds it, and no API of the image gives it out. It is gone when the instance is terminated.
 
-The key belongs to the NitroTPM of one instance, and the state of the NitroTPM is in no EBS snapshot: a copy of the volume, or an AMI made from the instance, gets a new key.
+The key belongs to the NitroTPM of one instance. AWS states that EBS snapshots do not include the state of the NitroTPM ("Requirements for using NitroTPM with Amazon EC2 instances"), so a copy of the volume gets a new key. An AMI made from the instance should get a new key too; this has not been tried.
 
 A reboot or a stop ends every connection that went through the tunnel. A device with traffic to send notices the silence and starts a new handshake.
 
@@ -154,11 +155,11 @@ The status checks of EC2 pass even when the server refused its user data, so rea
 
 A device that was connected may also stop getting a handshake after its clock ran ahead and was set back: the server refuses a handshake that is not newer than the last one it saw from that device. It waits until the device's clock passes that time, or forgets it at a reboot of the server.
 
+On an instance with no TPM the server still starts, with a new key at every boot, and the console says so.
+
 ## A lost or stolen device
 
-Whoever holds the private key of a device can use the tunnel as that device. Delete its line from the user data as described in [Change the devices](#change-the-devices); the key stops working when the server starts again. Give a replacement device a new key pair.
-
-On an instance with no TPM the server still starts, with a new key at every boot, and the console says so.
+Whoever holds the private key of a device can use the tunnel as that device. Stopping the instance cuts the thief off at once. Then delete the device's line from the user data and start the instance again, as described in [Change the devices](#change-the-devices). Give a replacement device a new key pair.
 
 ## Update to a newer image
 
