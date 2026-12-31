@@ -1502,7 +1502,7 @@ const STAYS: &str = "nvme: the write cache is volatile: the service stays and an
 
 /// The writing boot of the probe on the NVMe disk, to the end of the probe.
 fn nvme_boot(programs: &'static [ImageProgram], tag: &str) -> Result<Vec<String>, String> {
-    nvme_boot_with(programs, tag, &[])
+    nvme_boot_with(programs, tag, &[], ENDS)
 }
 
 /// `nvme_boot` on a machine with the further arguments `more` of QEMU.
@@ -1510,6 +1510,7 @@ fn nvme_boot_with(
     programs: &'static [ImageProgram],
     tag: &str,
     more: &[String],
+    ends: &str,
 ) -> Result<Vec<String>, String> {
     let env = [
         ("STAFETO_DATA_PROBE_MODE", "write"),
@@ -1546,7 +1547,7 @@ fn nvme_boot_with(
         "nvme,serial=stafeto-data,bus=pcie.0,addr=0x4,drive=data",
     ]);
     cmd.args(more);
-    let output = run_until(cmd, BOOT_TIMEOUT * 6, Some(ENDS), &kernel.elf)?;
+    let output = run_until(cmd, BOOT_TIMEOUT * 6, Some(ends), &kernel.elf)?;
     Ok(output.lines)
 }
 
@@ -1590,6 +1591,97 @@ const PROGRAMS_WALK_BROKEN: [ImageProgram; 5] = nvme_programs(
     &["crash", "break-nvme-identity"],
 );
 
+/// The right disk answers late: init holds the CONNECT of the data file service for 12 s.
+const PROGRAMS_WALK_SLOW: [ImageProgram; 5] =
+    nvme_programs(&["steps", "probe-restart"], &["probe-slow-disk"]);
+const PROGRAMS_WALK_SLOW_BROKEN: [ImageProgram; 5] = nvme_programs(
+    &["steps", "probe-restart", "break-datafs-connect-first"],
+    &["probe-slow-disk"],
+);
+/// The disk service fails, or faults, on the third volume before it says the name is another.
+const PROGRAMS_WALK_FAILS: [ImageProgram; 5] =
+    nvme_programs(&["steps", "probe-restart"], &["probe-mismatch-fails"]);
+const PROGRAMS_WALK_FAULTS: [ImageProgram; 5] =
+    nvme_programs(&["steps", "probe-restart"], &["probe-mismatch-faults"]);
+
+/// The programs of the walk whose first stop of the disk service does not confirm.
+const fn stuck_programs() -> [ImageProgram; 5] {
+    let mut programs = nvme_programs(&["steps", "probe-restart"], &[]);
+    programs[0].3 = &["table-data-probe", "nvme-store", "probe-walk-stuck"];
+    programs
+}
+const PROGRAMS_WALK_STUCK: [ImageProgram; 5] = stuck_programs();
+
+/// The line of init for a record it gives up.
+const BROKEN: &str = "; broken";
+
+/// The slow right disk (stafeto#431): the data file service registers and beats while init holds
+/// its CONNECT, so the volume comes late and nothing is killed. `breaks`: the service that
+/// connects before it registers is killed as silent, and the case must fail.
+fn walk_slow(breaks: bool) -> Result<(), String> {
+    let (programs, tag): (&'static [ImageProgram], _) = if breaks {
+        (&PROGRAMS_WALK_SLOW_BROKEN, "walk-slow-break")
+    } else {
+        (&PROGRAMS_WALK_SLOW, "walk-slow")
+    };
+    let lines = nvme_boot(programs, tag)?;
+    let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+    let done = || -> Result<(), String> {
+        let silent = count("init: datafs went silent");
+        if silent != 0 {
+            return Err(format!(
+                "the data file service went silent {silent} times while its disk was awaited"
+            ));
+        }
+        need(&lines, &[ENDED.into()], tag)
+    };
+    if breaks {
+        let why = crate::caught::probe(done(), "break-datafs-connect-first", "went silent")?;
+        println!("data-probe walk breaks: break-datafs-connect-first is caught: {why}");
+        return Ok(());
+    }
+    done().map_err(|e| format!("data-probe walk (a disk that answers late): {e}"))?;
+    println!("data-probe walk: a disk that answers after 12 s is mounted and nothing is killed");
+    Ok(())
+}
+
+/// Ends of a disk service that do not move the record: it stays on the third volume until init
+/// gives it up.
+fn walk_stays(third: &[String]) -> Result<(), String> {
+    let cases: [(&[ImageProgram], &str, usize); 3] = [
+        (&PROGRAMS_WALK_FAILS, "walk-fails", 5),
+        (&PROGRAMS_WALK_FAULTS, "walk-faults", 5),
+        (&PROGRAMS_WALK_STUCK, "walk-stuck", 1),
+    ];
+    for (programs, tag, starts) in cases {
+        // `nvme_boot_with` wants programs that live for the run; the constants do.
+        let programs: &'static [ImageProgram] = Box::leak(programs.to_vec().into_boxed_slice());
+        let lines = nvme_boot_with(programs, tag, third, BROKEN)?;
+        let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+        let shown = || {
+            lines
+                .iter()
+                .filter(|l| l.contains("nvme: ") || l.contains("init: datadisk"))
+                .collect::<Vec<_>>()
+        };
+        let on_third = count(" sn stafeto-third,");
+        if on_third != starts
+            || count(" sn stafeto-data,") != 0
+            || count("init: datadisk takes function #") != 0
+            || count(BROKEN) == 0
+        {
+            return Err(format!(
+                "data-probe walk ({tag}): {starts} starts on the third volume and no move expected, {on_third} seen: {:?}",
+                shown()
+            ));
+        }
+    }
+    println!(
+        "data-probe walk: a service that fails or faults before the name is judged, and a stop that does not confirm, move nothing: ok"
+    );
+    Ok(())
+}
+
 /// The serial of the third volume of `data-probe walk`.
 const THIRD_SERIAL: &str = "stafeto-third";
 
@@ -1601,7 +1693,11 @@ const THIRD_SERIAL: &str = "stafeto-third";
 /// each move. After: the hint is right and nothing moves. Each start after a crash is on the data
 /// disk, and the third volume's file keeps every byte. `breaks`: a disk service that does not
 /// check the name serves the third volume, and the case must fail.
+///
+/// Beside them: a right disk that answers after 12 s (`walk_slow`), and the ends that move
+/// nothing (`walk_stays`).
 pub fn walk(breaks: bool) -> Result<(), String> {
+    walk_slow(breaks)?;
     let programs: &'static [ImageProgram] = if breaks {
         &PROGRAMS_WALK_BROKEN
     } else {
@@ -1623,7 +1719,7 @@ pub fn walk(breaks: bool) -> Result<(), String> {
             "-device".to_string(),
             format!("nvme,serial={THIRD_SERIAL},bus=pcie.0,addr={at:#x},drive=third"),
         ];
-        let lines = nvme_boot_with(programs, tag, &more)?;
+        let lines = nvme_boot_with(programs, tag, &more, ENDS)?;
         let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
         let shown = || {
             lines
@@ -1653,11 +1749,21 @@ pub fn walk(breaks: bool) -> Result<(), String> {
             if moves > 0 && count("init: datadisk stays at function #2, ") != 1 {
                 return Err(format!("no line that says where it stays: {:?}", shown()));
             }
+            // A move is no restart of the service.
+            if moves > 0 && count(" ms after the first other name, 0 restarts counted") != 1 {
+                return Err(format!("the moves raised the restart count: {:?}", shown()));
+            }
             if read()? != as_made {
                 return Err("the third volume was written".to_string());
             }
             Ok(())
         };
+        if breaks && count(" sn stafeto-third,") == 0 {
+            return Err(format!(
+                "data-probe walk: break-nvme-identity: the third volume was not served: {:?}",
+                shown()
+            ));
+        }
         match done() {
             Err(why) if breaks => {
                 let why = crate::caught::probe(
@@ -1676,6 +1782,9 @@ pub fn walk(breaks: bool) -> Result<(), String> {
             .filter(|l| l.contains(" ms after the first other name"))
         {
             println!("data-probe walk: {l}");
+        }
+        if moves > 0 {
+            walk_stays(&more)?;
         }
     }
     println!(

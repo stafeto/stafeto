@@ -2221,6 +2221,13 @@ fn nvme_key_without_volume(
             return Err(format!("{name}, {boot} boot: a key was kept or restored"));
         }
         let left = lines.iter().filter(|l| l.contains(LEFT_ALONE)).count();
+        // The controller of the last function is not left running (the break serves it).
+        let off = said(lines, "nvme: its controller is stopped and confirmed");
+        if matches!(case, KeyCase::WrongDisk | KeyCase::WrongBlank) && !breaks && !off {
+            return Err(format!(
+                "{name}, {boot} boot: the refused controller was not stopped"
+            ));
+        }
         // Two controllers have another name (the one at the hint, then the ESP's): one move, and
         // the end of the last function is the service that refuses every request.
         let tried = lines.iter().filter(|l| l.contains(OTHER_NAME)).count();

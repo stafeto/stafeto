@@ -1100,10 +1100,11 @@ impl Init {
                 let entry = &self.entries[place];
                 if entry.first_miss != 0 {
                     println!(
-                        "init: {} stays at function #{}, {} ms after the first other name",
+                        "init: {} stays at function #{}, {} ms after the first other name, {} restarts counted",
                         record.name,
                         resolve::current_index(),
-                        now().saturating_sub(entry.first_miss) / MS
+                        now().saturating_sub(entry.first_miss) / MS,
+                        entry.restarts
                     );
                 }
                 self.answer_waiting(place);
@@ -2680,7 +2681,10 @@ impl Init {
                 None
             }
             Some(Verdict::Restart { pause_ns }) => {
-                entry.restarts = entry.restarts.saturating_add(1);
+                // A move to the next function is no restart of the service.
+                if !entry.move_on {
+                    entry.restarts = entry.restarts.saturating_add(1);
+                }
                 if let Some(page) = self.status
                     && !cfg!(feature = "break-restart-silent")
                 {

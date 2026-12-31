@@ -32,6 +32,12 @@ break-nvme-identity = []
 # `break-nvme-exit-with-cache`: the service ends on that failure whatever the cache.
 probe-controller-down = []
 break-nvme-exit-with-cache = []
+# The service waits 12 s after the name of its volume matched before it says READY.
+probe-slow-disk = []
+# On a controller with another name, while init has a further function, the service ends with
+# another exit code (`fails`) or faults before it says so (`faults`): neither moves the record.
+probe-mismatch-fails = []
+probe-mismatch-faults = []
 
 [dependencies]
 

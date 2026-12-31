@@ -1004,9 +1004,9 @@ before it lets the DMA objects of an instance that ended go. The service writes 
 it is given: the table names the data disk, and a disk with a system on it is never named.
 
 **The data volume.** The data file service (`datafs`, the files of `/data`) connects to the service
-`datadisk`, the NVMe record of the data volume. On EC2 the data volume is a second EBS volume, and the
-PCI function of the root volume is never given to any service, so no fault of the software can write
-into the ESP. The name `blk` stays with the disk of the package service (`pkgd`, which keeps to the
+`datadisk`, the NVMe record of the data volume. On EC2 the data volume is a second EBS volume. No
+record of the image holds the PCI function of the root volume; `datadisk` takes it only while it looks
+for its volume (below), and then writes nothing to it. The name `blk` stays with the disk of the package service (`pkgd`, which keeps to the
 memory disk on EC2), and the data volume never has it. The record names the identity of the volume it
 may serve, in the own arguments after the two physical addresses: a kind byte and a value. Kind 1 is the
 serial number of the controller (Identify Controller bytes 4..24; QEMU's `serial=stafeto-data`), kind 2
@@ -1014,9 +1014,10 @@ the name of the block device that EBS puts into the vendor specific area (bytes 
 `/dev/sdf`, padded with spaces or zeros; both spellings of one name are the same name, any other value
 must be equal), and no bytes at all or kind 0 means no check, which only the record `blk` may have (a test of the tables refuses a record `datadisk` without kind 1 or 2 and a value; a value longer than its field matches nothing). `nvme-blk` compares the identity
 once the controller is up and before it takes a request. A controller that does not show the wanted
-identity is registered all the same: the service prints one line (`nvme: datadisk is not the data volume,
-left alone`), answers every request with the code IO, and issues no write and no format. It does not
-restart, so init has no loop to run.
+identity, with no further function to try, is registered all the same: the service shuts the controller
+down (`CC.SHN`, then `CC` 0, confirmed by `CSTS.RDY` 0), turns bus mastering off, prints one line
+(`nvme: datadisk is not the data volume, left alone`), answers every request with the code IO, and issues
+no write and no format. It does not restart, so init has no loop to run.
 
 The record `datadisk` is optional on a platform (`Platform::optional`): a machine with no second
 controller has no such service, init leaves the record out and takes the name off the connections of
@@ -1048,7 +1049,7 @@ back (`datakey: host key restored from /data`), so the fingerprint of the line `
 stays the same. The first boot saves the key two seconds after the first `dropbear` line (two equal looks, one a second): an instance that is stopped or rebooted inside that time, before `datakey: host key saved to /data`, keeps no key, and the next boot makes a new one. If the bring-up of the disk takes longer than the 30 s the launcher waits, the boot script makes a key of its own, and `datakey` leaves `/etc/dropbear` as it is (the line `datakey: /etc/dropbear has a key already, the key of /data is not restored`): the next boot restores the key of the volume. `datafs` watches its worker: when a job is waiting and no disk call has completed for 20 s (the start of the service excluded), it prints a line, exits with code 6, and init starts it again, which mounts the volume anew. A long job with steady disk calls, such as the walk of a large file system, is never cut short. The same table is mirrored for QEMU (`table-aws-qemu`, `cargo xtask net-try`), where
 the volume is a second NVMe controller with the serial `stafeto-data`.
 
-**Finding the function (stafeto#431).** The order of the walk is no promise of EC2, so init probes for the name. When the function at the hint has another name, the disk service ends with exit code 9 before it has written anything to the volume, and init, once the device is stopped, gives the record the next NVMe function of the walk that no other record holds, four functions at most with the hint. Only that exit code moves the record: a driver that fails, hangs or is killed starts again on the same function. A move counts neither towards `broken` nor towards the restart pause. The first instance whose name matches says READY, and the record stays on its function until the machine starts again; a client's CONNECT waits for that READY, so no client reaches a disk service on another volume. With no volume of that name the service of the last function stays and refuses every request. The image of EC2 holds no record over the root volume, so its controller is reached only when the hint's function has another name, and then for the Identify command alone. `cargo xtask data-probe walk` runs this on QEMU with a third volume before and after the data disk; the order of the functions and the names on EC2 are shown by a run there.
+**Finding the function (stafeto#431).** The order of the walk is no promise of EC2, so init probes for the name. When the function at the hint has another name, the disk service ends with exit code 9 before it has written anything to the volume, and init, once the device is stopped, gives the record the next NVMe function of the walk that no other record holds, four functions at most with the hint. Only that exit code moves the record: a driver that fails, hangs or is killed starts again on the same function. A move counts neither towards `broken` nor towards the restart pause. The first instance whose name matches says READY, and the record stays on its function until the machine starts again; a client's CONNECT waits for that READY, so no client reaches a disk service on another volume. With no volume of that name the service of the last function stays and refuses every request, its controller shut down. A function at the hint that cannot be placed (a BAR too small) is passed over for the next one. The image of EC2 holds no record over the root volume, so its controller is reached only when the hint's function has another name or cannot be placed: its BAR is measured at the start, and the bring-up enables it, sends Identify and Set Features and makes a queue pair, with no command that reads or writes the volume. `cargo xtask data-probe walk` runs this on QEMU with a third volume before and after the data disk; the order of the functions and the names on EC2 are shown by a run there.
 
 A new unencrypted gp3 volume does not read as zeros past its first 4 KiB (measured on a t4g.small: the first 4 KiB are zero and the bytes after them are not, different on each volume and the same on each read), and `datafs` does not treat such a volume as blank. The test for a blank disk stays strict on every platform (no table and the first 1 MiB all zero), because a weaker one would format a disk that holds a file system or data of its own. A volume that EBS makes from a snapshot reads as the snapshot does, which is why the image carries the volume made.
 

@@ -1771,7 +1771,11 @@ pub fn take_stuck(place: usize) -> bool {
 /// is marked broken (`take_stuck`).
 fn stop(place: usize, mut gone: Instance) {
     let record = &table::table()[place];
-    let stopped = init::device::stop(record, &mut Hw);
+    let mut stopped = init::device::stop(record, &mut Hw);
+    // The probe of a stop that does not confirm while the record looks for its function.
+    if cfg!(feature = "probe-walk-stuck") && resolve::looking(place) {
+        stopped = false;
+    }
     if !record.release.is_empty() {
         let what = if stopped {
             "stopped and confirmed"

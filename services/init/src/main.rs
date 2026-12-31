@@ -472,6 +472,7 @@ fn resolved(init: &rt::InitHandles) -> bool {
                 &mut walk,
                 spare,
                 &mut measured,
+                found.moved,
             )
         }
         _ => None,

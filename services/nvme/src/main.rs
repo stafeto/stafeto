@@ -99,6 +99,8 @@ const BRINGUP_TICK_NS: u64 = 200_000;
 /// The bring-up may take this long (the controller's own limits are inside it), and init is
 /// told the service lives at least every `BEAT_NS` on the way.
 const BRINGUP_LIMIT_NS: u64 = 60_000_000_000;
+#[cfg(feature = "probe-slow-disk")]
+const SLOW_DISK_NS: u64 = 12_000_000_000;
 const BEAT_NS: u64 = 200_000_000;
 /// How long the ITS may take to run the commands of an event before the table is written.
 const MAPPED_LIMIT_NS: u64 = 2_000_000_000;
@@ -336,6 +338,29 @@ fn bring_up(nvme: &mut Nvme<Hw>, parent: &Handle<Channel>, sleeper: &Sleeper) ->
     }
 }
 
+/// A normal shutdown of the controller, then CC = 0: whether it confirmed (CSTS.RDY = 0).
+fn stop_controller(nvme: &mut Nvme<Hw>, parent: &Handle<Channel>, sleeper: &Sleeper) -> bool {
+    let began = now_ns();
+    let mut beat = began;
+    nvme.shutdown();
+    loop {
+        let now = now_ns();
+        if now - began > BRINGUP_LIMIT_NS {
+            return false;
+        }
+        if now - beat > BEAT_NS {
+            beat = now;
+            heartbeat(parent);
+        }
+        match nvme.poll() {
+            Event::Stopped => return true,
+            Event::Failed(_) => return false,
+            Event::Idle => sleeper.sleep(BRINGUP_TICK_NS),
+            _ => {}
+        }
+    }
+}
+
 fn main(_: u64) -> u64 {
     let Ok(mut s) = rt::startup() else {
         return NO_START_DATA;
@@ -445,11 +470,30 @@ fn main(_: u64) -> u64 {
     // operation, so no client reads it, writes it or formats it.
     let want = nvme_blk::Want::parse(own);
     let refused = !nvme_blk::matches(&found.serial, &found.vendor_name, &want);
+    #[cfg(feature = "probe-mismatch-faults")]
+    if refused && nvme_blk::more(own) {
+        // SAFETY: an undefined instruction, the fault this probe is for.
+        unsafe { core::arch::asm!("udf #0") };
+    }
+    #[cfg(feature = "probe-mismatch-fails")]
+    if refused && nvme_blk::more(own) {
+        return FAILED;
+    }
     if refused && nvme_blk::more(own) {
         rt::println!("nvme: {DATA_NAME} has another name, the next function is tried");
         return nvme_blk::NOT_THIS_VOLUME;
     }
     if refused {
+        // No function is left to try: the controller is not left running.
+        if stop_controller(&mut controller, &s.parent, &sleeper) {
+            // SAFETY: the window `ecam` maps the function's page of configuration space at
+            // ECAM_AT. Bus mastering and INTx off; memory decoding stays, so that init's stop
+            // of the record can still read the controller.
+            unsafe { rt::mmio::write32(ECAM_AT + pci::COMMAND, pci::MEMORY | pci::INTX_DISABLE) };
+            rt::println!("nvme: its controller is stopped and confirmed");
+        } else {
+            rt::println!("nvme: its controller did not stop");
+        }
         rt::println!("nvme: {DATA_NAME} is not the data volume, left alone");
     }
     let Ok(view) = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, level) else {
@@ -511,6 +555,19 @@ fn main(_: u64) -> u64 {
         Err(_) => return BUDGET,
         // Kept to count the overruns of the budget (`Disk::budget_line`).
         Ok(kept) => disk.budget = kept,
+    }
+    // The right disk answers late: the clients init holds back wait this long.
+    #[cfg(feature = "probe-slow-disk")]
+    if !refused {
+        let began = now_ns();
+        let mut beat = began;
+        while now_ns() - began < SLOW_DISK_NS {
+            if now_ns() - beat > BEAT_NS {
+                beat = now_ns();
+                heartbeat(&s.parent);
+            }
+            sleeper.sleep(BRINGUP_TICK_NS);
+        }
     }
     // The identity is checked and the loop serves next: a client init held back for it goes on.
     if rt::service::ready(&s.parent).is_err() {
@@ -657,6 +714,10 @@ impl Disk {
     /// The steps the library has for now, up to `STEPS`: the completions found tell their
     /// clients; the timer is armed again while a command is out.
     fn pump(&mut self) {
+        // The controller of a refused volume is off: a look at it would bring it up again.
+        if self.refused {
+            return;
+        }
         let mut idle = false;
         for _ in 0..STEPS {
             match self.nvme.poll() {
