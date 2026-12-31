@@ -855,6 +855,23 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         layer
     }
 
+    /// The service's own check gives way to a seal that waits behind it: the seals go ahead of the
+    /// checks in the order of the hasher (`turns::pick`), and a check job the hasher has taken keeps
+    /// its turn to the end of its layer, 10 s and more under load. A client waits for the seal after a
+    /// FREEZE (SEALED). The layer the check stopped at, as `check_yield` answers.
+    pub fn check_yield_to_seal(&mut self) -> Option<u8> {
+        if cfg!(feature = "break-layerd-seal-behind-check")
+            || !self.hash.jobs.holds_kind(Kind::Seal)
+        {
+            return None;
+        }
+        let run = self.hash.check.as_ref()?;
+        if run.owner.is_some() || !self.hash.jobs.get(run.place?)?.started {
+            return None;
+        }
+        self.check_yield()
+    }
+
     /// The next layer of the run to queue, when the one before it has ended.
     pub fn check_wanted(&mut self) -> Option<JobOrder> {
         if !self.serving() {

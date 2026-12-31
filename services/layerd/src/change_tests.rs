@@ -5473,6 +5473,42 @@ mod hashing_tests {
         );
     }
 
+    /// A FREEZE comes while the service's own check is at the hasher: the check gives way to the
+    /// seal, which the client waits for (#846). A check that is only queued stays behind the seal by
+    /// its kind, and the check of a session keeps its turn.
+    #[test]
+    fn the_services_own_check_gives_way_to_a_seal_queued_behind_it() {
+        for owner in [None, Some(7)] {
+            let mut world = World::new();
+            let mut core = stack_core(&mut world);
+            settle_hash(&mut core);
+            events(&mut core);
+            core.check_begin(&proto_layer::Selector::All, owner)
+                .unwrap();
+            let check = core.check_wanted().unwrap();
+            // No seal waits.
+            core.job_started(check.place);
+            assert_eq!(core.check_yield_to_seal(), None);
+            freeze_with(&mut core, b"new").unwrap();
+            let seal = core.seal_wanted().unwrap();
+            if owner.is_some() {
+                assert_eq!(core.check_yield_to_seal(), None);
+                assert!(!core.hash.jobs.get(check.place).unwrap().cancelled);
+                continue;
+            }
+            assert_eq!(core.check_yield_to_seal(), Some(check.layer));
+            assert!(core.hash.jobs.get(check.place).unwrap().cancelled);
+            assert_eq!(core.check_resume, Some(check.layer));
+            cancelled(&mut core, &check);
+            assert_eq!(core.hash.jobs.next_waiting(), Some(seal.place));
+            // A check the hasher has not taken lets the seal pass by itself.
+            core.check_begin(&proto_layer::Selector::All, None).unwrap();
+            core.check_wanted().unwrap();
+            assert_eq!(core.check_yield_to_seal(), None);
+            assert_eq!(core.hash.jobs.next_waiting(), Some(seal.place));
+        }
+    }
+
     #[test]
     fn a_check_that_gave_way_resumes_at_its_layer_and_still_finds_a_changed_byte() {
         let mut world = World::new();

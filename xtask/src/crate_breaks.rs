@@ -338,6 +338,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed\n  left: Ok(3)",
     ),
     (
+        "layerd/break-layerd-seal-behind-check",
+        "change_tests::hashing_tests::the_services_own_check_gives_way_to_a_seal_queued_behind_it",
+        "assertion `left == right` failed\n  left: None\n right: Some(0)",
+    ),
+    (
         "layerd/break-layerd-sealed-unlent",
         "change_tests::hashing_tests::a_wait_for_a_seal_lends_until_it_ends_in_any_way",
         "assertion `left == right` failed: told\n  left: []",

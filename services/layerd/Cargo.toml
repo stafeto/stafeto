@@ -342,6 +342,10 @@ break-layerd-sticky = []
 # `break-layerd-truncate-gap`: a TRUNCATE by path grows the file by any gap under the lock of the
 # changes (the host test `a_truncate_by_path_grows_by_one_slice_at_the_most`).
 break-layerd-truncate-gap = []
+# `break-layerd-seal-behind-check`: a seal waits for the end of the layer the service's own check is
+# at (`cargo xtask layer-posix freeze breaks` and the host test
+# `the_services_own_check_gives_way_to_a_seal_queued_behind_it`).
+break-layerd-seal-behind-check = []
 
 [dependencies]
 levels = { path = "../../lib/levels" }

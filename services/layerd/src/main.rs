@@ -2674,18 +2674,33 @@ impl Layerd {
         let Some(layer) = self.core.check_yield() else {
             return;
         };
-        for place in 0..layerd::turns::PLACES {
-            if self.core.hash.jobs.get(place).is_some_and(|m| m.cancelled) {
-                hasher::cancel_job(place);
-            }
-        }
-        self.last_check_ns = self.prev_check_ns;
         let what = match order {
             layerd::queue::Order::Freeze { .. } => "freeze",
             layerd::queue::Order::Rollback(_) => "rollback",
             layerd::queue::Order::Remove(_) => "remove",
             layerd::queue::Order::Squash(..) => "squash",
         };
+        self.check_gave_way(what, layer);
+    }
+
+    /// The service's own check of all the layers gives way to a seal queued behind its job: the seal
+    /// is what a client waits for after its FREEZE.
+    fn check_gives_way_to_seal(&mut self) {
+        self.sync_jobs();
+        if let Some(layer) = self.core.check_yield_to_seal() {
+            self.check_gave_way("seal", layer);
+        }
+    }
+
+    /// The end of a check of the service that gave way: its job at the hasher is told to stop, and
+    /// the check is due again as before it began.
+    fn check_gave_way(&mut self, what: &str, layer: u8) {
+        for place in 0..layerd::turns::PLACES {
+            if self.core.hash.jobs.get(place).is_some_and(|m| m.cancelled) {
+                hasher::cancel_job(place);
+            }
+        }
+        self.last_check_ns = self.prev_check_ns;
         rt::println!("layerd: the check of the layers gave way to a {what} at layer {layer:02}");
     }
 
@@ -2934,6 +2949,7 @@ impl Layerd {
                 break;
             }
         }
+        self.check_gives_way_to_seal();
         while let Some(order) = self.core.squash_wanted() {
             if hasher::publish_job(&order) {
                 kicked = true;

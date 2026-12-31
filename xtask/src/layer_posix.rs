@@ -3302,6 +3302,9 @@ pub const FREEZE_CHECKS: [&str; 11] = [
 /// The check of the second boot, on the disk the first one left.
 pub const FREEZE_REREAD_CHECKS: [&str; 1] = ["the stack of layers is the same after a restart"];
 
+/// The check of the third boot, on the same disk.
+pub const SEAL_FIRST_CHECKS: [&str; 1] = ["a freeze beside the check of the service is sealed"];
+
 /// The breaks the freeze probe must catch: the feature, the program it is a feature of (`layerd` or
 /// `datafsd`), whether the check is of the second boot, and the check that must fail.
 pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 6] = [
@@ -3427,11 +3430,78 @@ pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
         &second,
         "init: layer-posix ended: exit code 0, not restarted",
     )?;
+    let (gave_way, third_seconds) = seal_first(machine, &disk, &["probe-slow-check"])?;
+    if !gave_way {
+        return Err(
+            "layer-posix freeze: the check of the service did not give way to the seal".into(),
+        );
+    }
     println!(
-        "layer-posix freeze on {}: {} checks of the stack in {first_seconds} s, {} check after a restart in {second_seconds} s: ok",
+        "layer-posix freeze on {}: {} checks of the stack in {first_seconds} s, {} check after a restart in {second_seconds} s, a freeze whose seal went ahead of the check of the service in {third_seconds} s: ok",
         machine.name,
         FREEZE_CHECKS.len(),
         FREEZE_REREAD_CHECKS.len(),
+    );
+    Ok(())
+}
+
+/// The third boot on the disk of the two frozen layers: the service's own check begins at the first
+/// quiet moment, and a FREEZE comes while its first job is at the hasher (`probe-slow-check`).
+/// Whether the check gave way to the seal, and the seconds of the boot. The freeze is sealed either
+/// way.
+fn seal_first(
+    machine: &qemu::Machine,
+    disk: &Disk,
+    layerd: &'static [&'static str],
+) -> Result<(bool, u64), String> {
+    let (output, seconds) = boot_on(
+        machine,
+        Build {
+            probe: &["phase-sealfirst"],
+            layerd,
+            ..Build::default()
+        },
+        disk,
+    )?;
+    read_checks(
+        &output.lines,
+        &SEAL_FIRST_CHECKS,
+        "layer-posix: seal first checks passed",
+    )?;
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    let gave_way = output
+        .lines
+        .iter()
+        .any(|l| l.contains("the check of the layers gave way to a seal"));
+    Ok((gave_way, seconds))
+}
+
+/// `break-layerd-seal-behind-check`: the seal waits for the check, and no line says it gave way.
+fn seal_first_break(machine: &qemu::Machine) -> Result<(), String> {
+    let disk = new_disk()?;
+    boot_on(
+        machine,
+        Build {
+            probe: FREEZE_PROBE,
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    let (gave_way, seconds) = seal_first(
+        machine,
+        &disk,
+        &["probe-slow-check", "break-layerd-seal-behind-check"],
+    )?;
+    if gave_way {
+        return Err(
+            "layer-posix freeze breaks: break-layerd-seal-behind-check did not fail the row".into(),
+        );
+    }
+    println!(
+        "layer-posix freeze breaks: break-layerd-seal-behind-check is caught by the line that is missing (in {seconds} s)"
     );
     Ok(())
 }
@@ -3445,7 +3515,8 @@ pub fn freeze_breaks(machine: &qemu::Machine) -> Result<(), String> {
         &FREEZE_BREAKS,
         (FREEZE_PROBE, FREEZE_REREAD_PROBE),
         (PASSED_FREEZE, PASSED_FREEZE_REREAD),
-    )
+    )?;
+    seal_first_break(machine)
 }
 
 /// The breaks of a probe of one boot or two: the feature, the program it is a feature of, whether
@@ -4688,6 +4759,7 @@ mod tests {
             .chain(&WALKING_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
+            .chain(&SEAL_FIRST_CHECKS)
             .chain(&ROLLBACK_CHECKS)
             .chain(&ROLLBACK_REREAD_CHECKS)
             .chain(&crate::layer_cut_ops::CUT_OPS_CHECKS)
@@ -4704,6 +4776,7 @@ mod tests {
                 + BUILDING_CHECKS.len()
                 + WALKING_CHECKS.len()
                 + GROWTH_CHECKS.len()
+                + SEAL_FIRST_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()
                 + COPY_CHECKS.len()
