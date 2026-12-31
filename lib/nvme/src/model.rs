@@ -77,6 +77,9 @@ pub struct Scenario {
     pub admin_error: Option<(u8, u8, u8)>,
     /// Every I/O command with this opcode answers with this (SCT, SC).
     pub io_error: Option<(u8, u8, u8)>,
+    /// A controller reset drops the volatile write cache. The specification says nothing of
+    /// the content of the cache across a reset, so a driver has to stand it.
+    pub drop_cache_on_reset: bool,
 }
 
 impl Default for Scenario {
@@ -108,6 +111,7 @@ impl Default for Scenario {
             shutdown_never: false,
             admin_error: None,
             io_error: None,
+            drop_cache_on_reset: false,
         }
     }
 }
@@ -474,6 +478,9 @@ impl Inner {
         self.pending.clear();
         self.cfs = false;
         self.rdy = false;
+        if self.scenario.drop_cache_on_reset {
+            self.cache.clear();
+        }
     }
 
     /// Runs the effect of the pending command `i` and posts its completion.
