@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import tarfile
 
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -242,7 +243,8 @@ class Build:
         self.clang, self.lld, self.ar, self.objcopy = clang, lld, ar, objcopy
         self.base = ["--target=aarch64-linux-gnu", "-nostdinc", f"-isystem{include}",
                      f"-idirafter{COMPAT}", f"-idirafter{BUSYBOX_COMPAT}", "-mno-outline-atomics", "-fstack-protector-strong",
-                     "-ffunction-sections", "-fdata-sections", "-Os", "-w", *flags]
+                     "-ffunction-sections", "-fdata-sections", "-Os", "-w",
+                     *build_paths.c_flags(), *flags]
         self.log = work / "build" / "build.log"
         # The text of the notices in the files of the sources built here
         # (UTILITIES-LICENSE carries it).

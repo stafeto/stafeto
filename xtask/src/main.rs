@@ -3,6 +3,7 @@
 
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
+mod build_paths;
 mod low_lpi;
 #[macro_use]
 mod out;
@@ -5584,6 +5585,7 @@ fn fuzz(args: &[String]) -> Result<(), String> {
 fn cargo() -> Command {
     let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     c.current_dir(root());
+    build_paths::apply(&mut c);
     c
 }
 
@@ -5609,6 +5611,7 @@ fn build_script(script: impl AsRef<std::ffi::OsStr>) -> Command {
     c.arg(script)
         .env("SOURCE_DATE_EPOCH", PROGRAM_EPOCH)
         .env("PYTHONHASHSEED", "0");
+    build_paths::apply(&mut c);
     c
 }
 
@@ -5626,6 +5629,7 @@ fn cargo_build_line(cmd: &Command, took: Duration) -> Option<String> {
     }
     let set: Vec<String> = cmd
         .get_envs()
+        .filter(|(name, _)| !name.to_str().is_some_and(build_paths::sets))
         .filter_map(|(name, value)| {
             Some(format!(
                 "{}={}",

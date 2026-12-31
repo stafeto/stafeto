@@ -219,6 +219,7 @@ pub fn build_packages(previous: String) -> Result<(), String> {
     for stale in ["INDEX", "INDEX.sig", "revoked", "revoked.sig"] {
         let _ = std::fs::remove_file(packages.join(stale));
     }
+    check_build_paths(&[&out])?;
     println!("release-build: {} is ready (packages only)", out.display());
     Ok(())
 }
@@ -275,6 +276,8 @@ pub fn build(previous: Option<String>) -> Result<(), String> {
             .arg("--out")
             .arg(out.join("stage")),
     )?;
+    // Here the paths of the machine that built are the known ones.
+    check_build_paths(&[&out])?;
     println!("release-build: {} is ready", out.display());
     Ok(())
 }
@@ -453,6 +456,16 @@ pub fn pack_command(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Fails when a file under `paths` holds a path of the build machine
+/// (tools/check-build-paths.py).
+fn check_build_paths(paths: &[&Path]) -> Result<(), String> {
+    python(
+        Command::new("python3")
+            .arg(crate::root().join("tools/check-build-paths.py"))
+            .args(paths),
+    )
+}
+
 /// `tools/dist.py pack-packages` over the signed packages of an update: its
 /// index, the SBOM and the sums, into `out`.
 pub fn pack_packages(update: &Update, out: &Path) -> Result<(), String> {
@@ -470,7 +483,8 @@ pub fn pack_packages(update: &Update, out: &Path) -> Result<(), String> {
             .arg(dir.join("pkg/INDEX.sig"))
             .arg("--out")
             .arg(out),
-    )
+    )?;
+    check_build_paths(&[out])
 }
 
 /// `tools/dist.py pack` over what `release-build` left and the signing
@@ -500,7 +514,8 @@ pub fn pack(out: &Path) -> Result<(), String> {
             .arg(dir.join("pkg/INDEX.sig"))
             .arg("--out")
             .arg(out),
-    )
+    )?;
+    check_build_paths(&[out])
 }
 
 /// `cargo xtask dist`: the release files of the workspace's version in

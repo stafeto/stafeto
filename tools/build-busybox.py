@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -880,7 +881,7 @@ def build(utilities: bool, suid: bool = False, broken: bool = False) -> None:
         "EXTRA_CFLAGS=" + " ".join(("--target=aarch64-linux-gnu", "-nostdinc",
             f"-isystem {include}", f"-idirafter {COMPAT}", "-mno-outline-atomics", "-fstack-protector-strong",
             "-ffunction-sections", "-fdata-sections", "-Dmain=applets_main", PIC,
-            A53_ERRATA, *UNWIND_CFLAGS,
+            A53_ERRATA, *UNWIND_CFLAGS, *build_paths.c_flags(),
             # clang reads a global that is const only once, before BusyBox sets
             # ptr_to_globals (awk, among others, then ran with a null pointer).
             *(("-DBB_GLOBAL_CONST=",) if full else ()))), cwd=SOURCE)

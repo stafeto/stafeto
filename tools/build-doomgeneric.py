@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import tarfile
 
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -110,7 +111,7 @@ def main() -> None:
           "-isystem", str(RELIBC / "include"), "-mno-outline-atomics",
           "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
           A53_ERRATA, "-fPIC", "-O2", *UNWIND_CFLAGS, *ENGINE_CFLAGS,
-          f"-I{source}", f"-I{PORT_DIR}")
+          f"-I{source}", f"-I{PORT_DIR}", *build_paths.c_flags())
     objects = []
     (WORK / "obj").mkdir()
     for path in [source / name for name in engine_files(source)] + PORT:

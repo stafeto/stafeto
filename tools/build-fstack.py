@@ -42,6 +42,7 @@ import tarfile
 import time
 
 import importlib.util
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -209,7 +210,7 @@ def build(log: Path, jobs: int) -> None:
     # headers (lib/Makefile); the host half adds relibc's.
     cc = " ".join((str(clang), "--target=aarch64-linux-gnu", "-mno-outline-atomics",
                    "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
-                   A53_ERRATA, "-fPIC", "-MD"))
+                   A53_ERRATA, "-fPIC", "-MD", *build_paths.c_flags()))
     if FILE_TEST:
         cc += " -DSTAFETO_FILE_TEST"
     # The host half also reads the claim of the second device

@@ -2562,6 +2562,7 @@ fn analyse(
                     .strip_prefix(root())
                     .ok()
                     .and_then(Path::to_str)
+                    .or_else(|| crate::build_paths::in_tree(file))
                     .or_else(|| file.split_once("/library/").map(|(_, tail)| tail))?;
                 Some(format!("{path}:{n}"))
             })
