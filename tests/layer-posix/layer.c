@@ -4143,7 +4143,10 @@ static int layer_stat_waits_for_the_root_at_a_handler_with_restart(void) {
 
 /* The resolver opens /etc/resolv.conf at each lookup (#792): the file written after the layer
  * service went and came back is the one read. This image has no network service, so a lookup with
- * a name server ends at the socket, and one with none ends at the file with EIO. */
+ * a name server ends at the socket, and one with none ends at the file with EIO. The build of
+ * the restart probe alone has these (build.rs): the resolver makes the program larger, and the
+ * memory of the other roles is close to its quota. */
+#ifdef LP_RESOLVER
 static int resolv_write(const char *text) {
     int fd = open("/etc/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return -1;
@@ -4168,16 +4171,21 @@ static int the_resolver_reads_the_new_file(void) {
     LP_CHECK(lookup_errno() != EIO);
     return 0;
 }
+#endif
 
 static int restart_first(void) {
+#ifdef LP_RESOLVER
     if (resolv_write("# no name server\n") == 0) resolv_before = lookup_errno();
+#endif
     run_check("layer: a mkdir carried out before the service went is EIO and made once", layer_change_after_commit_mkdir);
     run_check("layer: a mkdir that waits for the new root is not ended by a handler", layer_mkdir_waits_for_the_root_at_any_handler);
     run_check("layer: an rmdir carried out before the service went is EIO and done once", layer_change_after_commit_rmdir);
     run_check("layer: a stat that waits for the new root goes on at a handler with SA_RESTART", layer_stat_waits_for_the_root_at_a_handler_with_restart);
     run_check("layer: a read is sent once to the next instance", layer_read_goes_on_once);
     run_check("layer: a change on a session that died with nothing in flight succeeds", layer_change_on_a_dead_session);
+#ifdef LP_RESOLVER
     run_check("layer: the resolver reads the resolv.conf written after the restart", the_resolver_reads_the_new_file);
+#endif
     /* The data file service ends last: the layer service meets its end at its next call to it. */
     run_check("data: a mkdir carried out before the service went is EIO and made once", data_change_after_commit_mkdir);
     run_check("data: an rmdir carried out before the service went is EIO and done once", data_change_after_commit_rmdir);

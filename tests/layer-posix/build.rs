@@ -118,6 +118,7 @@ fn main() {
     let small = env::var_os("CARGO_FEATURE_GROWTH_SMALL").is_some();
     run(Command::new(tools.join("clang"))
         .args(small.then_some("-DGROWTH_BYTES=(64UL*1024UL*1024UL)"))
+        .args((mode == "restart").then_some("-DLP_RESOLVER"))
         .args([
             // The Linux C ABI relibc's headers describe.
             "--target=aarch64-linux-gnu",
