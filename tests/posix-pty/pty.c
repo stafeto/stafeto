@@ -258,6 +258,8 @@ static int controller_disconnect(int local) {
         CHECK(write(ready[1], "r", 1) == 1);
         char c; CHECK(read_byte(command[0], &c) == 0);
         CHECK(pause_ms(20) == 0);
+        /* A SIGHUP that is due may come after a stall of the host. */
+        for (int i = 0; !local && i < 1000 && hup_count == 0; i++) CHECK(pause_ms(5) == 0);
         printf("posix-pty: controller %d SID %d fg %d local %d HUP %d CONT %d\n", getpid(), getsid(0), fg, local, hup_count, cont_count);
         CHECK(hup_count == (local ? 0 : 1) && cont_count == 0);
         CHECK(write(foreground_command[1], "q", 1) == 1 && wait_ok(fg) == 0);
