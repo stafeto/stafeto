@@ -743,6 +743,13 @@ pub fn keep(places: &Places) {
     PLACE_COUNT.store(places.count, Ordering::Release);
 }
 
+/// The search of the moving record for its function ends here, counted from its first start:
+/// twice what the disk service gives one bring-up of its controller (60 s), so that an honest
+/// slow disk that takes a whole bring-up is still found. A controller that fails slowly never
+/// reaches BREAK_AFTER failures within WINDOW_NS, and without this bound the clients init holds
+/// back would wait for good. The record that passes it is broken at its next failure.
+pub const SEARCH_NS: u64 = 120_000_000_000;
+
 /// Whether the record at `place` of the table still looks for its function: it has more places
 /// than one and no instance of it said READY.
 pub fn looking(place: usize) -> bool {

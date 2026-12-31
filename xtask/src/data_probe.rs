@@ -1512,6 +1512,17 @@ fn nvme_boot_with(
     more: &[String],
     ends: &str,
 ) -> Result<Vec<String>, String> {
+    nvme_boot_within(programs, tag, more, ends, BOOT_TIMEOUT * 6)
+}
+
+/// `nvme_boot_with` with a limit of its own for the run.
+fn nvme_boot_within(
+    programs: &'static [ImageProgram],
+    tag: &str,
+    more: &[String],
+    ends: &str,
+    limit: std::time::Duration,
+) -> Result<Vec<String>, String> {
     let env = [
         ("STAFETO_DATA_PROBE_MODE", "write"),
         ("STAFETO_DATA_PROBE_MIN", "0"),
@@ -1547,7 +1558,7 @@ fn nvme_boot_with(
         "nvme,serial=stafeto-data,bus=pcie.0,addr=0x4,drive=data",
     ]);
     cmd.args(more);
-    let output = run_until(cmd, BOOT_TIMEOUT * 6, Some(ends), &kernel.elf)?;
+    let output = run_until(cmd, limit, Some(ends), &kernel.elf)?;
     Ok(output.lines)
 }
 
@@ -1612,6 +1623,20 @@ const fn stuck_programs() -> [ImageProgram; 5] {
 }
 const PROGRAMS_WALK_STUCK: [ImageProgram; 5] = stuck_programs();
 
+/// A disk service whose controller fails after 16 s at every start: never five failures within
+/// the window of the restarts.
+const PROGRAMS_WALK_SLOW_FAIL: [ImageProgram; 5] =
+    nvme_programs(&["steps", "probe-restart"], &["probe-slow-fail"]);
+const fn unbounded_programs() -> [ImageProgram; 5] {
+    let mut programs = nvme_programs(&["steps", "probe-restart"], &["probe-slow-fail"]);
+    programs[0].3 = &["table-data-probe", "nvme-store", "break-search-unbounded"];
+    programs
+}
+const PROGRAMS_WALK_UNBOUNDED: [ImageProgram; 5] = unbounded_programs();
+
+/// The line of the data file service that goes on without a volume.
+const NO_DISK: &str = "datafs: no disk: no data volume on this machine";
+
 /// The line of init for a record it gives up.
 const BROKEN: &str = "; broken";
 
@@ -1642,6 +1667,42 @@ fn walk_slow(breaks: bool) -> Result<(), String> {
     }
     done().map_err(|e| format!("data-probe walk (a disk that answers late): {e}"))?;
     println!("data-probe walk: a disk that answers after 12 s is mounted and nothing is killed");
+    Ok(())
+}
+
+/// The controller that fails slowly (stafeto#431): init ends the search after its bound, and the
+/// data file service, held until then, runs without a volume. `breaks`: a search with no bound
+/// keeps it waiting, and the case must fail.
+fn walk_slow_fail(breaks: bool) -> Result<(), String> {
+    let (programs, tag): (&'static [ImageProgram], _) = if breaks {
+        (&PROGRAMS_WALK_UNBOUNDED, "walk-unbounded")
+    } else {
+        (&PROGRAMS_WALK_SLOW_FAIL, "walk-slow-fail")
+    };
+    // The bound of the search, the bring-up under way and the boot.
+    let lines = nvme_boot_within(programs, tag, &[], NO_DISK, BOOT_TIMEOUT * 8)?;
+    let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+    let failed = count("nvme: the controller failed to come up: slowly");
+    let done = || -> Result<(), String> {
+        if count(NO_DISK) == 0 {
+            return Err(format!(
+                "the data file service still waits after {failed} slow failures of its disk"
+            ));
+        }
+        if count("broken: not found within 120 s") != 1 {
+            return Err("no line of init that ends the search".to_string());
+        }
+        Ok(())
+    };
+    if breaks {
+        let why = crate::caught::probe(done(), "break-search-unbounded", "still waits")?;
+        println!("data-probe walk breaks: break-search-unbounded is caught: {why}");
+        return Ok(());
+    }
+    done().map_err(|e| format!("data-probe walk (a controller that fails slowly): {e}"))?;
+    println!(
+        "data-probe walk: after {failed} slow failures the search ends and the data file service runs without a volume: ok"
+    );
     Ok(())
 }
 
@@ -1694,10 +1755,12 @@ const THIRD_SERIAL: &str = "stafeto-third";
 /// disk, and the third volume's file keeps every byte. `breaks`: a disk service that does not
 /// check the name serves the third volume, and the case must fail.
 ///
-/// Beside them: a right disk that answers after 12 s (`walk_slow`), and the ends that move
+/// Beside them: a right disk that answers after 12 s (`walk_slow`), a controller that fails
+/// slowly (`walk_slow_fail`), and the ends that move
 /// nothing (`walk_stays`).
 pub fn walk(breaks: bool) -> Result<(), String> {
     walk_slow(breaks)?;
+    walk_slow_fail(breaks)?;
     let programs: &'static [ImageProgram] = if breaks {
         &PROGRAMS_WALK_BROKEN
     } else {

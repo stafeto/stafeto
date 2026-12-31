@@ -331,6 +331,8 @@ struct Entry {
     move_on: bool,
     /// The time of the first such end, for the line that says what the moves took.
     first_miss: u64,
+    /// The first start of a record that looks for its function (`resolve::SEARCH_NS`).
+    search_since: u64,
     /// Some instance of the service said READY (kept when it ends, for a record that comes to
     /// its gate later and need not say the service ended before READY).
     was_ready: bool,
@@ -361,6 +363,7 @@ impl Entry {
         was_ready: false,
         move_on: false,
         first_miss: 0,
+        search_since: 0,
     };
 }
 
@@ -971,6 +974,9 @@ impl Init {
             return;
         }
         self.entries[place].state = State::Loading;
+        if resolve::looking(place) && self.entries[place].search_since == 0 {
+            self.entries[place].search_since = time::now();
+        }
         if !table::table()[place].waits.is_empty() && !self.entries[place].passed {
             self.stamp(Stamp::Held, place, time::now());
             self.hold(place);
@@ -2570,6 +2576,21 @@ impl Init {
     ) {
         let name = table::table()[place].name;
         let now = now();
+        // A search past its bound ends: the record is broken, the clients it kept waiting are
+        // refused and go on without it, and the teardown stops the controller.
+        if self.stopping.is_none()
+            && resolve::looking(place)
+            && now.saturating_sub(self.entries[place].search_since) >= resolve::SEARCH_NS
+            && !cfg!(feature = "break-search-unbounded")
+        {
+            println!(
+                "init: {name} {what}; broken: not found within {} s, its clients go on without it",
+                resolve::SEARCH_NS / S
+            );
+            resolve::settle();
+            self.settle(place, gone, Some(Verdict::Broken), work);
+            return;
+        }
         // A controller with another name is no failure: no pause, and no count towards broken.
         if code == Some(resolve::NOT_THIS_VOLUME)
             && self.stopping.is_none()

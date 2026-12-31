@@ -311,6 +311,20 @@ impl fmt::Display for Field<'_> {
     }
 }
 
+/// Waits for `ns` with a heartbeat to init on the way (the probes of a slow disk).
+#[cfg(any(feature = "probe-slow-disk", feature = "probe-slow-fail"))]
+fn wait_beating(ns: u64, parent: &Handle<Channel>, sleeper: &Sleeper) {
+    let began = now_ns();
+    let mut beat = began;
+    while now_ns() - began < ns {
+        if now_ns() - beat > BEAT_NS {
+            beat = now_ns();
+            heartbeat(parent);
+        }
+        sleeper.sleep(BRINGUP_TICK_NS);
+    }
+}
+
 /// Runs the library to `Up`, with a heartbeat to init on the way; false when the controller
 /// failed or took too long.
 fn bring_up(nvme: &mut Nvme<Hw>, parent: &Handle<Channel>, sleeper: &Sleeper) -> bool {
@@ -440,6 +454,14 @@ fn main(_: u64) -> u64 {
         rt::println!("nvme: the objects do not fit the driver");
         return NO_DEVICE;
     };
+    // A controller that fails slowly: the row of the bound of init's search.
+    #[cfg(feature = "probe-slow-fail")]
+    {
+        wait_beating(16_000_000_000, &s.parent, &sleeper);
+        rt::println!("nvme: the controller failed to come up: slowly");
+        return NO_DEVICE;
+    }
+    #[cfg_attr(feature = "probe-slow-fail", allow(unreachable_code))]
     if !bring_up(&mut controller, &s.parent, &sleeper) {
         return NO_DEVICE;
     }
@@ -484,11 +506,12 @@ fn main(_: u64) -> u64 {
     }
     if refused {
         // No function is left to try: the controller is not left running.
-        if stop_controller(&mut controller, &s.parent, &sleeper) {
-            // SAFETY: the window `ecam` maps the function's page of configuration space at
-            // ECAM_AT. Bus mastering and INTx off; memory decoding stays, so that init's stop
-            // of the record can still read the controller.
-            unsafe { rt::mmio::write32(ECAM_AT + pci::COMMAND, pci::MEMORY | pci::INTX_DISABLE) };
+        let stopped = stop_controller(&mut controller, &s.parent, &sleeper);
+        // Bus mastering and INTx off, whether or not the controller confirmed; memory decoding
+        // stays, so that init's stop of the record can still read it.
+        // SAFETY: the window `ecam` maps the function's page of configuration space at ECAM_AT.
+        unsafe { rt::mmio::write32(ECAM_AT + pci::COMMAND, pci::MEMORY | pci::INTX_DISABLE) };
+        if stopped {
             rt::println!("nvme: its controller is stopped and confirmed");
         } else {
             rt::println!("nvme: its controller did not stop");
@@ -558,15 +581,7 @@ fn main(_: u64) -> u64 {
     // The right disk answers late: the clients init holds back wait this long.
     #[cfg(feature = "probe-slow-disk")]
     if !refused {
-        let began = now_ns();
-        let mut beat = began;
-        while now_ns() - began < SLOW_DISK_NS {
-            if now_ns() - beat > BEAT_NS {
-                beat = now_ns();
-                heartbeat(&s.parent);
-            }
-            sleeper.sleep(BRINGUP_TICK_NS);
-        }
+        wait_beating(SLOW_DISK_NS, &s.parent, &sleeper);
     }
     // The identity is checked and the loop serves next: a client init held back for it goes on.
     if rt::service::ready(&s.parent).is_err() {
