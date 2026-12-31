@@ -99,6 +99,16 @@ pub trait Service<const K: usize> {
     /// at once.
     const OWES_REPLY: bool = true;
 
+    /// Before anything of a request of `label` is read: `reply` is the right to answer it,
+    /// which the service gives back for the loop to go on. A service that limits what a client
+    /// sends keeps it and returns None, and answers through it when it will: the handles the
+    /// request brought close then, and no session is made. Dropped, `reply` answers
+    /// PEER_CLOSED. The default goes on.
+    fn admit(&mut self, label: u64, bytes: &[u8], reply: Pending) -> Option<Pending> {
+        let _ = (label, bytes);
+        Some(reply)
+    }
+
     /// Answers `r`, a request of the client of `s` with a header of this
     /// version and one of METHODS; the handler checks the body. What it
     /// returns goes to the client, unless the handler took the token
@@ -1350,6 +1360,17 @@ fn request<S: Service<K>, const K: usize>(
     level: u8,
     owed: &mut Owed,
 ) {
+    let reply = Pending {
+        label,
+        token: Some(token),
+    };
+    // A service that kept the reply leaves nothing for the loop to do.
+    let Some(token) = service
+        .admit(label, bytes, reply)
+        .and_then(|mut reply| reply.token.take())
+    else {
+        return;
+    };
     let header = match Header::read(&mut Reader::new(bytes)) {
         Ok(header) if header.version != S::version_of(header.method) => Err(Status::BadVersion),
         Ok(header) if !S::METHODS.contains(&header.method) => Err(Status::UnknownMethod),

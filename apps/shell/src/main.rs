@@ -53,6 +53,12 @@ const BROKEN: &str = "shell: uart is broken; no console left";
 const READ_BYTES: u32 = 64;
 /// The round trips of PING that `bench` times.
 const BENCH_ROUNDS: u32 = 1000;
+/// The level of the shell's record in init's table.
+const LEVEL: u8 = 30;
+/// `bench` sends them in batches with a pause after each, within the allowance of requests init
+/// gives a record (320 a second after a burst of 32), so that no round trip it times waits.
+const BENCH_BATCH: u32 = 16;
+const BENCH_PAUSE_NS: u64 = 50_000_000;
 /// The codes of its end: no start data; no session with the driver; a
 /// call to the driver failed; no channel to wait on once the driver is
 /// broken.
@@ -454,7 +460,10 @@ impl Shell {
         let mut rounds = Rounds::new();
         let request = Method::Ping.header().bytes();
         let mut buffer = [0; MESSAGE_MAX];
-        for _ in 0..BENCH_ROUNDS {
+        for round in 0..BENCH_ROUNDS {
+            if round % BENCH_BATCH == 0 {
+                pause(BENCH_PAUSE_NS)?;
+            }
             let start = time::now();
             call(&self.parent, &request, &mut buffer)?;
             rounds.add(time::now().wrapping_sub(start));
@@ -494,6 +503,18 @@ impl Shell {
         let reply = call(&self.uart, w.as_bytes(), &mut buffer)?;
         WriteReply::read(reply).map(drop)
     }
+}
+
+/// Sleeps `ns` from now on a channel and a timer of the call's own.
+fn pause(ns: u64) -> Result<(), Status> {
+    let wait = sys::channel_create_wait(LEVEL).map_err(Status::Kernel)?;
+    let timer = sys::timer_create(&wait, LEVEL).map_err(Status::Kernel)?;
+    let until = time::ticks_to_ns(time::now()) + ns;
+    while !time::reached(until) {
+        sys::timer_set(&timer, until).map_err(Status::Kernel)?;
+        sys::receive(&wait).map_err(Status::Kernel)?;
+    }
+    Ok(())
 }
 
 /// The output of a command: two WRITEs' worth, which go in whole lines

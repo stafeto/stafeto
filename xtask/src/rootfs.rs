@@ -1077,7 +1077,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::FILES_LOST_IMAGE
         || name == crate::pi5::NO_LEND_IMAGE
         || crate::pi5::FEED_IMAGES.contains(&name)
-        || name == crate::user_flood::IMAGE
+        || crate::user_flood::IMAGES.contains(&name)
     {
         return crate::pi5::IMAGE;
     }

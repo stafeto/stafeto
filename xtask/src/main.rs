@@ -4458,7 +4458,7 @@ commands:
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
   user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; prints the share a thread at 40 keeps and the feeds of the power service
-  ping-flood    what threads of one program on other CPUs take from CPU 0 when they send PING to init without a pause, on four CPUs; prints the share a thread on CPU 0 keeps
+  ping-flood    threads of one program on other CPUs send requests to init without a pause, on four CPUs: init answers no more than its allowance of them, every thread ends, and on HVF a thread on CPU 0 keeps its share; then the breaks of the allowance
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   uart-mirror base|on|break-write  measure console output under a two-CPU log storm and check the reader mapping
@@ -18346,6 +18346,9 @@ fn console_dialog(m: &qemu::Machine) -> Result<(), String> {
     let o = run.stop();
     symbolize::backtrace(&o.lines, &a.elf);
     let bench = talked.map_err(|e| format!("console dialog on {}: {e}", m.name))?;
+    // `bench` sends its PINGs within the shell's allowance (apps/shell).
+    ping_flood::within_allowance(&o.lines)
+        .map_err(|e| format!("console dialog on {}: {e}", m.name))?;
     if let Some(panic) = o.lines.iter().find(|l| l.contains("KERNEL PANIC")) {
         return Err(format!("console dialog on {}: {panic}", m.name));
     }
@@ -22638,6 +22641,12 @@ fn ci_lints() -> Result<(), String> {
         "break-wdog-hung-worker",
         "break-wdog-arm-first,table-cycle",
         "break-wdog-no-retry,watchdog",
+        // The breaks of the allowance of requests to init (ping-flood, init-test).
+        "break-init-allow-all,table-ping-flood",
+        "break-init-allow-refused,table-ping-flood",
+        "break-init-release-all,table-ping-flood",
+        "break-init-held-lost,table-ping-flood",
+        "break-init-allowance-four",
     ] {
         failed.lint(cargo().args([
             "clippy",

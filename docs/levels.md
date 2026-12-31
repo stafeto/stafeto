@@ -329,17 +329,19 @@ Measured at the ceiling of nginx-fast (AWS c6g.medium, 2026-12-18, #969): the me
 
 The switch gives the entries of the consumers' rings at most a share S of each millisecond, set below the kernel budget of the thread: S is `levels::consumer_share_ns`, the budget less 150 us for the wire (`levels::SWITCH_WIRE_RESERVE_NS`) and at least a quarter of the budget (250 us of 400 us; 37.5 us in the image of the frame probe); a service with no budget keeps 800 us. The service counts it by the wall time around each entry, which is never less than the thread's own time now that only `init`, the console driver and the interrupts stand above the switch.
 
-## PING to init
+## Requests to init
 
-Init answers every request at 63 on CPU 0 and sets no limit to the PINGs of a session. `cargo xtask ping-flood` measures what threads of one program on the other CPUs take from CPU 0 when they send PING without a pause: a thread at 40 on CPU 0 counts the time it ran in 500 ms. The run of 2026-12-31 on a MacBook, four CPUs of QEMU:
+Init answers at 63 on CPU 0, above every service there, and a request from another CPU costs CPU 0 a wake and the work of the reply. So each record of init's table has an allowance (services/init/src/allowance.rs, stafeto#1633): 32 requests at once and then 320 a second. Every request of the record counts before anything of it is read, HEARTBEAT and those init refuses too. A request past the allowance is taken and waits: init answers 8 of a record at most every 25 ms, in order, a PING or a request it refuses with its own status; init runs no other method of such a request, and answers it LIMIT_REACHED. A record has its own allowance and there is no bound across records. A thread has one request on the way at most, so a record has no more requests in W seconds than 32 + 320 W and one for each of its threads. The handles such a request brought close at once, and what waits for a client that went or an instance that ended is dropped. The pool of waiting replies has a place for every thread of the system; with all taken, the oldest of the same record gets LIMIT_REACHED at once.
 
-| Pingers on CPUs 1 to 3 | The thread on CPU 0, TCG | HVF |
+What this leaves: a burst of 32 requests of one record holds CPU 0 for the time of 32 replies, which a deadline of 1 ms does not allow for. A service that floods init waits for its own HEARTBEAT and stop notice behind its requests, and init judges it silent or kills it at its deadline.
+
+`cargo xtask ping-flood` measures what threads of one program on the other CPUs take from CPU 0 when they send PING, a PING of another version and LIST without a pause, and holds the replies of 500 ms to 224 at most (24 threads). The run of 2026-12-31 on a MacBook, four CPUs of QEMU, the share of CPU 0 a thread at 40 got in 500 ms:
+
+| Threads on CPUs 1 to 3 | TCG | HVF |
 |---|---|---|
-| none | 81 to 85 % | 78 to 100 % |
-| one on each CPU | 11 % | 46 % |
-| four on each CPU | 0 % | 0 % |
-
-With threads in the place of the pingers that spin and send nothing, the thread on CPU 0 kept its share (81 % on TCG). So one program can take the whole of CPU 0 from every level below 63 for as long as it sends. The probe prints the figure in every run of ci and sets no bound on it.
+| none | 98 % | 100 % |
+| eight on each CPU, before the allowance (break-init-allow-all) | 0 % | not run |
+| eight on each CPU, with it | 98 % | 99 % |
 
 ## A user's requests to posix, clock and entropy
 

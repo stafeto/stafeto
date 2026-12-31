@@ -9,7 +9,9 @@
 //! share of each 100 ms (tests/svc, role `V`). The power service stands with a counter in the
 //! place of the watchdog, and the longest time between two of its feeds is read in each phase.
 //!
-//! The verdict judges the harness alone; the figures are what the probe is for.
+//! The verdict judges the harness, the figures being what the probe is for, and one bound of
+//! init: the programs of the image are honest, so none passes its allowance of requests to init
+//! (stafeto#1633). A last boot with an allowance of 4 (`break-init-allowance-four`) must pass it.
 
 use std::time::Duration;
 
@@ -19,7 +21,10 @@ use crate::{
 };
 
 /// The boot image of the probe; its files are those of the board's shell image (rootfs.rs).
-pub const IMAGE: &str = "boot-user-flood.img";
+const IMAGE: &str = "boot-user-flood.img";
+const BREAK_IMAGE: &str = "boot-user-flood-allowance.img";
+/// The boot images of the probe, which get the files of the board's shell image.
+pub const IMAGES: [&str; 2] = [IMAGE, BREAK_IMAGE];
 const TIMEOUT: Duration = Duration::from_secs(400);
 const OVER: &str = "user-flood: victim done";
 const CPUS: usize = 4;
@@ -163,6 +168,8 @@ pub fn run(_: &[String]) -> Result<(), String> {
         {
             println!("  {l}");
         }
+        crate::ping_flood::within_allowance(&outcome.lines)
+            .map_err(|e| format!("user-flood on {}: {e}", m.name))?;
         let phases =
             figures(&outcome.lines).map_err(|e| format!("user-flood on {}: {e}", m.name))?;
         for p in phases {
@@ -173,7 +180,38 @@ pub fn run(_: &[String]) -> Result<(), String> {
             );
         }
     }
-    Ok(())
+    allowance_break()
+}
+
+/// The image of the probe with an allowance of 4 requests, which its POSIX programs pass.
+fn allowance_break() -> Result<(), String> {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    let programs = LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0].3 = &[
+            "table-pi5",
+            "pi5-qemu",
+            "pi5-user-flood",
+            "break-init-allowance-four",
+        ];
+        programs
+    });
+    let image = build_boot_image(BREAK_IMAGE, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let outcome = qemu::on_cpus(CPUS, || {
+        let mut cmd = qemu::command(&qemu::VIRT_V3, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        qemu::run_until(cmd, TIMEOUT, Some(OVER))
+    })?;
+    match crate::ping_flood::within_allowance(&outcome.lines) {
+        Err(e) => {
+            println!("user-flood: {BREAK_IMAGE} failed as it must: {e}");
+            Ok(())
+        }
+        Ok(()) => Err(format!(
+            "user-flood: {BREAK_IMAGE}: no record passed an allowance of 4 requests"
+        )),
+    }
 }
 
 #[cfg(test)]

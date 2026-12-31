@@ -113,6 +113,19 @@ table-watch-slow = []
 # The probe of PING (xtask ping-flood): one client whose threads on the other CPUs send PING to
 # init without a pause.
 table-ping-flood = []
+# Deliberate breakage (cargo xtask ping-flood): init takes every request at once, with no
+# allowance.
+break-init-allow-all = []
+# Deliberate breakage (cargo xtask ping-flood): a request that init refuses for its header
+# takes nothing from the allowance.
+break-init-allow-refused = []
+# Deliberate breakage (cargo xtask ping-flood): a period answers every waiting request.
+break-init-release-all = []
+# Deliberate breakage (cargo xtask ping-flood): a waiting request is never answered.
+break-init-held-lost = []
+# Deliberate breakage (cargo xtask init-test): a record has 4 requests at once, under what an
+# honest one sends.
+break-init-allowance-four = []
 # The probe of the flood of a user (xtask user-flood), with `table-pi5` and `pi5-qemu`: the shell
 # image of the Raspberry Pi 5 on QEMU with the flood program and its victim.
 pi5-user-flood = []

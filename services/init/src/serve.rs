@@ -48,6 +48,7 @@ use core::mem;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use init::PAGE;
+use init::allowance::Allowances;
 use init::budgets::Cells;
 use init::feed;
 use init::labels::Labels;
@@ -533,6 +534,8 @@ pub struct Init {
     /// The timer of the feed of the kernel's watchdog, in an image that arms
     /// it (`start_feed`).
     feed: Option<Feed>,
+    /// The allowance of requests and the replies that wait for it.
+    limit: Limiter,
 }
 
 /// The feed of the kernel's watchdog (init::feed): the label of its timer, the
@@ -669,6 +672,13 @@ impl Init {
             #[cfg(feature = "vpn-boot-data")]
             boot: None,
             feed: None,
+            limit: Limiter {
+                held: HELD.take(),
+                timer: None,
+                armed: false,
+                next: 0,
+                told: 0,
+            },
         }
     }
 
@@ -2245,6 +2255,8 @@ impl Init {
         let Some(instance) = self.entries[place].held.take_running() else {
             return;
         };
+        // Its threads are gone: what waits of them leaves before the record starts again.
+        self.forget_held(label);
         let lived = now().saturating_sub(instance.started);
         let state = sys::process_state(instance.process());
         let code = match state {
@@ -3690,6 +3702,139 @@ fn refuse(e: Error) -> Answer {
 #[cfg(feature = "trace")]
 static TOLD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// The waiting replies of the requests past the allowance of their record (init::allowance):
+/// a queue for each record and one for the labels no record holds, and a place for every thread
+/// of the system, since a thread has one request on the way at most.
+type Requests =
+    Allowances<(Pending, Status), { MAX_RECORDS + 1 }, { abi::SYSTEM_THREADS as usize }>;
+
+static HELD: Room<Requests> = Room::new(Requests::new());
+
+/// The allowance of requests and the timer of its periods.
+struct Limiter {
+    held: &'static mut Requests,
+    /// The timer of the periods, with its label and the view of init's channel it is made
+    /// through; made at the first request that waits, and armed while one does.
+    timer: Option<(u64, Handle<Timer>, Handle<Channel>)>,
+    armed: bool,
+    /// The time the timer is or was last armed for.
+    next: u64,
+    /// The records whose first request past the allowance init told of, a bit each.
+    told: u64,
+}
+
+/// The status of the reply to a request past the allowance: what the header alone says, the
+/// reply of a PING, and LIMIT_REACHED for every other request, which init does not run.
+fn past_allowance(bytes: &[u8]) -> Status {
+    match proto_wire::Header::read(&mut proto_wire::Reader::new(bytes)) {
+        Err(status) => status,
+        Ok(header) if header.version != VERSION => Status::BadVersion,
+        Ok(header) if !Init::METHODS.contains(&header.method) => Status::UnknownMethod,
+        Ok(header) if header.method != Method::Ping.number() => Status::Kernel(Error::LimitReached),
+        Ok(_) if bytes.len() == proto_wire::HEADER_LEN => Status::Ok,
+        Ok(_) => Status::BadSize,
+    }
+}
+
+impl Init {
+    /// Answers a request that waited with its status.
+    fn answer_held((reply, status): (Pending, Status)) {
+        // A client that went takes no reply.
+        let _ = reply.answer(&proto_wire::reply(status), Outgoing::new());
+    }
+
+    /// Takes a request of `label` from the allowance of its record: None when it has to wait,
+    /// which `reply` then does.
+    fn allow(&mut self, label: u64, bytes: &[u8], reply: Pending) -> Option<Pending> {
+        if cfg!(feature = "break-init-allow-all") {
+            return Some(reply);
+        }
+        let place = self.caller(label);
+        let record = place.unwrap_or(MAX_RECORDS);
+        let now = now();
+        if self.limit.held.admit(record, now) {
+            return Some(reply);
+        }
+        if !self.arm_periods(now) {
+            // With no timer no request can wait: every one is answered.
+            return Some(reply);
+        }
+        if self.limit.told & (1 << record) == 0 {
+            self.limit.told |= 1 << record;
+            let name = place.map_or("a label of no record", |p| table::table()[p].name);
+            println!("init: {name}: requests past its allowance wait");
+        }
+        if let Some((refused, _)) = self.limit.held.hold(record, (reply, past_allowance(bytes))) {
+            if cfg!(feature = "break-init-held-lost") {
+                core::mem::forget(refused);
+            } else {
+                Self::answer_held((refused, Status::Kernel(Error::LimitReached)));
+            }
+        }
+        None
+    }
+
+    /// Makes the timer of the periods at the first request that waits and arms it for the
+    /// next period; false when init could not.
+    fn arm_periods(&mut self, now: u64) -> bool {
+        if self.limit.timer.is_none() {
+            let Some(label) = self.labels.next() else {
+                return false;
+            };
+            let made = sys::handle_label(&self.channel, Rights::RECEIVE, label, MAIN)
+                .and_then(|view| sys::timer_create(&view, MAIN).map(|timer| (view, timer)));
+            match made {
+                Ok((view, timer)) => self.limit.timer = Some((label, timer, view)),
+                Err(e) => {
+                    println!("init: no timer for the allowance of requests: {e:?}");
+                    return false;
+                }
+            }
+        }
+        if !self.limit.armed {
+            let Some((_, timer, _)) = &self.limit.timer else {
+                return false;
+            };
+            // The periods keep their times: an expiry taken late does not move those after it.
+            let mut next = self.limit.next + init::allowance::PERIOD_NS;
+            if next <= now || next > now + init::allowance::PERIOD_NS {
+                next = now + init::allowance::PERIOD_NS;
+            }
+            if sys::timer_set(timer, next).is_err() {
+                return false;
+            }
+            self.limit.next = next;
+            self.limit.armed = true;
+        }
+        true
+    }
+
+    /// A period came: the replies that waited go, as far as the allowances reach.
+    fn period(&mut self) {
+        self.limit.armed = false;
+        self.limit.held.release(now(), |held| {
+            if cfg!(feature = "break-init-held-lost") {
+                core::mem::forget(held);
+            } else {
+                Self::answer_held(held);
+            }
+        });
+        if self.limit.held.waiting() {
+            // A failed arm would leave the clients waiting: they get their replies now.
+            if !self.arm_periods(now()) {
+                self.limit.held.remove(|_| true, Self::answer_held);
+            }
+        }
+    }
+
+    /// Drops the waiting replies of `label`: its client went, or its instance ended.
+    fn forget_held(&mut self, label: u64) {
+        self.limit
+            .held
+            .remove(|(reply, _)| reply.label() == label, drop);
+    }
+}
+
 impl Service<1> for Init {
     const VERSION: u16 = VERSION;
     const METHODS: &'static [u16] = &[
@@ -3710,6 +3855,18 @@ impl Service<1> for Init {
         proto_init::SERIALS,
     ];
     type Data = ();
+
+    /// Every request counts against the allowance of its record before anything of it is read
+    /// (init::allowance, stafeto#1633): HEARTBEAT too, and those init refuses.
+    fn admit(&mut self, label: u64, bytes: &[u8], reply: Pending) -> Option<Pending> {
+        if cfg!(feature = "break-init-allow-refused")
+            && past_allowance(bytes) != Status::Kernel(Error::LimitReached)
+            && past_allowance(bytes) != Status::Ok
+        {
+            return Some(reply);
+        }
+        self.allow(label, bytes, reply)
+    }
 
     fn request(&mut self, _: &mut Session<(), 1>, r: &mut Request<'_>) -> Answer {
         let Some(place) = self.caller(r.label()) else {
@@ -3771,6 +3928,7 @@ impl Service<1> for Init {
     /// record. The start channel's own CLIENT_GONE tells nothing of a POSIX
     /// process, which may close it or give it away before it ends.
     fn closed(&mut self, label: u64) {
+        self.forget_held(label);
         let Some(place) = (0..table::table().len()).find(|&p| {
             table::table()[p].is_posix() && self.entries[p].witness == label && label != 0
         }) else {
@@ -3806,6 +3964,9 @@ impl Service<1> for Init {
             }
             Source::Timer if self.feed.as_ref().is_some_and(|f| f.label == n.label) => {
                 self.feed_tick();
+            }
+            Source::Timer if self.limit.timer.as_ref().is_some_and(|t| t.0 == n.label) => {
+                self.period();
             }
             Source::Timer => {
                 if let Some(place) = self.timed(n.label) {
