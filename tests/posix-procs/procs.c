@@ -3588,6 +3588,32 @@ static void proc_threads(void) {
     expect("one entry again after the joins", proc_task_entries(), 1);
 }
 
+/* access, readlink and realpath answer for what open and stat know under /proc (stafeto#1822),
+ * as Linux does on a /proc mounted read only. */
+static void proc_names(void) {
+    char dir[32], file[48], missing[48], out[PATH_MAX];
+    snprintf(dir, sizeof dir, "/proc/%d", (int)getpid());
+    snprintf(file, sizeof file, "/proc/%d/stat", (int)getpid());
+    snprintf(missing, sizeof missing, "/proc/%d/stat", 999999999);
+    expect("access of /proc/cpuinfo", access("/proc/cpuinfo", R_OK) ? errno : 0, 0);
+    expect("access of the directory of a process", access(dir, R_OK | X_OK) ? errno : 0, 0);
+    expect("access of a file of a process", access(file, F_OK) ? errno : 0, 0);
+    expect("access to write below /proc", access("/proc/cpuinfo", W_OK) ? errno : 0, EROFS);
+    expect("access to run a file of /proc", access("/proc/cpuinfo", X_OK) ? errno : 0, EACCES);
+    expect("access past a file of /proc", access("/proc/cpuinfo/", F_OK) ? errno : 0, ENOTDIR);
+    expect("access of a missing process", access(missing, F_OK) ? errno : 0, ENOENT);
+    int held = open(dir, O_RDONLY | O_DIRECTORY);
+    expect("faccessat against a directory of a process", faccessat(held, "stat", R_OK, 0) ? errno : 0, 0);
+    expect("readlink of a file of /proc", readlink("/proc/cpuinfo", out, sizeof out) == -1 ? errno : 0, EINVAL);
+    expect("readlinkat of a file of a process", readlinkat(held, "stat", out, sizeof out) == -1 ? errno : 0, EINVAL);
+    expect("readlink of the directory of a process", readlink(dir, out, sizeof out) == -1 ? errno : 0, EINVAL);
+    expect("readlink of a missing process", readlink(missing, out, sizeof out) == -1 ? errno : 0, ENOENT);
+    close(held);
+    expect("realpath of a file of /proc", realpath("/proc//cpuinfo", out) && !strcmp(out, "/proc/cpuinfo"), 1);
+    expect("realpath of the directory of a process", realpath(dir, out) && !strcmp(out, dir), 1);
+    expect("realpath of a missing process", realpath(missing, out) == NULL ? errno : 0, ENOENT);
+}
+
 static int proc_fd_role(void) {
     int fd = atoi(argv_seen[2]);
     char text[8] = {0};
@@ -3718,6 +3744,7 @@ static int proc_descriptions(void) {
         expect("and that child stands in /bin", status, 0);
         posix_spawn_file_actions_destroy(&actions);
         expect("back to the root", chdir("/"), 0);
+        proc_names();
         expect("the directory at /proc gone", rmdir("/proc"), 0);
     }
 

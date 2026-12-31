@@ -484,6 +484,16 @@ pub fn mksockat(dirfd: c_int, path: &[u8], mode: u32, umask: u32) -> Result<(), 
     })
 }
 
+/// The node under `/proc` that `path` names against `dirfd`.
+#[cfg(feature = "procfs")]
+fn proc_path(dirfd: c_int, path: &[u8]) -> Option<crate::procfs::Absolute> {
+    if path.first() == Some(&b'/') || dirfd == AT_FDCWD {
+        crate::procfs::absolute(path).filter(crate::procfs::Absolute::is_under)
+    } else {
+        crate::procfs::relative(dirfd, path)
+    }
+}
+
 pub fn faccessat(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> Result<(), c_int> {
     follow_path_as(dirfd, path, true, flags & AT_EACCESS == 0, |dirfd, path| {
         faccessat_once(dirfd, path, mode, flags)
@@ -664,6 +674,12 @@ fn faccessat_once(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> Resul
         return Err(EINVAL);
     }
     let effective = flags & AT_EACCESS != 0;
+    #[cfg(feature = "procfs")]
+    if !cfg!(feature = "break-proc-access")
+        && let Some(path) = proc_path(dirfd, path)
+    {
+        return crate::procfs::access(path.bytes(), mode, effective);
+    }
     if let Some(vol) = crate::data::route(dirfd, path)? {
         return crate::data::access(&vol, mode, effective);
     }
@@ -935,6 +951,12 @@ fn readlinkat_once(dirfd: c_int, path: &[u8], out: &mut [u8]) -> Result<usize, c
     if out.is_empty() {
         return Err(EINVAL);
     }
+    #[cfg(feature = "procfs")]
+    if !cfg!(feature = "break-proc-access")
+        && let Some(path) = proc_path(dirfd, path)
+    {
+        return crate::procfs::readlink(path.bytes());
+    }
     // The volume has no links: a path that exists is no link.
     if let Some(vol) = crate::data::route(dirfd, path)? {
         return crate::data::stat(&vol).and(Err(EINVAL));
@@ -1157,16 +1179,7 @@ fn fstatat_once(
     let nonempty = path.filter(|path| !path.is_empty());
     if let Some(path) = nonempty {
         #[cfg(feature = "procfs")]
-        if (path[0] == b'/' || dirfd == AT_FDCWD)
-            && let Some(path) =
-                crate::procfs::absolute(path).filter(crate::procfs::Absolute::is_under)
-        {
-            return crate::procfs::stat(path.bytes());
-        }
-        #[cfg(feature = "procfs")]
-        if dirfd != AT_FDCWD
-            && let Some(path) = crate::procfs::relative(dirfd, path)
-        {
+        if let Some(path) = proc_path(dirfd, path) {
             return crate::procfs::stat(path.bytes());
         }
         if let Some(vol) = crate::data::route(dirfd, path)? {
@@ -1350,6 +1363,12 @@ pub fn fchdir(fd: c_int) -> Result<(), c_int> {
 /// ENOTDIR for a part that is no directory, ELOOP, EACCES. A name of the
 /// terminal service is its directory's path and its name.
 fn realpath_once(path: &[u8], out: &mut [u8; MAX_PATH + 1]) -> Result<usize, c_int> {
+    #[cfg(feature = "procfs")]
+    if !cfg!(feature = "break-proc-access")
+        && let Some(path) = proc_path(AT_FDCWD, path)
+    {
+        return crate::procfs::realpath(path.bytes(), out);
+    }
     if let Some(vol) = crate::data::route(AT_FDCWD, path)? {
         return crate::data::realpath(&vol, out);
     }

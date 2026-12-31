@@ -1141,10 +1141,16 @@ const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     programs
 };
 /// `posix-procs cwd-break`: a layer that takes no directory of /proc for fchdir and no ".." out
-/// of one.
+/// of one, and whose access, readlink and realpath do not know /proc.
 const POSIX_CWD_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_NAMES_PROGRAMS;
-    programs[5].3 = &["pending-open", "names-probe", "procfs", "break-proc-cwd"];
+    programs[5].3 = &[
+        "pending-open",
+        "names-probe",
+        "procfs",
+        "break-proc-cwd",
+        "break-proc-names",
+    ];
     programs
 };
 /// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
@@ -11510,6 +11516,7 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
     let failed = [
         "posix-procs: fchdir of the directory of a process gave 0 ",
         "posix-procs: a path out of /proc after chdir gave 0 ",
+        "posix-procs: access of /proc/cpuinfo gave 2 ",
     ]
     .into_iter()
     .try_for_each(|start| {
@@ -11522,7 +11529,8 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
     });
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
-    failed.map(|_| println!("posix-procs cwd-break: break-proc-cwd is caught"))
+    failed
+        .map(|_| println!("posix-procs cwd-break: break-proc-cwd and break-proc-names are caught"))
 }
 
 /// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
@@ -22054,6 +22062,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-fork-lock-call",
     "posix-abi/break-proc-fchdir",
     "posix-abi/break-proc-dot-dot",
+    "posix-abi/break-proc-access",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",

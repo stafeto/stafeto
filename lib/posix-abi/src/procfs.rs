@@ -1030,6 +1030,60 @@ pub fn stat(path: &[u8]) -> Result<NodeInfo, i32> {
     stat_node(&node)
 }
 
+/// `stat` of a path under `/proc` for a call that keeps the slash of its end: ENOTDIR for a
+/// slash after a file.
+fn node_of(path: &[u8]) -> Result<NodeInfo, i32> {
+    let info = stat(path)?;
+    if path.ends_with(b"/") && info.kind != 1 {
+        return Err(ENOTDIR);
+    }
+    Ok(info)
+}
+
+/// access of a path under `/proc`: `bits` as `R_OK`, `W_OK` and `X_OK`, with the real
+/// identifiers unless `effective`. The file system is read only: EROFS for `W_OK`.
+pub fn access(path: &[u8], bits: i32, effective: bool) -> Result<(), i32> {
+    let info = node_of(path)?;
+    if bits & 2 != 0 {
+        return Err(EROFS);
+    }
+    let (uid, gid) = if effective {
+        (crate::process::geteuid(), crate::process::getegid())
+    } else {
+        (crate::process::getuid(), crate::process::getgid())
+    };
+    let allowed = posix_change::mode_allows(
+        info.permissions,
+        info.kind == 1,
+        info.uid,
+        info.gid,
+        uid,
+        gid,
+        bits as u32,
+    );
+    if allowed {
+        Ok(())
+    } else {
+        Err(crate::constants::EACCES)
+    }
+}
+
+/// readlink of a path under `/proc`: no node of it is a link, so EINVAL for one that exists.
+pub fn readlink(path: &[u8]) -> Result<usize, i32> {
+    node_of(path).and(Err(EINVAL))
+}
+
+/// The canonical path of a path under `/proc`: the node exists, and the simplified path without
+/// a slash at its end is canonical, since no node of `/proc` is a link.
+pub fn realpath(path: &[u8], out: &mut [u8]) -> Result<usize, i32> {
+    node_of(path)?;
+    let path = path.strip_suffix(b"/").unwrap_or(path);
+    out.get_mut(..path.len())
+        .ok_or(crate::constants::ENAMETOOLONG)?
+        .copy_from_slice(path);
+    Ok(path.len())
+}
+
 /// The mark of the inodes of the nodes under `task`.
 const TASK: u64 = 1 << 60;
 
