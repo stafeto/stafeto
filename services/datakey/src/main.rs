@@ -453,7 +453,7 @@ fn main(_: u64) -> u64 {
     let (watch, home) = if files_ok {
         keep::start(data.as_ref(), volume)
     } else {
-        (None, false)
+        (None, keep::Home::Done)
     };
     let Ok(channel) = sys::channel_create(1) else {
         return NOT_REGISTERED;
@@ -467,7 +467,7 @@ fn main(_: u64) -> u64 {
     // Both watchers read lower RAMFS. Only the live layer sees changes after copy-up. A home that
     // the walk of the volume holds back is still to be made.
     let layered = args.is_some_and(|a| a.own == b"layered-root");
-    if layered && !home {
+    if layered && home != keep::Home::Held {
         return 0;
     }
     // The service stays while a volume is there: it keeps the host key the boot script makes
@@ -512,18 +512,26 @@ struct Waiting {
     host_key: bool,
     /// The account files, once placed.
     watch: Option<keep::Watch>,
-    /// The home of `user` is still to be made: the walk of the volume held it back.
-    home: bool,
+    /// What the last try at the home of `user` came to.
+    home: keep::Home,
 }
 
 impl Waiting {
-    /// One look a second: the home of `user` while the walk holds it back, the host key while it is
+    /// One look a second: the home of `user` while it is not made, the host key while it is
     /// waited for, and the account files.
     fn tick(&mut self) {
-        if self.home {
-            self.home = keep::make_home(&self.data);
-            if !self.home {
-                rt::println!("datakey: the home of user was looked at again after the walk");
+        if self.home != keep::Home::Done {
+            let last = self.home;
+            self.home = keep::make_home(&self.data, last);
+            if self.home == keep::Home::Done {
+                match last {
+                    keep::Home::Held => {
+                        rt::println!(
+                            "datakey: the home of user was looked at again after the walk"
+                        );
+                    }
+                    _ => rt::println!("datakey: the home of user was made at a later look"),
+                }
             }
         }
         if self.host_key {
@@ -532,7 +540,7 @@ impl Waiting {
         if let Some(watch) = &mut self.watch {
             watch.look(&self.data);
         }
-        if !self.home && !self.host_key && self.watch.is_none() {
+        if self.home != keep::Home::Held && !self.host_key && self.watch.is_none() {
             sys::process_exit(0);
         }
     }

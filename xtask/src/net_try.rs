@@ -2563,6 +2563,8 @@ const HOME_WAITS: &str =
     "datakey: the volume is walked after a stop that was not clean, the home of user waits for it";
 const HOME_LATER: &str = "datakey: the volume is walked, the home of user is made after the walk";
 const HOME_AGAIN: &str = "datakey: the home of user was looked at again after the walk";
+/// The end of the service on a layered root: the home was the last thing it stayed for.
+const DATAKEY_ENDED: &str = "init: datakey ended: exit code 0";
 const HOME_MADE: &str = "datakey: /data/home/user made, owner 1000:100";
 const HOME_LOST: &str = "datakey: the home of user could not be made";
 const HOMES_OPENED: &str = "datakey: /data/home was closed to its accounts, its mode is 0711 now";
@@ -2572,7 +2574,7 @@ const SCRIPT_MADE: &str = "ec2-key: /data/home/user is made empty on the data vo
 /// `datakey` met a walk that outlasted its wait, and came back to the home after it.
 fn home_looked_again(lines: &[String]) -> Result<(), String> {
     let said = |text: &str| lines.iter().any(|l| l.contains(text));
-    for text in [WALKED, HOME_LATER, HOME_AGAIN] {
+    for text in [WALKED, HOME_LATER, HOME_AGAIN, DATAKEY_ENDED] {
         if !said(text) {
             return Err(format!("no line {text:?}"));
         }
@@ -2738,7 +2740,11 @@ mod tests {
         assert!(home_waited(&lines(&[WALKED, HOME_LOST, SCRIPT_MADE])).is_err());
         // A walk that was over before the service asked shows nothing.
         assert!(home_waited(&lines(&[WALKED, HOME_MADE])).is_err());
-        assert!(home_looked_again(&lines(&[WALKED, HOME_LATER, HOME_AGAIN])).is_ok());
+        assert!(
+            home_looked_again(&lines(&[WALKED, HOME_LATER, HOME_AGAIN, DATAKEY_ENDED])).is_ok()
+        );
+        // A service that stays when the home is made.
+        assert!(home_looked_again(&lines(&[WALKED, HOME_LATER, HOME_AGAIN])).is_err());
         assert!(home_looked_again(&lines(&[WALKED, HOME_LOST, SCRIPT_MADE])).is_err());
     }
 
