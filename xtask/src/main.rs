@@ -5145,6 +5145,7 @@ fn main() {
         Some("tty-vz") => tty_probe(true),
         Some("entropy") => match args.get(1).map(String::as_str) {
             None => entropy::probe(&qemu::VIRT),
+            Some("clones-break") => entropy::clones_break(&qemu::VIRT),
             Some("--hvf") => hvf_host().and_then(|()| {
                 entropy::probe(&qemu::HVF_V3)?;
                 entropy::probe(&qemu::HVF_V2)
@@ -17174,6 +17175,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         // The entropy device's driver under -icount, its steps measured.
         job("entropy", || entropy::probe(&qemu::VIRT)),
+        job("entropy clones-break", || {
+            entropy::clones_break(&qemu::VIRT)
+        }),
         // The bus walk of QEMU's `virt` with the disk: the numbers of
         // virtio_pci::qemu against the machine.
         job("pci-walk", || pci_walk::command_qemu(&[])),

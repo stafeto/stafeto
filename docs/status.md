@@ -199,7 +199,9 @@ gives each POSIX process a key of 32 bytes; the layer of the process runs a
 ChaCha20 generator with fast key erasure on it, so `getentropy`, `getrandom`,
 `arc4random`, the reads of `/dev/random` and `/dev/urandom` (character
 devices of the RAM service) and the names of `mkstemp` need no request once
-the key is there, and a child of `fork` takes a key of its own. On HVF and
+the key is there, and a child of `fork` takes a key of its own. Once the
+generator is seeded the clones of the service's session share one session, so
+no process takes a place another needs for its `fork` (#1837). On HVF and
 Apple VZ (10 minutes, p50, recorded in the note of 3 October 2026, Mac model
 not recorded) `getentropy` of 32 and of 256 bytes takes 0.21 and
 0.93 us with two kernel calls (S23, S24), and a read of 4 KiB of

@@ -23,6 +23,9 @@
 //! - `x`: CLONE until the service refuses: the clones of a session, then
 //!   those of its clones, until its table of live clones is full, so that
 //!   its step of CLONE is measured with the table full.
+//! - `y`: CLONES_AFTER clones after the seed, more than the clones of one
+//!   tree may be, each made through the one before: none is refused, for
+//!   they share one session (#1837), and a key comes through the last.
 //! - `p`: WAITERS SEED at once, on two sessions, before the device's first bytes (the
 //!   service's build `slow-start` delays them), each WAIT k, each armed
 //!   with a labelled copy; the service tells them all once the bytes come,
@@ -55,6 +58,8 @@ const DURING_RESTART: usize = 32;
 /// the service's 64 places.
 const WAITERS: usize = 32;
 const PER_SESSION: usize = 16;
+/// The clones of `y`: past the clones of one tree (255).
+const CLONES_AFTER: usize = 300;
 /// The wait of `w`: past the service's period of 60 s.
 const WAIT_NS: u64 = 61_000_000_000;
 
@@ -96,6 +101,7 @@ fn main(_: u64) -> u64 {
             b'w' => probe.later(),
             b'p' => probe.waiters(),
             b'x' => probe.clones(),
+            b'y' => probe.clones_after_the_seed(),
             _ => Err("an unknown role"),
         };
     }
@@ -324,6 +330,26 @@ impl Probe<'_> {
             }
         }
         rt::println!("entropy-probe: {WAITERS} seeds waited for the first bytes, {armed} told");
+        Ok(())
+    }
+
+    /// Role `y`: CLONES_AFTER clones after the seed, each kept and made
+    /// through the one before, and a key through the last.
+    fn clones_after_the_seed(&mut self) -> Result<(), &'static str> {
+        let mut sessions: [Option<Handle<Channel>>; CLONES_AFTER] = [const { None }; CLONES_AFTER];
+        let mut last =
+            rt::service::connect(self.parent, "entropy").map_err(|_| "connect to entropy")?;
+        let request = Method::Clone.header().bytes();
+        for kept in &mut sessions {
+            let clone = rt::service::clone_session(&last, &request)
+                .map_err(|_| "a refusal of CLONE after the seed")?;
+            *kept = Some(core::mem::replace(&mut last, clone));
+        }
+        self.entropy = Some(last);
+        self.seed(true)?;
+        rt::println!(
+            "entropy-probe: {CLONES_AFTER} clones after the seed, none refused, and a key through the last"
+        );
         Ok(())
     }
 

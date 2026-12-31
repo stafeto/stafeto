@@ -267,12 +267,14 @@ const PROBE: Record = Record {
 };
 
 /// A second client of the service: its key differs from the first's; on
-/// QEMU it seeds again after the service's reseed, then fills the service's
-/// table of clones (roles `pswx`), with room for their handles.
+/// QEMU it first fills the service's table of clones, before the seed, then
+/// seeds again after the service's reseed and takes more clones than the
+/// table has, which share one session by then (roles `xpswy`), with room for
+/// their handles.
 const PROBE_B: Record = Record {
     name: "entropy-probe-b",
     connects: &["entropy"],
-    args: b"pswx",
+    args: b"xpswy",
     handle_limit: 512,
     ..PROBE
 };

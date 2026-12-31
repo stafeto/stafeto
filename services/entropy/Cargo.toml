@@ -21,6 +21,9 @@ bench = false
 # at each reseed, for the probes. `slow-start`: the feeder waits 500 ms
 # before its first fill, so that the probes' seeds wait for it.
 [features]
+# Deliberate breakage only (cargo xtask entropy clones-break): every clone takes a place of its
+# own after the seed too (#1837).
+break-entropy-own-clones = []
 steps = ["rt/step-stats"]
 report = []
 slow-start = []
