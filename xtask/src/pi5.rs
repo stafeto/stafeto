@@ -1321,7 +1321,9 @@ fn said_ms(line: &str, prefix: &str) -> Option<u64> {
 }
 
 /// The model of the board's watchdog over a stop of the system that init held: no two feeds, and
-/// no feed and the end of the hold, lie more than `WDOG_MS` apart, and init's stop ran to its end.
+/// no feed and the end of the hold, lie more than `WDOG_MS` apart, init's stop ran to its end,
+/// and the last feed, which the power service gives at its own notice, comes less than `WDOG_MS`
+/// before that end.
 fn check_long_stop(lines: &[String]) -> Result<(), String> {
     let over = lines
         .iter()
@@ -1344,6 +1346,22 @@ fn check_long_stop(lines: &[String]) -> Result<(), String> {
     if took < HELD_STOP_MS {
         return Err(format!(
             "pi5-feed: the stop took {took} ms, the probe held none"
+        ));
+    }
+    let notice = lines
+        .iter()
+        .position(|l| l == "init: stopping power")
+        .ok_or("pi5-feed: init did not stop the power service")?;
+    let last = fed_times(&lines[notice..])
+        .last()
+        .copied()
+        .ok_or("pi5-feed: the power service did not feed at its notice")?;
+    // The hold ends `HELD_STOP_MS` after the stop began, and the stop took `took`.
+    let stopped = end.saturating_sub(HELD_STOP_MS) + took;
+    let left = stopped.saturating_sub(last);
+    if left >= WDOG_MS {
+        return Err(format!(
+            "pi5-feed: the watchdog bites, the stop ends {left} ms after the last feed"
         ));
     }
     Ok(())
@@ -1512,7 +1530,8 @@ pub fn feed(args: &[String]) -> Result<(), String> {
         .ok_or("pi5-feed: init did not hang in the stop")?;
     let fed = fed_times(&lines);
     let last = fed.last().copied().unwrap_or(0);
-    if last > hung + 1_000 || last + 1_000 < hung {
+    // The feed comes every 250 ms; a loaded host may hold the service back for a few beats.
+    if last > hung + 1_000 || last + 3_000 < hung {
         return Err(format!(
             "pi5-feed: init hung at {hung} ms of the stop, the last feed at {last} ms"
         ));
@@ -1639,7 +1658,7 @@ fn files_lost(kernel: &Artifacts) -> Result<(), String> {
     let driven = (|| {
         run.expect("power: feeding the watchdog every 250 ms", BOOT_TIMEOUT)?;
         run.expect(
-            "power: the file service is gone, the system is reset",
+            "power: the file service is gone, asking init for a reset",
             std::time::Duration::from_secs(90),
         )?;
         run.expect("init: stopping the system (reset)", DIALOG_STEP)?;

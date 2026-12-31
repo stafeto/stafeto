@@ -514,7 +514,7 @@ extern "C" fn poller(parent: u64) -> ! {
                 asked = ask(&parent);
             }
             Verdict::FilesLost => {
-                rt::println!("power: the file service is gone, the system is reset");
+                rt::println!("power: the file service is gone, asking init for a reset");
                 asked = ask(&parent);
             }
         }
