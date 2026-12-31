@@ -291,7 +291,11 @@ its locked portion. Review this witness rule when moving lock boundaries.
   until the next exit to QEMU, such as a read of a register of the GIC, and there
   the kernel can also start a long call over or queue a sender without a hand off
   (#1601). No row of `wcet bound` holds the entry; `cargo xtask rta` charges it
-  once in each response (C_spurious, an estimate).
+  once in each response (C_spurious, an estimate). That is an allowance and no
+  bound: each deadline that passes on the CPU in the busy period can leave such
+  an entry behind, and the ordinary entries of the deadlines are left out as
+  well. The term for them is missing (#1820), and the threshold for C_lpi
+  (docs/levels.md) rests on one entry.
 - Calls and jumps through a register are followed only where an annotation
   names the targets or the pattern of a `match` is read from the image. Other
   ones (the calls of `dyn` traits) are listed and count nothing; their

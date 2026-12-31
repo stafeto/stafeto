@@ -15,7 +15,11 @@ const BLOCK_NS: u64 = (crate::TERM_B + crate::OBJ_HOLD_MAX) * TICK_NS;
 /// reaches the CPU after the disarm, and the kernel gives it its EOI and nothing
 /// else (docs/wcet.md). The model charges no timer interrupt, so this entry has
 /// a term of its own, the figure of an interrupt with nothing to serve. An
-/// estimate.
+/// estimate, and an allowance for one entry that bounds nothing: each deadline
+/// that passes on the CPU in the busy period can leave one behind, and the
+/// ordinary entry of each deadline is left out as well. The term for them is
+/// missing (#1820). The threshold for C_LPI_NS (docs/levels.md) rests on this
+/// one entry.
 const C_SPURIOUS_NS: u64 = CMD_SGI_NS;
 /// What a response pays once in a busy period: the blocking, and the spurious
 /// entry that the kernel's section can leave behind it.
@@ -726,7 +730,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             .push(label.into());
     }
     let mut out = format!(
-        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R adds the wakes and the commands of the other CPU (C_wake = {C_WAKE_NS} ns a wake, C_section = {C_SECTION_NS} ns a window, estimates) without their waits for OBJ, and adds once C_spurious = {C_SPURIOUS_NS} ns (an estimate) for the entry a disarmed timer can cost, and leaves every other interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates). It bounds no time on two CPUs: it leaves out the waits of LPIs for OBJ, the switches of drivers they cause and the delay of an LPI the gate holds.\n"
+        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R adds the wakes and the commands of the other CPU (C_wake = {C_WAKE_NS} ns a wake, C_section = {C_SECTION_NS} ns a window, estimates) without their waits for OBJ, and adds once C_spurious = {C_SPURIOUS_NS} ns (an estimate), an allowance for one entry that a disarmed timer can cost, and leaves every other interrupt out, those of the deadlines that pass among them (#1820); the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates). It bounds no time on two CPUs: it leaves out the waits of LPIs for OBJ, the switches of drivers they cause and the delay of an LPI the gate holds.\n"
     );
     // The largest over the image sets; None once one set has no bound.
     let mut worst = BTreeMap::<_, Option<u64>>::new();
@@ -838,7 +842,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
     out.push_str("\n<!-- rta:start -->\n");
     writeln!(
         out,
-        "Maximum conditional response across image sets, B = {BLOCK_NS} ns, C_spurious = {C_SPURIOUS_NS} ns.\n"
+        "Maximum conditional response across image sets, B = {BLOCK_NS} ns, C_spurious = {C_SPURIOUS_NS} ns, an estimate.\n"
     )
     .unwrap();
     out.push_str(
@@ -1461,10 +1465,10 @@ mod tests {
             ..bursty(4, 10, 3)
         };
         assert_eq!(lagged_bound(late, &above, 0, 0, false), Ok(Some(21)));
-        // The switch of #969: T + B_kernel + 273 us, past its deadline of 1 ms.
+        // The switch of #969: T + B_kernel + C_spurious + 273 us, past its deadline of 1 ms.
         assert_eq!(
-            bound(400_000, 1_000_000, 273_000, &[], BLOCK_NS),
-            Some(1_000_000 + BLOCK_NS + 273_000)
+            bound(400_000, 1_000_000, 273_000, &[], BLOCKING_NS),
+            Some(1_000_000 + BLOCK_NS + 8_000 + 273_000)
         );
         assert_eq!(BLOCK_NS, 390_560);
         // The event of its replenishment waits for the portions of firing of its level.
@@ -1475,9 +1479,24 @@ mod tests {
         let lag = portions(2) * FIRE_NS;
         assert_eq!(FIRE_NS, 80_000);
         assert_eq!(
-            burst_bound(switch, &[], BLOCK_NS, false),
-            Ok(Some(1_000_000 + lag + BLOCK_NS + 273_000))
+            burst_bound(switch, &[], BLOCKING_NS, false),
+            Ok(Some(1_000_000 + lag + BLOCKING_NS + 273_000))
         );
+        // The two examples of docs/levels.md: the switch of #969, and that of the frame probe
+        // with its whole budget of 150 us as the burst.
+        let frame = Task {
+            timers: 2,
+            ..bursty(150_000, 1_000_000, 150_000)
+        };
+        let page = include_str!("../../docs/levels.md");
+        for (task, ns) in [(switch, 1_831_560), (frame, 1_708_560)] {
+            assert_eq!(burst_bound(task, &[], BLOCKING_NS, false), Ok(Some(ns)));
+            let said = format!("{}.{:02} us", ns / 1_000, ns % 1_000 / 10);
+            assert!(
+                page.contains(&said),
+                "docs/levels.md says another figure than {said}"
+            );
+        }
     }
 
     /// The portions the rule of `kcore::timer::Firing` makes of entries of these weights.
