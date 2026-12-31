@@ -22086,6 +22086,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-freeze-patient",
     "layerd/break-layerd-stat-in-request",
     "datakey/break-datakey-no-wait",
+    "datakey/break-datakey-home-once",
     "datafsd/probe-restart",
     "datafsd/probe-disk-crash",
     "datafsd/probe-disk-crash-every",

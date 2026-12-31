@@ -450,10 +450,10 @@ fn main(_: u64) -> u64 {
     key.wipe();
     // The account files, placed before READY: the launcher starts the boot script after it.
     let volume = !matches!(found, Found::NoVolume);
-    let watch = if files_ok {
+    let (watch, home) = if files_ok {
         keep::start(data.as_ref(), volume)
     } else {
-        None
+        (None, false)
     };
     let Ok(channel) = sys::channel_create(1) else {
         return NOT_REGISTERED;
@@ -464,8 +464,10 @@ fn main(_: u64) -> u64 {
     if let Err(why) = rt::service::ready(&s.parent) {
         rt::println!("datakey: READY refused: {why:?}");
     }
-    // Both watchers read lower RAMFS. Only the live layer sees changes after copy-up.
-    if args.is_some_and(|a| a.own == b"layered-root") {
+    // Both watchers read lower RAMFS. Only the live layer sees changes after copy-up. A home that
+    // the walk of the volume holds back is still to be made.
+    let layered = args.is_some_and(|a| a.own == b"layered-root");
+    if layered && !home {
         return 0;
     }
     // The service stays while a volume is there: it keeps the host key the boot script makes
@@ -473,7 +475,8 @@ fn main(_: u64) -> u64 {
     let (true, Some(data)) = (volume, data) else {
         return 0;
     };
-    let host_key = matches!(found, Found::NoKey);
+    let host_key = matches!(found, Found::NoKey) && !layered;
+    let watch = watch.filter(|_| !layered);
     if host_key {
         rt::println!("datakey: no host key on /data, waiting for the boot script's");
     }
@@ -484,6 +487,7 @@ fn main(_: u64) -> u64 {
         held: false,
         host_key,
         watch,
+        home,
     };
     let config = Config {
         issued: 0,
@@ -508,18 +512,27 @@ struct Waiting {
     host_key: bool,
     /// The account files, once placed.
     watch: Option<keep::Watch>,
+    /// The home of `user` is still to be made: the walk of the volume held it back.
+    home: bool,
 }
 
 impl Waiting {
-    /// One look a second: the host key while it is waited for, and the account files.
+    /// One look a second: the home of `user` while the walk holds it back, the host key while it is
+    /// waited for, and the account files.
     fn tick(&mut self) {
+        if self.home {
+            self.home = keep::make_home(&self.data);
+            if !self.home {
+                rt::println!("datakey: the home of user was looked at again after the walk");
+            }
+        }
         if self.host_key {
             self.look();
         }
         if let Some(watch) = &mut self.watch {
             watch.look(&self.data);
         }
-        if !self.host_key && self.watch.is_none() {
+        if !self.home && !self.host_key && self.watch.is_none() {
             sys::process_exit(0);
         }
     }

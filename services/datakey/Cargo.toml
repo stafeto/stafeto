@@ -19,6 +19,9 @@ modes = []
 # A change of the home that the walk of the volume holds back is given up at once, as before 0.10.0
 # (`cargo xtask net-try walk` must catch it).
 break-datakey-no-wait = []
+# Deliberate breakage (cargo xtask net-try walk): a home that the walk holds back past the wait of
+# the start is given up until the next boot.
+break-datakey-home-once = []
 
 [dependencies]
 accounts = { path = "../../lib/accounts" }
