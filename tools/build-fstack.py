@@ -410,18 +410,60 @@ FILE_LICENCES = {
     # "This source may be freely distributed" (Julian Onions).
     "freebsd/net/if_tun.h": ("LicenseRef-Julian-Onions",),
     # A second notice under the SPDX line or beside the BSD text.
+    "freebsd/netlink/netlink.h": ("BSD-2-Clause", "LicenseRef-Internet-Society"),
     "freebsd/opencrypto/cryptodev.h": ("BSD-3-Clause", "LicenseRef-Angelos-Keromytis"),
     "freebsd/vm/pmap.h": ("BSD-3-Clause", "MIT-CMU"),
+    # A clause of no endorsement under an SPDX line of two clauses.
+    "freebsd/sys/aio.h": ("BSD-3-Clause",),
+    "freebsd/sys/lock.h": ("BSD-3-Clause",),
+    # A licence named without its text: inih's "New BSD license" and the "BSD License" of
+    # Intel's tables beside Gary S. Brown's "as desired without restriction".
+    "lib/ff_ini_parser.c": ("BSD-3-Clause",),
+    "lib/ff_ini_parser.h": ("BSD-3-Clause",),
+    "freebsd/libkern/gsb_crc32.c": ("BSD-3-Clause",),
+    "freebsd/sys/gsb_crc32.h": (),
+    # The public domain, in the authors' words; the files of libalias carry the BSD text too.
+    "freebsd/libkern/jenkins_hash.c": (),
+    "freebsd/opencrypto/_cryptodev.h": (),
+    "freebsd/sys/_maxphys.h": (),
+    "freebsd/sys/_seqc.h": (),
+    "freebsd/sys/fnv_hash.h": (),
+    "freebsd/netinet/libalias/alias.h": ("BSD-2-Clause",),
+    "freebsd/netinet/libalias/alias_local.h": ("BSD-2-Clause",),
+    # It names "a BSD licensed implementation" in its account of the project.
+    "freebsd/netinet/libalias/alias_sctp.c": ("BSD-2-Clause",),
 }
 
 # The licences of the port's own files among those compiled.
 OWN_LICENCES = ("MIT",)
 
-# The words of a grant other than the BSD one, and the licences that are
-# such a grant: a file with the words and none of these needs a line above.
-GRANT = re.compile(r"permission (is hereby|to (use|copy|modify|distribute))|free of charge"
+# The words of a grant other than the BSD one, the licences that are such a
+# grant, and the words that name a licence or give one without its text. A
+# file with any of them that its tag does not account for needs a line above.
+GRANT = re.compile(r"permission is hereby granted, free of charge"
+                   r"|permission (is hereby|to (use|copy|modify|distribute))|free of charge"
                    r"|freely (distributed|redistributable|used)", re.I)
 GRANTED = {"ISC", "MIT", "MIT-CMU"}
+NAMED = re.compile(r"(released|licen[cs]ed|distributed) (under|subject to)|\bBSD licen[cs]e"
+                   r"|public domain|without restriction|\bCC0\b", re.I)
+
+
+def second_notice(tags: tuple[str, ...], text: str) -> str | None:
+    """What `text`, the comments' stars and line breaks folded, holds beyond
+    the licences `tags` of its SPDX line or BSD text."""
+    grants = len(GRANT.findall(text))
+    if GRANTED.intersection(tags):
+        if grants > 1:
+            return "a second grant"
+        if not any(t.startswith("BSD") for t in tags) and REDISTRIBUTION.search(text):
+            return "the BSD terms"
+    elif grants:
+        return "a second grant"
+    if tags and set(tags) <= {"BSD-2-Clause"} and NEITHER.search(text):
+        return "a clause of no endorsement"
+    if NAMED.search(text):
+        return "a licence named in words"
+    return None
 
 
 def licences_of(name: str, path: Path) -> tuple[str, ...]:
@@ -434,8 +476,9 @@ def licences_of(name: str, path: Path) -> tuple[str, ...]:
         raise SystemExit(f"{name}: unclassified notice ({found}): read it and add the file "
                          "to FILE_LICENCES of tools/build-fstack.py")
     text = re.sub(r"\n[ \t]*\*+", " ", path.read_text(errors="replace"))
-    if GRANT.search(re.sub(r"\s+", " ", text)) and not GRANTED.intersection(TAGS[found]):
-        raise SystemExit(f"{name}: a second notice beside {found}: read it and add the file "
+    more = second_notice(TAGS[found], re.sub(r"\s+", " ", text))
+    if more:
+        raise SystemExit(f"{name}: {more} beside {found}: read it and add the file "
                          "to FILE_LICENCES of tools/build-fstack.py")
     return TAGS[found]
 
@@ -473,7 +516,7 @@ def licence_of(path: Path) -> str:
         return found.group(1).strip()
     if REDISTRIBUTION.search(head):
         return "BSD-3-Clause (no SPDX line)" if NEITHER.search(head) else "BSD-2-Clause (no SPDX line)"
-    if "Copyright" in head or "copyright" in head:
+    if "copyright" in head.lower():
         return "other notice"
     return "no notice"
 

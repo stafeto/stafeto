@@ -35,8 +35,28 @@ class Licences(unittest.TestCase):
 
     def test_a_second_grant_fails(self):
         grant = "/*\n * Permission to use,\n * copy and modify is granted.\n */\n"
-        with self.assertRaisesRegex(SystemExit, "a second notice"):
+        with self.assertRaisesRegex(SystemExit, "a second grant"):
             self.of(BSD + grant)
+
+    def test_a_licence_named_without_the_word_copyright_fails(self):
+        with self.assertRaisesRegex(SystemExit, "a licence named in words"):
+            self.of("/* inih is released under the New BSD license. */\n")
+        with self.assertRaisesRegex(SystemExit, "unclassified notice"):
+            self.of("/* COPYRIGHT (C) 1986 G. Use it as desired. */\n")
+
+    def test_a_second_grant_under_a_permission_line_fails(self):
+        grant = "/*\n * Permission to use this is granted.\n */\n"
+        for line in ("ISC", "MIT", "MIT-CMU"):
+            tagged = f"/* SPDX-License-Identifier: {line} */\n"
+            self.assertEqual(self.of(tagged + grant), (line,))
+            with self.assertRaisesRegex(SystemExit, "a second grant"):
+                self.of(tagged + grant + grant)
+            with self.assertRaisesRegex(SystemExit, "the BSD terms"):
+                self.of(tagged + "/* Redistribution and use in source and binary forms */\n")
+
+    def test_a_clause_of_no_endorsement_under_two_clauses_fails(self):
+        with self.assertRaisesRegex(SystemExit, "no endorsement"):
+            self.of(BSD + "/* A's name may not be used to endorse or promote products. */\n")
 
     def test_a_classified_file_passes(self):
         self.assertEqual(self.of("/* Copyright David L. Mills */\n", "freebsd/kern/kern_ntptime.c"),
