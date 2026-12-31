@@ -722,7 +722,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("watch-slow breaks", 40),
     ("ping-flood", 45),
     ("user-flood", 160),
-    ("user-flood breaks", 110),
+    ("user-flood timer", 150),
+    ("user-flood breaks", 130),
     ("never-policy", 12),
     ("never-policy breaks", 114),
     ("pkg-slot", 35),
@@ -1109,7 +1110,11 @@ const HEAVY: [&str; 15] = [
 ///
 /// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
 /// sound one after it.
-const SOLO: [&str; 5] = [
+const SOLO: [&str; 8] = [
+    // The shares of CPU 0 and the times of the guest: no guest beside them.
+    "user-flood",
+    "user-flood timer",
+    "user-flood breaks",
     "nvme-persist steps",
     "layer-cli",
     "layer-cli breaks",
@@ -1209,6 +1214,7 @@ const TIMING: &[&str] = &[
     "ping-flood",
     // The shares of the control phases, as for ping-flood.
     "user-flood",
+    "user-flood timer",
     "user-flood breaks",
 ];
 
@@ -4324,6 +4330,7 @@ mod tests {
                 "smp 4 window",
                 "ping-flood",
                 "user-flood",
+                "user-flood timer",
                 "user-flood breaks",
             ]
         );

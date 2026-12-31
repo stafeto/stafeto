@@ -176,14 +176,19 @@ const USER_FAIL: Record = Record {
     ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
 };
 
-/// The same program as root, with a SCHED_FIFO timer of 10 ms on CPU 1.
+/// The same program as root, with SCHED_FIFO timers of 10 ms on CPU 0 and CPU 1; in the timer
+/// boot (`pi5-user-timer`) on CPU 1 alone, main thread and all.
 #[cfg(feature = "pi5-user-flood")]
 const USER_TIMER: Record = Record {
     name: "user-timer",
     program: "user-flood",
     args: b"user-flood\0timer\0",
     connects: &["ramfs", "uart", "clock", "posix", "entropy"],
-    cpus: super::ALL_CPUS,
+    cpus: if cfg!(feature = "pi5-user-timer") {
+        2
+    } else {
+        super::ALL_CPUS
+    },
     restart: Restart::Never,
     ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
 };
@@ -207,6 +212,16 @@ const VICTIM: Record = Record {
     )
 };
 
+/// The witness of CPU 0 in the timer boot (tests/svc, role `Z`): at 53, above the services.
+#[cfg(feature = "pi5-user-flood")]
+const WITNESS: Record = Record {
+    name: "witness",
+    args: b"Z",
+    priority: 53,
+    ceiling: 53,
+    ..VICTIM
+};
+
 /// The shell image of the board with the probe `user-flood`.
 #[cfg(feature = "pi5-user-flood")]
 pub const TABLE: &[Record] = &{
@@ -214,11 +229,7 @@ pub const TABLE: &[Record] = &{
     // The shell's launcher leaves its place to the timer: a table has one root process.
     // With `pi5-user-timer` there is no victim: the thread at 40 keeps the timer's signal
     // waiting for it, so the lateness is read in a boot of its own.
-    const M: usize = if cfg!(feature = "pi5-user-timer") {
-        N + 2
-    } else {
-        N + 3
-    };
+    const M: usize = N + 3;
     let mut out = [BASE_TABLE[0]; M];
     let (mut from, mut at) = (0, 0);
     while from < N {
@@ -232,9 +243,11 @@ pub const TABLE: &[Record] = &{
     out[at] = USER_TIMER;
     out[at + 1] = USER_FLOOD;
     out[at + 2] = USER_FAIL;
-    if !cfg!(feature = "pi5-user-timer") {
-        out[at + 3] = VICTIM;
-    }
+    out[at + 3] = if cfg!(feature = "pi5-user-timer") {
+        WITNESS
+    } else {
+        VICTIM
+    };
     out
 };
 

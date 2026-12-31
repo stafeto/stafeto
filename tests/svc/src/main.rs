@@ -23,7 +23,7 @@
 //! `never-policy` (policy.rs), `I`, `O` and `R` the services and the client of the probe
 //! `watch-slow` (late.rs), `a` the client that prints the Ethernet address init gave it (the
 //! table `table-mac`), `F` the client of the probe `ping-flood` (flood.rs), `V` the victim of the probe `user-flood`
-//! (victim.rs). A service registers
+//! (victim.rs), `Z` its witness. A service registers
 //! its channel with init (rt::service::register) and serves it with its
 //! heartbeat (rt::service::run). The program ends with the code of its
 //! role, or FAILED when its start data did not come.
@@ -85,6 +85,7 @@ const MORTAL: u8 = b'M';
 const ADDRESS: u8 = b'a';
 const FLOOD: u8 = b'F';
 const VICTIM: u8 = b'V';
+const WITNESS: u8 = b'Z';
 
 /// The code of a role that could not do its part.
 const FAILED: u64 = 1;
@@ -145,6 +146,7 @@ fn main(_: u64) -> u64 {
         Some(&WINDOW) => late::window(s),
         Some(&FLOOD) => flood::run(s),
         Some(&VICTIM) => victim::run(s),
+        Some(&WITNESS) => victim::witness(s),
         Some(&GHOST) => late::ghost(s),
         Some(&HOLD) => late::hold(s),
         Some(&IDLE) => late::idle(s),

@@ -18,9 +18,13 @@
 //! its own before the others: a child of a spawn has the quota of its parent's record, and the
 //! record of the other phases, with its memory objects, is larger than the process service gives.
 //!
-//! With the argument `timer` the program is another one, run as root: two SCHED_FIFO threads, on
-//! CPU 0 and on CPU 1, each with a timer_create of 10 ms and a signal of its own, which say five
-//! times a second how late their latest expiry came.
+//! With the argument `timer` the program is another one, run as root: SCHED_FIFO threads with a
+//! timer_create of 10 ms and a signal of its own, on each of CPU 0 and CPU 1 its record allows,
+//! which say five times a second how late their latest expiry came. In the image of the timer
+//! boot the record allows CPU 1 alone, so the main thread, which takes the signals of the process,
+//! is off CPU 0 too (stafeto#1845), and a thread at SCHED_FIFO 21 beside them is a witness: it
+//! sleeps 10 ms with clock_nanosleep, which goes to the kernel with no service, so it is late only
+//! when the machine is. Each expiry and each sleep over 12 ms late has a line of its own.
 
 #![no_std]
 #![no_main]
@@ -79,6 +83,9 @@ const SIGEV_SIGNAL: c_int = 0;
 const SIG_BLOCK: c_int = 0;
 const CLOCK_MONOTONIC: c_int = 1;
 const SCHED_FIFO: c_int = 1;
+const TIMER_ABSTIME: c_int = 1;
+/// A wake this late has a line of its own.
+const LATE_NS: u64 = 12 * MS;
 const O_WRONLY_CREAT_TRUNC: c_int = 0o1101;
 
 unsafe extern "C" {
@@ -119,6 +126,14 @@ unsafe extern "C" {
     ) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn usleep(useconds: u32) -> c_int;
+    fn clock_nanosleep(
+        clock: c_int,
+        flags: c_int,
+        request: *const Timespec,
+        remain: *mut Timespec,
+    ) -> c_int;
+    fn pthread_self() -> usize;
+    fn pthread_setschedparam(thread: usize, policy: c_int, param: *const SchedParam) -> c_int;
 }
 
 const MS: u64 = 1_000_000;
@@ -141,7 +156,7 @@ const OBJECT: u64 = 4 << 20;
 /// The start of the phase of the failing spawns, on the counter from the start of the machine,
 /// and the earliest start of the other phases, past its end.
 const FAIL_AT_NS: u64 = 8000 * MS;
-const OTHERS_AT_NS: u64 = 13_000 * MS;
+const OTHERS_AT_NS: u64 = 17_000 * MS;
 /// The CPUs of the honest clients and of the timers.
 const WATCHED: usize = 2;
 /// An honest client's samples of a phase at most.
@@ -204,29 +219,48 @@ const SHORT: [&str; 6] = [
     "notify-4",
 ];
 
-const PHASES: [Phase; 25] = [
+/// A control: four spinning threads a CPU for a second, before and after a group of floods.
+const fn spin(name: &'static str) -> Phase {
+    Phase {
+        name,
+        kind: Kind::Spin,
+        threads: 4 * OTHERS,
+        seconds: 1,
+    }
+}
+
+/// The phases in the order of their times: the failing spawns and their controls come first, in
+/// the program with the argument `fail`.
+const PHASES: [Phase; 34] = [
+    spin("spin-fail-a"),
+    phase("load-fail-4", Kind::LoadFail, 4),
+    spin("spin-fail-b"),
     phase("quiet", Kind::Spin, 0),
-    phase("spin-1", Kind::Spin, 1),
+    spin("spin-a"),
     phase("posix-1", Kind::Ask(Target::Posix), 1),
     phase("clock-1", Kind::Ask(Target::Clock), 1),
     phase("entropy-1", Kind::Ask(Target::Entropy), 1),
-    phase("spin-4", Kind::Spin, 4),
+    spin("spin-b"),
     phase("posix-4", Kind::Ask(Target::Posix), 4),
     phase("clock-4", Kind::Ask(Target::Clock), 4),
     phase("entropy-4", Kind::Ask(Target::Entropy), 4),
+    spin("spin-c"),
     phase("ramfs-4", Kind::Ask(Target::Ramfs), 4),
     phase("pipe-4", Kind::Ask(Target::Pipe), 4),
     phase("tty-4", Kind::Ask(Target::Tty), 4),
+    spin("spin-d"),
     phase("make-4", Kind::Make, 4),
     phase("close-clock-1", Kind::Close(Target::Clock), 1),
     phase("close-clock-4", Kind::Close(Target::Clock), 4),
+    spin("spin-e"),
     phase("close-posix-4", Kind::Close(Target::Posix), 4),
     phase("close-entropy-4", Kind::Close(Target::Entropy), 4),
     phase("close-ramfs-4", Kind::Close(Target::Ramfs), 4),
+    spin("spin-f"),
     phase("close-pipe-4", Kind::Close(Target::Pipe), 4),
     phase("close-tty-4", Kind::Close(Target::Tty), 4),
-    phase("load-fail-4", Kind::LoadFail, 4),
     phase("notify-4", Kind::Notify, 4),
+    spin("spin-g"),
     Phase {
         name: "all-4",
         kind: Kind::All,
@@ -234,12 +268,14 @@ const PHASES: [Phase; 25] = [
         seconds: 2,
     },
     phase("interrupt-4", Kind::Interrupt, 4),
+    spin("spin-h"),
     Phase {
         name: "posix-20s",
         kind: Kind::Ask(Target::Posix),
         threads: 4,
         seconds: 20,
     },
+    spin("spin-i"),
 ];
 
 static FROM: AtomicU64 = AtomicU64::new(0);
@@ -443,13 +479,65 @@ extern "C" fn timed(arg: *mut c_void) -> *mut c_void {
             return core::ptr::null_mut();
         }
         let now = now_ns();
-        worst = worst.max(now.saturating_sub(next));
+        let late = now.saturating_sub(next);
+        worst = worst.max(late);
+        over("timer", now, late);
         while next <= now {
             next += 10 * MS;
         }
         if now - said >= 200 * MS {
             println!(
                 "user-flood: timer {cpu} at {} late {}",
+                now / MS,
+                worst / 1000
+            );
+            (worst, said) = (0, now);
+        }
+    }
+}
+
+/// A line of its own for a wake over `LATE_NS` late.
+fn over(who: &str, now: u64, late: u64) {
+    if late > LATE_NS {
+        println!(
+            "user-flood: slow {who} at {} late {}",
+            now / MS,
+            late / 1000
+        );
+    }
+}
+
+/// The witness of CPU 1: sleeps of 10 ms at SCHED_FIFO 21.
+extern "C" fn witness(_: *mut c_void) -> *mut c_void {
+    let param = SchedParam { priority: 21 };
+    // SAFETY: the value lives through the call, which changes this thread.
+    if unsafe { pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) } != 0 {
+        println!("user-flood: no witness");
+        return core::ptr::null_mut();
+    }
+    let (mut worst, mut said) = (0, now_ns());
+    loop {
+        let until = now_ns() + 10 * MS;
+        let request = Timespec {
+            sec: (until / 1_000_000_000) as i64,
+            nsec: (until % 1_000_000_000) as i64,
+        };
+        // SAFETY: the request lives through the call.
+        unsafe {
+            clock_nanosleep(
+                CLOCK_MONOTONIC,
+                TIMER_ABSTIME,
+                &request,
+                core::ptr::null_mut(),
+            )
+        };
+        let now = now_ns();
+        let late = now.saturating_sub(until);
+        worst = worst.max(late);
+        over("witness1", now, late);
+        if now - said >= 200 * MS {
+            println!(
+                "user-flood: witness 1 at {} late {}",
                 now / MS,
                 worst / 1000
             );
@@ -474,18 +562,33 @@ fn timer() -> c_int {
         return 1;
     }
     let mut threads = [core::ptr::null_mut(); WATCHED];
+    let mut alone = false;
     for (cpu, thread) in threads.iter_mut().enumerate() {
+        // The record of the timer boot allows CPU 1 alone.
+        if !pin(cpu) {
+            alone = true;
+            continue;
+        }
         // SAFETY: the entry takes the CPU as its argument.
-        if !pin(cpu)
-            || unsafe { pthread_create(thread, core::ptr::null(), timed, cpu as *mut c_void) } != 0
-        {
+        if unsafe { pthread_create(thread, core::ptr::null(), timed, cpu as *mut c_void) } != 0 {
             println!("user-flood: no timer thread of CPU {cpu}");
             return 1;
         }
     }
+    let mut seen = core::ptr::null_mut();
+    // SAFETY: the entry takes no argument.
+    if alone
+        && unsafe { pthread_create(&mut seen, core::ptr::null(), witness, core::ptr::null_mut()) }
+            != 0
+    {
+        println!("user-flood: no witness");
+        return 1;
+    }
     for thread in threads {
-        // SAFETY: each thread was made above and is joined once.
-        unsafe { pthread_join(thread, core::ptr::null_mut()) };
+        if !thread.is_null() {
+            // SAFETY: each thread was made above and is joined once.
+            unsafe { pthread_join(thread, core::ptr::null_mut()) };
+        }
     }
     1
 }
@@ -574,7 +677,8 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char, _: *const *const c_c
     let attr = attr.as_ptr().cast::<c_void>();
     let start = if fails { FAIL_AT_NS } else { OTHERS_AT_NS };
     for (i, p) in PHASES.iter().enumerate() {
-        if matches!(p.kind, Kind::LoadFail) != fails {
+        let of_fail = matches!(p.kind, Kind::LoadFail) || p.name.starts_with("spin-fail");
+        if of_fail != fails {
             continue;
         }
         if cfg!(feature = "short") && !SHORT.contains(&p.name) {
