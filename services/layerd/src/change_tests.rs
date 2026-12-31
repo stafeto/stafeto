@@ -5528,12 +5528,92 @@ mod hashing_tests {
             assert_eq!(core.check_resume, Some(check.layer));
             cancelled(&mut core, &check);
             assert_eq!(core.hash.jobs.next_waiting(), Some(seal.place));
-            // A check the hasher has not taken lets the seal pass by itself.
+            // The next check of the service is not queued while the seal is in the table.
             core.check_begin(&proto_layer::Selector::All, None).unwrap();
-            core.check_wanted().unwrap();
+            assert!(core.check_wanted().is_none());
             assert_eq!(core.check_yield_to_seal(), None);
-            assert_eq!(core.hash.jobs.next_waiting(), Some(seal.place));
         }
+    }
+
+    /// A check job that was ordered before the seal came is taken back and queued after it.
+    #[test]
+    fn an_ordered_check_the_hasher_has_not_taken_is_taken_back_for_a_seal() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        let check = core.check_wanted().unwrap();
+        assert_eq!(core.check_ordered_behind_seal(), None);
+        freeze_with(&mut core, b"new").unwrap();
+        let seal = core.seal_wanted().unwrap();
+        assert_eq!(core.check_ordered_behind_seal(), Some(check.place));
+        core.check_unqueued(check.place);
+        assert!(!core.hash.jobs.holds_kind(Kind::Check));
+        assert!(core.check_wanted().is_none());
+        core.job_started(seal.place);
+        let e = run_job(&mut core, &seal);
+        core.job_ended(&e);
+        let again = core.check_wanted().unwrap();
+        assert_eq!(again.layer, check.layer);
+    }
+
+    /// FREEZEs that come closer together than the check of a layer takes: the check gives way three
+    /// times at a layer and then ends it.
+    #[test]
+    fn the_check_ends_its_layer_after_it_gave_way_three_times() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        let mut yields = 0;
+        for _ in 0..6 {
+            core.check_begin(&proto_layer::Selector::All, None).unwrap();
+            let check = core.check_wanted().unwrap();
+            assert_eq!(check.layer, 0);
+            core.job_started(check.place);
+            freeze_with(&mut core, b"again").unwrap();
+            let seal = core.seal_wanted().unwrap();
+            if core.check_yield_to_seal().is_none() {
+                // The check keeps its turn and ends its layer; the seal goes right behind it.
+                let e = run_job(&mut core, &check);
+                core.job_ended(&e);
+                break;
+            }
+            yields += 1;
+            cancelled(&mut core, &check);
+            core.job_started(seal.place);
+            let e = run_job(&mut core, &seal);
+            core.job_ended(&e);
+            settle_until(&mut core, |c| c.hash.check.is_none() && !c.sealing());
+        }
+        assert_eq!(yields, 3);
+        assert!(
+            events(&mut core)
+                .iter()
+                .any(|e| matches!(e, Event::Clean(0, _))),
+            "the layer was not checked"
+        );
+    }
+
+    /// A CHECK of a session that holds its most keys is refused before anything changes.
+    #[test]
+    fn a_check_with_no_key_leaves_the_check_of_the_service() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        let check = core.check_wanted().unwrap();
+        core.job_started(check.place);
+        let refused = core.check_for_session(&proto_layer::Selector::All, 7, || {
+            crate::queue::new_key(crate::queue::HELD_MAX, || Some(1))
+        });
+        assert_eq!(refused, Err((proto_layer::BUSY, None)));
+        assert!(!core.hash.jobs.get(check.place).unwrap().cancelled);
+        assert!(core.hash.check.as_ref().is_some_and(|r| r.owner.is_none()));
+        // With a key the session's check replaces it.
+        let taken = core.check_for_session(&proto_layer::Selector::All, 7, || Ok(2));
+        assert_eq!(taken, Ok(2));
+        assert!(core.hash.jobs.get(check.place).unwrap().cancelled);
     }
 
     #[test]

@@ -18,13 +18,24 @@ pub const QUEUE_MAX: usize = 4;
 
 /// The keys of long operations (under way, or ended and not taken) one session holds at the most
 /// (#857). The service has `JOBS_MAX` of them in all, and each result nobody takes keeps its place
-/// until the session ends: with the cap one session leaves places to the others.
+/// until the session ends. With the cap one session keeps two of the places at the most; four
+/// sessions with two each still fill the table, and every other session is BUSY until one of the
+/// four takes a result or ends.
 pub const HELD_MAX: usize = 2;
 
 /// Whether a session that holds `held` keys may have one more: a FREEZE, ROLLBACK, REMOVE, SQUASH,
 /// CHECK or a SEALED that waits is BUSY otherwise.
 pub fn may_hold(held: usize) -> bool {
     held < HELD_MAX || cfg!(feature = "break-layerd-held-unbounded")
+}
+
+/// A new key for a session that holds `held`, taken by `start`, which answers None when the table of
+/// long operations is full: BUSY for both refusals.
+pub fn new_key(held: usize, start: impl FnOnce() -> Option<u64>) -> Result<u64, u32> {
+    if !may_hold(held) {
+        return Err(l::BUSY);
+    }
+    start().ok_or(l::BUSY)
 }
 
 /// An order that waits, with what is needed to start it.
@@ -300,7 +311,7 @@ pub fn body_of(bytes: &[u8]) -> Body {
 
 /// The result of a long operation that has ended, kept until its client takes it (TAKE or CANCEL)
 /// or goes. The operation itself is over: it holds no lock and no turn, so an order of another
-/// session starts at once, and a client that never takes its result stops nobody. Each result
+/// session starts at once, and a client that never takes its result holds up no order. Each result
 /// holds a key of the service's table of long operations, which has `JOBS_MAX` places, as many as
 /// this table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,13 +414,19 @@ mod tests {
     #[test]
     fn a_session_with_two_keys_gets_no_third_one_and_another_session_does() {
         let mut held = [0usize; 2];
+        let mut next = 0;
         let mut give = |session: usize| {
-            let may = may_hold(held[session]);
-            held[session] += usize::from(may);
-            may
+            let key = new_key(held[session], || {
+                next += 1;
+                Some(next)
+            });
+            held[session] += usize::from(key.is_ok());
+            key
         };
-        assert_eq!([give(0), give(0), give(0)], [true, true, false]);
-        assert!(give(1));
+        assert_eq!([give(0), give(0), give(0)], [Ok(1), Ok(2), Err(l::BUSY)]);
+        assert_eq!(give(1), Ok(3));
+        // A full table is BUSY as well.
+        assert_eq!(new_key(0, || None), Err(l::BUSY));
         const { assert!(HELD_MAX * QUEUE_MAX <= l::JOBS_MAX as usize) };
     }
 

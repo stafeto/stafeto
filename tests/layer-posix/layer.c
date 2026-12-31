@@ -3347,10 +3347,11 @@ static int the_stack_is_the_same_after_a_restart(void) {
 
 /* The third boot: the service checks its two sealed layers at the first quiet moment, and a FREEZE
  * meets that check (`probe-slow-check` holds its first job at the hasher). The host looks for the
- * line of the check that gave way to the seal. */
-static int a_freeze_beside_the_check_of_the_service_is_sealed(void) {
+ * line of the check that gave way to the seal, and for the seal of the layer 02 ahead of the check
+ * of the layer 00. */
+static int a_freeze_beside_the_check_of_the_service_is_answered(void) {
     nanosleep(&(struct timespec){5, 0}, NULL);
-    LP_CHECK(run_helper("freeze", "third", NULL) == 0);
+    LP_CHECK(run_helper("freeze", "third", "reply") == 0);
     return 0;
 }
 
@@ -3361,7 +3362,7 @@ static int a_session_that_takes_no_result_holds_two_and_another_is_served(void) 
 }
 
 static int sealfirst_first(void) {
-    run_check("a freeze beside the check of the service is sealed", a_freeze_beside_the_check_of_the_service_is_sealed);
+    run_check("a freeze beside the check of the service is answered", a_freeze_beside_the_check_of_the_service_is_answered);
     run_check("a session that takes no result holds two and another is served", a_session_that_takes_no_result_holds_two_and_another_is_served);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);

@@ -328,9 +328,19 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: with the orders posted\n  left: [0, 0]",
     ),
     (
+        "layerd/break-layerd-check-before-key",
+        "change_tests::hashing_tests::a_check_with_no_key_leaves_the_check_of_the_service",
+        "assertion failed: !core.hash.jobs.get(check.place).unwrap().cancelled",
+    ),
+    (
+        "layerd/break-layerd-check-yields-for-ever",
+        "change_tests::hashing_tests::the_check_ends_its_layer_after_it_gave_way_three_times",
+        "assertion `left == right` failed\n  left: 6\n right: 3",
+    ),
+    (
         "layerd/break-layerd-held-unbounded",
         "queue::tests::a_session_with_two_keys_gets_no_third_one_and_another_session_does",
-        "assertion `left == right` failed\n  left: [true, true, true]",
+        "assertion `left == right` failed\n  left: [Ok(1), Ok(2), Ok(3)]",
     ),
     (
         "layerd/break-layerd-jobs-unreserved",

@@ -23,6 +23,13 @@ use proto_layer as l;
 /// The place of the commits that are not a FREEZE in the lock of the changes.
 pub const COMMIT_LOCK: u8 = crate::jobs::JOBS as u8 + 2;
 
+/// How often the check of the service gives way to a seal at one layer. A check that gave way
+/// begins its layer again at its first file, so FREEZEs that come closer together than the check of
+/// a layer takes would leave that layer unchecked for ever. Past this count the check ends its
+/// layer, and the seal waits for the rest of it: at most the check of one layer (about 10 s for the
+/// layer of the measurement of #846, in proportion to the size of the layer).
+pub const SEAL_YIELDS_MAX: u8 = 3;
+
 /// A job for the worker: the place in the table of the loop, the kind, the layer and, for a check,
 /// the root the MANIFEST must have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +112,8 @@ pub enum Event {
     RemoveFailed(u8, u32),
     /// A SQUASH ended: the layer it made, or the code of its failure.
     Squashed(Result<u8, u32>),
+    /// The check of the service gave way to the cause named (an order or a seal) at the layer.
+    CheckGaveWay(&'static str, u8),
     /// A line of the pile the probe puts in the queue (`probe-line-pile`).
     #[cfg(feature = "probe-line-pile")]
     Piled(u8),
@@ -165,6 +174,9 @@ pub struct Hashing {
     /// When the write that came back WALKING is sent again (ticks of the loop's clock).
     pub walk_write_at: u64,
     pub check: Option<CheckRun>,
+    /// The layer at which the check of the service last gave way to a seal, and how often in a row
+    /// (`SEAL_YIELDS_MAX`).
+    seal_yields: (u8, u8),
     /// The root was raised at the start (STATUS_DEGRADED).
     pub degraded: bool,
     /// The layer whose manifest did not match, to raise the root over.
@@ -201,6 +213,7 @@ impl Hashing {
             walk_on: false,
             walk_write_at: 0,
             check: None,
+            seal_yields: (0, 0),
             degraded: false,
             raise: None,
             events: [None; EVENTS],
@@ -857,8 +870,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// The service's own check gives way to a seal that waits behind it: the seals go ahead of the
     /// checks in the order of the hasher (`turns::pick`), and a check job the hasher has taken keeps
-    /// its turn to the end of its layer, 10 s and more under load. A client waits for the seal after a
-    /// FREEZE (SEALED). The layer the check stopped at, as `check_yield` answers.
+    /// its turn to the end of its layer. A client waits for the seal after a FREEZE (SEALED). The
+    /// layer the check stopped at, as `check_yield` answers; None past `SEAL_YIELDS_MAX` at one
+    /// layer (`break-layerd-check-yields-for-ever` has no count).
     pub fn check_yield_to_seal(&mut self) -> Option<u8> {
         if cfg!(feature = "break-layerd-seal-behind-check")
             || !self.hash.jobs.holds_kind(Kind::Seal)
@@ -869,7 +883,61 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if run.owner.is_some() || !self.hash.jobs.get(run.place?)?.started {
             return None;
         }
-        self.check_yield()
+        let layer = *run.layers[..run.count].get(run.next)?;
+        let (at, times) = self.hash.seal_yields;
+        let times = if at == layer { times } else { 0 };
+        if times >= SEAL_YIELDS_MAX && !cfg!(feature = "break-layerd-check-yields-for-ever") {
+            return None;
+        }
+        let gave = self.check_yield()?;
+        self.hash.seal_yields = (gave, times.saturating_add(1));
+        Some(gave)
+    }
+
+    /// The place of a job of the service's own check that the hasher has not been seen to take while
+    /// a seal waits: the hasher may have looked at the table before the seal came, and would take the
+    /// check. The loop takes the order back (`check_unqueued`).
+    pub fn check_ordered_behind_seal(&self) -> Option<usize> {
+        if cfg!(feature = "break-layerd-seal-behind-check")
+            || !self.hash.jobs.holds_kind(Kind::Seal)
+        {
+            return None;
+        }
+        let run = self.hash.check.as_ref()?;
+        let place = run.place?;
+        (run.owner.is_none() && !self.hash.jobs.get(place)?.started).then_some(place)
+    }
+
+    /// The loop took the order of the check's job in `place` back from the hasher: the run stays,
+    /// and the job is queued again after the seals (`check_wanted`).
+    pub fn check_unqueued(&mut self, place: usize) {
+        if let Some(run) = self.hash.check.as_mut()
+            && run.place == Some(place)
+        {
+            run.place = None;
+            self.hash.jobs.free(place);
+        }
+    }
+
+    /// The start of a CHECK a session asked for. Its key comes first: a CHECK the session gets no
+    /// key for (BUSY) leaves the check of the service as it is. The code of a refusal of the check
+    /// comes with the key, which goes back. (`break-layerd-check-before-key` starts the check
+    /// first.)
+    pub fn check_for_session(
+        &mut self,
+        selector: &l::Selector,
+        label: u64,
+        key: impl FnOnce() -> Result<u64, u32>,
+    ) -> Result<u64, (u32, Option<u64>)> {
+        if cfg!(feature = "break-layerd-check-before-key") {
+            self.check_begin(selector, Some(label))
+                .map_err(|code| (code, None))?;
+            return key().map_err(|code| (code, None));
+        }
+        let key = key().map_err(|code| (code, None))?;
+        self.check_begin(selector, Some(label))
+            .map_err(|code| (code, Some(key)))?;
+        Ok(key)
     }
 
     /// The next layer of the run to queue, when the one before it has ended.
@@ -883,6 +951,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
         let layer = run.layers[run.next];
         let owner = run.owner;
+        // The check of the service is not queued while a seal is in the table: it would stand behind
+        // it anyway, and a hasher that looked before the seal came could take it.
+        if owner.is_none() && self.hash.jobs.holds_kind(Kind::Seal) {
+            return None;
+        }
         let root = self.composition.layer(layer)?.root?;
         let Ok(place) = self.hash.jobs.add(Kind::Check, layer, owner) else {
             return None;
@@ -928,6 +1001,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return;
         }
         run.place = None;
+        // A layer the check ended counts its yields anew.
+        if e.result != JobResult::Cancelled && self.hash.seal_yields.0 == e.layer {
+            self.hash.seal_yields.1 = 0;
+        }
         match e.result {
             JobResult::Clean { files } => {
                 run.checked += 1;

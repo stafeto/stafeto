@@ -402,9 +402,11 @@ pub fn queued(note: &[u8]) -> i32 {
     0
 }
 
-/// `hoard`: a session freezes twice and takes neither result; its third FREEZE is BUSY, another
-/// session's is taken, and once the results are taken the first session is served again (#857).
-/// Prints `hoard ok`.
+/// `hoard`: a session freezes twice and takes neither result. Its third FREEZE, a CHECK and a
+/// SEALED of a layer in its seal are BUSY, another session's FREEZE is taken, and once the results
+/// are taken the first session is served again (#857). The seals are held by the first job of the
+/// service's own check (`probe-slow-check`), so the SEALED meets a seal that has not ended. It ends
+/// when every layer is sealed, and prints `hoard ok`.
 pub fn hoard() -> i32 {
     let (Some(a), Some(b)) = (open_session(), open_session()) else {
         say(format_args!("hoard FAILED: no session"));
@@ -414,31 +416,57 @@ pub fn hoard() -> i32 {
     if l::write_freeze(b"hoard", &mut freeze).is_err() {
         return 1;
     }
+    let Some(first) = stat_of(&a) else {
+        say(format_args!("hoard FAILED: no STATUS"));
+        return 1;
+    };
     let mut keys = [0; 2];
-    for key in &mut keys {
-        let Some(frozen) = frozen_count(&a) else {
-            return 1;
-        };
+    for (i, key) in keys.iter_mut().enumerate() {
         let Some(k) = start_long(&a, freeze.as_bytes(), "hoard freeze") else {
             return 1;
         };
         *key = k;
         // The FREEZE has its result once its layer stands in STATUS.
-        if !wait_frozen(&a, frozen + 1) {
+        if !wait_frozen(&a, first.frozen + i as u32 + 1, false) {
             say(format_args!("hoard FAILED: the freeze did not end"));
             return 1;
         }
     }
-    let Some(third) = call(&a, freeze.as_bytes(), rt::handle::Outgoing::new()) else {
-        say(format_args!("hoard FAILED: no answer to the third freeze"));
+    let mut check = Writer::new();
+    let mut sealed = Writer::new();
+    if l::write_select(
+        l::Method::Check,
+        &l::Selector::All,
+        l::ALLOW_STACK | l::ALLOW_ALL,
+        &mut check,
+    )
+    .is_err()
+        || l::write_select(
+            l::Method::Sealed,
+            &l::Selector::Number(first.live),
+            l::ALLOW_STACK,
+            &mut sealed,
+        )
+        .is_err()
+    {
         return 1;
-    };
-    if third.status() != l::BUSY {
-        say(format_args!(
-            "hoard FAILED: the third freeze was answered {}",
-            third.status()
-        ));
-        return 1;
+    }
+    for (what, request) in [
+        ("third freeze", &freeze),
+        ("check", &check),
+        ("sealed", &sealed),
+    ] {
+        let Some(answer) = call(&a, request.as_bytes(), rt::handle::Outgoing::new()) else {
+            say(format_args!("hoard FAILED: no answer to the {what}"));
+            return 1;
+        };
+        if answer.status() != l::BUSY {
+            say(format_args!(
+                "hoard FAILED: the {what} was answered {}",
+                answer.status()
+            ));
+            return 1;
+        }
     }
     let Some(other) = start_long(&b, freeze.as_bytes(), "hoard other") else {
         return 1;
@@ -447,6 +475,10 @@ pub fn hoard() -> i32 {
         || keys.iter().any(|&k| take_key(&a, k, "hoard").is_err())
         || take_long(&a, freeze.as_bytes(), "hoard after").is_err()
     {
+        return 1;
+    }
+    if !wait_frozen(&a, first.frozen + 4, true) {
+        say(format_args!("hoard FAILED: the layers were not sealed"));
         return 1;
     }
     say(format_args!("hoard ok"));
@@ -460,15 +492,14 @@ fn stat_of(s: &rt::handle::Handle<rt::handle::Channel>) -> Option<l::Stat> {
     l::Stat::read(a.all()).ok()
 }
 
-fn frozen_count(s: &rt::handle::Handle<rt::handle::Channel>) -> Option<u32> {
-    stat_of(s).map(|st| st.frozen)
-}
-
-/// STATUS until `count` layers are frozen and all of them are sealed, up to about three minutes.
-fn wait_frozen(s: &rt::handle::Handle<rt::handle::Channel>, count: u32) -> bool {
+/// STATUS until `count` layers are frozen, and with `sealed` until none is unsealed, up to about
+/// three minutes.
+fn wait_frozen(s: &rt::handle::Handle<rt::handle::Channel>, count: u32, sealed: bool) -> bool {
     for _ in 0..36_000 {
         match stat_of(s) {
-            Some(st) if st.frozen >= count && st.flags & l::STATUS_UNSEALED == 0 => return true,
+            Some(st) if st.frozen >= count && (!sealed || st.flags & l::STATUS_UNSEALED == 0) => {
+                return true;
+            }
             _ => {
                 unsafe extern "C" {
                     fn usleep(micros: u32) -> core::ffi::c_int;

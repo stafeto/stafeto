@@ -350,6 +350,14 @@ break-layerd-seal-behind-check = []
 # (`cargo xtask layer-posix freeze breaks` and the host test
 # `a_session_with_two_keys_gets_no_third_one_and_another_session_does`).
 break-layerd-held-unbounded = []
+# `break-layerd-check-yields-for-ever`: the check of the service gives way to every seal, so a layer
+# whose check takes longer than the time between two FREEZEs is never checked (the host test
+# `the_check_ends_its_layer_after_it_gave_way_three_times`).
+break-layerd-check-yields-for-ever = []
+# `break-layerd-check-before-key`: a CHECK starts before its key is taken, so a refused one has
+# stopped the check of the service (the host test
+# `a_check_with_no_key_leaves_the_check_of_the_service`).
+break-layerd-check-before-key = []
 
 [dependencies]
 levels = { path = "../../lib/levels" }

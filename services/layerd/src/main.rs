@@ -2481,10 +2481,8 @@ impl Layerd {
     /// most (`queue::HELD_MAX`) or the service has no place left.
     fn new_key(&mut self, place: usize, label: u64) -> Result<u64, u32> {
         let rec = self.sessions[place].as_mut().ok_or(l::NOT_ALLOWED)?;
-        if !layerd::queue::may_hold(rec.long.count()) {
-            return Err(l::BUSY);
-        }
-        self.ops.start(&mut rec.long, label).map_err(|_| l::BUSY)
+        let held = rec.long.count();
+        layerd::queue::new_key(held, || self.ops.start(&mut rec.long, label).ok())
     }
 
     /// Tells the session of a result that was kept. The table of results has a place for each long
@@ -2544,8 +2542,9 @@ impl Layerd {
     }
 
     /// FREEZE, ROLLBACK, REMOVE and SQUASH: a key for the long operation, then the order starts at
-    /// once, is refused with the code of its cause, or waits for its turn in the queue (BUSY only
-    /// when the session has an order there already or the queue is full). The client gets the key
+    /// once, is refused with the code of its cause, or waits for its turn in the queue. BUSY when the
+    /// session holds its most keys (`queue::HELD_MAX`), has an order in the queue already, or the
+    /// queue or the table of long operations is full. The client gets the key
     /// in all the cases but the refusal, and TAKE tells it how the order ended.
     fn order(&mut self, label: u64, order: layerd::queue::Order, r: &mut Request<'_>) -> Answer {
         let Some(place) = self.slot_of(label) else {
@@ -2704,6 +2703,14 @@ impl Layerd {
     /// is what a client waits for after its FREEZE.
     fn check_gives_way_to_seal(&mut self) {
         self.sync_jobs();
+        if let Some(place) = self.core.check_ordered_behind_seal() {
+            if hasher::withdraw_job(place) {
+                self.core.check_unqueued(place);
+                return;
+            }
+            // The hasher took it meanwhile.
+            self.sync_jobs();
+        }
         if let Some(layer) = self.core.check_yield_to_seal() {
             self.check_gave_way("seal", layer);
         }
@@ -2711,14 +2718,18 @@ impl Layerd {
 
     /// The end of a check of the service that gave way: its job at the hasher is told to stop, and
     /// the check is due again as before it began.
-    fn check_gave_way(&mut self, what: &str, layer: u8) {
+    fn check_gave_way(&mut self, what: &'static str, layer: u8) {
         for place in 0..layerd::turns::PLACES {
             if self.core.hash.jobs.get(place).is_some_and(|m| m.cancelled) {
                 hasher::cancel_job(place);
             }
         }
         self.last_check_ns = self.prev_check_ns;
-        rt::println!("layerd: the check of the layers gave way to a {what} at layer {layer:02}");
+        // The line takes a step of its own, as the other lines of the hash jobs do (#1250).
+        self.core
+            .hash
+            .push_event(layerd::hashing::Event::CheckGaveWay(what, layer));
+        let _ = sys::notify(&self.walk_step, 1);
     }
 
     /// What holds the order that waits first, as flags.
@@ -3051,6 +3062,11 @@ impl Layerd {
                 }
                 Event::CheckFailed(n, code) => {
                     rt::println!("layerd: the check of layer {n:02} failed with the code {code}")
+                }
+                Event::CheckGaveWay(what, n) => {
+                    rt::println!(
+                        "layerd: the check of the layers gave way to a {what} at layer {n:02}"
+                    )
                 }
                 Event::Raised(n, live) => rt::println!(
                     "layerd: layer {n:02} does not match its manifest, the root is raised to {live:02}"
@@ -3385,22 +3401,28 @@ impl Layerd {
             return st(l::BUSY);
         }
         self.sync_jobs();
-        if let Err(code) = self.core.check_begin(&selector, Some(label)) {
-            return st(code);
-        }
+        let Some(rec) = self.sessions[place].as_mut() else {
+            return st(l::NOT_ALLOWED);
+        };
+        let (ops, held) = (&mut self.ops, rec.long.count());
+        let started = self.core.check_for_session(&selector, label, || {
+            layerd::queue::new_key(held, || ops.start(&mut rec.long, label).ok())
+        });
+        let key = match started {
+            Ok(key) => key,
+            Err((code, key)) => {
+                if let Some(key) = key {
+                    self.ops.finish(&mut rec.long, label, key);
+                }
+                return st(code);
+            }
+        };
         // The check the service queued itself gives way: its job at the worker is told to stop.
         for place in 0..layerd::turns::PLACES {
             if self.core.hash.jobs.get(place).is_some_and(|m| m.cancelled) {
                 hasher::cancel_job(place);
             }
         }
-        let key = match self.new_key(place, label) {
-            Ok(key) => key,
-            Err(code) => {
-                self.core.check_depart(label, |_, _| {});
-                return st(code);
-            }
-        };
         self.check_op = Some((label, key));
         self.check_level = r.level();
         self.lend_sync();

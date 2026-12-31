@@ -3304,7 +3304,7 @@ pub const FREEZE_REREAD_CHECKS: [&str; 1] = ["the stack of layers is the same af
 
 /// The check of the third boot, on the same disk.
 pub const SEAL_FIRST_CHECKS: [&str; 2] = [
-    "a freeze beside the check of the service is sealed",
+    "a freeze beside the check of the service is answered",
     "a session that takes no result holds two and another is served",
 ];
 
@@ -3434,12 +3434,19 @@ pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
         &second,
         "init: layer-posix ended: exit code 0, not restarted",
     )?;
-    let (gave_way, third_seconds) = seal_first(machine, &disk, &["probe-slow-check"])?;
-    if !gave_way {
+    let third = seal_first(machine, &disk, &["probe-slow-check"])?;
+    if !third.gave_way {
         return Err(
             "layer-posix freeze: the check of the service did not give way to the seal".into(),
         );
     }
+    if !third.sealed_first {
+        return Err(
+            "layer-posix freeze: the seal of the layer 02 came after the check of the layer 00"
+                .into(),
+        );
+    }
+    let third_seconds = third.seconds;
     println!(
         "layer-posix freeze on {}: {} checks of the stack in {first_seconds} s, {} check after a restart in {second_seconds} s, a freeze whose seal went ahead of the check of the service in {third_seconds} s: ok",
         machine.name,
@@ -3450,14 +3457,22 @@ pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The third boot on the disk of the two frozen layers: the service's own check begins at the first
-/// quiet moment, and a FREEZE comes while its first job is at the hasher (`probe-slow-check`).
-/// Whether the check gave way to the seal, and the seconds of the boot. The freeze is sealed either
-/// way.
+/// quiet moment, and a FREEZE comes while its first job is at the hasher (`probe-slow-check`). Then
+/// one session takes no result of its long operations.
+struct Third {
+    /// The line of the check that gave way to a seal.
+    gave_way: bool,
+    /// The layer the FREEZE made was sealed before the check ended the layer it was at: an order
+    /// of two lines, with no bound of time.
+    sealed_first: bool,
+    seconds: u64,
+}
+
 fn seal_first(
     machine: &qemu::Machine,
     disk: &Disk,
     layerd: &'static [&'static str],
-) -> Result<(bool, u64), String> {
+) -> Result<Third, String> {
     let (output, seconds) = boot_on(
         machine,
         Build {
@@ -3476,11 +3491,15 @@ fn seal_first(
         &output,
         "init: layer-posix ended: exit code 0, not restarted",
     )?;
-    let gave_way = output
-        .lines
-        .iter()
-        .any(|l| l.contains("the check of the layers gave way to a seal"));
-    Ok((gave_way, seconds))
+    let at = |needle: &str| output.lines.iter().position(|l| l.contains(needle));
+    let sealed = at("layerd: layer 02 sealed");
+    Ok(Third {
+        gave_way: at("the check of the layers gave way to a seal").is_some(),
+        sealed_first: sealed.is_some_and(|sealed| {
+            at("layerd: layer 00 checked").is_none_or(|checked| sealed < checked)
+        }),
+        seconds,
+    })
 }
 
 /// `break-layerd-seal-behind-check`: the seal waits for the check, and no line says it gave way.
@@ -3494,18 +3513,19 @@ fn seal_first_break(machine: &qemu::Machine) -> Result<(), String> {
         },
         &disk,
     )?;
-    let (gave_way, seconds) = seal_first(
+    let third = seal_first(
         machine,
         &disk,
         &["probe-slow-check", "break-layerd-seal-behind-check"],
     )?;
-    if gave_way {
+    if third.gave_way || third.sealed_first {
         return Err(
             "layer-posix freeze breaks: break-layerd-seal-behind-check did not fail the row".into(),
         );
     }
     println!(
-        "layer-posix freeze breaks: break-layerd-seal-behind-check is caught by the line that is missing (in {seconds} s)"
+        "layer-posix freeze breaks: break-layerd-seal-behind-check is caught by the seal behind the check (in {} s)",
+        third.seconds
     );
     Ok(())
 }
