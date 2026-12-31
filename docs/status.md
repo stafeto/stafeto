@@ -500,7 +500,10 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   48 of the 256 records (EAGAIN). The 16 places of the loaders and the pool of
   memory are shared by all users other than 0 together: they leave 4 places
   free (EAGAIN) and 2 quotas of the caller's record in the pool (ENOMEM), for
-  `fork`, `posix_spawn` and `exec`. So `posix-procs` shows that one user at its
+  `fork`, `posix_spawn` and `exec`. The pool of the image with the network has
+  two quotas of a command more, so its users keep seven sessions with a
+  terminal; the other images with a pool of a fixed size give their users two
+  quotas less. So `posix-procs` shows that one user at its
   share leaves user 0 a `fork` and a set-ID start in each of the three cases;
   another user forks beside a full share of records, and is refused beside
   a full share of places or of the pool. Programs that `init` loads skip the
