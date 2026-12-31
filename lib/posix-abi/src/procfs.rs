@@ -872,6 +872,21 @@ pub enum Dir {
     Task(u32, u32),
 }
 
+/// The path of directory description `id` (`fchdir`): ENOTDIR for a file, ENOENT when the process
+/// or the thread is gone.
+pub fn directory_path(id: u32, out: &mut [u8]) -> Result<usize, i32> {
+    let directory = directory_of(id).ok_or(crate::constants::ENOTDIR)?;
+    let mut text = Text::new(out);
+    let _ = match directory {
+        Dir::Process(pid) => write!(text, "/proc/{pid}"),
+        Dir::Tasks(pid) => write!(text, "/proc/{pid}/task"),
+        Dir::Task(pid, n) => write!(text, "/proc/{pid}/task/{}", pid + n),
+    };
+    let length = text.len;
+    stat(&out[..length])?;
+    Ok(length)
+}
+
 /// The offset of directory description `id`, and its set (`posix_getdents`).
 pub fn directory_offset(id: u32, set: Option<u64>) -> Result<u64, i32> {
     with_table(|slots| {

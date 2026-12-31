@@ -1939,7 +1939,20 @@ impl PosixFs {
     /// `input` against the current directory.
     pub fn resolve(&self, input: &[u8]) -> Result<Resolved, FsError> {
         let mut bytes = [0; MAX_PATH + 1];
-        let len = self.paths.resolve(input, &mut bytes)?;
+        let mut len = self.paths.resolve(input, &mut bytes)?;
+        // The file service has no directory of a process of `/proc`, to walk a `..` from.
+        if let Some((base, rest)) = posix_path::out_of_proc(self.paths.cwd(), input)
+            && !cfg!(feature = "break-proc-dot-dot")
+        {
+            let slash = usize::from(!rest.is_empty() && base != b"/");
+            len = base.len() + slash + rest.len();
+            bytes[..base.len()].copy_from_slice(base);
+            if slash == 1 {
+                bytes[base.len()] = b'/';
+            }
+            bytes[base.len() + slash..len].copy_from_slice(rest);
+            bytes[len] = 0;
+        }
         Ok(Resolved {
             bytes,
             len,

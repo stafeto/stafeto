@@ -1282,6 +1282,13 @@ pub fn descriptor_path(target: Target, out: &mut [u8; MAX_PATH + 1]) -> Result<u
     if let Target::Layer(layer) = target {
         return crate::layer::descriptor_path(layer, out);
     }
+    // A directory of a process of `/proc`, which no service has.
+    #[cfg(feature = "procfs")]
+    if let Target::Proc(id) = target
+        && !cfg!(feature = "break-proc-fchdir")
+    {
+        return crate::procfs::directory_path(id, out);
+    }
     let base = match target {
         target if target.ram_target().is_some() => {
             let target = target.ram_target().ok_or(ENOTDIR)?;

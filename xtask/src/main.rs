@@ -1138,6 +1138,13 @@ const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-child-kept"];
     programs
 };
+/// `posix-procs cwd-break`: a layer that takes no directory of /proc for fchdir and no ".." out
+/// of one.
+const POSIX_CWD_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_NAMES_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "procfs", "break-proc-cwd"];
+    programs
+};
 /// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
 /// process service that passes no `free` to what it makes (`break-child-free`).
 const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
@@ -3911,6 +3918,8 @@ commands:
   posix-procs fork-lock-break
                            the probe on a layer whose call on a file lock is no
                            section, under a fork
+  posix-procs cwd-break    the probe on a layer that takes no directory of /proc for
+                           fchdir and no .. out of one (must be caught)
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -4850,6 +4859,9 @@ fn main() {
         Some("posix-procs") => {
             let named = std::env::var("STAFETO_MACHINE").ok();
             qemu::machine(named.as_ref()).and_then(|machine| {
+                if args[1..] == ["cwd-break"] {
+                    return posix_procs_cwd_break(machine);
+                }
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
                 }
@@ -11429,7 +11441,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | kept-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | cwd-break | kept-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -11458,6 +11470,38 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs cwd-break`: the probe's checks of the current directory below /proc
+/// fail by their names (`break-proc-cwd`, #1785).
+fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_CWD_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-cwd.img",
+        &POSIX_CWD_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = [
+        "posix-procs: fchdir of the directory of a process gave 0 ",
+        "posix-procs: a path out of /proc after chdir gave 0 ",
+    ]
+    .into_iter()
+    .try_for_each(|start| {
+        run.expect_line(
+            "the check of the current directory below /proc to fail",
+            |line| line.starts_with(start),
+            PROCS_TIMEOUT,
+        )
+        .map(|_| ())
+    });
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs cwd-break: break-proc-cwd is caught"))
 }
 
 /// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
@@ -16479,6 +16523,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-files", posix_files_probe),
         job("posix-files steps", || posix_files_run(true)),
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
+        job("posix-procs cwd-break", || {
+            posix_procs_cwd_break(&qemu::VIRT)
+        }),
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
         }),
@@ -21974,6 +22021,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-fork-late-ask",
     "posix-abi/break-delivery-send-defers",
     "posix-abi/break-fork-lock-call",
+    "posix-abi/break-proc-fchdir",
+    "posix-abi/break-proc-dot-dot",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",

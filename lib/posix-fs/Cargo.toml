@@ -15,6 +15,9 @@ bench = false
 # Deliberate breakage (cargo test -p posix-fs --features break-session-swept-once): a call looks at
 # its session on its first pass only.
 break-session-swept-once = []
+# Deliberate breakage (cargo xtask posix-procs cwd-break): a ".." of a relative path goes to the
+# file service from a current directory below /proc.
+break-proc-dot-dot = []
 # Deliberate breakage (cargo test -p posix-fs --features break-session-description-look): a
 # request that carries a description of the session is looked at too, so a write on a description
 # of a dead session waits for the new root before its EIO.

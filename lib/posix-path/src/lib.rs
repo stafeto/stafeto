@@ -360,9 +360,55 @@ impl PathState {
     }
 }
 
+/// A relative `path` whose leading `..` leads out of a current directory below `/proc`: the
+/// directory it starts from and what is left of it, else None. The directories of `/proc` are made
+/// by the layer and have no links, and the file service has none of them, so their `..` is the
+/// parent by the text. The walk ends at `/`; a name ends it too, and the rest is the services'.
+pub fn out_of_proc<'c, 'p>(cwd: &'c [u8], path: &'p [u8]) -> Option<(&'c [u8], &'p [u8])> {
+    if !cwd.starts_with(b"/proc/") || path.first() == Some(&b'/') {
+        return None;
+    }
+    let mut base = cwd.strip_suffix(b"/").unwrap_or(cwd);
+    let mut rest = path;
+    let mut left = false;
+    while !rest.is_empty() && base != b"/" {
+        let at = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
+        match &rest[..at] {
+            b"" | b"." => {}
+            b".." => {
+                let slash = base.iter().rposition(|&b| b == b'/').unwrap_or(0);
+                base = &base[..slash.max(1)];
+                left = true;
+            }
+            _ => break,
+        }
+        rest = &rest[(at + 1).min(rest.len())..];
+    }
+    left.then_some((base, rest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dot_dot_leads_out_of_a_directory_of_proc_by_the_text() {
+        let from = |cwd: &'static [u8], path: &'static [u8]| out_of_proc(cwd, path);
+        let ok = |base: &'static str, rest: &'static str| Some((base.as_bytes(), rest.as_bytes()));
+        assert_eq!(from(b"/proc/1", b".."), ok("/proc", ""));
+        assert_eq!(from(b"/proc/1", b"../mounts"), ok("/proc", "mounts"));
+        assert_eq!(from(b"/proc/1", b"./..//../etc/x/"), ok("/", "etc/x/"));
+        assert_eq!(from(b"/proc/1/task/1", b"../.."), ok("/proc/1", ""));
+        assert_eq!(from(b"/proc/1", b"../../.."), ok("/", ".."));
+        // A name ends the walk: what follows it is the services'.
+        assert_eq!(from(b"/proc/1", b"task/.."), None);
+        assert_eq!(from(b"/proc/1", b"../1/.."), ok("/proc", "1/.."));
+        assert_eq!(from(b"/proc/1", b"stat"), None);
+        assert_eq!(from(b"/proc/1", b"."), None);
+        assert_eq!(from(b"/proc/1", b"/.."), None);
+        assert_eq!(from(b"/proc", b".."), None);
+        assert_eq!(from(b"/process/1", b".."), None);
+    }
 
     fn simple(path: &[u8]) -> ([u8; MAX_PATH + 1], usize) {
         let mut out = [0; MAX_PATH + 1];
