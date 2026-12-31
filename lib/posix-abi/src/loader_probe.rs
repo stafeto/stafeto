@@ -314,7 +314,9 @@ pub(crate) fn omit_completion() -> bool {
     BUNDLE.load(Ordering::Acquire) == 4
 }
 
-/// The sessions `places_fill` holds: more than the RAM file service has places.
+/// The sessions `places_fill` and `clones_fill` hold: more than the RAM file service has places
+/// and than any service gives one process. One array, so that the probes of the layer take no
+/// more memory of every program.
 static CHAIN: [AtomicU64; 400] = [const { AtomicU64::new(0) }; 400];
 
 /// Closes the last `count` clones of `places_fill`'s chain: their number.
@@ -333,10 +335,8 @@ pub fn places_drop(count: i32) -> i32 {
     dropped
 }
 
-/// The sessions `clones_fill` holds: more than any of its services gives one process.
-static FILLED: [AtomicU64; 800] = [const { AtomicU64::new(0) }; 800];
 /// The clones one call of `clones_fill` asks for at most: past the table of each service.
-const FILL_MOST: usize = 400;
+const FILL_MOST: usize = CHAIN.len();
 
 /// A chain of clones of the process's session with the clock (`service` 0), pipe (1) or
 /// terminal (2) service, each made through the one before it, until the service refuses one
@@ -367,7 +367,7 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
     if header.write(&mut request).is_err() || service != 0 && request.u32(0).is_err() {
         return -1;
     }
-    let mut free = FILLED
+    let mut free = CHAIN
         .iter()
         .filter(|kept| kept.load(Ordering::Relaxed) == 0);
     let mut last = own;
