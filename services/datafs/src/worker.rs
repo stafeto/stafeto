@@ -523,7 +523,11 @@ impl proto_blk::Asked for Taking<'_> {
     fn ask(&mut self) -> Result<bool, Status> {
         let got = self.disk.call(self.request, self.notify.take())?;
         #[cfg(feature = "probe-disk-crash-stop")]
-        if self.disk.waited_crash.swap(false, AcqRel) {
+        if self
+            .disk
+            .waited_crash
+            .swap(false, core::sync::atomic::Ordering::AcqRel)
+        {
             self.disk.crash_disk_service(0, 0);
             // The device of QEMU has often answered by now: that answer and its notice go, so that
             // the timer alone ends the wait.
