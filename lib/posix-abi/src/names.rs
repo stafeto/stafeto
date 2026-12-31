@@ -1480,9 +1480,15 @@ fn statvfs_layered() -> Result<Statvfs, c_int> {
     if cfg!(feature = "break-layer-statvfs") {
         return statvfs_ram(b"/");
     }
-    let mut words = crate::data::statvfs()?;
-    words[9] = 0;
-    Ok(words)
+    match crate::data::statvfs() {
+        Ok(mut words) => {
+            words[9] = 0;
+            Ok(words)
+        }
+        // With no volume the layer service sends every name to the file service in memory.
+        Err(_) if !crate::data::present() => statvfs_ram(b"/"),
+        Err(errno) => Err(errno),
+    }
 }
 
 /// The file system of a path of the file service.
