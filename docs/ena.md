@@ -70,8 +70,11 @@ A starved thread. A check is skipped while the last reclaim took all it may (16 
 step), because more completions may be waiting in the queue. When the time since the previous
 step is longer than the timeout (and than 200 ms), the table is stamped again and that step
 checks nothing. It is stamped again only after a completion was reaped since the last such
-stamp (or for a fresh pair): a later gap with no completion in between runs the check, so a
-thread that is starved over and over still finds a stuck queue. The Linux driver asks for
+stamp (or for a fresh pair), and a gap that found no older frame leaves the new stamp for a
+later one. A later gap with no completion in between runs the check, so a thread that is
+starved over and over still finds a queue with no completions at all. A queue that loses many
+frames while a trickle of completions arrives between the gaps is stamped again after each
+completion and may stay hidden. The Linux driver asks for
 twice the timeout there and resets for suspected poll starvation (reason 15); stamping again
 is the simpler sound choice here.
 

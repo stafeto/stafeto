@@ -175,7 +175,7 @@ pub struct Wire<P: Platform + Clone> {
     /// Whether `tick` ran before, and the time since the step before.
     ticked: bool,
     gap_ns: u64,
-    /// The frames got new stamps after a gap and no completion was reaped since.
+    /// Frames got new stamps after a gap and no completion was reaped since.
     restamped: bool,
     /// The last reclaim took all it may: more completions may be waiting.
     reclaim_full: bool,
@@ -306,8 +306,10 @@ impl<P: Platform + Clone> Wire<P> {
         if self.gap_ns > policy.timeout_ns.max(2 * ena::txwd::CHECK_NS)
             && (!self.restamped || cfg!(feature = "break-txwd-restamp-always"))
         {
-            self.watch.restamp(self.clock);
-            self.restamped = true;
+            // A gap that found no older frame leaves the new stamp for a later one.
+            if self.watch.restamp(self.clock) {
+                self.restamped = true;
+            }
             return false;
         }
         let check = self.watch.check(self.clock, link_up, policy);
@@ -609,7 +611,9 @@ impl<P: Platform + Clone> Wire<P> {
             let i = usize::from(n).wrapping_sub(RX_BUFFERS);
             if i < RX_BUFFERS && bit(&self.tx_out, i) {
                 set(&mut self.tx_out, i, false);
-                self.restamped = false;
+                if !cfg!(feature = "break-txwd-restamp-kept") {
+                    self.restamped = false;
+                }
                 if self.watch.done(i) {
                     self.counts.tx_late += 1;
                 }
@@ -1812,10 +1816,11 @@ mod tests {
         assert_eq!(r.wire.counts().tx_resets, 1);
     }
 
-    /// The same starvation with a queue that works: completions wait through each gap and are
-    /// reaped before the check, more of them than one step takes.
+    /// The order of a step and the check after a gap: completions that waited through it are
+    /// reaped first, more of them than one step takes, so none counts as missing. It holds
+    /// with no new stamps too.
     #[test]
-    fn repeated_gaps_with_a_healthy_queue_ask_for_no_reset() {
+    fn completions_that_waited_through_a_gap_are_reaped_before_the_check() {
         let mut r = rig_with(|s| {
             s.hint_missing_tx_ms = 2_000;
             s.hint_missing_tx_count = 1;
@@ -1849,9 +1854,59 @@ mod tests {
             r.send(1);
             r.run(3_000);
             r.step();
-            assert!(!r.wire.watch(true, hints));
+            assert!(!r.wire.watch(true, hints), "a reset in a flowing queue");
         }
         assert_eq!(r.wire.counts().tx_missing, 0);
+    }
+
+    /// Sends three frames whose completions are late, is away for longer than the timeout and
+    /// checks for four windows of the table: the gap gives the frames their new stamp.
+    fn a_gap_over_late_frames_stamps_them(r: &mut Rig) {
+        let hints = r.ena.info().tx_hints;
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(3);
+        r.run(3_000);
+        r.step();
+        assert!(!r.wire.watch(true, hints), "no new stamp after the gap");
+        assert_eq!(r.watch_for(800, true), None, "no new stamp after the gap");
+        assert_eq!(r.wire.counts().tx_missing, 0);
+    }
+
+    #[test]
+    fn a_gap_on_an_idle_queue_leaves_the_new_stamp_for_the_next() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        r.run(3_000);
+        r.step();
+        assert!(!r.wire.watch(true, r.ena.info().tx_hints));
+        a_gap_over_late_frames_stamps_them(&mut r);
+    }
+
+    #[test]
+    fn the_first_step_of_a_fresh_pair_leaves_the_new_stamp_for_the_next_gap() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        // The reset takes longer than the timeout.
+        r.reset_and_rebuild(3);
+        r.step();
+        assert!(!r.wire.watch(true, r.ena.info().tx_hints));
+        a_gap_over_late_frames_stamps_them(&mut r);
+    }
+
+    #[test]
+    fn a_fresh_pair_may_be_stamped_again() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        a_gap_over_late_frames_stamps_them(&mut r);
+        // No completion was reaped before the reset.
+        r.reset_and_rebuild(3);
+        a_gap_over_late_frames_stamps_them(&mut r);
     }
 
     #[test]

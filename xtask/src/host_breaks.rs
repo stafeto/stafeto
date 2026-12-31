@@ -68,7 +68,7 @@ pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 8] = [
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 76] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 77] = [
     (
         "pci",
         "break-measure-console",
@@ -470,6 +470,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 76] = [
         "break-txwd-restamp-always",
         "enawire::tests::repeated_gaps_do_not_hide_a_stuck_queue",
         "the gaps hid a stuck queue",
+    ),
+    (
+        "netd",
+        "break-txwd-restamp-kept",
+        "enawire::tests::a_completion_allows_the_next_gap_to_stamp_again",
+        "a reset in a flowing queue",
     ),
     (
         "netd",

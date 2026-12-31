@@ -22271,6 +22271,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-switch-timer-cancel",
     "netd/break-epoch-unconfirmed",
     "netd/break-txwd-restamp-always",
+    "netd/break-txwd-restamp-kept",
     "netd/break-net-bytes-consumer",
     "netd/break-conn-scan-whole",
     "netd/break-census-unasked",
