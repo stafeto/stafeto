@@ -200,6 +200,15 @@ fn tests_of(work: &Path) -> Result<Vec<Test>, String> {
         .collect()
 }
 
+/// The tests that watch a request in progress. Each ends with UNTESTED when the request was done
+/// before the test looked, which a right system may do at any time.
+const WATCH_A_REQUEST: &[&str] = &["conformance/interfaces/aio_fsync/5-1"];
+
+/// Whether the test had nothing to watch: the outcome says nothing against a listed test.
+fn was_too_late(row: &Row) -> bool {
+    row.result == "UNTESTED" && WATCH_A_REQUEST.contains(&row.name.as_str())
+}
+
 /// Names in `list` (`#` for a comment) whose row is not PASS, and the PASS
 /// rows `list` lacks.
 pub fn compare(list: &str, rows: &[Row]) -> (Vec<String>, Vec<String>) {
@@ -210,7 +219,7 @@ pub fn compare(list: &str, rows: &[Row]) -> (Vec<String>, Vec<String>) {
         .collect();
     let passing: BTreeSet<&str> = rows
         .iter()
-        .filter(|r| r.result == "PASS")
+        .filter(|r| r.result == "PASS" || was_too_late(r))
         .map(|r| r.name.as_str())
         .collect();
     (
@@ -991,6 +1000,22 @@ mod tests {
         assert_eq!(lost, ["a/2", "a/gone"]);
         assert_eq!(new, ["a/3"]);
         assert_eq!(compare("a/1\na/3\n", &rows), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_request_done_before_the_test_looks_loses_no_listed_test() {
+        let name = "conformance/interfaces/aio_fsync/5-1";
+        let lost = |result| {
+            compare(
+                &format!("{name}\na/1\n"),
+                &[row(name, result), row("a/1", "PASS")],
+            )
+            .0
+        };
+        assert!(lost("PASS").is_empty() && lost("UNTESTED").is_empty());
+        assert_eq!(lost("FAIL"), [name]);
+        let other = compare("a/1\n", &[row("a/1", "UNTESTED")]).0;
+        assert_eq!(other, ["a/1"]);
     }
 
     #[test]
