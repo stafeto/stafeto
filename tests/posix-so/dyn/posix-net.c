@@ -4127,7 +4127,8 @@ static void clone_share(void)
 	REQUIRE(sched_setaffinity(0, sizeof all, &all) == 0);
 }
 
-extern int stafeto_probe_net_ask_silent(unsigned sessions);
+extern int stafeto_probe_net_askers_make(unsigned sessions);
+extern int stafeto_probe_net_askers_ask(void);
 
 /* The queue of identities of the network service has 16 places. As many sessions of the
  * superuser ask whom they are for and never repeat their request; the superuser still forks
@@ -4142,7 +4143,9 @@ static void stale_asks(void)
 		close(up[0]);
 		close(down[1]);
 		int own = socket(AF_INET, SOCK_STREAM, 0);
-		int asked = own >= 0 ? stafeto_probe_net_ask_silent(16) : -2;
+		int asked = own >= 0 && stafeto_probe_net_askers_make(16) == 16
+				    ? stafeto_probe_net_askers_ask()
+				    : -2;
 		if (write(up[1], &asked, sizeof asked) != sizeof asked)
 			_exit(2);
 		char go;
@@ -4161,6 +4164,44 @@ static void stale_asks(void)
 	REQUIRE(socket_and_fork(0, "the superuser") == 0);
 	close(down[1]);
 	REQUIRE(wait_exit(silent) == 0);
+}
+
+/* The same places against a client that does not go silent: the superuser makes 16 sessions,
+ * becomes user 1000, and asks through each every 20 ms with its credentials moved each time, so
+ * that no answer is ever the current one. The superuser and user 1001 still fork. */
+enum { MOVED_FORKS = 5 };
+
+static void moved_asks(void)
+{
+	int up[2];
+	REQUIRE(pipe(up) == 0);
+	pid_t asker = fork();
+	REQUIRE(asker >= 0);
+	if (asker == 0) {
+		close(up[0]);
+		int own = socket(AF_INET, SOCK_STREAM, 0);
+		if (own < 0 || stafeto_probe_net_askers_make(16) != 16 || setuid(1000) != 0)
+			_exit(2);
+		struct timespec pause = { 0, 20000000 };
+		for (int round = 0;; round++) {
+			if (setuid(1000) != 0 || stafeto_probe_net_askers_ask() < 0)
+				_exit(3);
+			if (round == 10 && write(up[1], "a", 1) != 1)
+				_exit(4);
+			nanosleep(&pause, NULL);
+		}
+	}
+	close(up[1]);
+	char byte;
+	REQUIRE(read(up[0], &byte, 1) == 1);
+	close(up[0]);
+	for (int i = 0; i < MOVED_FORKS; i++) {
+		REQUIRE(socket_and_fork(0, "the superuser") == 0);
+		REQUIRE(socket_and_fork(1001, "user 1001") == 0);
+	}
+	REQUIRE(kill(asker, SIGKILL) == 0);
+	int status = 0;
+	REQUIRE(waitpid(asker, &status, 0) == asker && WIFSIGNALED(status));
 }
 
 static const struct {
@@ -4243,6 +4284,7 @@ static const struct {
 	{ "reap-queue", reap_queue },
 	{ "clone-share", clone_share },
 	{ "stale-asks", stale_asks },
+	{ "moved-asks", moved_asks },
 };
 
 /* ---------------------------------------------------------------- a fork beside a flood

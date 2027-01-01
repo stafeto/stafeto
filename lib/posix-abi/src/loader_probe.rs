@@ -433,34 +433,33 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
     made as i32
 }
 
-/// `sessions` clones of the network session, each of which then sends one CLONE with the
-/// process's identity and never repeats it, as a client that asks and goes silent (#1837). The
-/// process keeps the clones. Returns how many of them the service answered NEED_ID, or -1.
-pub fn net_ask_silent(sessions: u32) -> i32 {
-    let Some(own) = crate::net::session_passive() else {
-        return -1;
-    };
-    let Some(identity) = crate::process::identity() else {
-        return -1;
-    };
+/// The sessions of the network service that the checks of its queue of identities ask through
+/// (#1837).
+static ASKERS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+
+/// CLONE of the network service that says that the process sends its identity.
+fn net_clone_asking() -> Option<Writer> {
     let mut request = Writer::new();
     let written = proto_net::sockets::List::new(&[]).map(|mut list| {
         list.asks = true;
         proto_net::sockets::Request::Clone(list).write(&mut request)
     });
-    if !matches!(written, Some(Ok(()))) {
+    matches!(written, Some(Ok(()))).then_some(request)
+}
+
+/// Makes `sessions` clones of the process's own network session, which the process keeps.
+/// Returns how many it made, or -1.
+pub fn net_askers_make(sessions: u32) -> i32 {
+    let (Some(own), Some(identity), Some(request)) = (
+        crate::net::session_passive(),
+        crate::process::identity(),
+        net_clone_asking(),
+    ) else {
         return -1;
-    }
-    // The clones come first, each of the process's own session: a request through one takes a
-    // place of the queue, and none of them has asked before.
-    let mut made = [0; 16];
-    let mut count = 0;
+    };
     let from = Handle::<Channel>::borrowed(own);
-    for (kept, slot) in CHAIN
-        .iter()
-        .filter(|kept| kept.load(Ordering::Relaxed) == 0)
-        .zip(made.iter_mut().take(sessions as usize))
-    {
+    let mut made = 0;
+    for kept in ASKERS.iter().take(sessions as usize) {
         let clone = crate::fork::asking(
             &AtomicBool::new(false),
             proto_net::NEED_ID,
@@ -473,20 +472,32 @@ pub fn net_ask_silent(sessions: u32) -> i32 {
         let Ok(clone) = clone else {
             return -1;
         };
-        *slot = clone.raw().0;
         kept.store(clone.into_raw().0, Ordering::Relaxed);
-        count += 1;
+        made += 1;
     }
-    let mut silent = 0;
-    for &raw in &made[..count] {
+    made
+}
+
+/// One CLONE with the process's identity through each session of `net_askers_make`, none of
+/// them repeated. Returns how many of them the service answered NEED_ID, or -1.
+pub fn net_askers_ask() -> i32 {
+    let (Some(identity), Some(request)) = (crate::process::identity(), net_clone_asking()) else {
+        return -1;
+    };
+    let mut asked = 0;
+    for kept in &ASKERS {
+        let raw = kept.load(Ordering::Relaxed);
+        if raw == 0 {
+            continue;
+        }
         let session = Handle::<Channel>::borrowed(rt::abi::Handle(raw));
         if let Err(status) = crate::fork::clone_with(&session, request.as_bytes(), identity)
             && status.code() == proto_net::NEED_ID
         {
-            silent += 1;
+            asked += 1;
         }
     }
-    silent
+    asked
 }
 
 /// `clones_fill` for the data file service (#1837): sessions kept until the service has no place

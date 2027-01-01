@@ -133,6 +133,8 @@ pub struct Client {
     pub consumer: Option<netd::books::Mine>,
     /// What the process service vouched for the session, asked for a CLONE (#1837).
     pub who: Option<netd::identify::Who>,
+    /// The identities of the session given to the queue, counted up to 255.
+    pub asks: u8,
 }
 
 pub use netd::births::Birth;

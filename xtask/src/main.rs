@@ -4371,6 +4371,8 @@ commands:
   posix-net clone-share-smp   the users' shares of netd's clones on two CPUs
   posix-net clone-share-break netd with no share of a user: `clone-share` must fail
   posix-net stale-asks-break  netd keeps unread answers: `stale-asks` must fail
+  posix-net moved-asks        sessions that keep asking with moved credentials do not stop a fork
+  posix-net moved-asks-break  netd charges them as never vouched for: `moved-asks` must fail
   posix-net flood-fork        a second user forks beside a flood of the process service
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
@@ -17940,6 +17942,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The places of netd's queue of identities that no session comes back for (#1837): the
         // check `stale-asks` is one of `posix-net`, and this is its break.
         job("posix-net stale-asks break", posix_net::stale_asks_break),
+        // The same places against sessions that keep asking with their credentials moved: the
+        // check `moved-asks` is one of `posix-net`, and this is its break.
+        job("posix-net moved-asks break", posix_net::moved_asks_break),
         // A second user forks beside a flood of the process service, whose budget (#1825) netd's
         // question about the user goes through.
         job("posix-net flood-fork smp 4", posix_net::flood_fork_smp),

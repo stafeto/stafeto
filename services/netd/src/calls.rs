@@ -2578,7 +2578,17 @@ impl Net {
             && asks
             && let Some(identity) = offered
         {
-            let charged = self.user_of(s);
+            // A session that had an answer waits as that user, however old the answer: a
+            // client that moves its credentials stays in its own places of the queue. One
+            // that never had an answer waits as its creator's user three times, and then
+            // as no user.
+            let moved_asks = cfg!(feature = "break-net-moved-asks");
+            s.data.asks = s.data.asks.saturating_add(1);
+            let charged = match s.data.who {
+                Some(who) if !moved_asks => who.uid,
+                None if !moved_asks && s.data.asks > FIRST_ASKS => proto_wire::clones::UNNAMED,
+                _ => self.user_of(s),
+            };
             crate::roots::ask(self.instance, s.label(), charged, identity);
         }
         clone_user(vouched.map(|who| who.uid), asks)
@@ -2623,6 +2633,10 @@ impl Net {
 fn is_loopback_or_own(net: &Net, ip: [u8; 4]) -> bool {
     ip[0] == 127 || net.external == Some(ip)
 }
+
+/// The requests for an identity that a session with no answer yet waits for as the user it is
+/// charged to.
+const FIRST_ASKS: u8 = 3;
 
 const _: () = proto_wire::clones::assert_room(SESSIONS, SESSIONS, ROOT_CLONES);
 
