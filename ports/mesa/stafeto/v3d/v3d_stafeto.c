@@ -10,6 +10,11 @@
  * order of their SUBMITs, so a job carries no dependency, and the driver's
  * sync objects are sequence numbers of the session.
  *
+ * Pool memory is Normal Non-cacheable on the board, where an exclusive or
+ * atomic access ends the program: no lock, reference count or atomic counter
+ * is ever put in a pool. The layer's own records, the fences and the sync
+ * objects live in ordinary memory.
+ *
  * When the service is gone every wait succeeds, submits are dropped, one
  * reset is reported and new buffers still come from the program's own memory,
  * so the program lives to see the reset and to open a display again. */
