@@ -531,9 +531,10 @@ fn page_info(signal: i32) -> Option<(u64, SigInfo)> {
 /// Keep the claimed sender before publishing its thread bit, under INFO_LOCK.
 fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
     let slot = &taken_row(block)[signal as usize - 1];
-    // A signal with a value has no status: the word holds the value, and
+    // A signal with a value has no status of its own: the word holds the value, and
     // the top bit of the PID (PIDs stay below 2^31) says so. A timer has no
-    // sender, so its PID 0 tells it from sigqueue.
+    // sender, so its PID 0 tells it from sigqueue; it has no user either, and the
+    // place of the UID holds its status, the mark the service knows it by.
     let valued = info.si_code == proto_process::SI_QUEUE || info.si_code == proto_process::SI_TIMER;
     let (word, mark) = if valued {
         (info.si_value, u64::from(VALUED))
@@ -544,8 +545,14 @@ fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
         )
     };
     slot.code_status.store(word, Ordering::Relaxed);
+    let high = if info.si_code == proto_process::SI_TIMER {
+        debug_assert_eq!(info.si_uid, 0);
+        info.si_status as u32
+    } else {
+        info.si_uid
+    };
     slot.from.store(
-        u64::from(info.si_pid as u32 & !VALUED) | mark | u64::from(info.si_uid) << 32,
+        u64::from(info.si_pid as u32 & !VALUED) | mark | u64::from(high) << 32,
         Ordering::Release,
     );
 }
@@ -568,8 +575,14 @@ fn taken(block: &Block, signal: i32) -> SigInfo {
             proto_process::SI_QUEUE
         },
         si_pid: pid as i32,
-        si_uid: (from >> 32) as u32,
-        si_status: if valued {
+        si_uid: if valued && pid == 0 {
+            0
+        } else {
+            (from >> 32) as u32
+        },
+        si_status: if valued && pid == 0 {
+            (from >> 32) as u32 as i32
+        } else if valued {
             0
         } else {
             (code_status >> 32) as u32 as i32
@@ -788,7 +801,12 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
         let Some((ticket, Some(info))) = claim_thread_info(block, signal) else {
             continue;
         };
+        let mut pause = FIRST_PAUSE_NS;
         while let Err(error) = crate::process::return_signal(signal, ticket, &info) {
+            // The service refuses the request itself: asking again changes nothing.
+            if error == EINVAL {
+                panic!("the return of signal {signal} was refused");
+            }
             // Restore only an empty place. An assignment that arrived while
             // the RPC waited keeps its first sender; this held copy retries
             // through the service until it has an acknowledgement.
@@ -802,7 +820,7 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
                     break;
                 }
             }
-            let _ = sys::yield_now();
+            back_off(&mut pause);
         }
     }
     route();
@@ -818,10 +836,20 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
     failure.map_or(Ok(()), Err)
 }
 
+const FIRST_PAUSE_NS: i64 = 100_000;
+
+/// Sleeps before the next try of a return, twice as long each time up to 100 ms. The threads
+/// that empty the service's queue may be lower than this one, and a yield would starve them.
+fn back_off(pause: &mut i64) {
+    let _ = crate::threads::sleep::pause(*pause);
+    *pause = (*pause * 2).min(100_000_000);
+}
+
 /// Thread destruction must not pass an unacknowledged live assignment.
 fn return_before_leaving(block: &Block, bits: u64) {
+    let mut pause = FIRST_PAUSE_NS;
     while give_back(block, bits).is_err() {
-        let _ = sys::yield_now();
+        back_off(&mut pause);
     }
 }
 

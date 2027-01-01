@@ -16,12 +16,21 @@
 //! a page. The pool is the limit of the system: its end is EAGAIN as well.
 //! The occurrences of kill that wait for one receiver stay at
 //! SIGQUEUE_MAX - 1.
+//!
+//! An occurrence a thread held and gives back goes to the head of the queue
+//! (`push_front`): it is older than those queued. The limit of the receiver
+//! does not apply to it, and RETURNS places of the pool are for such
+//! occurrences alone.
 
 use crate::signals::Info;
 use proto_process::{RECORDS, SIGQUEUE_MAX};
 
-/// Occurrences the pool holds in all.
+/// Occurrences of senders the pool holds in all.
 pub const POOL: usize = 512;
+/// Places of the pool over those, for occurrences that come back from a thread alone
+/// (`push_front`).
+pub const RETURNS: usize = 64;
+const PLACES: usize = POOL + RETURNS;
 const NONE: u16 = u16::MAX;
 
 #[derive(Clone, Copy)]
@@ -92,13 +101,15 @@ const NO_SENT: Sent = Sent {
 };
 
 pub struct Queued {
-    entries: [Entry; POOL],
+    entries: [Entry; PLACES],
+    /// How many entries are in the lists.
+    used: u16,
     /// The first free entry; the free ones are linked by `next`.
     free: u16,
     /// The first and the last occurrence of each record, and how many.
     head: [u16; RECORDS],
     tail: [u16; RECORDS],
-    count: [u8; RECORDS],
+    count: [u16; RECORDS],
     /// How many of those did not come by sigqueue (they have a limit of
     /// their own at a receiver).
     others: [u8; RECORDS],
@@ -129,8 +140,8 @@ impl Queued {
         // `count` are zero in `new`.
         unsafe {
             let entries = addr_of_mut!((*at).entries).cast::<Entry>();
-            for i in 0..POOL {
-                let next = if i + 1 < POOL { (i + 1) as u16 } else { NONE };
+            for i in 0..PLACES {
+                let next = if i + 1 < PLACES { (i + 1) as u16 } else { NONE };
                 entries.add(i).write(Entry { next, ..BLANK });
             }
             rt::bss::fill(addr_of_mut!((*at).head), NONE);
@@ -139,15 +150,16 @@ impl Queued {
     }
 
     pub const fn new() -> Self {
-        let mut entries = [BLANK; POOL];
+        let mut entries = [BLANK; PLACES];
         let mut i = 0;
-        while i < POOL {
-            entries[i].next = if i + 1 < POOL { (i + 1) as u16 } else { NONE };
+        while i < PLACES {
+            entries[i].next = if i + 1 < PLACES { (i + 1) as u16 } else { NONE };
             i += 1;
         }
         Self {
             entries,
             free: 0,
+            used: 0,
             head: [NONE; RECORDS],
             tail: [NONE; RECORDS],
             count: [0; RECORDS],
@@ -169,33 +181,62 @@ impl Queued {
     /// sender).
     pub fn push(&mut self, record: usize, signal: u8, info: Info) -> bool {
         let by_sigqueue = info.code == proto_process::SI_QUEUE;
-        if self.free == NONE
+        if usize::from(self.used) >= POOL
             || (!by_sigqueue && usize::from(self.others[record]) >= SIGQUEUE_MAX - 1)
         {
             return false;
         }
-        let at = self.free;
-        self.free = self.entries[usize::from(at)].next;
-        self.entries[usize::from(at)] = Entry {
-            signal,
-            info,
-            next: NONE,
-        };
+        let at = self.fill(record, signal, info, NONE);
         match self.tail[record] {
             NONE => self.head[record] = at,
             last => self.entries[usize::from(last)].next = at,
         }
         self.tail[record] = at;
-        self.count[record] += 1;
         if by_sigqueue {
             self.sent_of(info.pid).queued += 1;
-        } else {
+        }
+        true
+    }
+
+    /// Queues an occurrence that a thread gave back ahead of the others of the record; false
+    /// when every place of the pool is taken, those for returns too.
+    pub fn push_front(&mut self, record: usize, signal: u8, info: Info) -> bool {
+        if self.free == NONE {
+            return false;
+        }
+        let head = self.head[record];
+        let at = self.fill(record, signal, info, head);
+        self.head[record] = at;
+        if head == NONE {
+            self.tail[record] = at;
+        }
+        // A sender whose record has another process by now counts nothing.
+        if info.code == proto_process::SI_QUEUE && self.knows(info.pid) {
+            self.sent[(info.pid % RECORDS as u32) as usize].queued += 1;
+        }
+        true
+    }
+
+    /// Whether the row of the sender `pid` is that of this process still.
+    pub fn knows(&self, pid: u32) -> bool {
+        self.sent[(pid % RECORDS as u32) as usize].pid == pid
+    }
+
+    /// Takes a free place for the occurrence, whose successor in the list is `next`, and counts
+    /// it at the receiver. A free place is there.
+    fn fill(&mut self, record: usize, signal: u8, info: Info, next: u16) -> u16 {
+        let at = self.free;
+        self.free = self.entries[usize::from(at)].next;
+        self.entries[usize::from(at)] = Entry { signal, info, next };
+        self.used += 1;
+        self.count[record] += 1;
+        if info.code != proto_process::SI_QUEUE {
             self.others[record] += 1;
         }
         if info.code == proto_process::SI_TIMER {
             self.timer_mark[(info.status as u32 & 0xFF) as usize] = info.status as u32;
         }
-        true
+        at
     }
 
     /// Whether the occurrence of the timer with `mark` waits in the pool.
@@ -324,6 +365,7 @@ impl Queued {
         }
         self.entries[usize::from(at)].next = self.free;
         self.free = at;
+        self.used -= 1;
         self.count[record] -= 1;
     }
 }
@@ -340,6 +382,38 @@ mod tests {
             status: 0,
             value,
         }
+    }
+
+    #[test]
+    fn a_returned_occurrence_goes_ahead_of_those_queued() {
+        let mut q = Queued::new();
+        assert!(q.push(3, 40, info(1)));
+        assert!(q.push_front(3, 40, info(2)));
+        assert!(q.push_front(4, 40, info(3)));
+        assert_eq!(q.take(3, 40).map(|i| i.value), Some(2));
+        assert_eq!(q.take(3, 40).map(|i| i.value), Some(1));
+        assert_eq!(q.take(4, 40).map(|i| i.value), Some(3));
+        // The head of an empty list is its tail too.
+        assert!(q.push_front(3, 40, info(4)));
+        assert!(q.push(3, 40, info(5)));
+        assert_eq!(q.take(3, 40).map(|i| i.value), Some(4));
+        assert_eq!(q.take(3, 40).map(|i| i.value), Some(5));
+        assert_eq!(q.len(3), 0);
+    }
+
+    #[test]
+    fn a_full_pool_has_places_for_returns_alone() {
+        let mut q = Queued::new();
+        for i in 0..POOL {
+            assert!(q.push(i % 8, 40, info(0)));
+        }
+        assert!(!q.push(9, 40, info(0)));
+        for _ in 0..RETURNS {
+            assert!(q.push_front(9, 40, info(0)));
+        }
+        assert!(!q.push_front(9, 40, info(0)));
+        q.clear(9);
+        assert!(q.push_front(9, 40, info(0)));
     }
 
     #[test]

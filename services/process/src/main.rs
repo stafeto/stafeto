@@ -2165,6 +2165,49 @@ impl Processes {
         posted
     }
 
+    /// The occurrence `info` of `signal`, no job signal, that a thread of the process of the
+    /// record in `target` gives back. It goes to the page; where the page has one of the signal
+    /// already, one of sigqueue or of a real-time signal waits at the head of the queue and may
+    /// come after that one. False when no place of the pool is left: the caller asks again.
+    fn take_back(&mut self, target: usize, signal: u8, mut info: Info) -> bool {
+        let Some(page) = self.pages.page(target) else {
+            return true;
+        };
+        if info.code == SI_TIMER
+            && signal >= REALTIME_MIN
+            && self.timer_waiting(page, signal, info.status as u32)
+        {
+            return true;
+        }
+        // The sender counts an occurrence of sigqueue again where it waits now, by a serial
+        // number of its own.
+        if info.code == SI_QUEUE {
+            self.sigqueue_serial = self.sigqueue_serial.wrapping_add(1);
+            info.status = self.sigqueue_serial as i32;
+        }
+        let by_sigqueue = info.code == SI_QUEUE || signal >= REALTIME_MIN;
+        match signals::return_signal(page, signal, 0, info) {
+            Some(Posted::Pending) => {
+                if info.code == SI_QUEUE && self.queued.knows(info.pid) {
+                    self.hold_on_page(target, signal, info);
+                }
+                self.request_router(target);
+            }
+            Some(Posted::Merged) if by_sigqueue => {
+                if !self.queued.push_front(target, signal, info) {
+                    return false;
+                }
+                page.more.fetch_or(signals::bit(signal), Ordering::SeqCst);
+                // The page may have been emptied meanwhile: nobody would ask for it.
+                if page.pending.load(Ordering::SeqCst) & signals::bit(signal) == 0 {
+                    self.promote(target, signal);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// Whether the occurrence `held` of the process `sender` is still on the
     /// page of its receiver: the bit is set and the information is that
     /// occurrence's (a sigqueue of that sender with that serial number).

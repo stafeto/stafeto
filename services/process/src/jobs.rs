@@ -171,7 +171,12 @@ impl Processes {
         let Ok(signal) = u8::try_from(signal) else {
             return refuse(proto_process::INVALID);
         };
-        if !(1..=31).contains(&signal)
+        let highest = if cfg!(feature = "break-return-standard-only") {
+            31
+        } else {
+            SIGNAL_MAX
+        };
+        if !(1..=highest).contains(&signal)
             || matches!(signal, proto_process::SIGKILL | proto_process::SIGSTOP)
             || (proto_process::job::class(signal).is_none() && ticket != 0)
         {
@@ -180,19 +185,21 @@ impl Processes {
         let Some(page) = self.pages.page(index) else {
             return refuse(proto_process::NO_PROCESS);
         };
-        if signals::return_signal(
-            page,
-            signal,
-            ticket,
-            Info {
-                code: code as i32,
-                pid,
-                uid,
-                status: status as i32,
-                value,
-            },
-        ) == Some(Posted::Pending)
-        {
+        let info = Info {
+            code: code as i32,
+            pid,
+            uid,
+            status: status as i32,
+            value,
+        };
+        if proto_process::job::class(signal).is_none() {
+            return if self.take_back(index, signal, info) {
+                Answer::Status(Status::Ok)
+            } else {
+                refuse(proto_process::AGAIN)
+            };
+        }
+        if signals::return_signal(page, signal, ticket, info) == Some(Posted::Pending) {
             self.request_router(index);
         }
         Answer::Status(Status::Ok)

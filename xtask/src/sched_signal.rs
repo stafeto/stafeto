@@ -37,6 +37,11 @@ pub(crate) const DEFAULT_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-router-default"]);
 pub(crate) const ROUTER_CPU_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-router-cpu"]);
+pub(crate) const RETURN_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = PROGRAMS;
+    programs[3].3 = &["break-return-standard-only"];
+    programs
+};
 
 /// A break with its image and the rows that must fail with it.
 struct Break {
@@ -47,7 +52,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 9] = [
+const BREAKS: [Break; 10] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -117,6 +122,13 @@ const BREAKS: [Break; 9] = [
         programs: &ROUTER_CPU_PROGRAMS,
         cpus: 2,
         caught: &["lowered"],
+    },
+    Break {
+        name: "break-return-standard-only",
+        image: "boot-sched-signal-return.img",
+        programs: &RETURN_PROGRAMS,
+        cpus: 1,
+        caught: &["held-fork", "held-later", "held-end", "held-block"],
     },
 ];
 
