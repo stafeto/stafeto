@@ -59,9 +59,9 @@ fn row() -> &'static Row {
 /// does not know it runs in one.
 static TRACKING: AtomicBool = AtomicBool::new(false);
 
-/// The layer notes handlers from now on.
-#[cfg(feature = "data")]
-pub(crate) fn track() {
+/// The layer notes handlers from now on: for the large calls on `/data` and for the `close` of
+/// relibc, which takes no lock inside a handler when it has queues of aio.
+pub fn track() {
     TRACKING.store(true, Ordering::Release);
 }
 
@@ -100,8 +100,7 @@ pub(crate) fn leave() {
 }
 
 /// Whether the calling thread is inside a handler that was noted.
-#[cfg(feature = "data")]
-pub(crate) fn active() -> bool {
+pub fn active() -> bool {
     row().depth.load(Ordering::Relaxed) != 0
 }
 

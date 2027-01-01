@@ -3,6 +3,7 @@
 
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
+mod aio_close;
 mod build_paths;
 mod lint_lists;
 mod loader_watch;
@@ -4608,6 +4609,7 @@ commands:
   posix-ipc run the C probe of message queues, semaphores and shared memory in QEMU
   posix-ipc-break-sem-lock the probe with relibc's lookup of a named semaphore under a lock, from a local clone: its handler row must fail
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
+  posix-ipc-break-aio FEATURE the probe with a break of relibc's close over queued aio requests, from a local clone: its row must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
   ctl-loop [break | kept | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
@@ -5163,6 +5165,7 @@ fn main() {
         Some("posix-ipc-steps") => posix_ipc_steps(),
         Some("posix-ipc-break-sem-lock") => posix_ipc_sem_lock_break(),
         Some("posix-ipc-break-fork-ended") => posix_ipc_fork_ended_break(),
+        Some("posix-ipc-break-aio") => aio_close::probe_break(&args[1..]),
         Some("posix-pty") => posix_pty_probe(),
         Some("posix-tty-control-steps") => posix_tty_control_steps(),
         Some("posix-pty-steps") => posix_pty_probe_in(true),
@@ -10246,7 +10249,9 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
         &IPC_PROGRAMS
     };
     let output = posix_ipc_boot(programs, steps)?;
-    if std::env::var("STAFETO_RELIBC_PROBE_BREAK").is_ok_and(|f| f == SEM_LOCK_BREAK) {
+    if std::env::var("STAFETO_RELIBC_PROBE_BREAK")
+        .is_ok_and(|f| f == SEM_LOCK_BREAK || f.starts_with("break-aio-"))
+    {
         return Ok(output.lines);
     }
     qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
