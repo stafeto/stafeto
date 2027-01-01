@@ -115,6 +115,7 @@ pub const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// merge.
 pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-band-no-budget",
+    "init/break-essential-ignored",
     "init/break-gpio-stop-blind",
     "init/break-console-line-strict",
     "init/break-gate-window-blind",

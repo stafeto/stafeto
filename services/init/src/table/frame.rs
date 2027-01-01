@@ -127,6 +127,7 @@ const LOAD: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The conductor: the input session of the compositor (the record's name is in

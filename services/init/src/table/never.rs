@@ -10,6 +10,7 @@
 //!   silent, and `recovered` when it beats.
 //! * `stuck` (`S`, never restarted) stops beating for good: kept, then the reset.
 //! * `mortal` (`M`, restarted) stops beating for good: killed, as on every image.
+//! * `spare` (`M`, never restarted and not essential) stops beating for good: killed.
 
 use super::test::echo;
 use super::{Record, Restart};
@@ -35,5 +36,11 @@ pub const TABLE: &[Record] = &[
     Record {
         console: true,
         ..echo("mortal", 40, WATCH, b"M")
+    },
+    Record {
+        restart: Restart::Never,
+        essential: false,
+        console: true,
+        ..echo("spare", 40, WATCH, b"M")
     },
 ];

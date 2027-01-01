@@ -2390,7 +2390,8 @@ impl Init {
     /// Its later exit notification is skipped (`ended`).
     fn silent(&mut self, place: usize, at: u64, reading: Option<watch::Reading>) {
         let record = &table::table()[place];
-        let never = record.restart == Restart::Never;
+        let never = record.restart == Restart::Never
+            && (record.essential || cfg!(feature = "break-essential-ignored"));
         let response = self.entries[place]
             .watch
             .as_mut()

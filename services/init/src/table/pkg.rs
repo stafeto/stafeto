@@ -169,6 +169,7 @@ pub const BLK: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The bytes of the store of an image with no disk: 256 MiB, the object of the memory disk.
@@ -192,6 +193,8 @@ pub const MEMBLK: Record = Record {
     dma: &[],
     quiesce: &[],
     trusted: false,
+    // The store of the packages: without it `pkg` fails and the system goes on.
+    essential: false,
     ..BLK
 };
 
@@ -580,6 +583,7 @@ pub const BLK_PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The image of the disk probe: the PL011's driver, the disk service and
@@ -672,6 +676,7 @@ pub const DATAFS: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The budget of the layer service's loop (`serve`): 50 us of each 10 ms on CPU 0 (0.5 %), at 33
@@ -803,6 +808,7 @@ pub const LAYERD: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The data file service in the tables that have the clock service: it also connects to `clock`, whose
@@ -858,6 +864,7 @@ pub const DATA_PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The image of the data probe: the PL011's driver, the disk service, the data file service and the
@@ -886,6 +893,8 @@ pub const DATA_PROBE_TABLE: &[Record] = &[
 pub const DATAKEY: Record = Record {
     name: "datakey",
     program: "datakey",
+    // Without it the SSH host key and the accounts are not kept over a restart.
+    essential: false,
     kind: Kind::Service(Watch {
         period_ns: 1000 * MS,
         deadline_ns: 30_000 * MS,
@@ -1001,6 +1010,8 @@ pub const BLK_PROBE_NVME_TABLE: &[Record] = &[super::normal::TABLE[0], NVME_QEMU
 pub const PKGD: Record = Record {
     name: "pkgd",
     program: "pkgd",
+    // Without it `pkg` fails and the system goes on.
+    essential: false,
     kind: Kind::Service(Watch {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,

@@ -335,6 +335,7 @@ pub const CONSOLE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 const fn same(a: &str, b: &str) -> bool {

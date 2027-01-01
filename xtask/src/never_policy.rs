@@ -11,13 +11,15 @@
 //!   beats;
 //! * `stuck` is never restarted and never beats: kept, then, after the 3 s, init prints the
 //!   reason, stops the system and resets the machine (the kernel's line of the reset);
-//! * `mortal` is restarted and never beats: killed, as on every image.
+//! * `mortal` is restarted and never beats: killed, as on every image;
+//! * `spare` is never restarted, is not essential and never beats: killed with no reset.
 //!
 //! The verdict is the order of those lines, and no line that says `napper` or `stuck` went silent
 //! (the kill of the probe images). The image carries `never-policy-probe`, which `ci` keeps out of
 //! the images that ship (the test `no_shipped_image_builds_init_with_a_probe_feature`). `breaks`
 //! runs the probe with init's `break-never-policy` (a silent service that is never restarted is
-//! killed on every image): it must fail the probe and the host tests of init.
+//! killed on every image): it must fail the probe and the host tests of init. A second run has
+//! `break-essential-ignored` (every record is essential): `spare` is kept, and the probe fails.
 
 use std::time::Duration;
 
@@ -39,6 +41,19 @@ const NORMAL: [ImageProgram; 2] = [
     ),
     ("svc", "test-svc", SVC_STACK_SIZE, &[]),
 ];
+const ALL_ESSENTIAL: [ImageProgram; 2] = [
+    (
+        "init",
+        "init",
+        INIT_STACK_SIZE,
+        &[
+            "table-never-policy",
+            "never-policy-probe",
+            "break-essential-ignored",
+        ],
+    ),
+    ("svc", "test-svc", SVC_STACK_SIZE, &[]),
+];
 const KILLING: [ImageProgram; 2] = [
     (
         "init",
@@ -54,11 +69,12 @@ const KILLING: [ImageProgram; 2] = [
 ];
 
 /// The lines of the run, each the start of a line in this order.
-const ORDER: [&str; 8] = [
+const ORDER: [&str; 9] = [
     "init: napper silent service at",
     "init: napper is silent and not restarted: kept",
     "init: stuck is silent and not restarted: kept",
     "init: mortal went silent, killed",
+    "init: spare went silent, killed",
     "init: napper recovered after ",
     "init: stuck silent for ",
     "init: stopping the system (reset)",
@@ -134,6 +150,13 @@ pub fn breaks() -> Result<(), String> {
         "assertion failed: matches!(w.silence(Image::Aws, true, t0)",
     )?;
     println!("never-policy-breaks: break-never-policy fails the host tests of init");
+    let result = probe("never-policy-essential.img", &ALL_ESSENTIAL).and_then(|l| verdict(&l));
+    let e = crate::caught::probe(
+        result,
+        "break-essential-ignored",
+        "no line \"init: spare went silent",
+    )?;
+    println!("never-policy-breaks: break-essential-ignored is caught by the probe ({e})");
     Ok(())
 }
 
@@ -147,6 +170,7 @@ mod tests {
             "init: napper is silent and not restarted: kept, its heartbeat is awaited",
             "init: stuck is silent and not restarted: kept, its heartbeat is awaited",
             "init: mortal went silent, killed from level 41; restarts in 100 ms",
+            "init: spare went silent, killed from level 41, not restarted",
             "init: napper recovered after 450 ms",
             "init: stuck silent for 3000 ms and never restarted: resetting the system",
             "init: stopping the system (reset)",

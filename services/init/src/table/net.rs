@@ -194,6 +194,7 @@ pub const NETD: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The PCI devices of the network on VZ's bus 0 (services/netd/src/pci.rs).
@@ -676,6 +677,7 @@ pub const PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 // NET_TABLE copies the records of the shell's table by number: a table that
