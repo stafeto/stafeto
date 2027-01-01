@@ -222,6 +222,9 @@ break-datafs-step-uncapped = []
 # chains as they are when the mode or the owner of a directory changes.
 break-datafs-slot-unwalked = []
 break-datafs-chain-stale-mode = []
+# `break-datafs-hint-any-chain`: a lookup with the table of one walk begins at the deepest directory
+# of any chain.
+break-datafs-hint-any-chain = []
 break-datafs-walk-whole-tree = ["pred-map-off"]
 # `break-datafs-statfs-walks`: STATFS walks the whole volume inside its request when the window is
 # empty, as it did before the walk in steps (`tests_walk`, `cargo xtask data-probe fill`).

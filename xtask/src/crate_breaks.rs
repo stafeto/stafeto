@@ -263,6 +263,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "left: Err(1215)",
     ),
     (
+        "datafs/break-datafs-hint-any-chain",
+        "tests_deep::a_directory_opened_between_the_walks_of_a_job_is_open_for_both_paths",
+        "left: Err(1217)",
+    ),
+    (
         "datafs/break-datafs-chain-stale-mode",
         "tests_deep::a_directory_closed_after_a_deep_job_is_closed_for_the_next_one",
         "right: Err(1217)",

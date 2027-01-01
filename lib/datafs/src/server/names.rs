@@ -78,6 +78,7 @@ impl Server {
                     &mut walk.entries,
                     &mut walk.bytes,
                     WALK_EACH,
+                    slot,
                     depth,
                 );
                 (w.count, w.status, w.pair)

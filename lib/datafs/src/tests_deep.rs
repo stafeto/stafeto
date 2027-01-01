@@ -213,11 +213,176 @@ fn a_table_serves_its_own_job_as_far_as_its_walk_came() {
     assert!(depth.is_some_and(|d| d <= 10), "{depth:?}");
 }
 
+/// `job` of `who` with `change` made between the walk of its first deep path and that of its
+/// second.
+fn between(
+    rig: &mut Rig,
+    who: u64,
+    job: Build<'_>,
+    change: impl FnOnce(&mut Rig),
+) -> Result<(), u32> {
+    let request = bytes(job);
+    assert_eq!(
+        rig.server.prewalk(&mut rig.fs, who, &request, 0),
+        Prewalk::More
+    );
+    change(rig);
+    let mut steps = 0;
+    while rig.server.prewalk(&mut rig.fs, who, &request, 0) == Prewalk::More {
+        steps += 1;
+        assert!(steps < 1000, "the walk does not end");
+    }
+    let reply = rig.server.handle(&mut rig.fs, who, 0, &request);
+    rig.server.prewalk_end(0);
+    match u32::from_le_bytes(reply.as_bytes()[..4].try_into().unwrap()) {
+        0 => Ok(()),
+        code => Err(code),
+    }
+}
+
+/// `/p/<name>` of `mode` with the chains `x` and `y` below it and a file in the first: their deep
+/// ends.
+fn two_chains(rig: &mut Rig, name: &str, mode: u32) -> [String; 2] {
+    let top = format!("/p/{name}");
+    dirs(rig, &[(&top, 0o777)]);
+    let ends = ["x", "y"].map(|c| {
+        dirs(rig, &[(&format!("{top}/{c}"), 0o777)]);
+        deep(rig, &format!("{top}/{c}"))
+    });
+    rig.put(ROOT, format!("{}/f", ends[0]).as_bytes(), 0o666, b"");
+    rig.chmod(ROOT, top.as_bytes(), mode).unwrap();
+    ends
+}
+
+/// A rename of two deep paths below `/p/s` by another user, with `change` between their walks.
+/// `missing` puts a name that no directory has before the last of `from`.
+fn rename_across(
+    rig: &mut Rig,
+    [x, y]: &[String; 2],
+    missing: bool,
+    change: impl FnOnce(&mut Rig),
+) -> Result<(), u32> {
+    let from = format!("{x}/{}f", if missing { "none/" } else { "" });
+    let to = format!("{y}/g");
+    between(
+        rig,
+        OTHER,
+        &|w| p::rename(from.as_bytes(), to.as_bytes(), w),
+        change,
+    )
+}
+
+#[test]
+fn a_directory_opened_between_the_walks_of_a_job_is_open_for_both_paths() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/p", 0o755)]);
+    let ends = two_chains(&mut rig, "s", 0o700);
+    let got = rename_across(&mut rig, &ends, false, |rig| {
+        rig.chmod(ROOT, b"/p/s", 0o777).unwrap();
+    });
+    assert_eq!(got, Ok(()));
+}
+
+/// The missing name shows which record of `/p/s` the lookup of `from` took: past a closed
+/// directory the answer is ACCESS, and past an open one NO_ENTRY.
+#[test]
+fn a_directory_closed_between_the_walks_of_a_job_hides_the_names_below_it() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/p", 0o755)]);
+    let ends = two_chains(&mut rig, "s", 0o777);
+    let got = rename_across(&mut rig, &ends, true, |rig| {
+        rig.chmod(ROOT, b"/p/s", 0o700).unwrap();
+    });
+    assert_eq!(got, Err(p::ACCESS));
+}
+
+/// The directory is renamed away and another takes its name: the record of the new one counts.
+#[test]
+fn a_directory_swapped_between_the_walks_of_a_job_is_checked_as_the_new_one() {
+    for (before, after, missing, want) in [
+        (0o700, 0o777, false, Ok(())),
+        (0o777, 0o700, true, Err(p::ACCESS)),
+    ] {
+        let mut rig = Rig::new();
+        dirs(&mut rig, &[("/p", 0o755)]);
+        let ends = two_chains(&mut rig, "s", before);
+        two_chains(&mut rig, "new", after);
+        let got = rename_across(&mut rig, &ends, missing, |rig| {
+            rig.call(ROOT, |w| p::rename(b"/p/s", b"/p/old", w))
+                .unwrap();
+            rig.call(ROOT, |w| p::rename(b"/p/new", b"/p/s", w))
+                .unwrap();
+        });
+        assert_eq!(got, want, "{before:o} then {after:o}");
+    }
+}
+
+/// `/` has no directory above it to begin at: a change of its mode forgets every chain.
+#[test]
+fn a_change_of_the_root_between_the_walks_of_a_job_is_seen() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/p", 0o755)]);
+    let ends = two_chains(&mut rig, "s", 0o777);
+    rig.chmod(ROOT, b"/", 0o700).unwrap();
+    let got = rename_across(&mut rig, &ends, false, |rig| {
+        rig.chmod(ROOT, b"/", 0o755).unwrap();
+    });
+    assert_eq!(got, Ok(()));
+}
+
+/// A change of the tree for the random run: `turn` names what a rename leaves behind.
+fn change(rig: &mut Rig, dir: &str, how: usize) {
+    let bottom = format!("{dir}{}", "/a".repeat(40));
+    let who = ROOT;
+    let mode = [0o777, 0o700][how % 2];
+    match how / 2 {
+        0 => {
+            let _ = rig.chmod(who, dir.as_bytes(), mode);
+        }
+        // The user of `OTHER` or the superuser owns it: its mode counts for one of them.
+        1 => {
+            let (uid, gid) = [(2000, 200), (0, 0)][how % 2];
+            let _ = rig.chown(who, dir.as_bytes(), uid, gid);
+        }
+        // Away and back under another name's mode: the directory of the name is another one.
+        2 => {
+            let aside = format!("{dir}.aside");
+            if rig
+                .call(who, |w| p::rename(dir.as_bytes(), aside.as_bytes(), w))
+                .is_ok()
+            {
+                let _ = rig.mkdir(who, dir.as_bytes(), mode);
+                let _ = rig.chmod(who, dir.as_bytes(), mode);
+                let _ = rig.call(who, |w| p::path_call(p::Method::Rmdir, dir.as_bytes(), w));
+                let _ = rig.call(who, |w| p::rename(aside.as_bytes(), dir.as_bytes(), w));
+                let _ = rig.chmod(who, dir.as_bytes(), mode);
+            }
+        }
+        // The deepest directory of the chain goes and comes again, empty.
+        _ => {
+            for name in ["f", "g", "h"] {
+                let path = format!("{bottom}/{name}");
+                let _ = rig.call(who, |w| p::path_call(p::Method::Unlink, path.as_bytes(), w));
+            }
+            let _ = rig.call(who, |w| {
+                p::path_call(p::Method::Rmdir, bottom.as_bytes(), w)
+            });
+            let _ = rig.mkdir(who, bottom.as_bytes(), mode);
+            let path = format!("{bottom}/f");
+            if let Ok(h) = rig.open(who, path.as_bytes(), p::WRITE | p::CREATE, 0o666) {
+                rig.close(who, h);
+            }
+        }
+    }
+}
+
 /// The same operations on two volumes, in steps on one and by the plain walk on the other: every
-/// answer is the same. Deep and short paths, renames between them, and modes that change.
+/// answer is the same. Deep and short paths, renames between them, two users, and changes of the
+/// tree before a job and between its steps. The job runs after the change, whenever it began to
+/// walk, so the plain walk of the changed volume is the one answer.
 #[test]
 fn the_walk_in_steps_answers_as_the_plain_walk_does() {
-    const TOPS: [&str; 4] = ["/x", "/x/y", "/x/z", "/q"];
+    const TOPS: [&str; 5] = ["/x", "/x/y", "/x/z", "/x/y/u", "/q"];
     let build = || {
         let mut rig = Rig::new();
         let mut all = Vec::new();
@@ -231,45 +396,62 @@ fn the_walk_in_steps_answers_as_the_plain_walk_does() {
         }
         (rig, all)
     };
-    let (mut steps, places) = build();
-    let (mut plain, _) = build();
-    let mut seed = 0x2545_f491_4f6c_dd1du64;
-    let mut next = move |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n as u64) as usize
-    };
-    for turn in 0..4000 {
-        let who = [ROOT, OTHER][next(2)];
-        let name = |at: usize, n: usize| format!("{}/{}", places[at], ["f", "g", "h"][n]);
-        let from = name(next(places.len()), next(3));
-        let to = name(next(places.len()), next(3));
-        let mode = [0o777, 0o700][next(2)];
-        let mut by_root = false;
-        let request = match next(8) {
-            0 => {
-                by_root = true;
-                let dir = TOPS[next(TOPS.len())];
-                bytes(&|w| p::chmod(dir.as_bytes(), mode, w))
-            }
-            1..=3 => bytes(&|w| p::rename(from.as_bytes(), to.as_bytes(), w)),
-            _ => bytes(&|w| p::path_call(p::Method::Stat, from.as_bytes(), w)),
+    let mut between_steps = 0;
+    for round in 0..4u64 {
+        let (mut steps, places) = build();
+        let (mut plain, _) = build();
+        let mut seed = 0x2545_f491_4f6c_dd1du64 + round;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
         };
-        let who = if by_root { ROOT } else { who };
-        let mut n = 0;
-        while steps.server.prewalk(&mut steps.fs, who, &request, 0) == Prewalk::More {
-            n += 1;
-            assert!(n < 1000);
+        for turn in 0..1500 {
+            let who = [ROOT, OTHER][next(2)];
+            let name = |at: usize, n: usize| format!("{}/{}", places[at], ["f", "g", "h"][n]);
+            // Deep places are the odd ones: most renames are between two of them.
+            let mut place = || match next(4) {
+                0 => next(places.len()),
+                _ => 2 * next(TOPS.len()) + 1,
+            };
+            let (a, b) = (place(), place());
+            let (from, to) = (name(a, next(3)), name(b, next(3)));
+            let request = match next(3) {
+                0 => bytes(&|w| p::path_call(p::Method::Stat, from.as_bytes(), w)),
+                _ => bytes(&|w| p::rename(from.as_bytes(), to.as_bytes(), w)),
+            };
+            let now = (next(3) != 0).then(|| (TOPS[next(TOPS.len())], next(8)));
+            let got = {
+                let mut more = steps.server.prewalk(&mut steps.fs, who, &request, 0);
+                if let Some((dir, how)) = now {
+                    between_steps += usize::from(more == Prewalk::More);
+                    change(&mut steps, dir, how);
+                }
+                let mut n = 0;
+                loop {
+                    more = steps.server.prewalk(&mut steps.fs, who, &request, 0);
+                    if more == Prewalk::Run {
+                        break;
+                    }
+                    n += 1;
+                    assert!(n < 1000);
+                }
+                let reply = steps.server.handle(&mut steps.fs, who, 0, &request);
+                steps.server.prewalk_end(0);
+                reply
+            };
+            if let Some((dir, how)) = now {
+                change(&mut plain, dir, how);
+            }
+            plain.fs.clear_chains();
+            let want = plain.server.handle(&mut plain.fs, who, 0, &request);
+            assert_eq!(
+                got.as_bytes()[..4],
+                want.as_bytes()[..4],
+                "round {round} turn {turn}: who {who} change {now:?} from {from} to {to}"
+            );
         }
-        let got = steps.server.handle(&mut steps.fs, who, 0, &request);
-        steps.server.prewalk_end(0);
-        plain.fs.clear_chains();
-        let want = plain.server.handle(&mut plain.fs, who, 0, &request);
-        assert_eq!(
-            got.as_bytes()[..4],
-            want.as_bytes()[..4],
-            "turn {turn}: who {who} from {from} to {to}"
-        );
     }
+    assert!(between_steps > 500, "{between_steps}");
 }

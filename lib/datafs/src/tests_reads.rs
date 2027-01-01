@@ -7,7 +7,7 @@
 //! so a client waits behind the longest step ahead of it; `READS_PER_STEP` is the ceiling of a step
 //! (256 reads, about 85 ms at 0.33 ms a read on an EBS gp3 volume).
 
-use crate::reads::{READS_CEILING, reads_per_step};
+use crate::reads::{DEEP_COMPS, READS_CEILING, reads_per_step};
 use crate::server::Prewalk;
 use crate::tests_perm::{ROOT, Rig};
 use proto_data as p;
@@ -297,6 +297,29 @@ pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
     let _ = m.serve(M::Unlink, "deep", ROOT, |w| {
         p::path_call(M::Unlink, format!("{deep}/g").as_bytes(), w)
     });
+    // A job with one deep path and one of 32 names, the longest that has no walk in steps: the
+    // short one is walked from the root by the job's own step.
+    let mut short = String::new();
+    for n in 0..DEEP_COMPS - 1 {
+        short.push_str("/c");
+        m.rig.mkdir(ROOT, short.as_bytes(), 0o755).unwrap();
+        // Files between, so that the blocks of the chain lie apart.
+        m.rig
+            .put(ROOT, format!("{other}/s{n}").as_bytes(), 0o644, &[1; 900]);
+    }
+    let end = format!("{short}/f");
+    m.rig.put(ROOT, end.as_bytes(), 0o644, b"x");
+    let far = format!("{deep}/from-short");
+    let _ = m
+        .serve(M::Rename, "32 names to a deep name", ROOT, |w| {
+            p::rename(end.as_bytes(), far.as_bytes(), w)
+        })
+        .unwrap();
+    let _ = m
+        .serve(M::Rename, "a deep file to 32 names", ROOT, |w| {
+            p::rename(far.as_bytes(), end.as_bytes(), w)
+        })
+        .unwrap();
     // The wide directory.
     let d = m
         .serve(M::Open, "wide, directory", ROOT, |w| {

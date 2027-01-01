@@ -530,7 +530,9 @@ pub struct Fs<'a, D: Device> {
     budget: Option<u32>,
     /// Whether the last call stopped at the end of its budget.
     budget_spent: bool,
-    /// The deepest directory a walk of `path_attrs_chain` may begin at.
+    /// The chain a walk of `path_attrs_chain` may take its hint from, and the deepest directory it
+    /// may begin at.
+    chain_slot: usize,
     chain_limit: usize,
     /// The count of relocations of pairs (`lfs->relocations`) the chains were made under: a chain is
     /// right only while the count is the same, since a commit that relocates a directory's pair
@@ -641,6 +643,7 @@ impl<'a, D: Device> Fs<'a, D> {
             chains: [Chain::EMPTY, Chain::EMPTY],
             budget: None,
             budget_spent: false,
+            chain_slot: 0,
             chain_limit: 0,
             chains_at: 0,
             #[cfg(test)]
@@ -740,6 +743,16 @@ impl<'a, D: Device> Fs<'a, D> {
     /// Gives littlefs the hints for the next path calls: for each of `paths` (in the order of the
     /// calls) the deepest directory the chains know, at most `limit` deep. Clear them after the call.
     fn hints(&mut self, paths: &[&[u8]], limit: impl Fn(usize) -> usize) -> Option<usize> {
+        self.hints_from(None, paths, limit)
+    }
+
+    /// `hints` from the chain `only`, when one is named, or from the deepest of all.
+    fn hints_from(
+        &mut self,
+        only: Option<usize>,
+        paths: &[&[u8]],
+        limit: impl Fn(usize) -> usize,
+    ) -> Option<usize> {
         self.unhint();
         self.check_relocations();
         let mut first = None;
@@ -751,7 +764,9 @@ impl<'a, D: Device> Fs<'a, D> {
             let best = self
                 .chains
                 .iter()
-                .filter_map(|c| c.hint(path, limit(comps)))
+                .enumerate()
+                .filter(|(i, _)| only.is_none_or(|only| only == *i))
+                .filter_map(|(_, c)| c.hint(path, limit(comps)))
                 .max_by_key(|h| h.0);
             let Some((depth, pair)) = best else {
                 continue;
@@ -2031,10 +2046,13 @@ impl<D: Device> Fs<'_, D> {
         (w.count, w.status, w.pair)
     }
 
-    /// `path_attrs_pair` that may begin at the deepest directory of the path a chain knows (at
-    /// least two components from the end, so that the entry of the parent is walked): the places of
-    /// `entries` and `bytes` before `start` are not written, and the caller has them from the
-    /// walk that made the chain.
+    /// `path_attrs_pair` that may begin at the deepest directory of the path the chain `slot` knows
+    /// (at least two components from the end, so that the entry of the parent is walked): the
+    /// places of `entries` and `bytes` before `start` are not written, and the caller has them from
+    /// the walk that made that chain. No other chain gives the beginning: a change of a directory
+    /// between two walks cuts both, and the later walk learns it again with its new record in its
+    /// own table only.
+    #[allow(clippy::too_many_arguments)]
     pub fn path_attrs_chain(
         &mut self,
         path: &[u8],
@@ -2042,8 +2060,10 @@ impl<D: Device> Fs<'_, D> {
         entries: &mut [PathEntry],
         bytes: &mut [u8],
         each: usize,
+        slot: usize,
         max_depth: usize,
     ) -> Walked {
+        self.chain_slot = slot;
         self.chain_limit = max_depth;
         self.path_walk(path, attr, entries, bytes, each, true, None)
     }
@@ -2114,7 +2134,8 @@ impl<D: Device> Fs<'_, D> {
             depth.map_or(0, |d| d + 1)
         } else if chain_hint {
             let limit = self.chain_limit;
-            self.hints(&[path], |c| c.saturating_sub(2).min(limit))
+            let only = (!cfg!(feature = "break-datafs-hint-any-chain")).then_some(self.chain_slot);
+            self.hints_from(only, &[path], |c| c.saturating_sub(2).min(limit))
                 .map_or(0, |d| d + 1)
         } else {
             self.unhint();
