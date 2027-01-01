@@ -9,7 +9,7 @@
 /* What the last glob told its errfunc: the last error other than ENOENT
  * with its path, and the calls for a dangling link. */
 static int glob_refused, glob_dangling;
-static char glob_refused_path[64];
+static char glob_refused_path[400];
 
 static int glob_error(const char *path, int error) {
     if (error != ENOENT) {
@@ -21,13 +21,22 @@ static int glob_error(const char *path, int error) {
     return 0;
 }
 
+/* An errfunc that ends the search. */
+static int glob_stop(const char *path, int error) {
+    (void)path;
+    (void)error;
+    return 1;
+}
+
 /* glob(pattern, flags) gives `want` and the paths of `paths`, each followed
- * by a space. */
+ * by a space. The glob_t begins as a program's stack may leave it: without
+ * GLOB_DOOFFS glob sets gl_offs to 0, which globfree goes by, and a second
+ * globfree does nothing. */
 static void expect_glob(const char *pattern, int flags, int want, const char *paths) {
     glob_t found;
     char all[256] = "";
     size_t at = 0;
-    memset(&found, 0, sizeof found);
+    memset(&found, 0xa5, sizeof found);
     glob_refused = 0;
     glob_dangling = 0;
     glob_refused_path[0] = 0;
@@ -39,6 +48,12 @@ static void expect_glob(const char *pattern, int flags, int want, const char *pa
                flags, got, all, want, paths);
         failures++;
     }
+    if (found.gl_offs != 0) {
+        printf("posix-procs: glob of %s left gl_offs %zu\n", pattern, found.gl_offs);
+        failures++;
+        found.gl_offs = 0;
+    }
+    globfree(&found);
     globfree(&found);
 }
 
@@ -51,11 +66,16 @@ static void expect_glob_refused(const char *what, int error, const char *path) {
 }
 
 static const char *const glob_dirs[] = {"/tmp/g", "/tmp/g/search", "/tmp/g/search/open",
-                                        "/tmp/g/search/open/d", "/tmp/g/closed", "/tmp/g/listed"};
-static const mode_t glob_modes[] = {0755, 0711, 0755, 0755, 0700, 0744};
+                                        "/tmp/g/search/open/d", "/tmp/g/closed", "/tmp/g/listed",
+                                        "/tmp/g/links"};
+static const mode_t glob_modes[] = {0755, 0711, 0755, 0755, 0700, 0744, 0755};
 static const char *const glob_files[] = {"/tmp/g/search/plain",       "/tmp/g/search/open/a.txt",
                                          "/tmp/g/search/open/b.txt", "/tmp/g/search/open/x\\y",
-                                         "/tmp/g/closed/f",          "/tmp/g/listed/f"};
+                                         "/tmp/g/closed/f",          "/tmp/g/listed/f",
+                                         "/tmp/g/search/open/["};
+static const char *const glob_links[][2] = {{"/tmp/g/nowhere", "/tmp/g/search/dangling"},
+                                            {"/tmp/g/search/loop", "/tmp/g/search/loop"},
+                                            {"/tmp/g/nowhere", "/tmp/g/links/dangling"}};
 
 /* Root makes the tree and a user expands patterns in it: /tmp/g/search may
  * be searched and not read, /tmp/g/closed neither, /tmp/g/listed read and
@@ -68,7 +88,8 @@ static int globs_role(void) {
         expect("a file for glob", fd >= 0 ? 0 : errno, 0);
         close(fd);
     }
-    expect("a dangling link for glob", symlink("/tmp/g/nowhere", "/tmp/g/search/dangling"), 0);
+    for (size_t i = 0; i < sizeof glob_links / sizeof *glob_links; i++)
+        expect("a link for glob", symlink(glob_links[i][0], glob_links[i][1]), 0);
     for (size_t i = 0; i < sizeof glob_dirs / sizeof *glob_dirs; i++)
         expect("chmod for glob", chmod(glob_dirs[i], glob_modes[i]), 0);
     expect("seteuid(1000) for glob", seteuid(1000), 0);
@@ -102,13 +123,56 @@ static int globs_role(void) {
     expect_glob("/tmp/g/listed/f", 0, GLOB_NOMATCH, "");
     expect_glob_refused("a file of a directory without search", EACCES, "/tmp/g/listed/f");
 
+    /* A `[` that no `]` closes is an ordinary character. */
+    expect_glob("/tmp/g/search/open/[", 0, 0, "/tmp/g/search/open/[ ");
+
+    /* A loop of links, at the end of a pattern and inside it. */
+    expect_glob("/tmp/g/search/loop", 0, 0, "/tmp/g/search/loop ");
+    expect_glob_refused("a loop of links", ELOOP, "/tmp/g/search/loop");
+    expect_glob("/tmp/g/search/loop/x", 0, GLOB_NOMATCH, "");
+    expect_glob_refused("a path through a loop of links", ELOOP, "/tmp/g/search/loop");
+    expect_glob("/tmp/g/search/loop/x", GLOB_ERR, GLOB_ABORTED, "");
+
+    /* A failure that is no refusal of a right: a name past NAME_MAX. */
+    char longer[400] = "/tmp/g/search/";
+    size_t prefix = strlen(longer);
+    memset(longer + prefix, 'a', 300);
+    longer[prefix + 300] = 0;
+    expect_glob(longer, 0, GLOB_NOMATCH, "");
+    expect_glob_refused("a name too long", ENAMETOOLONG, longer);
+    expect_glob(longer, GLOB_ERR, GLOB_ABORTED, "");
+    char through[400];
+    snprintf(through, sizeof through, "%s/x", longer);
+    expect_glob(through, 0, GLOB_NOMATCH, "");
+    expect_glob_refused("a path through a name too long", ENAMETOOLONG, longer);
+    expect_glob(through, GLOB_ERR, GLOB_ABORTED, "");
+
+    /* The caller's errno is no error of a scan that met a dangling link. */
+    errno = EBADF;
+    expect_glob("/tmp/g/links/*", 0, 0, "/tmp/g/links/dangling ");
+    expect("errors of a scan with a stale errno", glob_refused, 0);
+    /* A scan that errfunc ends closes its directory. */
+    int free_before = dup(0);
+    close(free_before);
+    glob_t stopped;
+    expect("a scan that errfunc ends", glob("/tmp/g/links/*", 0, glob_stop, &stopped),
+           GLOB_ABORTED);
+    globfree(&stopped);
+    int free_after = dup(0);
+    close(free_after);
+    expect("the lowest free descriptor after a scan that errfunc ends", free_after, free_before);
+
+    expect("chdir for glob", chdir("/tmp/g/search/open"), 0);
+    expect_glob("../../*", 0, 0, "../../closed ../../links ../../listed ../../search ");
+
     expect("chdir for glob", chdir("/tmp/g/search"), 0);
     expect_glob("open/?.txt", 0, 0, "open/a.txt open/b.txt ");
     expect_glob("plain", 0, 0, "plain ");
 
     expect("seteuid(0) after glob", seteuid(0), 0);
     expect("chdir back", chdir("/"), 0);
-    expect("unlink of the link", unlink("/tmp/g/search/dangling"), 0);
+    for (size_t i = 0; i < sizeof glob_links / sizeof *glob_links; i++)
+        expect("unlink of a link", unlink(glob_links[i][1]), 0);
     for (size_t i = 0; i < sizeof glob_files / sizeof *glob_files; i++)
         expect("unlink for glob", unlink(glob_files[i]), 0);
     for (size_t i = sizeof glob_dirs / sizeof *glob_dirs; i > 0; i--)
