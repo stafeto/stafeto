@@ -129,6 +129,51 @@ mod tests {
         }
     }
 
+    /// The two threads of the service against one gate: each job is answered once, by one side.
+    #[test]
+    fn two_threads_never_both_take_a_job() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        const ROUNDS: usize = 4000;
+        for round in 0..ROUNDS {
+            let gate = Gate::new();
+            let queued: [AtomicBool; JOBS] = core::array::from_fn(|_| AtomicBool::new(true));
+            let answers: [AtomicUsize; JOBS] = core::array::from_fn(|_| AtomicUsize::new(0));
+            let both = Barrier::new(2);
+            // A job is looked at and then freed, in two steps, as the service does.
+            let take = || {
+                let i = (0..JOBS).find(|&i| queued[i].load(Ordering::Acquire));
+                if let Some(i) = i {
+                    answers[i].fetch_add(1, Ordering::AcqRel);
+                    queued[i].store(false, Ordering::Release);
+                }
+                i.is_some()
+            };
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    both.wait();
+                    for _ in 0..round % 64 {
+                        core::hint::spin_loop();
+                    }
+                    while !gate.open() {
+                        std::thread::yield_now();
+                    }
+                    while take() {}
+                });
+                both.wait();
+                for _ in 0..round / 64 % 64 {
+                    core::hint::spin_loop();
+                }
+                if gate.expire(LIMIT_NS) {
+                    while gate.shed(STEP, take) {}
+                }
+            });
+            for (i, n) in answers.iter().enumerate() {
+                assert_eq!(n.load(Ordering::Acquire), 1, "job {i} of round {round}");
+            }
+        }
+    }
+
     #[test]
     fn a_start_inside_the_limit_holds_its_requests() {
         let gate = Gate::new();

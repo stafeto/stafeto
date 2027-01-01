@@ -939,7 +939,14 @@ impl Datafs {
             });
             if let Some(i) = held {
                 // SAFETY: a QUEUED job is not the worker's while the gate is shut.
-                let owner = unsafe { (*job(i)).owner };
+                let queued = unsafe { &mut *job(i) };
+                let owner = queued.owner;
+                let request = &queued.request[..queued.request_len];
+                if let Some(raw) = admit::held_window(true, request, queued.aux) {
+                    // Closes here: the worker never sees this job.
+                    drop(Handle::<Memory>::from_raw(abi::Handle(raw)));
+                    queued.aux = 0;
+                }
                 state(i).store(FREE, Release);
                 self.outgoing[i] = None;
                 self.carried[i] = None;

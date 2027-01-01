@@ -1544,8 +1544,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             }
             // The handle of a WINDOW the request thread passed on is the worker's from here: it is
             // kept, or it closes at the end of this job.
-            let offered = (job.kind == REQUEST && window_method(request) && job.aux != 0)
-                .then(|| Handle::<Memory>::from_raw(abi::Handle(job.aux)));
+            let offered = datafs::admit::held_window(job.kind == REQUEST, request, job.aux)
+                .map(|raw| Handle::<Memory>::from_raw(abi::Handle(raw)));
             #[cfg(feature = "read-cost")]
             let mut cost_reply = 0u64;
             #[cfg(feature = "probe-slow-change")]
@@ -2973,10 +2973,6 @@ fn oldest() -> Option<usize> {
 }
 
 /// Whether the request is WINDOW.
-fn window_method(request: &[u8]) -> bool {
-    request.get(..2) == Some(&proto_data::Method::Window.number().to_le_bytes()[..])
-}
-
 /// WINDOW: `offered` is the memory object the session sent. It is the session's window when it is a
 /// memory object of exactly `WINDOW_BYTES` that maps read-write; the window it replaces closes.
 fn window_job(

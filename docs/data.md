@@ -115,6 +115,8 @@ A machine with one NVMe function has no bound of init's on the search: such a fu
 | Volume mounted | works, for programs that got EIO before too | mounted |
 | Start over with no volume | EIO | neither |
 
+`/proc/mounts` leaves `/data` out while the service refuses, and lists it again after the mount. The limit cannot tell a failing disk from a healthy one that mounts slowly (a long repair, a volume made from a snapshot whose first reads are slow): past 200 s such a mount gives EIO until it ends, and a program that reads `/data` once at its start does not try again. The 200 s count for each instance of the service from its own start.
+
 A program asks again at its next call: the refusal is not remembered, so the first call after the mount takes a session. A script that ran during the EIO phase has seen its errors and is not run again. What it wrote under `/data` then was not written. On the layered root the phases differ: `/` and its rules are above. An instance of the data service that is started again on a running system has the same limit. The descriptors of its clients were lost when the old instance ended (see "When the data service restarts"); before 200 s a new call waits for the start, after it the call gets EIO. `cargo xtask layer-slow-disk limit` is the probe.
 
 ## Remaining risks

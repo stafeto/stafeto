@@ -47,10 +47,11 @@ const PROMPT: &str = "/ # ";
 const HOST_KEY: &str = "ssh: host key SHA256:";
 /// What init says when it gives a service up for its silence, when it resets the machine and when
 /// the launcher stops waiting.
-const FORBIDDEN: [&str; 4] = [
+const FORBIDDEN: [&str; 5] = [
     "resetting the system",
     "went silent",
-    "is silent and not restarted",
+    "layerd is silent and not restarted",
+    "datakey is silent and not restarted",
     "not ready after",
 ];
 /// What a boot with no volume says on the console and to a login shell (`/run/no-volume`): the
@@ -318,6 +319,12 @@ fn limit(dir: &Path, data: &Path, extra: &[Extra]) -> Result<(), String> {
     result?;
     clean(&lines)?;
     need(&lines, PAST_LIMIT, 1)?;
+    // Every program was held when the limit passed: the shed answered them.
+    need(
+        &lines,
+        &format!("datafs: {ASKERS} held requests refused"),
+        1,
+    )?;
     let refused = count(&lines, "I/O error");
     if refused != ASKERS {
         return Err(format!(
