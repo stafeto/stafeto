@@ -121,6 +121,8 @@ break-datafs-step-uncapped = ["datafs/break-datafs-step-uncapped"]
 break-datafs-walk-whole-tree = ["datafs/break-datafs-walk-whole-tree"]
 break-datafs-walk-unsynced = ["datafs/break-datafs-walk-unsynced"]
 break-datafs-close-unsynced = ["datafs/break-datafs-close-unsynced"]
+# The row of `cp` of `vi-dialog`: CLOSE answers success when the last sync of the file failed.
+break-datafs-close-answer = ["datafs/break-datafs-close-answer"]
 # No FLUSH before the volume is opened: the IO a restarted disk service may owe meets the open
 # (`cargo xtask data-posix walk breaks`).
 break-datafs-open-flush = []

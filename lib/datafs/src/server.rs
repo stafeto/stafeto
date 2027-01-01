@@ -1508,7 +1508,11 @@ impl Server {
             Method::Close => {
                 let di = self.find(si, r.u32()?)?;
                 r.finish()?;
-                volume(self.unhold(fs, si, di))
+                let closed = volume(self.unhold(fs, si, di));
+                if cfg!(feature = "break-datafs-close-answer") {
+                    return Ok(());
+                }
+                closed
             }
             Method::Generation => {
                 let di = self.find(si, r.u32()?)?;
