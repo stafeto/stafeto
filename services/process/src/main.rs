@@ -631,9 +631,10 @@ fn main(_: u64) -> u64 {
     };
     // The loop is this thread: it works under its budget before the service takes a request,
     // and a budget the kernel refuses is a start error.
-    if rt::budget::bind("posix", "serve", serve, &start.thread).is_err() {
+    let Ok(serve) = rt::budget::bind("posix", "serve", serve, &start.thread) else {
         return 10;
-    }
+    };
+    rt::service::step_budget(serve);
     if rt::service::register(&start.parent, &channel).is_err() {
         return 4;
     }

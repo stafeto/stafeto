@@ -551,21 +551,23 @@ pub fn client_services_verdict(lines: &[String]) -> Result<String, String> {
     Ok(said.join(", "))
 }
 
-/// The longest gap in a step of the process service. Its loop runs under a budget: a step in
-/// which the budget ends goes on at level 32 behind what runs there and above, until the
-/// budget comes back, one period later at most; a client above 32 that asks lends it its
-/// level. The rest of the step is held under 0.9 of term B as any step of a service is. The
-/// counter runs at 62.5 MHz under `-icount`.
-const GAP_MAX: u64 = levels::POSIX.budget().t_ns * 625 / 10_000 + gpu_probe::STEP_MAX;
+/// The longest gap in a step of the process service in which its budget ran out
+/// (`service gap spent:`). The rest of such a step goes on at level 32 behind what runs there and
+/// above, until the budget comes back, one period later at most; a step longer than the budget's
+/// 200 us can run out twice. A client above 32 that asks lends the service its level. Every other
+/// step is held under `gpu_probe::STEP_MAX`. The counter runs at 62.5 MHz under `-icount`.
+const SPENT_GAP_MAX: u64 = 2 * (levels::POSIX.budget().t_ns * 625 / 10_000) + gpu_probe::STEP_MAX;
 
 /// The process service's gaps and the reaper (the steps image): every gap of a step of the
 /// service (`service gap: 1 kind K G ticks of A`, the time the step's own thread did not run
-/// and did not wait) is at most GAP_MAX, every close of the reaper (`posix-process: reaper
-/// level L N ticks`) ran at a level of at most 31, and the report names the longest close and
-/// the longest notice step of each detail (0x1000 the first part of an exit, 0x8000 its
-/// second part, 0x2000 and up the portions of a load).
+/// and did not wait) is at most 0.9 of term B, or SPENT_GAP_MAX where its budget ran out, every
+/// close of the reaper (`posix-process: reaper level L N ticks`) ran at a level of at most 31,
+/// and the report names both widest gaps, the longest close and the longest notice step of each
+/// detail (0x1000 the first part of an exit, 0x8000 its second part, 0x2000 and up the portions
+/// of a load).
 pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
     let mut gap = 0;
+    let mut spent_gap = 0;
     let mut closed = (0u64, 0u64);
     let mut waited = (0u64, 0u64);
     let mut details: Vec<(u64, u64)> = Vec::new();
@@ -574,6 +576,20 @@ pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
         match words.as_slice() {
             ["service", "gap:", "1", "kind", _, g, "ticks", "of", _] => {
                 gap = gap.max(g.parse::<u64>().unwrap_or(0));
+            }
+            [
+                "service",
+                "gap",
+                "spent:",
+                "1",
+                "kind",
+                _,
+                g,
+                "ticks",
+                "of",
+                _,
+            ] => {
+                spent_gap = spent_gap.max(g.parse::<u64>().unwrap_or(0));
             }
             ["posix-process:", "reaper", "highest", "level", level] => {
                 let level = level.parse::<u64>().map_err(|e| format!("{line:?}: {e}"))?;
@@ -649,10 +665,16 @@ pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
             _ => {}
         }
     }
-    if gap > GAP_MAX {
+    if gap > gpu_probe::STEP_MAX {
         return Err(format!(
-            "the process service: a gap of {gap} ticks in a step, over a period of its budget \
-             and 0.9 of term B ({GAP_MAX})"
+            "the process service: a gap of {gap} ticks in a step, over 0.9 of term B ({})",
+            gpu_probe::STEP_MAX
+        ));
+    }
+    if spent_gap > SPENT_GAP_MAX {
+        return Err(format!(
+            "the process service: a gap of {spent_gap} ticks in a step whose budget ran out, over \
+             two periods and 0.9 of term B ({SPENT_GAP_MAX})"
         ));
     }
     details.sort_unstable();
@@ -661,7 +683,8 @@ pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
         .map(|(d, t)| format!("detail {d:#x} {t}"))
         .collect();
     Ok(format!(
-        "the process service: the widest gap {gap} ticks; the reaper's longest close {} ticks at level {}, longest wait {} pauses ({} ns); notice steps: {}",
+        "the process service: the widest gap {gap} ticks, {spent_gap} where its budget ran out; \
+         the reaper's longest close {} ticks at level {}, longest wait {} pauses ({} ns); notice steps: {}",
         closed.1,
         closed.0,
         waited.0,
@@ -1366,8 +1389,11 @@ mod tests {
             "{said}"
         );
         let mut spent = ok.clone();
-        spent.push("service gap: 1 kind 64 529409 ticks of 540012".to_owned());
-        assert!(process_service_verdict(&spent).is_ok());
+        spent.push("service gap spent: 1 kind 64 1218768 ticks of 1230164".to_owned());
+        let said = process_service_verdict(&spent).unwrap();
+        assert!(said.contains("1218768 where its budget ran out"), "{said}");
+        spent.push("service gap spent: 1 kind 64 1268370 ticks of 1280000".to_owned());
+        assert!(process_service_verdict(&spent).is_err());
         let mut wide = ok.clone();
         wide.push("service gap: 1 kind 64 1218768 ticks of 1230164".to_owned());
         assert!(process_service_verdict(&wide).is_err());

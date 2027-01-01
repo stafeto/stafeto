@@ -817,6 +817,11 @@ mod steps {
         /// A number the handler of the step gives (`super::step_detail`), for the line a new
         /// longest prints.
         detail: AtomicU64,
+        /// The handle of the budget of the loop's thread (`super::step_budget`; 0 for none),
+        /// and its overruns and whether it was gone at the last reading.
+        budget: AtomicU64,
+        overruns: AtomicU64,
+        gone: AtomicBool,
     }
 
     static SLOTS: [Slot; LOOPS] = [const {
@@ -831,6 +836,9 @@ mod steps {
             begin_lost: AtomicBool::new(false),
             preempt_begin: AtomicU64::new(0),
             detail: AtomicU64::new(0),
+            budget: AtomicU64::new(0),
+            overruns: AtomicU64::new(0),
+            gone: AtomicBool::new(false),
         }
     }; LOOPS];
 
@@ -890,6 +898,34 @@ mod steps {
     /// step less its waits: what ran in the middle (higher levels, the
     /// kernel's cleaning) and the step is not charged with.
     static GAP: AtomicU64 = AtomicU64::new(0);
+    /// The same over the steps in which the budget of the loop's thread ran out.
+    static GAP_SPENT: AtomicU64 = AtomicU64::new(0);
+
+    /// Reads the budget of `slot`: whether it ran out since the reading before, or was gone at
+    /// that reading. False with no budget.
+    fn spent(slot: &Slot) -> bool {
+        let raw = slot.budget.load(Ordering::Relaxed);
+        if raw == 0 {
+            return false;
+        }
+        let budget = crate::handle::Handle::<crate::handle::Budget>::borrowed(abi::Handle(raw));
+        let Ok(info) = crate::sys::budget_info(&budget) else {
+            return false;
+        };
+        let before = slot.overruns.swap(info.overruns, Ordering::Relaxed);
+        let was_gone = slot
+            .gone
+            .swap(info.state == abi::BUDGET_GONE, Ordering::Relaxed);
+        was_gone || info.overruns != before
+    }
+
+    pub fn budget(budget: Option<crate::handle::Handle<crate::handle::Budget>>) {
+        let (Some(budget), Some(slot)) = (budget, claim()) else {
+            return;
+        };
+        slot.budget.store(budget.into_raw().0, Ordering::Relaxed);
+        spent(slot);
+    }
     static FULL: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
     /// The same for the steps of detail 16 (the terminal's Watch).
     static FULL_16: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
@@ -1118,6 +1154,7 @@ mod steps {
         let (ran, n_preempt) = cpu.unwrap_or((0, 0));
         let sample =
             super::StepSample::measured(kind, detail, whole, counted).cpu(cpu.map(|(ran, _)| ran));
+        let spent = spent(slot);
         let (waited, took, wall) = (sample.waited, sample.took, sample.wall);
         if detail == 32 {
             FULL[kind].fetch_max(took, Ordering::Relaxed);
@@ -1183,8 +1220,13 @@ mod steps {
             }
         }
         let gap = whole.saturating_sub(counted).saturating_sub(ran);
-        if cpu.is_some() && gap > GAP.fetch_max(gap, Ordering::Relaxed) && printing {
-            crate::println!("service gap: {tag} kind {kind} {gap} ticks of {whole}");
+        let (widest, name) = if spent {
+            (&GAP_SPENT, "gap spent")
+        } else {
+            (&GAP, "gap")
+        };
+        if cpu.is_some() && gap > widest.fetch_max(gap, Ordering::Relaxed) && printing {
+            crate::println!("service {name}: {tag} kind {kind} {gap} ticks of {whole}");
         }
         if waited > WAITS[kind].fetch_max(waited, Ordering::Relaxed) && printing {
             crate::println!("service wait: {tag} kind {kind} {waited} ticks of {whole}");
@@ -1212,12 +1254,22 @@ mod steps {
     pub fn detail(_: u64) {}
     pub fn own() {}
     pub fn report(_: u8) {}
+    /// Drops the handle: nothing reads the budget.
+    pub fn budget(_: Option<crate::handle::Handle<crate::handle::Budget>>) {}
     pub fn after(_: fn()) {}
     pub fn table(_: u64) {}
     pub fn stopping() {}
     pub fn loop_events() -> u64 {
         0
     }
+}
+
+/// Takes the budget of the calling loop's thread, as `rt::budget::bind` returns it, before the
+/// loop's first step. Under `step-stats` each step then reads it once, after its sample is taken,
+/// and the gap of a step in which it ran out goes out apart (`service gap spent:`). Without the
+/// feature the handle is dropped here and no step makes the call.
+pub fn step_budget(budget: Option<crate::handle::Handle<crate::handle::Budget>>) {
+    steps::budget(budget);
 }
 
 /// Makes the loop of this service print each new longest step (feature
