@@ -120,6 +120,7 @@ fn image_program_tables() -> Vec<(&'static str, &'static [ImageProgram])> {
         ),
         ("main::POSIX_MATH_PROGRAMS", &POSIX_MATH_PROGRAMS),
         ("main::POSIX_PARK_PROGRAMS", &POSIX_PARK_PROGRAMS),
+        ("main::POSIX_GLOB_PROGRAMS", &POSIX_GLOB_PROGRAMS),
         ("main::POSIX_FIFO_PROGRAMS", &POSIX_FIFO_PROGRAMS),
         (
             "main::POSIX_FIFO_STEPS_PROGRAMS",

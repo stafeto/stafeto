@@ -15,6 +15,8 @@ bench = false
 
 [features]
 math-probe = []
+# globs.c alone: glob() below directories a user may search and not read.
+glob-probe = []
 park-probe = []
 fifo-probe = ["dep:posix-abi", "posix-abi/fifo-probe", "dep:proto-init", "dep:proto-wire"]
 # The client at level 30 against the spawner at level 10 (steps_priority).

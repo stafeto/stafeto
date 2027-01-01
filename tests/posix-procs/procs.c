@@ -876,8 +876,6 @@ extern int files_bounds_stale(void);
 extern int files_bounds_publish(void);
 extern int files_bounds_reclaim(void);
 #endif
-#include "globs.c"
-
 #if NAMES_PROBE
 extern int files_names_pipe(void);
 extern int files_names_fork_in_flight(void);
@@ -4802,7 +4800,6 @@ static int role(const char *name) {
     if (strcmp(name, "forklock") == 0) return fork_lock_role();
     if (strcmp(name, "names") == 0) return names_role();
 #endif
-    if (strcmp(name, "globs") == 0) return globs_role();
     if (strcmp(name, "stepfork") == 0) return steps_fork();
     if (strcmp(name, "stepforkmany") == 0) return steps_fork_many();
     if (strcmp(name, "stepopen") == 0) return steps_open();
@@ -7245,6 +7242,10 @@ int main(int argc, char **argv) {
     }
 #endif
     if (argc > 1) return role(argv[1]);
+    /* The steps image starts this program by a role (`steps`, `bounds-fill`). The stages below
+     * stay out of its binary: process 0 of the names volley pays for every page of the image,
+     * and it runs near its quota (#1870). */
+    if (CHANGE_STEPS) return 2;
     if (JOB_CONTROL_PROBE) {
         pid_t child = -1;
         expect("spawn job-control probe", spawn(&child, "jobcontrol", NULL, NULL), 0);
@@ -7299,8 +7300,6 @@ int main(int argc, char **argv) {
     printf("posix-procs: stage libc\n");
     run_role("/bin/procs-child", "libc", NULL);
 #endif
-    printf("posix-procs: stage globs\n");
-    run_role("/bin/procs-child", "globs", NULL);
     printf("posix-procs: stage files\n");
     files();
     printf("posix-procs: stage descriptors\n");
