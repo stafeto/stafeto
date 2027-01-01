@@ -364,6 +364,9 @@ them for the licence notes of the image.
   command or subsystem 60 s after its login (`SESSION_START_TIMEOUT`), so such a connection frees
   its memory; an opened channel with no request counts for nothing. With `-K 60` the server also
   ends a client that left three questions in a row without an answer, 180 s after it fell silent.
+  Two ordinary cases change with this. A shared connection opened by `ssh -MNf` and not used within
+  60 s is closed (one opened by a first session stays), and a laptop that sleeps for more than 3
+  minutes loses its session because of `-K 60`.
   The server and `dropbearkey` are one program (`/bin/dropbearkey` is a link to `/bin/dropbear`).
   The description makes the empty directory `/etc/dropbear`. The boot script of the image
   (`/etc/rc` runs `/etc/rc.d/dropbear` after `ec2-key`, tools/rc), when
@@ -610,7 +613,7 @@ certificate is accepted through the file `keys/<issuer>.pub`, and
 Every package carries `/usr/share/licenses/<name>/`: `LICENSE` (the licence
 text from the outputs of its build, `xtask/src/notices.rs`), `SOURCE` (name,
 version, licence, source URL and SHA-256, the script and the commit that built
-it, the recipe, the packages linked into it with their versions and licences,
+it, the recipe, the files of `changes` of the package and of what is linked into it, the packages linked into it with their versions and licences,
 the pin of relibc for a package with programs, and the source archive when it
 has one), the files of `notices`, and for each package in `build_depends` a
 directory of that name with its `LICENSE` and notices. No path under
