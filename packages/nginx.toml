@@ -16,6 +16,7 @@ sha256 = "ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039"
 license = "BSD-2-Clause AND Apache-2.0 AND BSD-3-Clause WITH PCRE2-exception"
 build_depends = ["openssl", "pcre2"]
 needs = ["net"]
+changes = ["tools/nginx/cross-autotest.patch"]
 build = "tools/build-nginx.py"
 program = "nginx"
 dirs = ["/etc/nginx", "/var/log/nginx", "/var/lib", "/var/lib/nginx"]

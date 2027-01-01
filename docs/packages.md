@@ -359,11 +359,19 @@ them for the licence notes of the image.
   no agent or X11 forwarding, no password login and no port forwarding of any kind (compiled
   out), and the limits of connections that have not authenticated (4 in all, 2 for an address, 30
   seconds, 3 tries), because each is a forked child and `fork` copies the whole address space.
+  One change of the project stands over the release archive, `tools/dropbear/session-start.patch`,
+  applied by the build: the server ends an authenticated connection that has started no shell,
+  command or subsystem 60 s after its login (`SESSION_START_TIMEOUT`), so such a connection frees
+  its memory; an opened channel with no request counts for nothing. With `-K 60` the server also
+  ends a client that left three questions in a row without an answer, 180 s after it fell silent.
+  Two ordinary cases change with this. A shared connection opened by `ssh -MNf` and not used within
+  60 s is closed (one opened by a first session stays), and a laptop that sleeps for more than 3
+  minutes loses its session because of `-K 60`.
   The server and `dropbearkey` are one program (`/bin/dropbearkey` is a link to `/bin/dropbear`).
   The description makes the empty directory `/etc/dropbear`. The boot script of the image
   (`/etc/rc` runs `/etc/rc.d/dropbear` after `ec2-key`, tools/rc), when
   the account `user` has an `authorized_keys` in the home `/etc/passwd` names, makes an Ed25519 host key with `dropbearkey`, prints
-  `ssh: host key SHA256:...` on the console and starts `dropbear -F -s -j -k -w -r KEY` (`-s -j -k`
+  `ssh: host key SHA256:...` on the console and starts `dropbear -F -s -j -k -w -K 60 -r KEY` (`-s -j -k`
   repeat what the build leaves out; `-w` refuses a login as root, which is reached from `user` with `doas`).
   `ec2-key` puts the key of the instance's key pair there, and only there: the home is `/data/home/user` when a data volume
   is attached (the service `datakey` makes it) and `/home/user` in memory otherwise (the script makes it empty and says so
@@ -605,7 +613,7 @@ certificate is accepted through the file `keys/<issuer>.pub`, and
 Every package carries `/usr/share/licenses/<name>/`: `LICENSE` (the licence
 text from the outputs of its build, `xtask/src/notices.rs`), `SOURCE` (name,
 version, licence, source URL and SHA-256, the script and the commit that built
-it, the recipe, the packages linked into it with their versions and licences,
+it, the recipe, the files of `changes` of the package and of what is linked into it, the packages linked into it with their versions and licences,
 the pin of relibc for a package with programs, and the source archive when it
 has one), the files of `notices`, and for each package in `build_depends` a
 directory of that name with its `LICENSE` and notices. No path under

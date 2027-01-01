@@ -3,7 +3,7 @@
 
 //! The probe of the SSH server (`cargo xtask net-ssh`): the image of the
 //! shell with the network service whose boot script (`/etc/rc`, tools/rc)
-//! starts Dropbear (`/bin/dropbear -F -s -j -k -w -r KEY`, from `/etc/rc.d/dropbear`
+//! starts Dropbear (`/bin/dropbear -F -s -j -k -w -K 60 -r KEY`, from `/etc/rc.d/dropbear`
 //! once the key is in the authorized_keys of `user`) on QEMU's user network, a port of the host forwarded to the
 //! port 22 of the guest. xtask drives `ash` over the serial port, as
 //! `net-curl` does, and is the client with the host's own `ssh`:
@@ -39,6 +39,8 @@
 //!    its terminal again.
 //! 8. The server's log on the console says what happened (a public key
 //!    accepted, no password accepted) and the guest did not fault.
+//!    Before it, `ssh -N`, a login that starts nothing, is closed by the server
+//!    after 60 s, and a quiet terminal stays (`net_ssh/idle.rs`, #1841).
 //! 9. `user` fills the pool of the process service from a session: a
 //!    subshell forks until a fork fails, and the console's shell, root's,
 //!    still runs an external command from the two quotas kept for user 0.
@@ -57,6 +59,8 @@ use crate::{
     busybox_build, nano_build, net_tls, probe_kernel, qemu, relibc, rootfs, symbolize,
 };
 
+mod idle;
+
 /// The image of the run.
 pub const IMAGE: &str = "boot-ssh-probe.img";
 
@@ -68,13 +72,15 @@ const UNAUTH_PER_IP: usize = 2;
 const AUTH_TIMEOUT: u64 = 30;
 
 /// The command line of the server that `/etc/rc.d/dropbear` starts.
-const SERVER_LINE: [&str; 8] = ["dropbear", "-F", "-s", "-j", "-k", "-w", "-r", HOST_KEY];
+const SERVER_LINE: [&str; 10] = [
+    "dropbear", "-F", "-s", "-j", "-k", "-w", "-K", "60", "-r", HOST_KEY,
+];
 
 /// How long one login may take: the key exchange and the first command run
 /// on an emulated CPU.
 pub(crate) const LOGIN_WITHIN: Duration = Duration::from_secs(120);
 /// The whole run may take this long.
-const RUN_WITHIN: Duration = Duration::from_secs(600);
+const RUN_WITHIN: Duration = Duration::from_secs(720);
 /// The sessions with a terminal the run opens at most: more than the pairs
 /// the system has.
 const SESSIONS_AT_MOST: usize = 10;
@@ -726,6 +732,9 @@ fn terminals(client: &Client, key: &Path) -> Result<usize, String> {
 
 /// `cargo xtask net-ssh [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["start-limit-break"] {
+        return idle::start_limit_break(&qemu::VIRT);
+    }
     let machine = match args {
         [] => &qemu::VIRT,
         [name] => match name.as_str() {
@@ -733,7 +742,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "tcg" => &qemu::VIRT,
             other => qemu::machine(Some(&other.to_owned()))?,
         },
-        _ => return Err("usage: cargo xtask net-ssh [tcg|hvf]".to_owned()),
+        _ => return Err("usage: cargo xtask net-ssh [tcg|hvf|start-limit-break]".to_owned()),
     };
     probe(machine)
 }
@@ -1050,6 +1059,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
         if said.code != Some(0) || !said.text().contains("last-42") {
             return Err(format!("the last login: {:?} {:?}", said.code, said.stderr));
         }
+        idle::row(&client, &good)?;
         // 9.
         full_pool(&mut run, &client, &good)?;
         Ok::<(), String>(())

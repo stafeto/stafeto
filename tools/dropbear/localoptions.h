@@ -34,6 +34,13 @@
 #define AUTH_TIMEOUT 30
 #define MAX_AUTH_TRIES 3
 
+/* An authenticated connection that starts no shell, command or subsystem is closed after this
+ * many seconds (tools/dropbear/session-start.patch); 0 leaves it open, which the build of the
+ * break of `net-ssh` does (build-dropbear.py --no-start-limit). */
+#ifndef SESSION_START_TIMEOUT
+#define SESSION_START_TIMEOUT 60
+#endif
+
 /* No message of the day. */
 #define DO_MOTD 0
 

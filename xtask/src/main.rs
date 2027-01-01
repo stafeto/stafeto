@@ -4428,7 +4428,8 @@ commands:
   debug-serial      gdb on the serial line of the console with `gdbstub --serial`, among lines of
             the log: a session by value, Ctrl-C and SIGTERM, the idle limit
   debug-rule-breaks  the breaks of the rules of who may debug whom fail their host tests
-  net-ssh [MACHINE] run the SSH server (Dropbear) of boot-ssh-probe.img: logins
+  net-ssh [MACHINE | start-limit-break]
+                    run the SSH server (Dropbear) of boot-ssh-probe.img: logins
             with a key from the host's `ssh`, a key and long passwords refused,
             the server's command line from /proc, the pseudo terminals
   users     run the ordinary account and the account tools on boot-ssh-probe.img:
@@ -7661,10 +7662,17 @@ fn write_shared_boot_image(
             sources.push((program, elf, 0));
         }
     }
-    // The break of `net-ntp breaks` is BusyBox of its own, which the image
-    // holds in a variant of the package `busybox`.
-    let broken_ntpd = programs.iter().any(|p| p.3.contains(&"ntpd-break"));
-    write_elf_image(name, &sources, extra, broken_ntpd)
+    // The breaks of `net-ntp` and `net-ssh` are programs of their own, which the
+    // image holds in variants of their packages.
+    let broken: Vec<(&str, &str, &'static str)> = [
+        ("ntpd-break", ("busybox-probe", "busybox", "/bin/busybox")),
+        ("no-start-limit", ("dropbear", "dropbear", "/bin/dropbear")),
+    ]
+    .into_iter()
+    .filter(|(feature, _)| programs.iter().any(|p| p.3.contains(feature)))
+    .map(|(_, replaced)| replaced)
+    .collect();
+    write_elf_image(name, &sources, extra, &broken)
 }
 
 /// Strips the symbols and the non-loadable sections off `elf`, the image's
@@ -7758,7 +7766,7 @@ fn write_elf_image(
     name: &str,
     sources: &[(&str, PathBuf, u32)],
     extra: Vec<rootfs::RootFile>,
-    broken_ntpd: bool,
+    broken: &[(&str, &str, &'static str)],
 ) -> Result<PathBuf, String> {
     let target = target_dir();
     let objdump = llvm_tool("llvm-objdump")?;
@@ -7799,18 +7807,18 @@ fn write_elf_image(
             strip_elf(elf, &objcopy)?;
         }
     }
-    if broken_ntpd {
+    for &(program, package, path) in broken {
         let (_, elf, _) = sources
             .iter()
-            .find(|(file, _, _)| *file == "busybox-probe")
-            .ok_or_else(|| format!("{name}: no BusyBox to break"))?;
+            .find(|(file, _, _)| *file == program)
+            .ok_or_else(|| format!("{name}: no {program} to break"))?;
         let bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
         layers
             .iter_mut()
-            .find(|l| l.package.name == "busybox")
-            .ok_or_else(|| format!("{name}: no package busybox to break"))?
+            .find(|l| l.package.name == package)
+            .ok_or_else(|| format!("{name}: no package {package} to break"))?
             .replaced
-            .push(("/bin/busybox", bytes.leak()));
+            .push((path, bytes.leak()));
     }
     let sources: Vec<(&str, PathBuf, u32)> = sources
         .iter()
@@ -9630,6 +9638,8 @@ fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String
         ("fast-layer", _) => "fast-layer",
         ("openssl", _) => "openssl",
         ("curl", _) => "curl",
+        // The break of `cargo xtask net-ssh start-limit-break`.
+        ("dropbear", _) if features.contains(&"no-start-limit") => "dropbear-break",
         ("dropbear", _) => "dropbear",
         ("sftp-server", _) => "sftp-server",
         ("busybox-suid", _) => "busybox-suid",
@@ -17776,6 +17786,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // key and of long passwords, the command line of the server and the
         // pseudo terminals. Also in the group `net`.
         job("net-ssh", || net_ssh::probe(&qemu::VIRT)),
+        job("net-ssh start-limit-break", || {
+            net_ssh::command(&["start-limit-break".to_owned()])
+        }),
         // The debugger over SSH.
         job("debug-probe refusals", || debug_part(0)),
         job("debug-probe session", || debug_part(1)),

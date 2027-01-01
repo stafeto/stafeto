@@ -20,5 +20,12 @@ sha256 = "4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961"
 license = "MIT AND Apache-2.0 AND BSL-1.0 AND BSD-2-Clause AND BSD-3-Clause AND HPND-sell-variant AND LicenseRef-public-domain"
 license_file = "docs/license.rst"
 build_depends = ["libcxx"]
+changes = [
+  "ports/mesa/patches/0001-detect-os-stafeto.patch",
+  "ports/mesa/patches/0002-static-targets.patch",
+  "ports/mesa/patches/0003-c11-threads-from-the-c-library.patch",
+  "ports/mesa/patches/0004-softpipe-texture-caches-on-first-use.patch",
+  "ports/mesa/patches/0005-egl-platform-stafeto.patch",
+]
 build = "tools/build-mesa.py"
 files = []
