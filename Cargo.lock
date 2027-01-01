@@ -2789,6 +2789,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "uc-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "ucs2"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

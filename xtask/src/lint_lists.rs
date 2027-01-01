@@ -76,6 +76,7 @@ pub const SERVICE_LINT_PACKAGES: &[&str] = &[
     "ctl-loop",
     "rp1-probe",
     "fb-probe",
+    "uc-probe",
     "screen",
     "gpio",
     "rp1",

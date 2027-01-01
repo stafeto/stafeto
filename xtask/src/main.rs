@@ -4781,6 +4781,7 @@ fn main() {
         Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
+        Some("uc-probe") => pi5::uc_qemu(&args[1..]),
         Some("screen-probe") => screen_probe::run(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),

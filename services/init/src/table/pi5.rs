@@ -108,7 +108,10 @@ pub const POWER: Record = Record {
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 #[cfg(not(any(feature = "pi5-shell-net", feature = "pi5-no-shell")))]
-#[cfg_attr(feature = "pi5-fb-probe", allow(dead_code))]
+#[cfg_attr(
+    any(feature = "pi5-fb-probe", feature = "pi5-uc-probe"),
+    allow(dead_code)
+)]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
     // The probe of the feed (`cargo xtask pi5-feed`) ends the file service once and starts it again.
@@ -153,6 +156,7 @@ const BASE_TABLE: &[Record] = &[
     feature = "pi5-rp1",
     feature = "pi5-rp1-phy",
     feature = "pi5-fb-probe",
+    feature = "pi5-uc-probe",
     feature = "pi5-screen",
     feature = "pi5-gpio",
     feature = "pi5-user-flood"
@@ -594,6 +598,57 @@ pub const FB_PROBE: Record = Record {
 /// is back in its own system by itself after it.
 #[cfg(feature = "pi5-fb-probe")]
 pub const TABLE: &[Record] = &[CONSOLE, FB_PROBE];
+
+/// One case of the probe of uncached memory (tests/uc-probe, stafeto#1900): a client of init with
+/// the console and a contiguous uncached object of one page. `args` holds the number of the case.
+#[cfg(feature = "pi5-uc-probe")]
+const fn uc_probe(name: &'static str, args: &'static [u8]) -> Record {
+    Record {
+        name,
+        program: "uc-probe",
+        kind: super::Kind::Service(crate::watch::Watch {
+            period_ns: 20_000_000_000,
+            deadline_ns: 60_000_000_000,
+        }),
+        priority: 30,
+        ceiling: 30,
+        quota: 64 * crate::PAGE,
+        handle_limit: 32,
+        restart: Restart::Never,
+        console: true,
+        log: false,
+        trusted: true,
+        windows: &[],
+        bindings: &[],
+        connects: &[],
+        args,
+        dma: &[super::Dma {
+            name: "uc",
+            size: crate::PAGE,
+            uncached: true,
+            duplicate: false,
+        }],
+        budgets: &[],
+        free: 0,
+        ..super::aws::CONSOLE
+    }
+}
+
+/// The console and the cases of the probe: nothing feeds the watchdog, so the board is back in its
+/// own system by itself after the run.
+#[cfg(feature = "pi5-uc-probe")]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    uc_probe("uc0", &[0]),
+    uc_probe("uc1", &[1]),
+    uc_probe("uc2", &[2]),
+    uc_probe("uc3", &[3]),
+    uc_probe("uc4", &[4]),
+    uc_probe("uc5", &[5]),
+    uc_probe("uc6", &[6]),
+    uc_probe("uc7", &[7]),
+    uc_probe("uc8", &[8]),
+];
 
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
 #[cfg(feature = "pi5-rp1")]

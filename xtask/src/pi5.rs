@@ -24,8 +24,10 @@
 use super::*;
 
 mod fb;
+mod uc;
 pub use fb::qemu_double as fb_qemu;
 pub(crate) use fb::{rgb_of, with_framebuffer};
+pub use uc::run as uc_qemu;
 
 /// The image of the board's shell.
 pub const IMAGE: &str = "boot-pi5.img";
@@ -835,6 +837,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--fb-probe" || a == "--fb-paint") {
         return fb::board(args);
+    }
+    if args.iter().any(|a| a == "--uc-probe") {
+        return uc::board(args);
     }
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;
