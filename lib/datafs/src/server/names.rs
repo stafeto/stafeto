@@ -530,6 +530,7 @@ impl Server {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn do_rename<D: Device>(
         &mut self,
         fs: &mut Fs<'_, D>,
