@@ -1897,14 +1897,18 @@ fn open_descriptions_count_for_the_user_that_opened_them() {
         rig.open(mine, &file(i), p::CREATE | p::READ | p::WRITE, 0o644)
             .unwrap();
     }
-    // The files of its share are full: a file it holds may be opened again.
     let more = session(&mut rig, one);
+    for i in crate::server::HELD_MAX..crate::admit::USER_FILES {
+        rig.open(more, &file(i), p::CREATE | p::READ | p::WRITE, 0o644)
+            .unwrap();
+    }
+    // The files of its share are full: a file it holds may be opened again.
     assert_eq!(
         rig.open(more, b"/d/new", p::CREATE | p::WRITE, 0o644),
         Err(p::code(p::TABLE_FULL)),
         "a file past the share of the user"
     );
-    for _ in crate::server::HELD_MAX..crate::admit::USER_DESCRIPTIONS {
+    for _ in crate::admit::USER_FILES..crate::admit::USER_DESCRIPTIONS {
         rig.open(more, &file(0), p::READ, 0).unwrap();
     }
     let third = session(&mut rig, one);

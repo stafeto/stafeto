@@ -2574,6 +2574,7 @@ pub const IMAGES: &[&str] = &[
     "boot-nginx-probe-steps.img",
     "boot-nginx-cache.img",
     "boot-nginx-cache-off.img",
+    "boot-nginx-cache-files-24.img",
     "boot-nginx-bench.img",
     "boot-nginx-bench-nobuf.img",
     "boot-nginx-bench-vz.img",
@@ -5082,6 +5083,7 @@ mod tests {
                 "boot-nginx-probe-steps.img" => crate::nginx_probe::steps_programs(),
                 "boot-nginx-cache.img" => crate::nginx_cache::programs(false),
                 "boot-nginx-cache-off.img" => crate::nginx_cache::programs(true),
+                "boot-nginx-cache-files-24.img" => crate::nginx_cache::files_break_programs(),
                 "boot-nginx-bench.img" | "boot-nginx-bench-nobuf.img" => {
                     crate::nginx_bench::programs(false)
                 }

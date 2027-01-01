@@ -44,7 +44,7 @@ This is what a POSIX program gets from the data volume: the directory `/data`, w
 
 ## Process copies
 
-`GENERATION` (method 49) accepts a readable file handle. Its reply carries the open node index, a 64-bit generation, the current length and a read-only handle to one page of 512 generation words. The 64 open nodes fit. The service serializes the query with writes and write leases. It invalidates the old stamp with release ordering before changing bytes, truncating, moving an open node (including an orphan) or freeing a description. This covers a partial failure too. A saturated word disables copies for its node.
+`GENERATION` (method 49) accepts a readable file handle. Its reply carries the open node index, a 64-bit generation, the current length and a read-only handle to one page of 512 generation words. The 128 open nodes fit. The service serializes the query with writes and write leases. It invalidates the old stamp with release ordering before changing bytes, truncating, moving an open node (including an orphan) or freeing a description. This covers a partial failure too. A saturated word disables copies for its node.
 
 An initial `pread` from offset zero covering a nonempty file up to 256 KiB can fill the same bounded arena as image files. An entry names a parked session, node and stamp. A new description needs its own authorization. A rollback selects a different path on a new open; a squash moves files through the same data service. An existing open still denotes its original file.
 
@@ -84,11 +84,11 @@ The limits of the layered root (layers, snapshots, the index of names, SQUASH) a
 | Size of a file | 2,147,483,647 | EFBIG (2^31 - 1 bytes) |
 | Path | 506 | ENAMETOOLONG (bytes, below `/data`) |
 | Name | 255 | ENAMETOOLONG (bytes) |
-| Descriptions a session holds | 32 | EMFILE |
-| Descriptions open in the service (all sessions) | 128 | ENFILE |
-| Descriptions of one real user ID other than 0 | 64 | ENFILE |
-| Files of the volume open at once (shared by the descriptions of one path) | 64 | ENFILE |
-| Files of the volume that one real user ID other than 0 holds open | 32 | ENFILE |
+| Descriptions a session holds | 64 | EMFILE |
+| Descriptions open in the service (all sessions) | 256 | ENFILE |
+| Descriptions of one real user ID other than 0 | 128 | ENFILE |
+| Files of the volume open at once (shared by the descriptions of one path) | 128 | ENFILE |
+| Files of the volume that one real user ID other than 0 holds open | 80 | ENFILE |
 | Directories of the volume open at once | 32 | ENFILE |
 | Directories of the volume that one real user ID other than 0 holds open for reading | 16 | ENFILE |
 | Clones of a process tree (`fork`, `posix_spawn`) | 32 | EAGAIN |

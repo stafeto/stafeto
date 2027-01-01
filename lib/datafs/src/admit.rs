@@ -68,11 +68,11 @@ pub const UNNAMED_MOST: usize = 16;
 /// ID of the session that opened each (#1847), and the places of the table that the users other
 /// than 0 leave free; the places of native clients (`server::NATIVE_DESCRIPTIONS`) are among
 /// them.
-pub const USER_DESCRIPTIONS: usize = 64;
+pub const USER_DESCRIPTIONS: usize = 128;
 pub const RESERVE_DESCRIPTIONS: usize = 24;
 /// The same for the files of the volume open at once: the files that the descriptions of one user
 /// name, and the places left free.
-pub const USER_FILES: usize = 32;
+pub const USER_FILES: usize = 80;
 pub const RESERVE_FILES: usize = 16;
 /// The same for the directories of the volume open for reading at once.
 pub const USER_DIRS: usize = 16;

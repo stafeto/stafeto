@@ -18211,6 +18211,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // of the data file service), the same page from the RAM files as the row of reference. With
         // the service built to leave the cache unused the probe must see 2 or more reads a request.
         job("nginx-probe cache", || nginx_cache::command(&[])),
+        job("nginx-probe cache files", || {
+            nginx_cache::command(&["files".to_owned()])
+        }),
         job("nginx-probe cache break", || {
             nginx_cache::command(&["break".to_owned()])
         }),

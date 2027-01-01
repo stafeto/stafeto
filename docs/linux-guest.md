@@ -125,9 +125,10 @@ checked.
 
 ## The descriptors the sets need
 
-nginx keeps every file it served open with `open_file_cache max=1000`, so a worker
-that has served all of W1 holds 900 files, its sockets and the descriptors it has
-besides (the guest of Linux showed 14 of those for an idle worker). Both systems give a
+nginx keeps at most 10 files open after their answers (`open_file_cache max=10`,
+`tools/nginx/nginx.conf`). The sets were sized when a worker kept every file it had
+served open, so that a worker that had served all of W1 held 900 files, its sockets and
+the descriptors it has besides (the guest of Linux showed 14 of those for an idle worker). Both systems give a
 process 1 024 descriptors: `RLIMIT_NOFILE` of Linux is 1 024 by default, and the
 layer of stafeto takes 1 024 numbers (`OPEN_MAX` of `lib/posix-fs`). 900 files, the 64
 connections of one worker and the 14 others stay under that on both systems, and

@@ -30,6 +30,7 @@ use crate::attr::{
 use crate::binding::{self, Binding, Caller, Root, Vouched};
 use crate::fs::{Dir, Error, File, Fs, Kind, Open, PathEntry, Whence, blocks_of};
 use crate::{BLOCK, DIRS, Device, FILES};
+use mask::Mask;
 use posix_perm::{self as perm, Denial, TimesRequest};
 use proto_data as p;
 use proto_data::Method;
@@ -39,6 +40,7 @@ use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
 mod deep;
 mod grow;
 mod lease;
+mod mask;
 mod mount;
 mod names;
 mod owed;
@@ -105,12 +107,15 @@ const _: () = assert!(
         && admit::USER_DIRS + admit::RESERVE_DIRS < crate::DIRS,
     "a user's share and the reserve of each table of open things leave places to the other users"
 );
-/// The descriptions open at once (a bit of a session's mask each).
-pub const DESCRIPTIONS: usize = 128;
+/// The descriptions open at once (a bit of a session's mask each; a handle names one in a byte).
+pub const DESCRIPTIONS: usize = 256;
+const _: () = assert!(DESCRIPTIONS <= 256);
 /// The longest path the service takes.
 pub const MAX_PATH: usize = p::MAX_PATH;
-/// The descriptions one session holds at most.
-pub const HELD_MAX: usize = p::HELD_MAX;
+/// The descriptions one session holds at most: above the minimum of the protocol
+/// (`proto_data::HELD_MAX`), so that one worker of a server may hold the files of 40 transfers.
+pub const HELD_MAX: usize = 64;
+const _: () = assert!(HELD_MAX >= p::HELD_MAX);
 /// The descriptions CLONE and CLONE_MORE carry at most.
 pub const CLONE_MAX: usize = p::CLONE_MAX;
 /// The passes one process tree has made and not spent at once.
@@ -294,7 +299,7 @@ struct Session {
     used: bool,
     label: u64,
     /// The descriptions held, a bit each.
-    held: u128,
+    held: Mask,
     /// Who the client is (rules 1 and 2).
     binding: Binding,
     /// For a session made by CLONE: the session that made it, and the birth number while the child
@@ -316,7 +321,7 @@ impl Session {
     const EMPTY: Session = Session {
         used: false,
         label: 0,
-        held: 0,
+        held: Mask::EMPTY,
         binding: Binding::Unbound,
         parent: 0,
         birth: 0,
@@ -468,7 +473,7 @@ pub struct Server {
     /// (`walkwait`).
     walk_owed: bool,
     /// The nodes the walk beside the changes still has to sync before its traversal starts.
-    prep_mask: u64,
+    prep_mask: u128,
     /// What began the last walk beside the changes, and the gain, the blocks free in the window and
     /// the shortfall at that moment, for the service's log.
     pub begin_note: (&'static str, u64, u64, u64),
@@ -905,9 +910,7 @@ impl Server {
     /// The handle of a description: its place plus one (bits 0 to 7), its generation (8 to 15) and
     /// the epoch of the instance (16 to 31).
     fn handle_of(&self, index: usize) -> u32 {
-        (index as u32 + 1)
-            | (u32::from(self.descriptions[index].generation) << 8)
-            | (self.epoch << 16)
+        index as u32 | (u32::from(self.descriptions[index].generation) << 8) | (self.epoch << 16)
     }
 
     /// The description a handle names for the session `si`: STALE for a handle of another epoch,
@@ -920,14 +923,11 @@ impl Server {
         if epoch != self.epoch {
             return Err(p::code(p::STALE));
         }
-        let index = ((handle & 0xFF) as usize)
-            .checked_sub(1)
-            .filter(|&i| i < DESCRIPTIONS)
-            .ok_or_else(bad_handle)?;
+        let index = (handle & 0xFF) as usize;
         let d = &self.descriptions[index];
         if !d.used
             || u32::from(d.generation) != (handle >> 8) & 0xFF
-            || self.sessions[si].held & (1 << index) == 0
+            || !self.sessions[si].held.has(index)
         {
             return Err(bad_handle());
         }
@@ -1012,11 +1012,11 @@ impl Server {
     }
 
     /// The distinct descriptions the sessions of the tree `root` hold.
-    fn root_held(&self, root: Root) -> u128 {
+    fn root_held(&self, root: Root) -> Mask {
         self.sessions
             .iter()
             .filter(|s| s.used && s.root == root)
-            .fold(0, |all, s| all | s.held)
+            .fold(Mask::EMPTY, |all, s| all.union(s.held))
     }
 
     /// Whether `user` may be charged with one more description of the kind `kind`, which names
@@ -1096,14 +1096,12 @@ impl Server {
     /// Whether the session `si` may hold the description `di` too: its own limit and its tree's.
     fn may_hold(&self, si: usize, di: usize) -> Res<()> {
         let s = &self.sessions[si];
-        if s.held & (1 << di) != 0 {
+        if s.held.has(di) {
             return Ok(());
         }
         let tree = self.root_held(s.root);
-        if s.held.count_ones() as usize >= HELD_MAX
-            || (tree_bounded(s.root)
-                && tree & (1 << di) == 0
-                && tree.count_ones() as usize >= ROOT_DESCRIPTIONS)
+        if s.held.count() >= HELD_MAX
+            || (tree_bounded(s.root) && !tree.has(di) && tree.count() >= ROOT_DESCRIPTIONS)
         {
             return Err(p::code(p::TOO_MANY_OPEN));
         }
@@ -1128,7 +1126,7 @@ impl Server {
             .position(|s| s.used && s.label == label)
         {
             for di in 0..DESCRIPTIONS {
-                if self.sessions[si].held & (1 << di) != 0 {
+                if self.sessions[si].held.has(di) {
                     let _ = self.deref(fs, di);
                 }
             }
@@ -1145,21 +1143,20 @@ impl Server {
         self.leases_end_all(fs);
         let mut failed = 0;
         let mut kept = 0u64;
-        const _: () = assert!(DESCRIPTIONS <= 128);
-        let mut large = 0u128;
+        let mut large = Mask::EMPTY;
         for i in 0..DESCRIPTIONS {
             let d = &self.descriptions[i];
             if !d.used {
                 continue;
             }
             if !cfg!(feature = "break-datafs-stop-tails-first") && self.holds_tail(fs, d) {
-                large |= 1 << i;
+                large.insert(i);
                 continue;
             }
             failed += usize::from(!self.close_last(fs, i));
         }
         self.tail_whole = true;
-        for i in (0..DESCRIPTIONS).filter(|i| large & (1 << i) != 0) {
+        for i in (0..DESCRIPTIONS).filter(|&i| large.has(i)) {
             let ni = usize::from(self.descriptions[i].object);
             self.tail_begin(fs, ni);
             self.tail_after = ni;
@@ -1176,7 +1173,7 @@ impl Server {
         }
         let failed = failed + kept as usize;
         for s in &mut self.sessions {
-            s.held = 0;
+            s.held = Mask::EMPTY;
         }
         for pass in &mut self.passes {
             pass.used = false;
@@ -1244,7 +1241,7 @@ impl Server {
 
     /// The session `si` lets go of a description.
     fn unhold<D: Device>(&mut self, fs: &mut Fs<'_, D>, si: usize, di: usize) -> Result<(), Error> {
-        self.sessions[si].held &= !(1 << di);
+        self.sessions[si].held.remove(di);
         self.deref(fs, di)
     }
 
@@ -2139,11 +2136,11 @@ impl Server {
                 {
                     return Err(bad_handle());
                 }
-                let fresh = mask & !child.held;
-                if (child.held | mask).count_ones() as usize > HELD_MAX {
+                let fresh = mask.without(child.held);
+                if child.held.union(mask).count() > HELD_MAX {
                     return Err(p::code(p::TOO_MANY_OPEN));
                 }
-                self.sessions[ci].held |= mask;
+                self.sessions[ci].held = child.held.union(mask);
                 self.add_refs(fresh);
                 Ok(())
             }
@@ -2197,12 +2194,12 @@ impl Server {
                     self.descriptions[di].passing = false;
                 }
                 self.passes[pi].used = false;
-                if self.sessions[si].held & (1 << di) != 0 {
+                if self.sessions[si].held.has(di) {
                     // The session has it: the reference of the pass goes.
                     let _ = self.deref(fs, di);
                 } else {
                     // The reference of the pass becomes the session's.
-                    self.sessions[si].held |= 1 << di;
+                    self.sessions[si].held.insert(di);
                 }
                 w.u32(self.handle_of(di))?;
                 w.u32(kind_word(self.descriptions[di].kind))
@@ -2266,17 +2263,17 @@ impl Server {
     }
 
     /// The bits of the descriptions the handles name, all held by `si`.
-    fn mask_of(&self, si: usize, handles: &[u32]) -> Res<u128> {
-        let mut mask = 0u128;
+    fn mask_of(&self, si: usize, handles: &[u32]) -> Res<Mask> {
+        let mut mask = Mask::EMPTY;
         for &h in handles {
-            mask |= 1 << self.find(si, h)?;
+            mask.insert(self.find(si, h)?);
         }
         Ok(mask)
     }
 
-    fn add_refs(&mut self, mask: u128) {
+    fn add_refs(&mut self, mask: Mask) {
         for di in 0..DESCRIPTIONS {
-            if mask & (1 << di) != 0 {
+            if mask.has(di) {
                 self.descriptions[di].refs += 1;
             }
         }
@@ -3022,9 +3019,8 @@ impl Server {
             return Err(p::code(p::INVALID));
         }
         let root = self.sessions[si].root;
-        if self.sessions[si].held.count_ones() as usize >= HELD_MAX
-            || (tree_bounded(root)
-                && self.root_held(root).count_ones() as usize >= ROOT_DESCRIPTIONS)
+        if self.sessions[si].held.count() >= HELD_MAX
+            || (tree_bounded(root) && self.root_held(root).count() >= ROOT_DESCRIPTIONS)
         {
             return Err(p::code(p::TOO_MANY_OPEN));
         }
@@ -3251,7 +3247,7 @@ impl Server {
         self.generation = self.generation.wrapping_add(1).max(1);
         description.generation = self.generation;
         self.descriptions[di] = description;
-        self.sessions[si].held |= 1 << di;
+        self.sessions[si].held.insert(di);
         w.u32(self.handle_of(di))?;
         w.u32(kind_word(kind))
     }

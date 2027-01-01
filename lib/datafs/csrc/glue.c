@@ -63,7 +63,7 @@
 #define DCACHE_FILE_MAX (16u * BLOCK)
 
 #ifndef DATAFS_FILES
-#define DATAFS_FILES 64
+#define DATAFS_FILES 128
 #endif
 #ifndef DATAFS_DIRS
 #define DATAFS_DIRS 32

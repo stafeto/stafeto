@@ -106,7 +106,7 @@ http {
   keepalive_timeout 65;
   keepalive_requests 100000000;
   output_buffers 2 32k;
-  open_file_cache max=1000 inactive=60s;
+  open_file_cache max=10 inactive=10s;
   server { listen 80 reuseport; server_name _; root /usr/share/nginx/html; location / { } }
 }
 CONF

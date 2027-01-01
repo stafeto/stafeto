@@ -43,11 +43,11 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 | Sessions of the data file service | 128 | a new session is refused with TABLE_FULL (ENFILE; EAGAIN for a fork or spawn) |
 | Sessions of one user other than 0 in the data file service | 64 | EMFILE for a new session, EAGAIN for a fork or spawn; such a user leaves 24 places free (#1837) |
 | Sessions of the data file service cloned before a BIND, for user 0 or for nobody | 16 | EAGAIN |
-| Descriptions open in the data file service | 128 | ENFILE |
-| Descriptions of one user other than 0 in the data file service | 64 | ENFILE; such a user leaves 24 places free (#1847) |
-| Descriptions one session of the data file service holds | 32 | EMFILE |
-| Files of the volume open at once | 64 | ENFILE |
-| Files of the volume that one user other than 0 holds open | 32 | ENFILE; such a user leaves 16 places free (#1847) |
+| Descriptions open in the data file service | 256 | ENFILE |
+| Descriptions of one user other than 0 in the data file service | 128 | ENFILE; such a user leaves 24 places free (#1847) |
+| Descriptions one session of the data file service holds | 64 | EMFILE |
+| Files of the volume open at once | 128 | ENFILE |
+| Files of the volume that one user other than 0 holds open | 80 | ENFILE; such a user leaves 16 places free (#1847) |
 | Directories of the volume open at once | 32 | ENFILE |
 | Directories of the volume that one user other than 0 holds open for reading | 16 | ENFILE; such a user leaves 8 places free (#1847) |
 | Clones of one client of init in the data file service | 32 | EAGAIN; the sessions of processes count by their user |

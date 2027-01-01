@@ -24,6 +24,10 @@
 //! nothing. The rate with the cache, the rate of the reference and the CPU of the worker for a
 //! request are printed: under QEMU's TCG the rates depend on the machine, and the ratio the issue wants
 //! (5 times the rate without the cache) is judged on EC2 (`cargo xtask aws bench --diag`).
+//!
+//! `cargo xtask nginx-probe cache files` boots the same image and asks for 40 distinct files at
+//! once and for 100 distinct files one after another (#1847), and once more with a table of 24
+//! files (`break-datafs-files-24`), which must refuse.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -41,12 +45,16 @@ pub const BREAK_IMAGE: &str = "boot-nginx-cache-off.img";
 /// The break of the service that the probe must catch.
 pub const BREAK: &str = "break-datafs-data-cache-off";
 
+/// The image of the break of the row of the files, and the break: a table of 24 open files.
+pub const FILES_BREAK_IMAGE: &str = "boot-nginx-cache-files-24.img";
+pub const FILES_BREAK: &str = "break-datafs-files-24";
+
 /// nginx's settings of the probe.
 pub const CONF: &str = include_str!("../../tools/nginx/cache.conf");
 
 /// Whether `name` is an image of the probe.
 pub fn is_image(name: &str) -> bool {
-    name == IMAGE || name == BREAK_IMAGE
+    name == IMAGE || name == BREAK_IMAGE || name == FILES_BREAK_IMAGE
 }
 
 /// The length of the page: two blocks of a list of a file of littlefs.
@@ -292,17 +300,41 @@ pub fn verdict(m: &Measured) -> Result<(), String> {
     Ok(())
 }
 
-/// The run: the image, the guest, the requests. `broken` is the image with the service built with
-/// `BREAK`.
-pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, String> {
+/// A guest of the probe, started: its console, its kernel and the ports of the host.
+struct Booted {
+    guest: qemu::Run,
+    kernel: crate::Artifacts,
+    port: u16,
+    port_ram: u16,
+}
+
+/// The programs of the break of the row of the files.
+pub fn files_break_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs(false).to_vec();
+        for program in &mut programs {
+            if program.0 == "datafsd" {
+                program.3 = &["count", "probe-disk-delay", FILES_BREAK];
+            }
+        }
+        programs
+    })
+}
+
+/// Builds the image and starts the guest with a fresh data volume.
+fn boot(
+    machine: &'static qemu::Machine,
+    name: &'static str,
+    programs: &'static [ImageProgram],
+) -> Result<Booted, String> {
     crate::relibc()?;
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::net_build()?;
     crate::probe_ca::ensure(false)?;
-    let kernel = probe_kernel(programs(broken))?;
-    let name = if broken { BREAK_IMAGE } else { IMAGE };
-    let image = build_boot_image(name, programs(broken), BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let port = crate::net_curl::free_tcp_port()?;
     let port_ram = crate::net_curl::free_tcp_port()?;
     // `ci` runs the probe and its break side by side: each has a folder of its own.
@@ -332,7 +364,161 @@ pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, St
             guest: 8081,
         },
     ]));
-    let mut guest = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let guest = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    Ok(Booted {
+        guest,
+        kernel,
+        port,
+        port_ram,
+    })
+}
+
+/// Opens at once and one after another in the row of the files, and the bytes of a file of the
+/// first: past what the queues of a connection hold, so that nginx keeps each open while its
+/// client reads nothing.
+const AT_ONCE: usize = 40;
+const IN_TURN: usize = 100;
+const LARGE: usize = 1 << 19;
+/// The time the answers of the files in turn come within: nginx keeps none of them that long.
+const IN_TURN_WITHIN: Duration = Duration::from_secs(60);
+
+/// `cargo xtask nginx-probe cache files`: four workers of nginx under `nobody` send 40 distinct
+/// files of the data volume at once and then 100 distinct files one after another, every answer
+/// 200 with the whole file (#1847).
+pub fn files(machine: &'static qemu::Machine) -> Result<(), String> {
+    files_run(machine, IMAGE, programs(false))?;
+    // The same with a table of 24 files: the files sent at once do not fit it.
+    match files_run(machine, FILES_BREAK_IMAGE, files_break_programs()) {
+        Err(why) if why.starts_with("nginx-cache files at once") => {
+            println!("nginx-cache: the break {FILES_BREAK} is caught: {why}");
+            Ok(())
+        }
+        Err(why) => Err(format!(
+            "the break {FILES_BREAK} failed in another way: {why}"
+        )),
+        Ok(()) => Err(format!(
+            "the break {FILES_BREAK} passed the row of the files"
+        )),
+    }
+}
+
+fn files_run(
+    machine: &'static qemu::Machine,
+    name: &'static str,
+    programs: &'static [ImageProgram],
+) -> Result<(), String> {
+    let Booted {
+        mut guest,
+        kernel,
+        port,
+        ..
+    } = boot(machine, name, programs)?;
+    let address: SocketAddr = ([127, 0, 0, 1], port).into();
+    let talked = (|| {
+        guest.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        guest.expect_line("the lease", |l| l.contains("net: lease "), BOOT_TIMEOUT)?;
+        guest.expect("# ", DIALOG_STEP)?;
+        guest.send("S=ok")?;
+        guest.expect("# ", DIALOG_STEP)?;
+        guest.send(&format!(
+            "mkdir -p /data/www && cp /www/page.html /data/www/page.html && i=0; while [ $i -lt {IN_TURN} ]; do cp /www/page.html /data/www/s$i; i=$((i+1)); done; i=0; while [ $i -lt {AT_ONCE} ]; do dd if=/dev/zero of=/data/www/l$i bs=65536 count={} 2>/dev/null; i=$((i+1)); done",
+            LARGE / 65536
+        ))?;
+        nginx_probe::marker(&mut guest, "files", Duration::from_secs(600))?;
+        nginx_probe::start(&mut guest, "/etc/nginx/nginx.conf")?;
+        first(address, "files")?;
+        at_once(address)?;
+        in_turn(address)
+    })();
+    let output = guest.stop();
+    symbolize::backtrace(&output.lines, &kernel.elf);
+    for line in output.lines.iter().filter(|l| l.contains("open()")).take(3) {
+        println!("{line}");
+    }
+    talked?;
+    nginx_probe::verdict(&output.lines)
+}
+
+/// Every client asks for a file of its own and reads nothing for 8 s.
+fn at_once(address: SocketAddr) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let mut clients = Vec::new();
+    for i in 0..AT_ONCE {
+        let mut client = crate::net_curl::connect_forwarded(&address, Duration::from_secs(30))
+            .map_err(|e| format!("connect: {e}"))?;
+        write!(client, "GET /l{i} HTTP/1.0\r\n\r\n").map_err(|e| format!("send: {e}"))?;
+        clients.push(client);
+    }
+    std::thread::sleep(Duration::from_secs(8));
+    // All are read at once: nginx gives up a client that takes nothing for 60 s.
+    let readers: Vec<_> = clients
+        .into_iter()
+        .map(|mut client| {
+            std::thread::spawn(move || {
+                let _ = client.set_read_timeout(Some(Duration::from_secs(60)));
+                let mut got = Vec::new();
+                let _ = client.read_to_end(&mut got);
+                got
+            })
+        })
+        .collect();
+    let mut whole = 0;
+    let mut refused = Vec::new();
+    for reader in readers {
+        let got = reader.join().map_err(|_| "a reader panicked".to_owned())?;
+        let status = String::from_utf8_lossy(&got[..got.len().min(12)]).into_owned();
+        if status == "HTTP/1.1 200" && got.len() > LARGE {
+            whole += 1;
+        } else {
+            refused.push((status, got.len()));
+        }
+    }
+    println!("nginx-cache: {whole} of {AT_ONCE} distinct files sent at once came whole");
+    if whole != AT_ONCE {
+        return Err(format!(
+            "nginx-cache files at once: {whole} of {AT_ONCE} came whole; the others: {refused:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Distinct files one after another, each on its own connection.
+fn in_turn(address: SocketAddr) -> Result<(), String> {
+    let began = Instant::now();
+    for i in 0..IN_TURN {
+        let mut client = Connection::open(address, Duration::from_secs(30))?;
+        let body = client
+            .get(&format!("/s{i}"))
+            .map_err(|why| format!("nginx-cache files in turn: file {i} of {IN_TURN}: {why}"))?;
+        nginx_probe::same("a file in turn", &body, page())?;
+    }
+    let took = began.elapsed();
+    println!(
+        "nginx-cache: {IN_TURN} distinct files one after another came whole in {:.1} s",
+        took.as_secs_f64()
+    );
+    if took > IN_TURN_WITHIN {
+        return Err(format!(
+            "nginx-cache files in turn: they took past {} s",
+            IN_TURN_WITHIN.as_secs()
+        ));
+    }
+    Ok(())
+}
+
+/// The run: the image, the guest, the requests. `broken` is the image with the service built with
+/// `BREAK`.
+pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, String> {
+    let Booted {
+        mut guest,
+        kernel,
+        port,
+        port_ram,
+    } = boot(
+        machine,
+        if broken { BREAK_IMAGE } else { IMAGE },
+        programs(broken),
+    )?;
     let started = Instant::now();
     let talked = (|| {
         guest.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
@@ -426,8 +612,11 @@ fn rate_gate(m: &Measured) -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask nginx-probe cache [break] [MACHINE]`.
+/// `cargo xtask nginx-probe cache [break] [MACHINE]` and `nginx-probe cache files`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args.first().map(String::as_str) == Some("files") {
+        return files(&qemu::VIRT);
+    }
     let (broken, rest) = match args.first().map(String::as_str) {
         Some("break") => (true, &args[1..]),
         _ => (false, args),
@@ -574,7 +763,7 @@ mod tests {
         assert!(CONF.contains("listen 8081 reuseport;"));
         assert!(CONF.contains("root /tmp/www;"));
         assert!(CONF.contains("sendfile off;"));
-        assert!(CONF.contains("open_file_cache max=1000 inactive=60s;"));
+        assert!(CONF.contains("open_file_cache max=10 inactive=10s;"));
         assert_eq!(page().len(), PAGE_LEN);
         assert!(is_image(IMAGE) && is_image(BREAK_IMAGE));
         assert_eq!(programs(false)[0].3, &["table-nginx-cache"]);

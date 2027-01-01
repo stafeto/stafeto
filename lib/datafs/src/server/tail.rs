@@ -115,7 +115,7 @@ impl Server {
         let holds = self
             .sessions
             .iter()
-            .any(|s| s.used && s.label == label && s.held & (1 << di) != 0)
+            .any(|s| s.used && s.label == label && s.held.has(di))
             || self
                 .passes
                 .iter()
@@ -129,7 +129,7 @@ impl Server {
                 .iter()
                 .enumerate()
                 .filter(|(i, o)| {
-                    s.held & (1 << i) != 0
+                    s.held.has(*i)
                         && o.used
                         && o.kind == Kind::File
                         && o.refs <= 1

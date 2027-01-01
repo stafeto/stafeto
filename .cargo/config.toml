@@ -1,6 +1,11 @@
 [alias]
 xtask = "run --package xtask --"
 
+# The stack of a host test's thread: the tables of a server, which a test builds on its stack, are
+# larger than the default of 2 MiB takes in a debug build.
+[env]
+RUST_MIN_STACK = "8388608"
+
 [target.aarch64-unknown-none-softfloat]
 rustflags = [
     "-C", "force-frame-pointers=yes",

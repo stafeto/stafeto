@@ -203,11 +203,15 @@ fn programs_leave_the_last_files_to_a_native_client() {
     }
     let keep = crate::server::NATIVE_FILES;
     // Two sessions of programs of the superuser, whom no share of a user holds, open the files
-    // that are open at once (a session holds 32).
+    // that are open at once (two sessions: one holds `HELD_MAX`).
     rig.bind(201, user(0, 0, &[]));
     rig.bind(202, user(0, 0, &[]));
     for i in 0..crate::FILES - keep {
-        let who = if i < 32 { 201 } else { 202 };
+        let who = if i < crate::server::HELD_MAX {
+            201
+        } else {
+            202
+        };
         rig.open(who, format!("/m/f{i}").as_bytes(), p::READ, 0)
             .unwrap();
     }
@@ -236,7 +240,11 @@ fn an_open_a_native_client_makes_for_a_program_takes_from_the_places_of_programs
     rig.bind(201, user(0, 0, &[]));
     rig.bind(202, user(0, 0, &[]));
     for i in 0..crate::FILES - keep {
-        let who = if i < 32 { 201 } else { 202 };
+        let who = if i < crate::server::HELD_MAX {
+            201
+        } else {
+            202
+        };
         rig.open(who, format!("/m/f{i}").as_bytes(), p::READ, 0)
             .unwrap();
     }
