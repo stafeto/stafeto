@@ -34,11 +34,19 @@ pub(super) fn row(client: &Client, key: &Path) -> Result<(), String> {
     // The terminal comes first, so that it is older than the other connection all along.
     let mut command = client.command("user", Some(key), true);
     command
-        .arg("-tt")
+        .args(["-v", "-tt"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let mut terminal = command.spawn().map_err(|e| format!("ssh: {e}"))?;
+    // The other connection waits for this login: of two that come within a few hundredths of a
+    // millisecond QEMU's user network on macOS resets one by itself, often before the guest sees
+    // its SYN.
+    if let Err(e) = logged_in(&mut terminal, "the terminal") {
+        let _ = terminal.kill();
+        let _ = terminal.wait();
+        return Err(e);
+    }
     let mut command = client.command("user", Some(key), true);
     command
         .args(["-v", "-N"])
@@ -60,32 +68,33 @@ pub(super) fn row(client: &Client, key: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// How long after its login `ssh -v -N` ended.
-fn ended_after_login(ssh: &mut std::process::Child) -> Result<Duration, String> {
+/// Waits until `ssh -v` says that it logged in; the error holds its last words.
+fn logged_in(ssh: &mut std::process::Child, name: &str) -> Result<(), String> {
     let err = ssh.stderr.take().ok_or("ssh: no stderr")?;
     let (tx, rx) = std::sync::mpsc::channel();
+    // The thread reads to the end, so that the client never waits for a reader.
     std::thread::spawn(move || {
         for line in BufReader::new(err).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
+            let _ = tx.send(line);
         }
     });
-    // What the client said, for the message of a login that did not come.
     let mut said = Vec::new();
     let until = Instant::now() + LOGIN_WITHIN;
     loop {
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(line) if line.contains("Authenticated to ") => break,
+            Ok(line) if line.contains("Authenticated to ") => return Ok(()),
             Ok(line) => said.push(line),
             Err(_) => {
                 let last = &said[said.len().saturating_sub(6)..];
-                return Err(format!("ssh -N did not log in: {last:?}"));
+                return Err(format!("{name} did not log in: {last:?}"));
             }
         }
     }
-    // The rest of its words is read and dropped, so that the client never waits for a reader.
-    std::thread::spawn(move || rx.into_iter().for_each(drop));
+}
+
+/// How long after its login `ssh -v -N` ended.
+fn ended_after_login(ssh: &mut std::process::Child) -> Result<Duration, String> {
+    logged_in(ssh, "ssh -N")?;
     let began = Instant::now();
     while ssh.try_wait().map_err(|e| format!("ssh: {e}"))?.is_none() {
         if began.elapsed() > LATEST {
