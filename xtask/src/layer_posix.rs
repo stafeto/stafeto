@@ -1865,12 +1865,14 @@ fn clone_share_boot(
     machine: &qemu::Machine,
     probe: &'static [&'static str],
     layerd: &'static [&'static str],
+    datafs: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
     let (output, seconds) = boot_with(
         machine,
         Build {
             probe,
             layerd,
+            datafs,
             ..Build::default()
         },
         &new_disk()?,
@@ -1886,7 +1888,7 @@ fn clone_share_boot(
 /// `layer-posix clone-share`: a user that takes every session the layer service gives it, by
 /// CLONE and by SESSION, leaves the superuser and another user their forks (#1837).
 pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = clone_share_boot(machine, &["phase-cloneshare"], &[])?;
+    let (output, seconds) = clone_share_boot(machine, &["phase-cloneshare"], &[], &[])?;
     if !output.lines.iter().any(|l| l.contains(PASSED_CLONE_SHARE)) {
         return Err(format!(
             "layer-posix clone-share: a check failed; last lines: {:?}",
@@ -1901,12 +1903,14 @@ pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// `layer-posix clone-share break`: with no share of a user (`break-layerd-clone-share`) the
-/// superuser's fork beside the clones fails.
+/// superuser's fork beside the clones fails, and with a place of an unbound session filled
+/// (`break-datafs-place-unbound`) its open beside the users' files fails.
 pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
     let (output, seconds) = clone_share_boot(
         machine,
         &["phase-cloneshare"],
         &["break-layerd-clone-share"],
+        &[],
     )?;
     for half in ["clones", "sessions"] {
         let line = format!("beside the {half} a fork of the superuser: errno ");
@@ -1922,10 +1926,17 @@ pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
         }
     }
     println!("layer-posix clone-share break: caught in {seconds} s");
-    // With no BIND before ADOPT the users' forked children share the part of the unnamed
-    // (`break-adopt-unbound`).
-    let (output, seconds) =
-        clone_share_boot(machine, &["phase-cloneshare", "break-adopt-unbound"], &[])?;
+    // A forked child's session with the data file service is a clone nobody bound. The EMPTY of
+    // its first open answers NOT_BOUND, the layer binds and asks again, and the file is counted
+    // for the child's user; OPEN_INTO answers PLACE_LAPSED for a place of an unbound session.
+    // With neither (`break-datafs-place-unbound`) the users' forked children share the part of
+    // the unnamed.
+    let (output, seconds) = clone_share_boot(
+        machine,
+        &["phase-cloneshare"],
+        &[],
+        &["break-datafs-place-unbound"],
+    )?;
     let refused = output
         .lines
         .iter()

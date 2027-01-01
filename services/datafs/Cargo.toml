@@ -23,6 +23,7 @@ bench = false
 probe-end-once-in-start = []
 break-datafs-clone-share = ["datafs/break-datafs-clone-share"]
 break-datafs-open-share = ["datafs/break-datafs-open-share"]
+break-datafs-place-unbound = ["datafs/break-datafs-place-unbound"]
 break-datafs-slot-unwalked = ["datafs/break-datafs-slot-unwalked"]
 steps = ["rt/step-stats", "count"]
 # `count`: the service says how many reads, writes and flushes the disk has had (`datafs: disk reads

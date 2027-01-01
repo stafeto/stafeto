@@ -1720,7 +1720,12 @@ impl Server {
                             return Err(bad_handle());
                         }
                     }
-                    Binding::Unbound => return Err(p::code(p::PLACE_LAPSED)),
+                    // A file of a session that nobody bound would be counted for the unnamed,
+                    // whose part all such sessions have together (#1847).
+                    Binding::Unbound if !cfg!(feature = "break-datafs-place-unbound") => {
+                        return Err(p::code(p::PLACE_LAPSED));
+                    }
+                    Binding::Unbound => {}
                     Binding::Service => return Err(bad_handle()),
                 }
                 let mut name = [0u8; MAX_PATH];

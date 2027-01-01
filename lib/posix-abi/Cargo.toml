@@ -230,8 +230,6 @@ probe-signal-in-route = []
 break-posix-one-resend = ["posix-fs/break-posix-one-resend"]
 break-posix-poison-resend = ["posix-fs/break-posix-poison-resend"]
 break-session-description-look = ["posix-fs/break-session-description-look"]
-# Deliberate breakage (`cargo xtask layer-posix clone-share break`): `data::adopt` sends no BIND.
-break-adopt-unbound = []
 # Deliberate breakage (`cargo xtask posix-net bind-flood break`): `bind` does not repeat on ENOBUFS.
 break-bind-no-repeat = []
 # Deliberate breakage (`cargo xtask posix-net bind-flood break`): a fork beside other threads asks

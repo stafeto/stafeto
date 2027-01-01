@@ -40,8 +40,6 @@ phase-cloneshare = []
 phase-diechain = []
 break-session-description-look = ["posix-crt/break-session-description-look"]
 break-posix-adopt-unmarked = ["posix-crt/break-posix-adopt-unmarked"]
-# Deliberate breakage (cargo xtask layer-posix clone-share break): ADOPT on a session nobody bound.
-break-adopt-unbound = ["posix-crt/break-adopt-unbound"]
 break-posix-place-unowed = ["posix-crt/break-posix-place-unowed"]
 break-posix-exec-places = ["posix-crt/break-posix-exec-places"]
 break-posix-open-forked = ["posix-crt/break-posix-open-forked"]

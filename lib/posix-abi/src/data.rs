@@ -2617,8 +2617,7 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
     // A child's clone is bound by its first call that needs an identity, and ADOPT is none: a
     // session of nobody would take the description out of the share of the unnamed, which all
     // such sessions have together (#1847).
-    // Deliberate break (`cargo xtask layer-posix clone-share break`): ADOPT goes unbound.
-    if !cfg!(feature = "break-adopt-unbound") && !BOUND.load(Ordering::Acquire) {
+    if !BOUND.load(Ordering::Acquire) {
         // A BIND that fails leaves the description to the share of the unnamed; the ADOPT says
         // what is wrong with the service.
         let _ = bind(session);

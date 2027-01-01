@@ -6119,7 +6119,7 @@ static int cs_opener(uid_t uid, int first, int count, struct cs_held *held) {
 }
 
 /* Every child inherits the parent's descriptor of `/data`, so its session with the data file
- * service is a clone nobody bound: the first ADOPT binds it, and each user pays for its own
+ * service is a clone nobody bound: the first open binds it, and each user pays for its own
  * files (#1847). */
 static int cs_by_open(void) {
     struct cs_held first, more, second, superuser;

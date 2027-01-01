@@ -139,6 +139,9 @@ break-datafs-unsynced-unsaid = []
 break-datafs-place-open = []
 # `break-datafs-place-pid`: OPEN_INTO fills the place of any process.
 break-datafs-place-pid = []
+# `break-datafs-place-unbound`: EMPTY and OPEN_INTO serve a session that nobody bound, and the
+# file is counted for the unnamed (`cargo xtask layer-posix clone-share break`).
+break-datafs-place-unbound = []
 # `break-datafs-place-share`: OPEN_INTO asks no share of files of the user that owns the place.
 break-datafs-place-share = []
 # `break-datafs-place-unlooked`: the binding of the session of the place is not looked at before
