@@ -32,7 +32,8 @@ pub enum Act {
 pub struct Report {
     /// Processes SIGTERM was posted to (one whose action ignores it is not counted).
     pub termed: u32,
-    /// Processes that were alive at the sweep and ended before the kill.
+    /// Processes that were alive by the records at the sweep of SIGTERM and had
+    /// ended at the kill, one that ended before its SIGTERM among them.
     pub ended: u32,
     /// Processes that had not ended at the kill and got SIGKILL.
     pub killed: u32,

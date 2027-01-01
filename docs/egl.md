@@ -383,9 +383,10 @@ client beside it when none is late alone, none over two periods, a wake-up at mo
 longer, no wait of the swap interval that ran out and none over two periods.
 
 The rule of the level: a client that draws on the processor runs at 28, with the
-ceiling 29, below the interactive clients at 30 and 31, and the image of the
-process (its code, tens of megabytes with Mesa) is released at that level too.
-The level is the whole separation: a time budget (a sporadic server) cannot be
+ceiling 29, below the interactive clients at 30 and 31. The image of the process
+(its code, tens of megabytes with Mesa) is released at level 32, so the release
+holds the clients at 30 and 31 on that CPU for its time.
+While it draws, the level is the whole separation: a time budget (a sporadic server) cannot be
 given to a POSIX thread yet (`SCHED_SPORADIC` is refused with `EINVAL` or `ENOTSUP`, and budgets
 belong to the services of init's tables), so a client of this kind that runs
 for a long time shares the processor only through its level.

@@ -91,8 +91,8 @@ pub fn start(
     Ok(wake)
 }
 
-/// Gives the thread `memory` to close, freed by a process of `level` and
-/// charged to the process of `number`, for the record `record` (`exit`: its
+/// Gives the thread `memory` to close, at `level`,
+/// which the process of `number` let go of, for the record `record` (`exit`: its
 /// end waits for it, and `child` is the handle of its process, whose memory
 /// account the thread watches until the pages are back). The object comes back
 /// when no place is free or the thread could not be told.
@@ -114,6 +114,12 @@ pub fn give(
         return Err(Handle::from_raw(abi::Handle(PLACES.undo(place))));
     }
     Ok(())
+}
+
+/// The end of the record waits for every object here that the process of
+/// `number` let go of (`Places::end`).
+pub fn end(number: u64, child: u64, record: usize) {
+    PLACES.end(number, child, record);
 }
 
 /// The objects not taken yet that the end of the record waits for.
@@ -142,6 +148,7 @@ pub fn close_open() {
         drop(Handle::<Memory>::from_raw(abi::Handle(handle)));
         PLACES.finish(place);
     }
+    PLACES.finish_all();
 }
 
 extern "C" fn serve(_: u64) -> ! {
@@ -248,8 +255,9 @@ const NAP_NS: u64 = 1_000_000;
 /// (1 ms at a time, until 100 ms of the clock went by since it began) and
 /// looks again. It stops for another object of the same process, which the
 /// loop gives after this one when its budget ends between the two: the pages of that object are in the account
-/// until this thread closes it. The process ends in the record once its pages
-/// are back.
+/// until this thread closes it. It stops too for an object of a process of a
+/// higher level, whose release it would hold. The process ends in the record
+/// once its pages are back.
 fn settle(nap: &Nap, place: usize, process: u64, waits: &Handle<Channel>, told: &mut u64) {
     let child = Handle::<Process>::borrowed(abi::Handle(process));
     let began = rt::time::ticks_to_ns(rt::time::now());
@@ -262,6 +270,10 @@ fn settle(nap: &Nap, place: usize, process: u64, waits: &Handle<Channel>, told: 
         let used = sys::process_memory(&child).map_or(0, |m| m.used);
         if used <= SETTLED {
             why = "drained";
+            break;
+        }
+        if PLACES.higher_open(place) {
+            why = "higher";
             break;
         }
         if PLACES.another_open(place) {

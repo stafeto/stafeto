@@ -56,6 +56,9 @@ break-reaper-level-by-process = []
 # given for the end waits.
 break-reaper-number-zero = []
 break-reaper-wait-exit-only = []
+break-reaper-end-joins-nothing = []
+break-reaper-no-higher = []
+break-reaper-keeps-taken = []
 # Deliberate breaks of the end of an aborted exec (xtask user-flood abort-breaks).
 break-abort-no-kill = []
 break-abort-kill-at-level = []

@@ -1412,8 +1412,30 @@ pub(crate) fn nvme_breaks() -> Result<(), String> {
 }
 
 /// The deliberate breaks of the wait of the process service for the pages of an ended process
-/// (stafeto#1860), run beside the breaks of `Method::Debug` on the same package.
-const REAPER_BREAKS: [&str; 2] = ["break-reaper-number-zero", "break-reaper-wait-exit-only"];
+/// (stafeto#1860), each with the test of `reaping` that catches it, run beside the breaks of
+/// `Method::Debug` on the same package.
+const REAPER_BREAKS: [(&str, &str); 5] = [
+    (
+        "break-reaper-number-zero",
+        "the_last_object_of_a_process_waits_once_any_was_for_its_end",
+    ),
+    (
+        "break-reaper-wait-exit-only",
+        "the_last_object_of_a_process_waits_once_any_was_for_its_end",
+    ),
+    (
+        "break-reaper-end-joins-nothing",
+        "an_end_waits_for_the_objects_given_before_it",
+    ),
+    (
+        "break-reaper-no-higher",
+        "a_higher_object_is_seen_by_the_lower_one",
+    ),
+    (
+        "break-reaper-keeps-taken",
+        "a_place_the_thread_had_taken_is_finished_when_it_is_gone",
+    ),
+];
 
 /// The deliberate breaks of the rules of `Method::Debug` (`cargo xtask debug-rule-breaks`): each
 /// leaves out one rule of `posix_process_service::debug`. Each row: the feature, the test that
@@ -1536,10 +1558,10 @@ pub(crate) fn debug_rule_breaks() -> Result<(), String> {
         caught::host_break(&args, test, words)?;
         println!("debug-rule-breaks: {feature} is caught by {test}");
     }
-    for feature in REAPER_BREAKS {
-        let test = "reaping::tests::the_last_object_of_a_process_waits_once_any_was_for_its_end";
+    for (feature, name) in REAPER_BREAKS {
+        let test = format!("reaping::tests::{name}");
         let args = ["-p", PACKAGE, "--lib", "--features", feature];
-        caught::host_break(&args, test, "failed")?;
+        caught::host_break(&args, &test, "failed")?;
         println!("debug-rule-breaks: {feature} is caught by {test}");
     }
     for (package, feature, test) in SERIAL_BREAKS {

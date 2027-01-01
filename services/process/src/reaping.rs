@@ -5,8 +5,8 @@
 //! (reaper.rs makes the calls): one place for each entry of the table of
 //! images. The loop gives a place a raw handle, the level of the process that
 //! freed it (read by a deliberate break alone) and the record it is for, and
-//! tells the thread (a bit of the place). The objects of one process carry its
-//! number, which is never used again: the account of the process holds the
+//! tells the thread (a bit of the place). The objects one process let go of carry
+//! its number, which is never used again: the account of the process holds the
 //! pages of them all, so the last of them to close waits for the pages, if
 //! the end of the process waits for any of them. The thread
 //! takes the handle, closes it and sets `done`; the loop takes the place back
@@ -20,7 +20,7 @@ pub struct Place {
     used: AtomicBool,
     /// The raw handle of the object, 0 once the thread took it.
     handle: AtomicU64,
-    /// The number of the process the object is charged to.
+    /// The number of the process that let go of the object.
     number: AtomicU64,
     /// The handle of the process whose end waits for the object (0 for none):
     /// its memory account is what the thread watches after the close.
@@ -66,8 +66,8 @@ impl<const N: usize> Places<N> {
         }
     }
 
-    /// Gives a free place the object `handle` for `record`, freed by a process
-    /// of `level` (at least 1) and charged to the process of `number`, whose
+    /// Gives a free place the object `handle` for `record`, which the process of
+    /// `number` let go of at `level` (at least 1), and whose
     /// handle is `child` for an object its end waits for (`exit`); the place,
     /// which the thread is to be told. None when no place is free. Once one
     /// object of a process is for its end, all of that process that are here
@@ -132,6 +132,55 @@ impl<const N: usize> Places<N> {
             p.child.store(child, Ordering::Release);
             p.record.store(record, Ordering::Release);
             p.exit.store(true, Ordering::Release);
+        }
+    }
+
+    /// The end of the record in `record`: the process of `number`, whose handle
+    /// is `child`, waits for every object of it that is here, given before now.
+    /// The end may come with no object of its own to give.
+    pub fn end(&self, number: u64, child: u64, record: usize) {
+        // Deliberate breakage `break-reaper-end-joins-nothing`: the end waits
+        // only for what it gives itself.
+        if cfg!(feature = "break-reaper-end-joins-nothing") {
+            return;
+        }
+        for p in self.places.iter().filter(|p| {
+            p.used.load(Ordering::Acquire) && p.number.load(Ordering::Acquire) == number
+        }) {
+            p.child.store(child, Ordering::Release);
+            p.record.store(record as u16, Ordering::Release);
+            p.exit.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether an object given for a higher level than that of `place` is here
+    /// and not taken by the thread: the wait for the pages of `place` would hold
+    /// its release.
+    pub fn higher_open(&self, place: usize) -> bool {
+        // Deliberate breakage `break-reaper-no-higher`.
+        if cfg!(feature = "break-reaper-no-higher") {
+            return false;
+        }
+        let own = self.places[place].level.load(Ordering::Acquire);
+        self.places.iter().any(|p| {
+            p.used.load(Ordering::Acquire)
+                && p.handle.load(Ordering::Acquire) != 0
+                && p.level.load(Ordering::Acquire) > own
+        })
+    }
+
+    /// Marks every place in use as closed: the thread is gone, and the loop
+    /// closed what it had not taken. A place the thread had taken is closed by
+    /// the kernel with the thread, and no end waits for it.
+    pub fn finish_all(&self) {
+        // Deliberate breakage `break-reaper-keeps-taken`.
+        if cfg!(feature = "break-reaper-keeps-taken") {
+            return;
+        }
+        for (at, p) in self.places.iter().enumerate() {
+            if p.used.load(Ordering::Acquire) {
+                self.finish(at);
+            }
         }
     }
 
@@ -318,6 +367,58 @@ mod tests {
                 assert_eq!(places.child(other), 0);
             }
         }
+    }
+
+    /// A load that ends with its process gives its objects with no end to
+    /// wait for them; the end of the process then gives none, and must still
+    /// wait for those.
+    #[test]
+    fn an_end_waits_for_the_objects_given_before_it() {
+        let places = Places::<4>::new();
+        let other = places.give(9, 50, 0, 10, 3, false).unwrap();
+        let at = places.give(1, 40, 0, 10, 2, false).unwrap();
+        places.end(40, 99, 2);
+        assert_eq!(places.exits(2), 1);
+        assert_eq!(places.exits(3), 0);
+        places.start(at).unwrap();
+        assert!(!places.another_open(at));
+        assert_eq!(places.child(at), 99, "the last one waits");
+        places.finish(at);
+        assert_eq!(places.take(), Some((2, true)));
+        assert_eq!(places.start(other).map(|w| w.handle), Some(9));
+        assert_eq!(places.child(other), 0);
+    }
+
+    /// The wait for the pages of a low process ends when a higher one has an
+    /// object to close.
+    #[test]
+    fn a_higher_object_is_seen_by_the_lower_one() {
+        let places = Places::<4>::new();
+        let low = places.give(1, 40, 99, 10, 2, true).unwrap();
+        places.start(low).unwrap();
+        assert!(!places.higher_open(low));
+        let equal = places.give(2, 41, 98, 10, 3, true).unwrap();
+        assert!(!places.higher_open(low));
+        let high = places.give(3, 42, 97, 20, 1, true).unwrap();
+        assert!(places.higher_open(low));
+        assert!(!places.higher_open(high));
+        places.start(high).unwrap();
+        assert!(!places.higher_open(low), "closed or being closed");
+        let _ = equal;
+    }
+
+    /// A thread that ended in the middle of a close leaves no end waiting.
+    #[test]
+    fn a_place_the_thread_had_taken_is_finished_when_it_is_gone() {
+        let places = Places::<4>::new();
+        let taken = places.give(1, 40, 99, 10, 2, true).unwrap();
+        let given = places.give(2, 40, 99, 10, 2, true).unwrap();
+        places.start(taken).unwrap();
+        assert_eq!(places.open().collect::<Vec<_>>(), [(given, 2)]);
+        places.finish_all();
+        assert_eq!(places.take(), Some((2, true)));
+        assert_eq!(places.take(), Some((2, true)));
+        assert_eq!(places.exits(2), 0);
     }
 
     #[test]
