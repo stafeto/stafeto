@@ -335,13 +335,26 @@ pub fn kill(pid: i32, signal: i32) -> Result<(), i32> {
 /// at a time): EAGAIN past that. A signal to the caller's own process
 /// comes to a thread of it before the return.
 pub fn sigqueue(pid: i32, signal: i32, value: u64) -> Result<(), i32> {
+    queue(pid, signal, value, 0)
+}
+
+/// The signal of the notice of an aio request: `sigqueue` to the caller's own process, with the
+/// code SI_ASYNCIO.
+pub fn sigqueue_asyncio(signal: i32, value: u64) -> Result<(), i32> {
+    queue(getpid(), signal, value, proto_process::QUEUE_ASYNCIO)
+}
+
+fn queue(pid: i32, signal: i32, value: u64, mark: u32) -> Result<(), i32> {
     if !(0..=64).contains(&signal) {
         return Err(crate::constants::EINVAL);
     }
     if pid <= 0 {
         return Err(crate::constants::ESRCH);
     }
-    let mut w = request(proto_process::Method::Queue, &[pid as u32, signal as u32])?;
+    let mut w = request(
+        proto_process::Method::Queue,
+        &[pid as u32, signal as u32 | mark],
+    )?;
     w.u64(value).map_err(|_| crate::constants::EIO)?;
     ask(&w)?;
     if signal != 0 && pid == getpid() {

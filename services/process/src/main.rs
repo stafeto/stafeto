@@ -47,7 +47,7 @@ use proto_process::{
     Label, LoaderOf, LoaderRoot, Method, PAGE_CHLD_IGNORED, PAGE_NOCLDWAIT, Page, Place, RECORDS,
     SI_KERNEL, SI_QUEUE, SI_TIMER, SI_USER, SIGCHLD, SIGCONT, SIGKILL, SIGNAL_MAX, SIGSTOP,
     SIGTERM, SPAWN_FLAGS, Selector, SetId, SpawnStart, WCONTINUED, WEXITED, WNOHANG, WNOWAIT,
-    WSTOPPED, WaitResult, WaitStart,
+    WSTOPPED, WaitResult, WaitStart, by_queue,
 };
 use proto_wire::{Status, Writer, long};
 use rt::{
@@ -2125,7 +2125,7 @@ impl Processes {
         {
             return Posted::Merged;
         }
-        let by_sigqueue = (info.code == SI_QUEUE || signal >= REALTIME_MIN)
+        let by_sigqueue = (by_queue(info.code) || signal >= REALTIME_MIN)
             && proto_process::job::class(signal).is_none();
         // Older occurrences of the signal wait in the queue and none on the
         // page: the new one goes behind them, the oldest to the page.
@@ -2177,7 +2177,7 @@ impl Processes {
         }
         let slot = &page.info[usize::from(held.signal - 1)];
         page.pending.load(Ordering::Acquire) & signals::bit(held.signal) != 0
-            && slot.code.load(Ordering::Acquire) == SI_QUEUE
+            && by_queue(slot.code.load(Ordering::Acquire))
             && slot.pid.load(Ordering::Acquire) == sender
             && slot.status.load(Ordering::Acquire) as u32 == held.serial
     }
@@ -2221,7 +2221,7 @@ impl Processes {
             && let Some(info) = self.queued.take(target, signal)
             && signals::post(page, signal, info) == Posted::Pending
         {
-            if info.code == SI_QUEUE {
+            if by_queue(info.code) {
                 // It moved from the queue to the page: still waiting for its
                 // sender.
                 self.hold_on_page(target, signal, info);
@@ -2295,7 +2295,7 @@ impl Processes {
         // still, on pages and queued. Only sigqueue answers EAGAIN for a full
         // queue (or the pool of the system); kill drops the occurrence of a
         // real-time signal that finds none.
-        if code == SI_QUEUE {
+        if by_queue(code) {
             let pages = &self.pages;
             let waiting = self
                 .queued
@@ -2307,8 +2307,8 @@ impl Processes {
             info.status = self.sigqueue_serial as i32;
         }
         match self.signal(target, signal, info) {
-            Posted::Full if code == SI_QUEUE => return Delivery::Again,
-            Posted::Pending if code == SI_QUEUE => self.hold_on_page(target, signal, info),
+            Posted::Full if by_queue(code) => return Delivery::Again,
+            Posted::Pending if by_queue(code) => self.hold_on_page(target, signal, info),
             _ => {}
         }
         Delivery::Done
@@ -2572,7 +2572,18 @@ impl Processes {
         else {
             return Answer::Status(Status::BadSize);
         };
-        let Ok(signal) = u8::try_from(signal) else {
+        let code = if signal & proto_process::QUEUE_ASYNCIO == 0 {
+            SI_QUEUE
+        } else if self
+            .records
+            .get(index)
+            .is_some_and(|r| r.label.pid() == pid)
+        {
+            proto_process::SI_ASYNCIO
+        } else {
+            return refuse(proto_process::INVALID);
+        };
+        let Ok(signal) = u8::try_from(signal & !proto_process::QUEUE_ASYNCIO) else {
             return refuse(proto_process::INVALID);
         };
         let pid = pid as i32;
@@ -2589,7 +2600,7 @@ impl Processes {
                 .init_pid(index, pid, signal)
                 .unwrap_or_else(|| refuse(proto_process::NO_PROCESS));
         };
-        match self.deliver_with(index, target, signal, SI_QUEUE, value) {
+        match self.deliver_with(index, target, signal, code, value) {
             Delivery::Done => Answer::Status(Status::Ok),
             Delivery::Denied => refuse(proto_process::PERMISSION),
             Delivery::Refused => refuse(proto_process::INVALID),

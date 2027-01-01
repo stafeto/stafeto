@@ -79,3 +79,48 @@ static int aio_notice_again(void) {
     CHECK(close(fd) == 0 && unlink("/tmp/aio-notice") == 0);
     return 0;
 }
+
+static volatile sig_atomic_t aio_code, aio_carried, aio_sender;
+static void aio_on_notice(int signal, siginfo_t *info, void *context) {
+    (void)signal;
+    (void)context;
+    aio_code = info->si_code;
+    aio_carried = info->si_value.sival_int;
+    aio_sender = info->si_pid;
+}
+
+/* The signal of a notice has the code SI_ASYNCIO, in a handler and in a wait. */
+static int aio_notice_code(void) {
+    struct sigaction action, before;
+    memset(&action, 0, sizeof action);
+    action.sa_sigaction = aio_on_notice;
+    action.sa_flags = SA_SIGINFO;
+    CHECK(sigaction(SIGRTMIN, &action, &before) == 0);
+    int fd = open("/tmp/aio-notice", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(fd >= 0);
+    struct aiocb cb;
+    memset(&cb, 0, sizeof cb);
+    cb.aio_fildes = fd;
+    cb.aio_buf = "AAAA";
+    cb.aio_nbytes = 4;
+    cb.aio_sigevent.sigev_notify = SIGEV_SIGNAL;
+    cb.aio_sigevent.sigev_signo = SIGRTMIN;
+    cb.aio_sigevent.sigev_value.sival_int = AIO_VALUE;
+    aio_code = 0;
+    CHECK(aio_write(&cb) == 0 && aio_wait_end(&cb) == 0 && aio_return(&cb) == 4);
+    for (int i = 0; i < 3000 && aio_code == 0; i++)
+        pause_ms(1);
+    CHECK(aio_code == SI_ASYNCIO && aio_carried == AIO_VALUE && aio_sender == getpid());
+    sigset_t set, mask;
+    sigemptyset(&set);
+    sigaddset(&set, SIGRTMIN);
+    CHECK(sigprocmask(SIG_BLOCK, &set, &mask) == 0);
+    CHECK(aio_write(&cb) == 0 && aio_wait_end(&cb) == 0 && aio_return(&cb) == 4);
+    siginfo_t info;
+    CHECK(sigwaitinfo(&set, &info) == SIGRTMIN);
+    CHECK(info.si_code == SI_ASYNCIO && info.si_value.sival_int == AIO_VALUE && info.si_pid == getpid());
+    CHECK(sigprocmask(SIG_SETMASK, &mask, NULL) == 0);
+    CHECK(sigaction(SIGRTMIN, &before, NULL) == 0);
+    CHECK(close(fd) == 0 && unlink("/tmp/aio-notice") == 0);
+    return 0;
+}
