@@ -4933,6 +4933,8 @@ fn main() {
             Some("timer") => user_flood::timer(),
             Some("abort") => user_flood::abort_row(),
             Some("abort-breaks") => user_flood::abort_breaks(),
+            Some("stop") => user_flood::stop_row(),
+            Some("stop-breaks") => user_flood::stop_breaks(),
             Some(other) => Err(format!("user-flood: unknown argument {other:?}")),
         },
         Some("watch-slow") => match args.get(1).map(String::as_str) {

@@ -59,6 +59,12 @@ break-reaper-wait-exit-only = []
 # Deliberate breaks of the end of an aborted exec (xtask user-flood abort-breaks).
 break-abort-no-kill = []
 break-abort-kill-at-level = []
+# The probe of a stop with an end the service has not heard of (xtask user-flood stop): during a
+# stop it leaves the notices of ended processes alone. The breaks: the count of the stop line is
+# taken from the records, and SIGKILL follows SIGTERM with no wait.
+probe-stop-unheard = []
+break-stop-count-records = []
+break-stop-no-wait = []
 # The refusals of ADOPT and ADOPTED that only the service can reach: the
 # adopter sends them to init first and says how they went (xtask
 # posix-threads).

@@ -19,15 +19,18 @@
 //!
 //! `cargo xtask user-flood` boots the flood. `cargo xtask user-flood timer` boots the rest: the
 //! lateness of a timer with no thread at 40; the process and clock services hung from a timer of
-//! their own; an allowance of 4 (`break-init-allowance-four`), which must be passed; and the end
-//! of an aborted exec under a flood (`abort`, stafeto#1855).
+//! their own; an allowance of 4 (`break-init-allowance-four`), which must be passed; the end of an
+//! aborted exec under a flood (`abort`, stafeto#1855). `stop` (stafeto#1860) has no flood: at a stop
+//! of the system a program with work to do at SIGTERM finishes it, and the count of the stop line
+//! takes an end the service has not heard of from the kernel.
 
 use std::time::Duration;
 
 use crate::ci::{HOST_MARK, TIMING_MARK};
 use crate::{
-    BOOT_PROFILE, ImageProgram, POSIX_STACK_SIZE, SVC_STACK_SIZE, Variant, build, build_boot_image,
-    hvf_host, probe_kernel, qemu,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, POSIX_STACK_SIZE, RAMFS_STACK_SIZE,
+    SVC_STACK_SIZE, UART_STACK_SIZE, Variant, build, build_boot_image, hvf_host, probe_kernel,
+    qemu,
 };
 
 /// The boot image of the probe; its files are those of the board's shell image (rootfs.rs).
@@ -41,6 +44,10 @@ const HUNG_BREAK_IMAGE: &str = "boot-user-flood-hung-unbound.img";
 const ABORT_IMAGE: &str = "boot-user-flood-abort.img";
 const ABORT_KEPT_IMAGE: &str = "boot-user-flood-abort-no-kill.img";
 const ABORT_LEVEL_IMAGE: &str = "boot-user-flood-abort-at-level.img";
+const STOP_IMAGE: &str = "boot-stop-count.img";
+const STOP_UNHEARD_IMAGE: &str = "boot-stop-count-unheard.img";
+const STOP_NO_WAIT_IMAGE: &str = "boot-stop-count-no-wait.img";
+const STOP_RECORDS_IMAGE: &str = "boot-stop-count-records.img";
 /// The boot images of the probe, which get the files of the board's shell image.
 pub const IMAGES: [&str; 10] = [
     IMAGE,
@@ -401,7 +408,8 @@ pub fn timer() -> Result<(), String> {
     timer_boots()?;
     hung_boot()?;
     allowance_break()?;
-    abort_row()
+    abort_row()?;
+    stop_row()
 }
 
 /// The end of an aborted exec under the flood, in us after ExecAbort: at most this many times
@@ -485,6 +493,119 @@ fn aborted(lines: &[String]) -> Result<String, String> {
     Ok(format!(
         "the aborted exec ended in {flood} us under the flood ({quiet} us quiet, at most {limit} us)"
     ))
+}
+
+/// The line of the process service at a stop in which the saver ended by itself and the program
+/// that ignores SIGTERM was killed.
+const STOPPED: &str = "posix: stopped, 1 signalled, 1 ended after SIGTERM, 1 killed";
+
+/// One stop of the system of `table-stop-count` with a process service of `posix` features: the
+/// lines up to that of the service's end.
+fn stop_lines(name: &'static str, posix: &[&'static str]) -> Result<Vec<String>, String> {
+    let list: Vec<ImageProgram> = vec![
+        ("init", "init", INIT_STACK_SIZE, &["table-stop-count"]),
+        ("uart", "uart", UART_STACK_SIZE, &[]),
+        ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+        (
+            "posix-process-service",
+            "posix-process-service",
+            64 * 1024,
+            posix.to_vec().leak(),
+        ),
+        ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+        ("relibc-stop", "relibc-stop", POSIX_STACK_SIZE, &[]),
+        ("svc", "test-svc", SVC_STACK_SIZE, &[]),
+        (
+            "entropy",
+            "entropy",
+            crate::entropy::ENTROPY_STACK_SIZE,
+            &[],
+        ),
+    ];
+    let programs: &'static [ImageProgram] = list.leak();
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let outcome = qemu::on_cpus(CPUS, || {
+        let mut cmd = qemu::command(&qemu::VIRT_V3, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        qemu::run_until(cmd, TIMEOUT, Some("posix: stopped, "))
+    })?;
+    Ok(outcome.lines)
+}
+
+/// The verdict of a stop: both programs were up before it began, the saver's file is whole after
+/// its requests, and the stop line says one ended and one was killed.
+fn stopped(lines: &[String]) -> Result<String, String> {
+    let began = lines
+        .iter()
+        .position(|l| l.contains("init: stopping the system"))
+        .ok_or("no line of the stop")?;
+    for ready in ["relibc-stop: saver ready", "relibc-stop: ignorer ready"] {
+        if !lines[..began].iter().any(|l| l.contains(ready)) {
+            return Err(format!("no line {ready:?} before the stop"));
+        }
+    }
+    let line = lines
+        .iter()
+        .find(|l| l.contains("posix: stopped, "))
+        .ok_or("no line of the end of the process service")?;
+    let saved = lines
+        .iter()
+        .find(|l| l.contains("relibc-stop: saver: file intact"))
+        .ok_or_else(|| format!("the saver did not finish its file: {line}"))?;
+    if !line.contains(STOPPED) {
+        return Err(format!(
+            "the count of the stop: {line:?}, wanted {STOPPED:?}"
+        ));
+    }
+    Ok(format!("{saved}; {line}"))
+}
+
+/// `cargo xtask user-flood stop`, part of `timer`: a plain stop, and one in which the service has
+/// not heard of the saver's end when its wait is over.
+pub fn stop_row() -> Result<(), String> {
+    crate::relibc()?;
+    for (image, features) in [
+        (STOP_IMAGE, &[][..]),
+        (STOP_UNHEARD_IMAGE, &["probe-stop-unheard"][..]),
+    ] {
+        let lines = stop_lines(image, features)?;
+        let said = stopped(&lines).map_err(|e| format!("{TIMING_MARK}user-flood {image}: {e}"))?;
+        println!("user-flood: {image}: {said}");
+    }
+    Ok(())
+}
+
+/// The deliberate breaks of the stop, part of `breaks`: no wait before SIGKILL, and a count taken
+/// from the records while an end is unheard.
+pub fn stop_breaks() -> Result<(), String> {
+    crate::relibc()?;
+    let cases: [(&str, &[&str], &str); 2] = [
+        (
+            STOP_NO_WAIT_IMAGE,
+            &["break-stop-no-wait"],
+            "the saver did not finish",
+        ),
+        (
+            STOP_RECORDS_IMAGE,
+            &["probe-stop-unheard", "break-stop-count-records"],
+            "the count of the stop",
+        ),
+    ];
+    for (image, features, words) in cases {
+        let lines = stop_lines(image, features)?;
+        match stopped(&lines) {
+            Err(e) if e.contains(words) => {
+                println!("user-flood: {image} failed as it must: {e}");
+            }
+            other => {
+                return Err(format!(
+                    "{TIMING_MARK}user-flood: {features:?} was not caught: {other:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `cargo xtask user-flood abort`, part of `timer`.
@@ -664,7 +785,8 @@ pub fn breaks() -> Result<(), String> {
         }
     }
     hung_break()?;
-    abort_breaks()
+    abort_breaks()?;
+    stop_breaks()
 }
 
 /// The time between two feeds at most after a service hangs, in ms, and the time the feed must

@@ -2657,9 +2657,29 @@ impl Processes {
         }
     }
 
+    /// The processes the records still hold as alive which the kernel says have ended: their
+    /// notices are not handled yet, or their pages are not back. SIGKILL does them no harm, and
+    /// they ended by themselves.
+    fn ended_unheard(&self) -> u32 {
+        // Deliberate breakage `break-stop-count-records`: the records alone are asked.
+        if cfg!(feature = "break-stop-count-records") {
+            return 0;
+        }
+        (0..RECORDS)
+            .filter(|&i| {
+                self.records.get(i).is_some_and(|r| {
+                    !matches!(r.state, State::Zombie(_))
+                        && sys::process_state(&r.process)
+                            .is_ok_and(|state| state != abi::ProcessState::Alive)
+                })
+            })
+            .count() as u32
+    }
+
     fn stop_kill(&mut self) {
+        let ended = self.ended_unheard();
         let (_, alive) = self.sweep(SIGKILL);
-        self.stop.killed(alive);
+        self.stop.killed(alive.saturating_sub(ended));
         self.stop_exit();
     }
 
@@ -5745,6 +5765,12 @@ impl Service<0> for Processes {
                 #[cfg(not(feature = "image-probe"))]
                 self.abort_load(index, Status::from_code(proto_process::AGAIN));
             }
+            return;
+        }
+        // The probe `probe-stop-unheard` (xtask user-flood stop): during a
+        // stop the end of a process stays unheard, as one whose notice is
+        // still queued when the wait is over.
+        if cfg!(feature = "probe-stop-unheard") && self.stop.running() {
             return;
         }
         // A loader that ended: its place and SetId go, and a SpawnStart
