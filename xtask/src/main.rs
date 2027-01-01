@@ -4370,6 +4370,8 @@ commands:
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
   posix-net clone-share-smp   the users' shares of netd's clones on two CPUs
   posix-net clone-share-break netd with no share of a user: `clone-share` must fail
+  posix-net stale-asks-break  netd keeps unread answers: `stale-asks` must fail
+  posix-net flood-fork        a second user forks beside a flood of the process service
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
             descriptors, 1 000 sockets, a fork and an exec with many
@@ -17935,6 +17937,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // also one of `posix-net`, on one instance.
         job("posix-net clone-share smp 2", posix_net::clone_share_smp),
         job("posix-net clone-share break", posix_net::clone_share_break),
+        // The places of netd's queue of identities that no session comes back for (#1837): the
+        // check `stale-asks` is one of `posix-net`, and this is its break.
+        job("posix-net stale-asks break", posix_net::stale_asks_break),
+        // A second user forks beside a flood of the process service, whose budget (#1825) netd's
+        // question about the user goes through.
+        job("posix-net flood-fork smp 4", posix_net::flood_fork_smp),
         // The TCP/IP stack of FreeBSD 15 (F-Stack) in a process, on its own
         // loopback: 16 MiB, 1 000 connections, its clock. Also in the group
         // `net`.

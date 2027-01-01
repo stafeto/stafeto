@@ -27,6 +27,9 @@ bench = false
 # Deliberate break of the posix-net check `clone-share` (`cargo xtask posix-net breaks`): a clone
 # counts for no user, and the bound of a tree is the only one (#1837).
 break-net-clone-share = []
+# Deliberate breakage only (cargo xtask posix-net stale-asks-break): an answer of the queue of
+# identities keeps its place until its session takes it or goes (#1837).
+break-net-stale-asks = []
 boot-peers = ["dep:zeroize"]
 # Deliberate break (`cargo xtask net-curl break-udp-close-drop`): a datagram socket closed with
 # datagrams still in its buffer is let go of at once, and they are lost. net-curl catches it by the

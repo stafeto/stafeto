@@ -433,6 +433,62 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
     made as i32
 }
 
+/// `sessions` clones of the network session, each of which then sends one CLONE with the
+/// process's identity and never repeats it, as a client that asks and goes silent (#1837). The
+/// process keeps the clones. Returns how many of them the service answered NEED_ID, or -1.
+pub fn net_ask_silent(sessions: u32) -> i32 {
+    let Some(own) = crate::net::session_passive() else {
+        return -1;
+    };
+    let Some(identity) = crate::process::identity() else {
+        return -1;
+    };
+    let mut request = Writer::new();
+    let written = proto_net::sockets::List::new(&[]).map(|mut list| {
+        list.asks = true;
+        proto_net::sockets::Request::Clone(list).write(&mut request)
+    });
+    if !matches!(written, Some(Ok(()))) {
+        return -1;
+    }
+    // The clones come first, each of the process's own session: a request through one takes a
+    // place of the queue, and none of them has asked before.
+    let mut made = [0; 16];
+    let mut count = 0;
+    let from = Handle::<Channel>::borrowed(own);
+    for (kept, slot) in CHAIN
+        .iter()
+        .filter(|kept| kept.load(Ordering::Relaxed) == 0)
+        .zip(made.iter_mut().take(sessions as usize))
+    {
+        let clone = crate::fork::asking(
+            &AtomicBool::new(false),
+            proto_net::NEED_ID,
+            Some(identity),
+            |identity| match identity {
+                Some(identity) => crate::fork::clone_with(&from, request.as_bytes(), identity),
+                None => rt::service::clone_session(&from, request.as_bytes()),
+            },
+        );
+        let Ok(clone) = clone else {
+            return -1;
+        };
+        *slot = clone.raw().0;
+        kept.store(clone.into_raw().0, Ordering::Relaxed);
+        count += 1;
+    }
+    let mut silent = 0;
+    for &raw in &made[..count] {
+        let session = Handle::<Channel>::borrowed(rt::abi::Handle(raw));
+        if let Err(status) = crate::fork::clone_with(&session, request.as_bytes(), identity)
+            && status.code() == proto_net::NEED_ID
+        {
+            silent += 1;
+        }
+    }
+    silent
+}
+
 /// `clones_fill` for the data file service (#1837): sessions kept until the service has no place
 /// for another. By CLONE (4) each holds the first description of the process and is made through
 /// the one before it, the process's session bound first when `identified`; by SESSION (5) each is

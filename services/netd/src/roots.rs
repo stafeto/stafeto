@@ -23,7 +23,7 @@
 //! count by.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use netd::identify::{ASKS, Waiting, Who, may_wait};
+use netd::identify::{ASKS, DONE, FREE, Place, QUEUED, STALE_NS, Waiting, Who, may_wait};
 use netd::switchlogic::tables::MAX_INSTANCES;
 use proto_process::retry::Retry;
 use rt::abi::{MESSAGE_MAX, Rights};
@@ -40,9 +40,13 @@ const BUFFER: usize = abi::INIT_MSGBUF as usize + (2 + MAX_INSTANCES) * 4096;
 /// generations, read-only, above the boot data's window.
 const GENERATIONS_AT: usize = 0x17_0000_0000;
 
+/// The level of the thread: it asks the process service beside the instances
+/// and above the programs.
+const OWN_LEVEL: u8 = levels::NETD_ROOTS.level;
+
 /// What the thread takes from the first one: the connection to init, the
-/// channel of the first instance (the root is a copy of it), the level and
-/// the service's process, to map the page in.
+/// channel of the first instance (the root is a copy of it), the level of the
+/// service, which the root has, and the service's process, to map the page in.
 static PARENT: AtomicU64 = AtomicU64::new(0);
 static CHANNEL: AtomicU64 = AtomicU64::new(0);
 static LEVEL: AtomicU64 = AtomicU64::new(1);
@@ -57,16 +61,8 @@ static STATE: AtomicU32 = AtomicU32::new(UNKNOWN);
 /// The copy with NOTIFY of the thread's channel, 0 until there is one.
 static WAKE: AtomicU64 = AtomicU64::new(0);
 
-/// The states of a place of the queue: free, being filled by an instance,
-/// filled, being asked about by the thread, answered.
-const FREE: u32 = 0;
-const FILLING: u32 = 1;
-const QUEUED: u32 = 2;
-const ASKING: u32 = 3;
-const DONE: u32 = 4;
-
 struct Slot {
-    state: AtomicU32,
+    place: Place,
     instance: AtomicU32,
     /// The label of the session, 0 once it went.
     label: AtomicU64,
@@ -77,11 +73,13 @@ struct Slot {
     index: AtomicU32,
     generation: AtomicU64,
     loader: AtomicU32,
+    /// When the answer came, in nanoseconds.
+    done_ns: AtomicU64,
 }
 
 static QUEUE: [Slot; ASKS] = [const {
     Slot {
-        state: AtomicU32::new(FREE),
+        place: Place::new(),
         instance: AtomicU32::new(0),
         label: AtomicU64::new(0),
         charged: AtomicU32::new(0),
@@ -90,6 +88,7 @@ static QUEUE: [Slot; ASKS] = [const {
         index: AtomicU32::new(0),
         generation: AtomicU64::new(0),
         loader: AtomicU32::new(0),
+        done_ns: AtomicU64::new(0),
     }
 }; ASKS];
 
@@ -117,13 +116,19 @@ pub fn start(
                 .guard(process)
                 .expect("the guard of a thread\'s stack"),
             0,
-            level,
+            OWN_LEVEL,
             abi::Policy::Fifo,
             BUFFER,
         )
     };
     match thread {
-        Ok(thread) if sys::thread_start(&thread).is_ok() => core::mem::forget(thread),
+        Ok(thread) if sys::thread_start(&thread).is_ok() => {
+            // The row clone-share of posix-net reads this line.
+            if let Ok(info) = sys::thread_info(&thread) {
+                rt::println!("net: the thread of the root runs at level {}", info.base);
+            }
+            core::mem::forget(thread)
+        }
         _ => {
             STATE.store(ABSENT, Ordering::Release);
             rt::println!(
@@ -139,18 +144,18 @@ extern "C" fn run(_: u64) -> ! {
     let parent = Handle::<Channel>::borrowed(abi::Handle(PARENT.load(Ordering::Acquire)));
     let channel = Handle::<Channel>::borrowed(abi::Handle(CHANNEL.load(Ordering::Acquire)));
     let level = LEVEL.load(Ordering::Acquire) as u8;
-    if !rt::roots::keep_until(&parent, &channel, proto_net::ROOT, level, "net") {
+    if !rt::roots::keep_until(&parent, &channel, proto_net::ROOT, OWN_LEVEL, level, "net") {
         STATE.store(ABSENT, Ordering::Release);
         sys::thread_exit()
     }
-    serve(&parent, level)
+    serve(&parent)
 }
 
 /// The thread's work once the root is registered: the page of the generations,
 /// then the queue.
-fn serve(parent: &Handle<Channel>, level: u8) -> ! {
-    let waits = sys::channel_create(level)
-        .and_then(|own| Waiter::new(&own, 0, level).map(|timer| (own, timer)));
+fn serve(parent: &Handle<Channel>) -> ! {
+    let waits = sys::channel_create(OWN_LEVEL)
+        .and_then(|own| Waiter::new(&own, 0, OWN_LEVEL).map(|timer| (own, timer)));
     let Ok((own, timer)) = waits else {
         STATE.store(ABSENT, Ordering::Release);
         sys::thread_exit()
@@ -211,28 +216,22 @@ fn mapped_notary(parent: &Handle<Channel>) -> Option<Handle<Channel>> {
 
 /// Vouch for the identity of `slot`, when it waits for that.
 fn answer(notary: &Handle<Channel>, slot: &Slot) {
-    if slot
-        .state
-        .compare_exchange(QUEUED, ASKING, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return;
-    }
-    let identity: Handle<Channel> =
-        Handle::from_raw(abi::Handle(slot.identity.load(Ordering::Acquire)));
-    let who = (slot.label.load(Ordering::SeqCst) != 0)
-        .then(|| vouch(notary, &identity))
-        .flatten();
-    drop(identity);
-    let Some(who) = who.filter(|_| slot.label.load(Ordering::SeqCst) != 0) else {
-        slot.state.store(FREE, Ordering::SeqCst);
+    let Some(there) = slot.place.start_asking() else {
         return;
     };
-    slot.uid.store(who.uid, Ordering::Relaxed);
-    slot.index.store(who.index, Ordering::Relaxed);
-    slot.generation.store(who.generation, Ordering::Relaxed);
-    slot.loader.store(u32::from(who.loader), Ordering::Relaxed);
-    slot.state.store(DONE, Ordering::SeqCst);
+    let identity: Handle<Channel> =
+        Handle::from_raw(abi::Handle(slot.identity.load(Ordering::Acquire)));
+    let who = there.then(|| vouch(notary, &identity)).flatten();
+    drop(identity);
+    if let Some(who) = who {
+        slot.uid.store(who.uid, Ordering::Relaxed);
+        slot.index.store(who.index, Ordering::Relaxed);
+        slot.generation.store(who.generation, Ordering::Relaxed);
+        slot.loader.store(u32::from(who.loader), Ordering::Relaxed);
+        slot.done_ns
+            .store(time::ticks_to_ns(time::now()), Ordering::Relaxed);
+    }
+    slot.place.finish(who.is_some());
 }
 
 /// What the process service says of the process whose identity session
@@ -265,15 +264,34 @@ pub fn generation(index: u32) -> u64 {
     unsafe { &*((GENERATIONS_AT + index as usize * 8) as *const AtomicU64) }.load(Ordering::Acquire)
 }
 
+/// The answers that no CLONE came for in `STALE_NS` give their places up.
+fn free_stale() {
+    // Deliberate break (`cargo xtask posix-net stale-asks-break`): an answer
+    // keeps its place until its session takes it or goes.
+    if cfg!(feature = "break-net-stale-asks") {
+        return;
+    }
+    let now = time::ticks_to_ns(time::now());
+    for slot in &QUEUE {
+        let word = slot.place.word();
+        if Place::phase(word) == DONE
+            && now.saturating_sub(slot.done_ns.load(Ordering::Relaxed)) >= STALE_NS
+        {
+            let _ = slot.place.free_done(word);
+        }
+    }
+}
+
 /// Queues the identity of the session `label` of `instance`, charged to
 /// `charged`, when it may wait (`netd::identify`); the handle closes when it
 /// may not.
 pub fn ask(instance: u8, label: u64, charged: u32, identity: Handle<Channel>) {
-    let Some((at, slot)) = QUEUE.iter().enumerate().find(|(_, slot)| {
-        slot.state
-            .compare_exchange(FREE, FILLING, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-    }) else {
+    free_stale();
+    let Some((at, slot)) = QUEUE
+        .iter()
+        .enumerate()
+        .find(|(_, slot)| slot.place.claim())
+    else {
         return;
     };
     slot.instance.store(u32::from(instance), Ordering::Relaxed);
@@ -284,7 +302,7 @@ pub fn ask(instance: u8, label: u64, charged: u32, identity: Handle<Channel>) {
     let others = QUEUE
         .iter()
         .enumerate()
-        .filter(|&(i, other)| i != at && other.state.load(Ordering::SeqCst) != FREE)
+        .filter(|&(i, other)| i != at && Place::phase(other.place.word()) != FREE)
         .map(|(_, other)| Waiting {
             instance: other.instance.load(Ordering::Relaxed) as u8,
             label: other.label.load(Ordering::Relaxed),
@@ -296,49 +314,51 @@ pub fn ask(instance: u8, label: u64, charged: u32, identity: Handle<Channel>) {
         charged,
     };
     if !may_wait(others, asking) {
-        slot.state.store(FREE, Ordering::SeqCst);
+        slot.place.filled(FREE);
         return;
     }
     slot.identity
         .store(identity.into_raw().0, Ordering::Release);
-    slot.state.store(QUEUED, Ordering::SeqCst);
+    slot.place.filled(QUEUED);
     let wake = WAKE.load(Ordering::Acquire);
     if wake != 0 {
         let _ = sys::notify(&Handle::<Channel>::borrowed(abi::Handle(wake)), 1);
     }
 }
 
+/// Whether `slot` holds a request of the session `label` of `instance`.
+fn of(slot: &Slot, instance: u8, label: u64) -> bool {
+    slot.instance.load(Ordering::Relaxed) == u32::from(instance)
+        && slot.label.load(Ordering::Relaxed) == label
+}
+
 /// The answer that waits for the session `label` of `instance`, which leaves
 /// the queue with it.
 pub fn take(instance: u8, label: u64) -> Option<Who> {
-    let slot = QUEUE.iter().find(|slot| {
-        slot.state.load(Ordering::SeqCst) == DONE
-            && slot.instance.load(Ordering::Relaxed) == u32::from(instance)
-            && slot.label.load(Ordering::Relaxed) == label
-    })?;
-    let who = Who {
-        uid: slot.uid.load(Ordering::Relaxed),
-        index: slot.index.load(Ordering::Relaxed),
-        generation: slot.generation.load(Ordering::Relaxed),
-        loader: slot.loader.load(Ordering::Relaxed) != 0,
-    };
-    slot.state.store(FREE, Ordering::SeqCst);
-    Some(who)
+    QUEUE.iter().find_map(|slot| {
+        let word = slot.place.word();
+        if Place::phase(word) != DONE || !of(slot, instance, label) {
+            return None;
+        }
+        let who = Who {
+            uid: slot.uid.load(Ordering::Relaxed),
+            index: slot.index.load(Ordering::Relaxed),
+            generation: slot.generation.load(Ordering::Relaxed),
+            loader: slot.loader.load(Ordering::Relaxed) != 0,
+        };
+        // Another instance may have given the answer up as stale meanwhile.
+        slot.place.free_done(word).then_some(who)
+    })
 }
 
 /// The session `label` of `instance` went: its places of the queue go.
 pub fn forget(instance: u8, label: u64) {
     for slot in &QUEUE {
-        if slot.state.load(Ordering::SeqCst) == FREE
-            || slot.instance.load(Ordering::Relaxed) != u32::from(instance)
-            || slot.label.load(Ordering::Relaxed) != label
-        {
-            continue;
+        loop {
+            let word = slot.place.word();
+            if Place::phase(word) == FREE || !of(slot, instance, label) || slot.place.leave(word) {
+                break;
+            }
         }
-        // A request the thread holds sees the label go and frees its place.
-        slot.label.store(0, Ordering::SeqCst);
-        let _ = slot
-            .state
-            .compare_exchange(DONE, FREE, Ordering::SeqCst, Ordering::SeqCst);
     }
 }

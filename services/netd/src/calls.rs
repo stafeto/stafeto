@@ -2562,11 +2562,10 @@ impl Net {
         offered: Option<Handle<Channel>>,
         asks: bool,
     ) -> Result<Option<u32>, u32> {
-        if !self.counts_users() {
+        // Until the thread can be asked (a boot, a restart) the bound of a
+        // tree applies: a fork waits for nothing.
+        if !self.counts_users() || crate::roots::state() == crate::roots::UNKNOWN {
             return Ok(None);
-        }
-        if crate::roots::state() == crate::roots::UNKNOWN {
-            return clone_user(None, asks).map(Some).ok_or(proto_net::NEED_ID);
         }
         let answered = crate::roots::take(self.instance, s.label());
         if let Some(who) = answered {

@@ -1025,6 +1025,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-net instances smp 2", 28),
     ("posix-net clone-share smp 2", 30),
     ("posix-net clone-share break", 30),
+    ("posix-net stale-asks break", 30),
+    ("posix-net flood-fork smp 4", 30),
     ("posix-random-rejoin-steps", 36),
     ("power button seen break", 21),
     ("random breaks", 37),

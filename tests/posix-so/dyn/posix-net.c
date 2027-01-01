@@ -4127,6 +4127,42 @@ static void clone_share(void)
 	REQUIRE(sched_setaffinity(0, sizeof all, &all) == 0);
 }
 
+extern int stafeto_probe_net_ask_silent(unsigned sessions);
+
+/* The queue of identities of the network service has 16 places. As many sessions of the
+ * superuser ask whom they are for and never repeat their request; the superuser still forks
+ * once the answers are old. */
+static void stale_asks(void)
+{
+	int up[2], down[2];
+	REQUIRE(pipe(up) == 0 && pipe(down) == 0);
+	pid_t silent = fork();
+	REQUIRE(silent >= 0);
+	if (silent == 0) {
+		close(up[0]);
+		close(down[1]);
+		int own = socket(AF_INET, SOCK_STREAM, 0);
+		int asked = own >= 0 ? stafeto_probe_net_ask_silent(16) : -2;
+		if (write(up[1], &asked, sizeof asked) != sizeof asked)
+			_exit(2);
+		char go;
+		_exit(read(down[0], &go, 1) == 0 ? 0 : 3);
+	}
+	close(up[1]);
+	close(down[0]);
+	int asked = -3;
+	REQUIRE(read(up[0], &asked, sizeof asked) == sizeof asked);
+	close(up[0]);
+	printf("posix-net: stale-asks note: %d sessions asked and went silent\n", asked);
+	fflush(stdout);
+	REQUIRE(asked == 16);
+	struct timespec old = { 0, 200000000 };
+	REQUIRE(nanosleep(&old, NULL) == 0);
+	REQUIRE(socket_and_fork(0, "the superuser") == 0);
+	close(down[1]);
+	REQUIRE(wait_exit(silent) == 0);
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -4206,7 +4242,56 @@ static const struct {
 	{ "home-fork", home_fork },
 	{ "reap-queue", reap_queue },
 	{ "clone-share", clone_share },
+	{ "stale-asks", stale_asks },
 };
+
+/* ---------------------------------------------------------------- a fork beside a flood
+ * (#1837, #1825): user 1000 calls the process service from four threads without a pause. The
+ * first fork of a process with a socket waits for a thread of netd to ask that service whom the
+ * clone is for, and must not run out of pauses. */
+enum { FLOODERS = 4, FLOOD_FORKS = 10 };
+
+static void *flooder(void *unused)
+{
+	(void)unused;
+	for (;;)
+		if (kill(getpid(), 0) != 0)
+			_exit(2);
+	return NULL;
+}
+
+static void flood_fork(void)
+{
+	int up[2];
+	REQUIRE(pipe(up) == 0);
+	pid_t flood = fork();
+	REQUIRE(flood >= 0);
+	if (flood == 0) {
+		close(up[0]);
+		if (setuid(1000) != 0)
+			_exit(3);
+		pthread_t t[FLOODERS];
+		for (int i = 0; i < FLOODERS; i++)
+			if (pthread_create(&t[i], NULL, flooder, NULL) != 0)
+				_exit(4);
+		if (write(up[1], "f", 1) != 1)
+			_exit(5);
+		for (;;)
+			pause();
+	}
+	close(up[1]);
+	char byte;
+	REQUIRE(read(up[0], &byte, 1) == 1);
+	close(up[0]);
+	int failed = 0;
+	for (int i = 0; i < FLOOD_FORKS; i++)
+		failed += socket_and_fork(1001, "user 1001") != 0;
+	REQUIRE(kill(flood, SIGKILL) == 0);
+	int status = 0;
+	REQUIRE(waitpid(flood, &status, 0) == flood && WIFSIGNALED(status));
+	printf("posix-net: flood-fork note: errors in %d of %d forks\n", failed, FLOOD_FORKS);
+	REQUIRE(failed == 0);
+}
 
 /* Checks that run alone, in a process that has made no socket yet (named on the line). */
 static const struct {
@@ -4214,6 +4299,7 @@ static const struct {
 	void (*run)(void);
 } SOLO[] = {
 	{ "instances", instances },
+	{ "flood-fork", flood_fork },
 };
 
 /* xtask takes each limit from the ABI or the service that owns it. */

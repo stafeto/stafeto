@@ -106,7 +106,7 @@ pub fn keep_flagged(
     who: &str,
     registered: &AtomicBool,
 ) -> ! {
-    if keep_until(parent, channel, label, level, who) {
+    if keep_until(parent, channel, label, level, level, who) {
         registered.store(true, Ordering::Release);
     }
     sys::thread_exit()
@@ -114,11 +114,14 @@ pub fn keep_flagged(
 
 /// The attempts of `keep`, for a thread that goes on with its own work afterwards: true once the
 /// root is registered, false when the image has no process service (or no timer to wait with).
+/// The attempts wait at `level`, the caller's; the handle of the root has `root_level`, the
+/// level its calls are served at.
 pub fn keep_until(
     parent: &Handle<Channel>,
     channel: &Handle<Channel>,
     label: u64,
     level: u8,
+    root_level: u8,
     who: &str,
 ) -> bool {
     let waits = sys::channel_create(level)
@@ -127,7 +130,7 @@ pub fn keep_until(
     let mut why = proto_wire::Status::Ok;
     loop {
         let ok = match notary(parent) {
-            Notary::Session(notary) => match register_status(&notary, channel, label, level) {
+            Notary::Session(notary) => match register_status(&notary, channel, label, root_level) {
                 Ok(()) => true,
                 Err(status) => {
                     why = status;
