@@ -408,6 +408,18 @@ pub unsafe extern "C" fn stafeto_memfd_create(name: *const c_char, flags: c_int)
     value(call(|| posix_abi::memfd::create(name, flags)).map(i64::from)) as c_int
 }
 
+/// Whether the calling thread runs inside a signal handler the layer counts (`stafeto_track_handlers`).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_in_handler() -> c_int {
+    c_int::from(posix_abi::handlers::active())
+}
+
+/// The layer counts the handlers it calls from now on.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_track_handlers() {
+    posix_abi::handlers::track();
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_close(fd: c_int) -> c_int {
     value(call(|| posix_abi::close(fd)).map(|()| 0)) as c_int

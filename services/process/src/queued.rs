@@ -168,7 +168,7 @@ impl Queued {
     /// holds SIGQUEUE_MAX - 1 of those (a sigqueue is limited at its
     /// sender).
     pub fn push(&mut self, record: usize, signal: u8, info: Info) -> bool {
-        let by_sigqueue = info.code == proto_process::SI_QUEUE;
+        let by_sigqueue = proto_process::by_queue(info.code);
         if self.free == NONE
             || (!by_sigqueue && usize::from(self.others[record]) >= SIGQUEUE_MAX - 1)
         {
@@ -307,7 +307,7 @@ impl Queued {
             self.tail[record] = before;
         }
         let info = self.entries[usize::from(at)].info;
-        if info.code == proto_process::SI_QUEUE {
+        if proto_process::by_queue(info.code) {
             // Only a sender that is still the process of its record counts.
             let row = &mut self.sent[(info.pid % RECORDS as u32) as usize];
             if row.pid == info.pid {

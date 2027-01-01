@@ -141,6 +141,8 @@ pub(crate) fn publish_initial() {
 static INFO_LOCK: LayerLock = LayerLock::raising();
 /// The top bit of the PID in `Taken::from`: the signal carries a value.
 const VALUED: u32 = 1 << 31;
+/// In `from`, with `VALUED`: the notice of an aio request. No process has this PID.
+const ASYNCIO_SENDER: u32 = VALUED - 1;
 struct Taken {
     /// The code and the status; for a signal that carries a value
     /// (sigqueue, a timer: `VALUED` in `from`) the bytes of sigval.
@@ -531,7 +533,7 @@ fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
     // A signal with a value has no status: the word holds the value, and
     // the top bit of the PID (PIDs stay below 2^31) says so. A timer has no
     // sender, so its PID 0 tells it from sigqueue.
-    let valued = info.si_code == proto_process::SI_QUEUE || info.si_code == proto_process::SI_TIMER;
+    let valued = proto_process::carries_value(info.si_code);
     let (word, mark) = if valued {
         (info.si_value, u64::from(VALUED))
     } else {
@@ -541,8 +543,14 @@ fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
         )
     };
     slot.code_status.store(word, Ordering::Relaxed);
+    // The notice of aio is the process's own: its PID's room says which it is.
+    let sender = if info.si_code == proto_process::SI_ASYNCIO {
+        ASYNCIO_SENDER
+    } else {
+        info.si_pid as u32 & !VALUED
+    };
     slot.from.store(
-        u64::from(info.si_pid as u32 & !VALUED) | mark | u64::from(info.si_uid) << 32,
+        u64::from(sender) | mark | u64::from(info.si_uid) << 32,
         Ordering::Release,
     );
 }
@@ -561,10 +569,16 @@ fn taken(block: &Block, signal: i32) -> SigInfo {
             code_status as u32 as i32
         } else if pid == 0 {
             proto_process::SI_TIMER
+        } else if pid == ASYNCIO_SENDER {
+            proto_process::SI_ASYNCIO
         } else {
             proto_process::SI_QUEUE
         },
-        si_pid: pid as i32,
+        si_pid: if valued && pid == ASYNCIO_SENDER {
+            crate::process::getpid()
+        } else {
+            pid as i32
+        },
         si_uid: (from >> 32) as u32,
         si_status: if valued {
             0
@@ -3208,9 +3222,7 @@ impl LinuxSigInfo {
             pad: 0,
             pid: info.si_pid,
             uid: info.si_uid,
-            value: if info.si_code == proto_process::SI_QUEUE
-                || info.si_code == proto_process::SI_TIMER
-            {
+            value: if proto_process::carries_value(info.si_code) {
                 info.si_value
             } else {
                 info.si_status as u32 as u64

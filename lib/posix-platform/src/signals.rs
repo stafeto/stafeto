@@ -215,8 +215,7 @@ pub unsafe extern "C" fn stafeto_sigtimedwait(
             info.cast::<u32>().add(5).write(taken.si_uid);
             // Linux keeps SIGCHLD's status, a queued signal's value
             // and a timer's value at the same place.
-            if taken.si_code == proto_process::SI_QUEUE || taken.si_code == proto_process::SI_TIMER
-            {
+            if proto_process::carries_value(taken.si_code) {
                 info.add(24).cast::<u64>().write_unaligned(taken.si_value);
             } else {
                 info.cast::<c_int>().add(6).write(taken.si_status);
@@ -244,7 +243,14 @@ pub extern "C" fn stafeto_killpg(pgrp: c_int, signal: c_int) -> c_int {
     value(call(|| posix_abi::process::killpg(pgrp, signal)).map(|()| 0)) as c_int
 }
 
-/// sigqueue through the process service: `value` is the bytes of the C
+/// `sigqueue` to the caller's own process with the code SI_ASYNCIO: 0, or the
+/// negated errno. `sigval` is as for `stafeto_sigqueue`.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_sigqueue_asyncio(signal: c_int, sigval: u64) -> c_int {
+    value(call(|| posix_abi::process::sigqueue_asyncio(signal, sigval)).map(|()| 0)) as c_int
+}
+
+/// sigqueue through the process service: `sigval` is the bytes of the C
 /// union sigval (a pointer or an int, as the caller stored it).
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_sigqueue(pid: c_int, signal: c_int, sigval: u64) -> c_int {

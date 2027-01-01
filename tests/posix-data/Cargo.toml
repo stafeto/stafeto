@@ -23,6 +23,7 @@ break-posix-truncate-synced = ["posix-crt/break-posix-truncate-synced"]
 break-posix-part-synced = ["posix-crt/break-posix-part-synced"]
 break-posix-close-handed = ["posix-crt/break-posix-close-handed"]
 break-posix-close-unmarked = ["posix-crt/break-posix-close-unmarked"]
+break-posix-aio-kind-asked = ["posix-crt/break-posix-aio-kind-asked"]
 
 [dependencies]
 # The layer with the data file service at /data (the features `data`, `layer` and `trace` of

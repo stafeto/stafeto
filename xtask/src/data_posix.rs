@@ -255,7 +255,7 @@ fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The checks of the atomic role, in the order the probe runs them.
-pub const ATOMIC_CHECKS: [&str; 20] = [
+pub const ATOMIC_CHECKS: [&str; 22] = [
     "1 MiB writes and reads never mix",
     "the service keeps no cell mapped",
     "O_APPEND 200 KiB records whole",
@@ -273,6 +273,8 @@ pub const ATOMIC_CHECKS: [&str; 20] = [
     "thread exit mid-call returns the cell",
     "handler write during a long write",
     "fork in a handler whose child returns",
+    "close in a handler during a large aio write",
+    "close in a handler with an aio request behind a lease",
     "fork and scm_rights with windows",
     "window pages come back",
     "restart during a long write",
@@ -1036,13 +1038,18 @@ pub fn absent_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The deliberate breaks of the service that `data-atomic` must catch, and the check each fails.
-pub const BREAKS: [(&str, &str); 3] = [
+pub const BREAKS: [(&str, &str); 4] = [
     (
         "break-datafs-lease-hold",
         "1 MiB writes and reads never mix",
     ),
     ("break-datafs-append-end", "O_APPEND 200 KiB records whole"),
     ("break-datafs-cell-kept", "the service keeps no cell mapped"),
+    // In a boot of its own: with no lease held, `fstat` answers at once.
+    (
+        "break-posix-aio-kind-asked",
+        "close in a handler with an aio request behind a lease",
+    ),
 ];
 
 /// The longest an atomic-break run lasts: a break is caught within minutes, and a run that is not
@@ -2709,9 +2716,15 @@ mod tests {
     }
 
     #[test]
-    fn the_breaks_of_the_atomic_probe_name_a_check_of_the_probe_and_a_feature_of_the_service() {
-        let manifest = include_str!("../../services/datafs/Cargo.toml");
+    fn the_breaks_of_the_atomic_probe_name_a_check_of_the_probe_and_a_feature_of_their_program() {
+        let service = include_str!("../../services/datafs/Cargo.toml");
+        let probe = include_str!("../../tests/posix-data/Cargo.toml");
         for (feature, check) in BREAKS {
+            let manifest = if feature.starts_with("break-posix-") {
+                probe
+            } else {
+                service
+            };
             assert!(ATOMIC_CHECKS.contains(&check), "{check}");
             assert!(manifest.contains(&format!("{feature} = [")), "{feature}");
         }
