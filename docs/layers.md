@@ -41,7 +41,7 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 | Places of the loaders one real user ID other than 0 holds at once, committed loads that wait for their take among them | 6 | `posix_spawn`, `exec` and the `fork` of a one-thread process of that user wait up to a second for a place and are then EAGAIN; a `fork` beside other threads is EAGAIN at once |
 | Quotas of the caller's record that a start by a user other than 0 leaves in the pool of the process service | 2 | `fork`, `posix_spawn` and `exec` of another user are ENOMEM |
 | Sessions of the data file service | 128 | a new session is refused with TABLE_FULL (ENFILE; EAGAIN for a fork or spawn) |
-| Sessions of one user other than 0 in the data file service | 64 | EMFILE for a new session, EAGAIN for a fork or spawn; such a user leaves 24 places free (#1837) |
+| Sessions of one user other than 0 in the data file service | 64 | EMFILE for a new session, EAGAIN for a fork or spawn; such a user leaves 24 places free (#1837). A user can hold more: a BIND, and the vouching after a `setuid`, move a session to its real user whatever that user holds, as when a server of root forks and drops to one user in each child. A restart of the service ends all sessions, and the new ones keep to the limit, so the processes of that user past it get EMFILE on `/data` until others of the user end |
 | Sessions of the data file service cloned before a BIND, for user 0 or for nobody | 16 | EAGAIN |
 | Descriptions open in the data file service | 256 | ENFILE |
 | Descriptions of one user other than 0 in the data file service | 128 | ENFILE; such a user leaves 24 places free (#1847) |
