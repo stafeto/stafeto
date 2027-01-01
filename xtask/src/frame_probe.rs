@@ -2719,7 +2719,7 @@ mod tests {
         // A slow compose or take in a frame with no line, or a told frame of the compose's.
         for slow in [
             many.replace("compose-max-us 564", "compose-max-us 17000"),
-            many.replace("take-max-us 36", "take-max-us 14000"),
+            many.replace("take-max-us 36", "take-max-us 17000"),
         ] {
             let e = share06(&told, &slow).unwrap_err();
             assert!(!e.contains(HOST_MARK), "{e}");
