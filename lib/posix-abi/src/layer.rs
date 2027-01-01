@@ -663,6 +663,19 @@ fn call_with(request: &[u8], take: bool) -> Result<Got, i32> {
 /// without SA_RESTART, a cancelled thread): a `rename` waits on, since `mv` and the editors that
 /// rename a file do not ask again.
 fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32> {
+    call_held(request, take, interruptible, None)
+}
+
+/// `call_full`; with `held`, an OPEN_PLACE whose answer a number waits for: signal handlers are
+/// held off from the send and stay held after an answer, for the caller to drop once the number is
+/// published. A send that a signal interrupts runs its handler first, and so does every wait.
+#[inline(never)]
+fn call_held(
+    request: &[u8],
+    take: bool,
+    interruptible: bool,
+    mut held: Option<(&mut Option<rt::upcall::DeferredEntry>, &crate::data::Number)>,
+) -> Result<Got, i32> {
     let mut bound = false;
     // The time of the first close of a session of this call (the service went): a request that only
     // reads is sent to each new instance until `RESEND_WINDOW_NS` have passed since then.
@@ -707,10 +720,26 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             forget(session);
             continue;
         }
+        if let Some((entry, number)) = held.as_mut() {
+            **entry = Some(rt::upcall::defer_entries().map_err(|_| EIO)?);
+            // A handler that ran before this pass forked: the number is the parent's, and the
+            // child's open begins again.
+            if !number.held() {
+                return Err(EIO);
+            }
+        }
         let reply = match rt::sys::send(&channel, request) {
             Ok(reply) => reply,
-            Err(Error::Interrupted) => continue,
+            Err(Error::Interrupted) => {
+                release(&mut held);
+                continue;
+            }
             Err(Error::PeerClosed) => {
+                // The service may have carried out the open of a number: its handlers stay held
+                // until the caller has its answer.
+                if n::replay_of(request).may_resend() {
+                    release(&mut held);
+                }
                 why!("the session closed: the service went");
                 forget(session);
                 // A request that only reads goes on with a session of the new instance, and again
@@ -769,6 +798,8 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
         if status == 0 || status == proto_fs::REDIRECT {
             return Ok(Got { raw });
         }
+        // Nothing was done: the handlers run before any wait.
+        release(&mut held);
         why!("call answered with status {status}");
         // A place is what STARTING and the busy status refuse; any other answer ends the wait.
         let refused = status == pure::STARTING || status == crate::data::busy_code();
@@ -1176,6 +1207,13 @@ fn behind_timer(
     *got = Ok(next);
 }
 
+/// Lets the handlers run that `call_held` holds off.
+fn release(held: &mut Option<(&mut Option<rt::upcall::DeferredEntry>, &crate::data::Number)>) {
+    if let Some((entry, _)) = held.as_mut() {
+        **entry = None;
+    }
+}
+
 fn write_failed<T>(_: T) -> i32 {
     ENAMETOOLONG
 }
@@ -1426,6 +1464,15 @@ fn ask(
     abs: &Abs,
     build: impl FnOnce(&Abs, &mut Writer) -> Result<(), i32>,
 ) -> Result<Answered, Next> {
+    ask_held(abs, build, None)
+}
+
+/// `ask`, with the handlers held off as `call_held` holds them.
+fn ask_held(
+    abs: &Abs,
+    build: impl FnOnce(&Abs, &mut Writer) -> Result<(), i32>,
+    held: Option<(&mut Option<rt::upcall::DeferredEntry>, &crate::data::Number)>,
+) -> Result<Answered, Next> {
     if !pure::belongs(abs.bytes()) {
         return Ok(Answered::Redirect {
             target: elsewhere(abs),
@@ -1434,7 +1481,7 @@ fn ask(
     }
     let mut w = Writer::new();
     build(abs, &mut w)?;
-    let got = call(w.as_bytes())?;
+    let got = call_held(w.as_bytes(), true, true, held)?;
     match proto_fs::Redirect::read_reply(got.raw.bytes()) {
         None => Ok(Answered::Done(got)),
         Some(Ok(redirect)) if redirect.index == 0 => {
@@ -1939,29 +1986,47 @@ fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
         let (mut gone, mut lapsed) = (false, false);
         loop {
             let place = number.place();
-            let got = match ask(at, |a, w| {
-                n::write_open_place(place, wire, a.bytes(), w).map_err(write_failed)
-            })? {
-                Answered::Done(got) => got,
-                Answered::Redirect { target, path } => {
+            // The handlers held for the open run when this goes: after the number is published,
+            // and before the number itself is given back.
+            let mut entry = None;
+            let answered = ask_held(
+                at,
+                |a, w| n::write_open_place(place, wire, a.bytes(), w).map_err(write_failed),
+                Some((&mut entry, &number)),
+            );
+            let got = match answered {
+                Err(_) if !number.held() => continue 'anew,
+                Err(next) => return Err(next),
+                Ok(Answered::Done(got)) => got,
+                Ok(Answered::Redirect { target, path }) => {
                     return Ok(Opened::Redirect { target, path });
                 }
             };
-            match n::OpenAnswer::read(got.raw.bytes()).map_err(|_| EIO)? {
+            let answer = n::OpenAnswer::read(got.raw.bytes()).map_err(|_| EIO)?;
+            if matches!(
+                answer,
+                n::OpenAnswer::NeedPlace | n::OpenAnswer::Lapsed | n::OpenAnswer::Gone
+            ) {
+                // Nothing was done: the handlers run before the next request.
+                drop(entry.take());
+            }
+            match answer {
                 n::OpenAnswer::NeedPlace if place.is_none() => crate::data::empty_place(&number)?,
                 n::OpenAnswer::Placed => {
                     let Some(fd) = number.opened(flags) else {
+                        // The place went (an `exec` of another thread that failed): a file that
+                        // was made or cut is not made or cut again.
+                        if flags & (O_CREAT | O_TRUNC) != 0 {
+                            return Err(EIO.into());
+                        }
                         continue 'anew;
                     };
-                    // The file is of the root's device (`fstat` of it says so, as `stat` of its
-                    // path).
-                    crate::data::mark_opened(fd);
                     return Ok(Opened::Fd(fd));
                 }
                 // The session of the place lost its identity between EMPTY and OPEN_INTO: after a
                 // `setuid` the data service asks for it again, and the process service may give no
                 // answer (no room for the copy of the identity session). BIND again, once.
-                n::OpenAnswer::Lapsed if !lapsed => {
+                n::OpenAnswer::Lapsed if !lapsed && !cfg!(feature = "break-posix-lapsed-final") => {
                     lapsed = true;
                     crate::data::bind_again()?;
                 }

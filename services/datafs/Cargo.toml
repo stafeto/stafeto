@@ -38,6 +38,8 @@ break-iostats-walk = ["datafs/break-iostats-walk"]
 # cache`): the sleep of a read of an EBS volume with the CPU free, whatever the disk service behind is. With
 # `count`, the line of the counters also says the cache hits and the CPU the worker used.
 probe-disk-delay = []
+# `cargo xtask layer-posix write`: the binding of one place goes before its OPEN_INTO.
+probe-place-lapse = []
 # `cargo xtask layer-posix lend-lock`: a MKDIR or a RENAME of a name with `lend-slow` in it takes 300 ms of the
 # worker's own time.
 probe-slow-change = []

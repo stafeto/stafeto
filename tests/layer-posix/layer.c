@@ -1794,23 +1794,27 @@ static int first(void) {
 #define LIMIT_PATH "/etc/w-limit"
 #define HELD_CAP 128
 
-/* Opens LIMIT_PATH for reading until an open is refused: how many, and errno says why. */
-static int hold_all(int *fds) {
+/* Opens `path` for reading until an open is refused: how many, and errno says why. */
+static int hold_all_of(const char *path, int *fds) {
     int n = 0;
-    while (n < HELD_CAP && (fds[n] = open(LIMIT_PATH, O_RDONLY | O_CLOEXEC)) >= 0) n++;
+    while (n < HELD_CAP && (fds[n] = open(path, O_RDONLY | O_CLOEXEC)) >= 0) n++;
     return n;
 }
+
+static int hold_all(int *fds) { return hold_all_of(LIMIT_PATH, fds); }
 
 static void drop_all(int *fds, int n) {
     while (n > 0) close(fds[--n]);
 }
 
-static int count_opens(void) {
+static int count_opens_of(const char *path) {
     int fds[HELD_CAP];
-    int n = hold_all(fds);
+    int n = hold_all_of(path, fds);
     drop_all(fds, n);
     return n;
 }
+
+static int count_opens(void) { return count_opens_of(LIMIT_PATH); }
 
 static int file_is_whole(void) {
     struct stat st;
@@ -1904,9 +1908,14 @@ static void jump_out(int sig) {
     siglongjmp(out_of_open, 1);
 }
 
+/* One fork for each open under way: a handler armed for it. Signals that came during a fork would
+ * otherwise fork again at the same place. */
+static volatile sig_atomic_t armed;
+
 static void fork_inside(int sig) {
     (void)sig;
-    if (forks >= 20) return;
+    if (!armed || forks >= 20) return;
+    armed = 0;
     forks++;
     pid_t pid = fork();
     if (pid == 0) in_child = 1;
@@ -1930,10 +1939,10 @@ static int stop_signals(pid_t sender) {
 }
 
 /* A jump out of a handler leaves an open at any place: no number and no place of it stays. */
-static int jumps_out_of_opens(void) {
+static int jumps_out_of_opens_of(const char *path) {
     /* A descriptor an earlier check left open goes first. */
     for (int fd = 3; fd < 16; fd++) close(fd);
-    int all = count_opens();
+    int all = count_opens_of(path);
     struct sigaction on = {.sa_handler = jump_out}, off = {.sa_handler = SIG_IGN};
     sigset_t one;
     sigemptyset(&one);
@@ -1948,15 +1957,172 @@ static int jumps_out_of_opens(void) {
     for (int fd = 3; fd < 16; fd++) close(fd);
     while (jumps < 100) {
         sigprocmask(SIG_UNBLOCK, &one, NULL);
-        int fd = open(LIMIT_PATH, O_RDONLY);
+        int fd = open(path, O_RDONLY);
         sigprocmask(SIG_BLOCK, &one, NULL);
         LP_CHECK(fd >= 0 && close(fd) == 0);
     }
     LP_CHECK(stop_signals(sender));
     LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0 && sigprocmask(SIG_UNBLOCK, &one, NULL) == 0);
-    int now = count_opens();
-    if (now != all) printf("layer-posix: %d opens before the jumps, %d after\n", all, now);
+    int now = count_opens_of(path);
+    if (now != all) printf("layer-posix: %d opens of %s before the jumps, %d after\n", all, path, now);
     LP_CHECK(now == all);
+    return 0;
+}
+
+static int jumps_out_of_opens(void) { return jumps_out_of_opens_of(LIMIT_PATH); }
+
+/* The same on the data volume, whose open has no place: a description that a jump leaves behind
+ * is one open less. */
+static int jumps_out_of_data_opens(void) {
+    LP_CHECK(put_file("/data/w-jump", "whole", 0644) == 0);
+    return jumps_out_of_opens_of("/data/w-jump");
+}
+
+/* A handler that forks while an open that makes or cuts a file is under way. */
+static volatile sig_atomic_t done_at_fork;
+static char fork_name[64];
+static int fork_cut;
+
+static void fork_at_open(int sig) {
+    (void)sig;
+    if (!armed || forks >= 20) return;
+    armed = 0;
+    int saved = errno;
+    struct stat st;
+    /* Whether the service had done the open's work by now. */
+    done_at_fork = stat(fork_name, &st) == 0 && (!fork_cut || st.st_size == 0);
+    forks++;
+    pid_t pid = fork();
+    if (pid == 0) in_child = 1;
+    else if (pid > 0) forked++;
+    errno = saved;
+}
+
+/* The exit code of the child that ends next, as `wait_ok` gives it. */
+static int wait_any(void) {
+    int status = 0;
+    if (waitpid(-1, &status, 0) < 0) return -1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 128 + (WTERMSIG(status) & 0x7f);
+}
+
+/* A fork in a handler never makes the child carry out a finished open again: a child forked after
+ * the file was made gets a descriptor of it, and no EEXIST for its own file. */
+static int fork_inside_creates_in(const char *dir) {
+    struct sigaction on = {.sa_handler = fork_at_open, .sa_flags = SA_RESTART}, off = {.sa_handler = SIG_IGN};
+    forks = forked = in_child = armed = fork_cut = 0;
+    LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    pid_t sender = signal_me();
+    LP_CHECK(sender > 0);
+    int bad = 0;
+    for (int i = 0; forks < 20 && i < 3000 && bad == 0; i++) {
+        snprintf(fork_name, sizeof fork_name, "%s/w-forked-%d", dir, i);
+        int before = forked;
+        armed = 1;
+        int fd = open(fork_name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        int refused = errno;
+        armed = 0;
+        /* A child forked before the service had the request starts the open itself, and one of
+         * the two then finds the file of the other. */
+        int second = fd < 0 && refused == EEXIST && !done_at_fork && (in_child || forked != before);
+        if (in_child) _exit(fd >= 0 || second ? 0 : 1);
+        if (fd >= 0) close(fd);
+        else if (!second) bad = refused;
+        for (; before < forked; before++)
+            if (wait_any() != 0) bad = -1;
+        unlink(fork_name);
+    }
+    LP_CHECK(stop_signals(sender));
+    LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
+    if (bad != 0) printf("layer-posix: a create beside a fork in %s: %d\n", dir, bad);
+    LP_CHECK(bad == 0);
+    return 0;
+}
+
+/* A child forked after the cut never cuts again: what the parent wrote at once stays. */
+static int fork_inside_cuts_of(const char *path) {
+    struct sigaction on = {.sa_handler = fork_at_open, .sa_flags = SA_RESTART}, off = {.sa_handler = SIG_IGN};
+    forks = forked = in_child = armed = 0;
+    fork_cut = 1;
+    snprintf(fork_name, sizeof fork_name, "%s", path);
+    LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    pid_t sender = signal_me();
+    LP_CHECK(sender > 0);
+    int bad = 0;
+    for (int i = 0; forks < 20 && i < 3000 && bad == 0; i++) {
+        if (put_file(path, "old bytes\n", 0644) != 0) bad = 1;
+        int before = forked;
+        armed = 1;
+        int fd = open(path, O_WRONLY | O_TRUNC);
+        armed = 0;
+        if (in_child) _exit(fd < 0 ? 1 : done_at_fork ? 0 : 3);
+        if (fd < 0 || pwrite(fd, "new", 3, 0) != 3 || close(fd) != 0) bad = 2;
+        for (; before < forked; before++) {
+            int code = wait_any();
+            if (code != 0 && code != 3) bad = 3;
+            if (code == 0 && !has_bytes(path, "new")) bad = 4;
+        }
+    }
+    LP_CHECK(stop_signals(sender));
+    LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
+    if (bad != 0) printf("layer-posix: a cut beside a fork of %s: %d\n", path, bad);
+    LP_CHECK(bad == 0);
+    return 0;
+}
+
+static int fork_inside_creates(void) { return fork_inside_creates_in("/etc"); }
+static int fork_inside_cuts(void) { return fork_inside_cuts_of("/etc/w-cut"); }
+static int fork_inside_data_creates(void) { return fork_inside_creates_in("/data"); }
+static int fork_inside_data_cuts(void) { return fork_inside_cuts_of("/data/w-cut"); }
+
+/* An openat against a directory of the layer of a file of the lower set, with a cut. */
+static int openat_cuts_a_lower_file(void) {
+    struct stat st;
+    int dir = open("/private", O_RDONLY | O_DIRECTORY);
+    LP_CHECK(dir >= 0);
+    int fd = openat(dir, "lower", O_WRONLY | O_TRUNC);
+    LP_CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_size == 0 && close(fd) == 0);
+    LP_CHECK(close(dir) == 0 && has_bytes("/private/lower", ""));
+    return 0;
+}
+
+#define MANY_PROCESSES 4
+
+/* The data file service of this run lets the binding of the place of the first open of this name
+ * go: the client binds again and the open goes on. */
+static int lapsed_binding(void) {
+    LP_CHECK(put_file("/etc/w-lapse", "whole", 0644) == 0);
+    int fd = open("/etc/w-lapse", O_RDONLY);
+    LP_CHECK(fd >= 0 && fd_has_bytes(fd, "whole") && close(fd) == 0);
+    return 0;
+}
+
+/* One of several processes of one user: it opens to its limit, gives back and opens again, beside
+ * the others, whose files count for the same user. */
+static int one_of_many(uid_t user) {
+    int fds[HELD_CAP];
+    if (setgid(user) != 0 || setuid(user) != 0) return 2;
+    for (int round = 0; round < 20; round++) {
+        int n = hold_all(fds);
+        int refused = errno;
+        if (n == HELD_CAP || (refused != EMFILE && refused != ENFILE)) return 3;
+        if (!file_is_whole()) return 4;
+        drop_all(fds, n);
+    }
+    return 0;
+}
+
+static int many_processes_of_one_user(void) {
+    LP_CHECK(put_file(LIMIT_PATH, "whole", 0666) == 0 && chmod(LIMIT_PATH, 0666) == 0);
+    int all = count_opens();
+    pid_t pid[MANY_PROCESSES];
+    for (int i = 0; i < MANY_PROCESSES; i++) {
+        pid[i] = fork();
+        LP_CHECK(pid[i] >= 0);
+        if (pid[i] == 0) _exit(one_of_many(1000));
+    }
+    for (int i = 0; i < MANY_PROCESSES; i++) LP_CHECK(wait_ok(pid[i]) == 0);
+    LP_CHECK(count_opens() == all && file_is_whole());
     return 0;
 }
 
@@ -1968,9 +2134,11 @@ static int fork_inside_opens(void) {
     forks = forked = in_child = 0;
     pid_t sender = signal_me();
     LP_CHECK(sender > 0);
-    while (forks < 20) {
+    for (int i = 0; forks < 20 && i < 3000; i++) {
         char got[4];
+        armed = 1;
         int fd = open(LIMIT_PATH, O_RDONLY);
+        armed = 0;
         int child_of_the_open = in_child;
         /* The two processes may share the description: the read is at a position of its own. It
          * starts after the first byte, so that it takes a message: a fork inside a fill of the
@@ -1982,6 +2150,7 @@ static int fork_inside_opens(void) {
         if (in_child) _exit(!child_of_the_open || ok ? 0 : 1);
         LP_CHECK(ok);
     }
+    LP_CHECK(forks >= 20);
     LP_CHECK(stop_signals(sender));
     LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
     for (int i = 0; i < forked; i++) {
@@ -2001,6 +2170,16 @@ static void *open_for_ever(void *arg) {
         if (fd >= 0) close(fd);
         opening++;
     }
+}
+
+/* Three threads that open at once: an exec finds places held by more of them, and a busier service
+ * leaves more of their requests untaken, where the thread can be stopped. */
+static int start_openers(void) {
+    for (int i = 0; i < 3; i++) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, open_for_ever, NULL) != 0) return -1;
+    }
+    return 0;
 }
 
 /* The role "places": the image an exec starts holds as many files as the role was told. */
@@ -2024,9 +2203,8 @@ static int exec_and_spawn_during_opens(void) {
         pid_t pid = fork();
         LP_CHECK(pid >= 0);
         if (pid == 0) {
-            pthread_t thread;
             struct timespec pause = {0, 1000000 + i * 97000};
-            if (pthread_create(&thread, NULL, open_for_ever, NULL) != 0) _exit(2);
+            if (start_openers() != 0) _exit(2);
             nanosleep(&pause, NULL);
             execve("/bin/layer-posix", argv, environ);
             _exit(3);
@@ -2036,9 +2214,8 @@ static int exec_and_spawn_during_opens(void) {
     pid_t opener = fork();
     LP_CHECK(opener >= 0);
     if (opener == 0) {
-        pthread_t thread;
         char *spawned[] = {"layer-posix", "places", want, NULL};
-        if (pthread_create(&thread, NULL, open_for_ever, NULL) != 0) _exit(2);
+        if (start_openers() != 0) _exit(2);
         for (int i = 0; i < 10; i++) {
             pid_t child;
             if (posix_spawn(&child, "/bin/layer-posix", NULL, NULL, spawned, environ) != 0) _exit(3);
@@ -2108,6 +2285,14 @@ static int write_first(void) {
     run_check("a fork inside an open opens in both processes", fork_inside_opens);
     run_check("an exec or a spawn during an open takes no place of it", exec_and_spawn_during_opens);
     run_check("an open goes on through a change of the user", seteuid_during_opens);
+    run_check("a fork inside a create makes no second open of it", fork_inside_creates);
+    run_check("a fork inside a cut cuts once", fork_inside_cuts);
+    run_check("a jump out of an open of the data volume loses no description", jumps_out_of_data_opens);
+    run_check("a fork inside a create on the data volume makes no second open of it", fork_inside_data_creates);
+    run_check("a fork inside a cut on the data volume cuts once", fork_inside_data_cuts);
+    run_check("an openat against a directory of the layer cuts a lower file", openat_cuts_a_lower_file);
+    run_check("many processes of one user open up to their share", many_processes_of_one_user);
+    run_check("an open goes on through a lapsed binding", lapsed_binding);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;

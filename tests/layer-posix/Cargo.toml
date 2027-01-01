@@ -45,6 +45,7 @@ break-adopt-unbound = ["posix-crt/break-adopt-unbound"]
 break-posix-place-unowed = ["posix-crt/break-posix-place-unowed"]
 break-posix-exec-places = ["posix-crt/break-posix-exec-places"]
 break-posix-open-forked = ["posix-crt/break-posix-open-forked"]
+break-posix-lapsed-final = ["posix-crt/break-posix-lapsed-final"]
 # The probe of the restarts of the layer service and the data file service in the middle of a call
 # (`cargo xtask layer-posix restart`).
 phase-restart = []

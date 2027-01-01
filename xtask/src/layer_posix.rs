@@ -140,7 +140,7 @@ const PASSED_REREAD: &str = "layer-posix: reread checks passed";
 
 /// The checks of the write phase (`cargo xtask layer-posix write`): the changes of names on the
 /// layer, in the order the probe runs them.
-pub const WRITE_CHECKS: [&str; 20] = [
+pub const WRITE_CHECKS: [&str; 28] = [
     "a file is created and written",
     "a file of the layer is rewritten",
     "directories are made and removed",
@@ -161,6 +161,14 @@ pub const WRITE_CHECKS: [&str; 20] = [
     "a fork inside an open opens in both processes",
     "an exec or a spawn during an open takes no place of it",
     "an open goes on through a change of the user",
+    "a fork inside a create makes no second open of it",
+    "a fork inside a cut cuts once",
+    "a jump out of an open of the data volume loses no description",
+    "a fork inside a create on the data volume makes no second open of it",
+    "a fork inside a cut on the data volume cuts once",
+    "an openat against a directory of the layer cuts a lower file",
+    "many processes of one user open up to their share",
+    "an open goes on through a lapsed binding",
 ];
 
 /// The checks of the second boot of the write probe, on the disk the first one left.
@@ -175,7 +183,7 @@ pub const REREAD_CHECKS: [&str; 5] = [
 /// The breaks of the layer service and of the C library (`break-posix-`) the write probe must catch: the feature, the phase whose probe
 /// must fail (the second boot reads what the first left) and the check that must be one of the
 /// failures.
-pub const WRITE_BREAKS: [(&str, bool, &str); 6] = [
+pub const WRITE_BREAKS: [(&str, bool, &str); 7] = [
     // The sticky bit of a directory is not looked at by a removal or a rename.
     ("break-layerd-sticky", false, "a sticky directory is kept"),
     // The mark of the deletion of a lower name is not written to the volume: the index hides the
@@ -204,6 +212,11 @@ pub const WRITE_BREAKS: [(&str, bool, &str); 6] = [
         "break-posix-exec-places",
         false,
         "an exec or a spawn during an open takes no place of it",
+    ),
+    (
+        "break-posix-lapsed-final",
+        false,
+        "an open goes on through a lapsed binding",
     ),
 ];
 
@@ -1147,6 +1160,8 @@ pub fn boot_breaks(machine: &qemu::Machine) -> Result<(), String> {
 
 const WRITE_PROBE: &[&str] = &["phase-write"];
 const REREAD_PROBE: &[&str] = &["phase-reread"];
+/// The data file service of the changes: the binding of one place goes (`probe-place-lapse`).
+const WRITE_DATAFS: &[&str] = &["probe-place-lapse"];
 
 /// The write probe: the changes of names on the layer in one boot, and a second boot on the same disk
 /// that reads what the first left (the names, the marks, the opaque directory, the links, the
@@ -1157,6 +1172,7 @@ pub fn write(machine: &qemu::Machine) -> Result<(), String> {
         machine,
         Build {
             probe: WRITE_PROBE,
+            datafs: WRITE_DATAFS,
             ..Build::default()
         },
         &disk,
@@ -1198,13 +1214,14 @@ fn write_break_builds(feature: &'static str) -> (Build, Build) {
     } else {
         WRITE_PROBE
     };
-    let build = |probe| Build {
+    let build = |probe, datafs| Build {
         probe,
+        datafs,
         layerd: if library { &[] } else { one },
         light: true,
         ..Build::default()
     };
-    (build(write), build(REREAD_PROBE))
+    (build(write, WRITE_DATAFS), build(REREAD_PROBE, &[]))
 }
 
 /// The image programs of every build of the breaks that build light, in the order of the
