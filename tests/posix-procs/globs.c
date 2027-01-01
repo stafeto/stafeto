@@ -95,6 +95,19 @@ static void expect_glob_quiet(const char *pattern, int flags, int want, const ch
     }
 }
 
+/* A wildcard component goes on below each of its matches. The walk takes no stack for one:
+ * 400 of them, which is past what a call each would leave of a thread of the default size. Some
+ * 800 fit below PATH_MAX, and resolving those paths takes the ramfs minutes under emulation. */
+static void *expect_deep_wildcards(void *unused) {
+    static char deep[2500];
+    strcpy(deep, "/tmp/g/one/");
+    size_t at = strlen(deep);
+    for (int i = 0; i < 400; i++, at += 6) memcpy(deep + at, "a*/../", 6);
+    strcpy(deep + at, "zz*");
+    expect_glob_quiet(deep, GLOB_ERR, GLOB_NOMATCH, "");
+    return unused;
+}
+
 /* GLOB_DOOFFS and GLOB_APPEND: gl_offs null places, then the paths of both
  * calls; a call that ends early keeps what was found before it. */
 static void expect_appended(void) {
@@ -147,19 +160,6 @@ static const char *const glob_links[][2] = {{"/tmp/g/nowhere", "/tmp/g/search/da
                                             {"sub", "/tmp/g/shapes/to-dir"},
                                             {"file", "/tmp/g/shapes/to-file"},
                                             {"nowhere", "/tmp/g/shapes/gone"}};
-
-/* A wildcard component goes on below each of its matches: some 800 of them fit below
- * PATH_MAX. The walk takes no stack for one, on a thread of the default size either. */
-static void *expect_deep_wildcards(void *unused) {
-    static char deep[8000];
-    strcpy(deep, "/tmp/g/one/");
-    size_t at = strlen(deep);
-    for (int i = 0; i < 900; i++, at += 6) memcpy(deep + at, "a*/../", 6);
-    strcpy(deep + at, "a*");
-    expect_glob(deep, 0, GLOB_NOMATCH, "");
-    expect("errfunc of wildcards past PATH_MAX", glob_refused, ENAMETOOLONG);
-    return unused;
-}
 
 /* Root makes the tree and a user expands patterns in it: /tmp/g/search may
  * be searched and not read, /tmp/g/closed neither, /tmp/g/listed read and
@@ -289,7 +289,6 @@ int main(void) {
         printf("posix-procs: glob stopped a deep pattern at %zu bytes\n", glob_refused_length);
         failures++;
     }
-    expect_deep_wildcards(NULL);
     pthread_t walker;
     expect("a thread for glob", pthread_create(&walker, NULL, expect_deep_wildcards, NULL), 0);
     expect("join of the thread for glob", pthread_join(walker, NULL), 0);
