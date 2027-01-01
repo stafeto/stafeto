@@ -8,7 +8,8 @@
 //! whole, and `read_volatile` does not promise the form. The read has acquire
 //! semantics, so that a register where nothing answers may end this program
 //! alone (rt::mmio, stafeto#1627). The host's tests build the volatile
-//! accesses of core in their place.
+//! accesses of core in their place. A `nop` follows each access, as in
+//! rt::mmio, for the erratum 835769.
 
 /// Reads the 32-bit register at `addr`.
 ///
@@ -25,6 +26,7 @@ pub unsafe fn read32(addr: usize) -> u32 {
         unsafe {
             core::arch::asm!(
                 "ldar {v:w}, [{a}]",
+                "nop",
                 a = in(reg) addr,
                 v = out(reg) value,
                 options(nostack, preserves_flags)
@@ -51,6 +53,7 @@ pub unsafe fn write32(addr: usize, value: u32) {
     unsafe {
         core::arch::asm!(
             "str {v:w}, [{a}]",
+            "nop",
             a = in(reg) addr,
             v = in(reg) value,
             options(nostack, preserves_flags)

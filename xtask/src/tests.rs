@@ -2339,13 +2339,12 @@ fn probe_scratch_names_use_the_job_sequence() {
     assert!(found.is_empty(), "use crate::unique_id(): {found:?}");
 }
 
-/// Each access of arch::mmio and rt::mmio is one `ldr` or `str` (or a
-/// byte of it; rt::mmio reads with `ldar`, stafeto#1627) with the address
-/// in a register, with no writeback
-/// and no pair, or the `dmb oshst` of `wmb` [G34]: a hypervisor
-/// emulates only such an access from the syndrome. In rt::mmio a `nop`
-/// follows each access, so that no multiply of a caller comes right after
-/// it (the Cortex-A53 erratum 835769).
+/// Each access of the files that reach device registers with assembly is one
+/// `ldr` or `str` (or a byte or a half of it; the programs read with `ldar`,
+/// stafeto#1627) with the address in a register, with no writeback and no
+/// pair, or the `dmb oshst` of `wmb` [G34]: a hypervisor emulates only such
+/// an access from the syndrome. A `nop` follows each access, so that no
+/// multiply of a caller comes right after it (the Cortex-A53 erratum 835769).
 #[test]
 fn mmio_is_one_plain_load_or_store() {
     let kernel = [
@@ -2353,11 +2352,8 @@ fn mmio_is_one_plain_load_or_store() {
         "str {v:w}, [{a}]",
         "ldrb {v:w}, [{a}]",
         "strb {v:w}, [{a}]",
-        "ldrh {v:w}, [{a}]",
-        "strh {v:w}, [{a}]",
         "ldr {v}, [{a}]",
         "str {v}, [{a}]",
-        "dmb oshst",
     ];
     let programs = [
         "ldar {v:w}, [{a}]",
@@ -2368,35 +2364,45 @@ fn mmio_is_one_plain_load_or_store() {
         "strh {v:w}, [{a}]",
         "ldar {v}, [{a}]",
         "str {v}, [{a}]",
-        "dmb oshst",
     ];
-    for (file, allowed, padded) in [
-        ("karch/src/mmio.rs", kernel, false),
-        ("lib/rt/src/mmio.rs", programs, true),
+    for (file, allowed) in [
+        ("karch/src/mmio.rs", &kernel[..]),
+        ("lib/rt/src/mmio.rs", &programs[..]),
+        ("lib/ena/src/mmio.rs", &programs[..]),
+        ("lib/nvme/src/mmio.rs", &programs[..]),
+        ("lib/virtio-net/src/mmio.rs", &programs[..]),
     ] {
         let text = std::fs::read_to_string(root().join(file)).expect("an mmio file");
         let mut accesses = 0;
-        for line in text.lines().filter(|line| line.contains("asm!(")) {
-            // The template, and no second template after it but the `nop` of rt::mmio.
-            let template = line
-                .split_once("asm!(\"")
-                .and_then(|(_, rest)| rest.split_once('"'))
-                .and_then(|(template, rest)| {
-                    let rest = match rest.strip_prefix(", \"nop\"") {
-                        Some(rest) if padded => rest,
-                        None if !padded || template == "dmb oshst" => rest,
-                        _ => return None,
-                    };
-                    (!rest.starts_with(", \"")).then_some(template)
-                });
-            assert!(
-                template.is_some_and(|t| allowed.contains(&t)),
-                "{file}: {line}"
-            );
-            accesses += 1;
+        for templates in asm_templates(&text) {
+            match templates[..] {
+                ["dmb oshst"] => {}
+                [access, "nop"] if allowed.contains(&access) => accesses += 1,
+                _ => panic!("{file}: asm!({templates:?})"),
+            }
         }
         assert!(accesses > 0, "{file} has no access");
     }
+}
+
+/// The templates of each `asm!` of `text`: the string literals it starts with,
+/// on one line or on several.
+fn asm_templates(text: &str) -> Vec<Vec<&str>> {
+    text.split("asm!(")
+        .skip(1)
+        .map(|mut rest| {
+            let mut templates = Vec::new();
+            while let Some((template, after)) = rest
+                .trim_start()
+                .strip_prefix('"')
+                .and_then(|quoted| quoted.split_once('"'))
+            {
+                templates.push(template);
+                rest = after.strip_prefix(',').unwrap_or("");
+            }
+            templates
+        })
+        .collect()
 }
 
 /// The LPI's line shares the prefix of the line's path and is passed
