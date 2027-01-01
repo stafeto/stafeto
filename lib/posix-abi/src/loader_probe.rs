@@ -406,6 +406,7 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
                     &AtomicBool::new(false),
                     proto_net::NEED_ID,
                     Some(identity),
+                    crate::fork::ask_until(true),
                     |identity| match identity {
                         Some(identity) => {
                             crate::fork::clone_with(&from, request.as_bytes(), identity)
@@ -464,6 +465,7 @@ pub fn net_askers_make(sessions: u32) -> i32 {
             &AtomicBool::new(false),
             proto_net::NEED_ID,
             Some(identity),
+            crate::fork::ask_until(true),
             |identity| match identity {
                 Some(identity) => crate::fork::clone_with(&from, request.as_bytes(), identity),
                 None => rt::service::clone_session(&from, request.as_bytes()),
