@@ -551,12 +551,19 @@ pub fn client_services_verdict(lines: &[String]) -> Result<String, String> {
     Ok(said.join(", "))
 }
 
+/// The longest gap in a step of the process service. Its loop runs under a budget: a step in
+/// which the budget ends goes on at level 32 behind what runs there and above, until the
+/// budget comes back, one period later at most; a client above 32 that asks lends it its
+/// level. The rest of the step is held under 0.9 of term B as any step of a service is. The
+/// counter runs at 62.5 MHz under `-icount`.
+const GAP_MAX: u64 = levels::POSIX.budget().t_ns * 625 / 10_000 + gpu_probe::STEP_MAX;
+
 /// The process service's gaps and the reaper (the steps image): every gap of a step of the
 /// service (`service gap: 1 kind K G ticks of A`, the time the step's own thread did not run
-/// and did not wait) is at most 0.9 of term B, every close of the reaper (`posix-process:
-/// reaper level L N ticks`) ran at a level of at most 31, and the report names the longest
-/// close and the longest notice step of each detail (0x1000 the first part of an exit, 0x8000
-/// its second part, 0x2000 and up the portions of a load).
+/// and did not wait) is at most GAP_MAX, every close of the reaper (`posix-process: reaper
+/// level L N ticks`) ran at a level of at most 31, and the report names the longest close and
+/// the longest notice step of each detail (0x1000 the first part of an exit, 0x8000 its
+/// second part, 0x2000 and up the portions of a load).
 pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
     let mut gap = 0;
     let mut closed = (0u64, 0u64);
@@ -642,10 +649,10 @@ pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
             _ => {}
         }
     }
-    if gap > gpu_probe::STEP_MAX {
+    if gap > GAP_MAX {
         return Err(format!(
-            "the process service: a gap of {gap} ticks in a step, over 0.9 of term B ({})",
-            gpu_probe::STEP_MAX
+            "the process service: a gap of {gap} ticks in a step, over a period of its budget \
+             and 0.9 of term B ({GAP_MAX})"
         ));
     }
     details.sort_unstable();
@@ -1358,6 +1365,9 @@ mod tests {
             said.contains("detail 0x1000 6500, detail 0x8000 9900"),
             "{said}"
         );
+        let mut spent = ok.clone();
+        spent.push("service gap: 1 kind 64 529409 ticks of 540012".to_owned());
+        assert!(process_service_verdict(&spent).is_ok());
         let mut wide = ok.clone();
         wide.push("service gap: 1 kind 64 1218768 ticks of 1230164".to_owned());
         assert!(process_service_verdict(&wide).is_err());
