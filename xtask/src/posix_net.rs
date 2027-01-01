@@ -125,6 +125,9 @@ const BIND_REPEAT: &str = "bind-repeat";
 /// The check of a bind when the network service never gets its session with the process service;
 /// it runs alone.
 const BIND_SILENT: &str = "bind-silent";
+/// The check of how long a thread stands while another forks and netd is slow to learn the
+/// identity of the CLONE; it runs alone.
+const FORK_STALL: &str = "fork-stall";
 
 /// The image of the run with the counted steps of the network service and
 /// the pipe service (the passes of SCM_RIGHTS wait there).
@@ -194,7 +197,7 @@ fn checks(
     // of the list of the full run).
     let wanted: Vec<&str> = if only.as_deref() == Some(SOLO) {
         vec![SOLO]
-    } else if let Some(alone) = [FLOOD_FORK, BIND_FLOOD, BIND_REPEAT, BIND_SILENT]
+    } else if let Some(alone) = [FLOOD_FORK, BIND_FLOOD, BIND_REPEAT, BIND_SILENT, FORK_STALL]
         .into_iter()
         .find(|&name| only.as_deref() == Some(name))
     {
@@ -258,6 +261,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
     }
     if args == [BIND_REPEAT] {
         return run_bind_check(BIND_REPEAT, bind_flood_programs());
+    }
+    if args == [FORK_STALL] {
+        return run_bind_check(FORK_STALL, fork_stall_programs());
     }
     if args == [BIND_FLOOD] {
         return bind_flood();
@@ -355,6 +361,12 @@ fn bind_silent_break_programs() -> &'static [crate::ImageProgram] {
     LIST.get_or_init(|| with_netd(&["instances-2", "probe-no-notary", "break-net-silent-wait"]))
 }
 
+/// The programs whose netd takes 300 ms to learn the identity of a CLONE.
+fn fork_stall_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| with_netd(&["instances-2", "probe-slow-vouch", "probe-slow-clone-vouch"]))
+}
+
 fn run_bind_check(check: &str, programs: &'static [crate::ImageProgram]) -> Result<(), String> {
     probe_image(
         &qemu::VIRT,
@@ -364,12 +376,13 @@ fn run_bind_check(check: &str, programs: &'static [crate::ImageProgram]) -> Resu
     )
 }
 
-/// `bind-flood`: the network answers beside the binds that wait, 16 binds at once all succeed,
-/// and a bind with no process service to ask ends.
+/// `bind-flood`: the network answers beside the binds that wait, 16 binds at once all succeed, a
+/// bind with no process service to ask ends, and a fork beside a thread does not hold it long.
 pub fn bind_flood() -> Result<(), String> {
     run_bind_check(BIND_FLOOD, bind_flood_programs())?;
     run_bind_check(BIND_REPEAT, bind_flood_programs())?;
-    run_bind_check(BIND_SILENT, bind_silent_programs())
+    run_bind_check(BIND_SILENT, bind_silent_programs())?;
+    run_bind_check(FORK_STALL, fork_stall_programs())
 }
 
 /// Takes the failure `why` of a break's run, which must name `said`.
@@ -384,25 +397,13 @@ fn caught(run: Result<(), String>, what: &str, said: &str) -> Result<(), String>
     }
 }
 
-/// The deliberate breaks of the three rows: netd waits for the process service in its loop
-/// (`break-net-bind-vouch`: a call that asks nobody waits behind the binds), the library answers
-/// the first ENOBUFS (`break-bind-no-repeat`, a second run of the row in a child process with
-/// libc.so built with it), and a request waits without a bound (`break-net-silent-wait`).
-pub fn bind_flood_break() -> Result<(), String> {
-    caught(
-        run_bind_check(BIND_FLOOD, bind_break_programs()),
-        "bind-flood",
-        "bind-flood failed: late <= BIND_LATE_MOST",
-    )?;
-    caught(
-        run_bind_check(BIND_SILENT, bind_silent_break_programs()),
-        "bind-silent",
-        "timed out waiting for a line of posix-net",
-    )?;
+/// A run of the row `check` in a child process with libc.so built with the break `feature`;
+/// libc.so is built again as it was at the end.
+fn library_break(check: &str, feature: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let out = std::process::Command::new(&exe)
-        .args(["posix-net", BIND_REPEAT])
-        .env("STAFETO_LAYER_EXTRA_FEATURES", "break-bind-no-repeat")
+        .args(["posix-net", check])
+        .env("STAFETO_LAYER_EXTRA_FEATURES", feature)
         .output()
         .map_err(|e| e.to_string())?;
     let text =
@@ -412,9 +413,12 @@ pub fn bind_flood_break() -> Result<(), String> {
         .status()
         .map_err(|e| e.to_string())?;
     if !restored.success() {
-        return Err("posix-net bind-repeat break: libc.so was not built again".to_owned());
+        return Err(format!(
+            "posix-net {check} break: libc.so was not built again"
+        ));
     }
-    for line in text.lines().filter(|l| l.contains("bind-repeat note")) {
+    let note = format!("{check} note");
+    for line in text.lines().filter(|l| l.contains(&note)) {
         println!("{line}");
     }
     let run = if out.status.success() {
@@ -427,7 +431,27 @@ pub fn bind_flood_break() -> Result<(), String> {
             .unwrap_or("no verdict")
             .to_owned())
     };
-    caught(run, "bind-repeat", "bind-repeat failed")
+    caught(run, check, &format!("{check} failed"))
+}
+
+/// The deliberate breaks of the four rows: netd waits for the process service in its loop
+/// (`break-net-bind-vouch`: a call that asks nobody waits behind the binds), a request waits
+/// without a bound (`break-net-silent-wait`), and in libc.so the first ENOBUFS is the answer
+/// (`break-bind-no-repeat`) and a fork beside threads asks for a second
+/// (`break-fork-threads-full-wait`).
+pub fn bind_flood_break() -> Result<(), String> {
+    caught(
+        run_bind_check(BIND_FLOOD, bind_break_programs()),
+        "bind-flood",
+        "bind-flood failed: late <= BIND_LATE_MOST",
+    )?;
+    caught(
+        run_bind_check(BIND_SILENT, bind_silent_break_programs()),
+        "bind-silent",
+        "timed out waiting for a line of posix-net",
+    )?;
+    library_break(BIND_REPEAT, "break-bind-no-repeat")?;
+    library_break(FORK_STALL, "break-fork-threads-full-wait")
 }
 
 /// `clone-share` on two CPUs: the flood and the forks on the instance of the second one, away

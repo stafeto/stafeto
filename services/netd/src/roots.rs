@@ -293,6 +293,9 @@ fn answer(notary: &Handle<Channel>, slot: &Slot) {
     if there && slot.replies.load(Ordering::SeqCst) != 0 {
         slow_vouch(OWN_LEVEL);
     }
+    if there && slot.replies.load(Ordering::SeqCst) == 0 {
+        slow_clone_vouch(OWN_LEVEL);
+    }
     let who = there.then(|| vouch(notary, identity)).flatten();
     if slot.replies.load(Ordering::SeqCst) != 0 {
         return tell(slot, there, who);
@@ -324,16 +327,28 @@ fn vouch(notary: &Handle<Channel>, identity: Handle<Channel>) -> Option<Who> {
 /// `probe-slow-vouch`: a question about a right to a port takes 50 ms, as a question to the
 /// process service does once the budget of that service is spent (`cargo xtask posix-net bind-flood`).
 pub fn slow_vouch(level: u8) {
-    if !cfg!(feature = "probe-slow-vouch") {
-        return;
+    if cfg!(feature = "probe-slow-vouch") {
+        pause_ns(level, 50_000_000);
     }
+}
+
+/// `probe-slow-clone-vouch`: the question about the identity of a CLONE takes 300 ms, past what a
+/// fork beside other threads waits (`cargo xtask posix-net bind-flood`).
+fn slow_clone_vouch(level: u8) {
+    if cfg!(feature = "probe-slow-clone-vouch") {
+        pause_ns(level, 300_000_000);
+    }
+}
+
+/// Waits `ns` nanoseconds on a timer made for it.
+fn pause_ns(level: u8, ns: u64) {
     let Ok(own) = sys::channel_create(level) else {
         return;
     };
     let Ok(timer) = Waiter::new(&own, 0, level) else {
         return;
     };
-    let deadline = time::ticks_to_ns(time::now()).saturating_add(50_000_000);
+    let deadline = time::ticks_to_ns(time::now()).saturating_add(ns);
     while let Ok(Waited::Got(_)) = timer.receive_until(&own, deadline) {}
 }
 

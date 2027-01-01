@@ -4580,6 +4580,63 @@ static void bind_silent(void)
 	REQUIRE(b.tv_sec - a.tv_sec < 20);
 }
 
+/* `fork-stall`, in an image whose netd takes 300 ms to learn the identity of a CLONE: a second
+ * thread counts time while the first forks with a socket open. */
+static volatile int stall_stop;
+static long long stall_most_us;
+
+static long long now_us(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+static void *stall_watch(void *arg)
+{
+	(void)arg;
+	long long last = now_us();
+	pthread_barrier_wait(&bind_gate);
+	while (!stall_stop) {
+		long long at_now = now_us();
+		if (at_now - last > stall_most_us)
+			stall_most_us = at_now - last;
+		last = at_now;
+		struct timespec pause = { 0, 1000000 };
+		nanosleep(&pause, NULL);
+	}
+	return NULL;
+}
+
+static void fork_stall(void)
+{
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	REQUIRE(fd >= 0);
+	pthread_t watch;
+	REQUIRE(pthread_barrier_init(&bind_gate, NULL, 2) == 0);
+	REQUIRE(pthread_create(&watch, NULL, stall_watch, NULL) == 0);
+	pthread_barrier_wait(&bind_gate);
+	struct timespec pause = { 0, 20000000 };
+	nanosleep(&pause, NULL);
+	pid_t child = fork();
+	int error = child < 0 ? errno : 0;
+	if (child == 0)
+		_exit(0);
+	nanosleep(&pause, NULL);
+	stall_stop = 1;
+	REQUIRE(pthread_join(watch, NULL) == 0);
+	if (child > 0) {
+		int status = 0;
+		REQUIRE(waitpid(child, &status, 0) == child);
+	}
+	printf("posix-net: fork-stall note: the fork said errno %d, the other thread stood %lld us at the most\n",
+	       error, stall_most_us);
+	fflush(stdout);
+	REQUIRE(error == 0 || error == EAGAIN);
+	REQUIRE(stall_most_us <= 100000);
+	close(fd);
+}
+
 /* Checks that run alone, in a process that has made no socket yet (named on the line). */
 static const struct {
 	const char *name;
@@ -4590,6 +4647,7 @@ static const struct {
 	{ "bind-flood", bind_flood },
 	{ "bind-repeat", bind_repeat },
 	{ "bind-silent", bind_silent },
+	{ "fork-stall", fork_stall },
 };
 
 /* xtask takes each limit from the ABI or the service that owns it. */

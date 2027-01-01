@@ -1043,12 +1043,18 @@ pub(crate) fn clone_asking(
 /// process stand while one forks (`stop_others`), so a fork beside them waits ASK_WAIT_THREADS.
 const ASK_WAIT: u64 = 1_000_000_000;
 const ASK_WAIT_THREADS: u64 = 50_000_000;
-const ASK_PAUSE_MOST: i64 = 16_000_000;
+pub(crate) const ASK_PAUSE_MOST: i64 = 16_000_000;
 
 /// The time until which the services of a fork or spawn that begins now may ask: `alone` when no
 /// other thread stands for it.
 pub(crate) fn ask_until(alone: bool) -> u64 {
-    let wait = if alone { ASK_WAIT } else { ASK_WAIT_THREADS };
+    // Deliberate break (`cargo xtask posix-net bind-flood break`): a fork beside other threads
+    // asks as long as one with none.
+    let wait = if alone || cfg!(feature = "break-fork-threads-full-wait") {
+        ASK_WAIT
+    } else {
+        ASK_WAIT_THREADS
+    };
     rt::time::ticks_to_ns(rt::time::now()).saturating_add(wait)
 }
 
