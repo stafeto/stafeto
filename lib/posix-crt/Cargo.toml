@@ -36,6 +36,7 @@ break-long-walk = ["posix-abi/break-long-walk"]
 break-long-real = ["posix-abi/break-long-real"]
 break-long-dotdot = ["posix-abi/break-long-dotdot"]
 break-setgroups-16 = ["posix-platform/break-setgroups-16"]
+break-posix-aio-kind-asked = ["posix-platform/break-fd-data-unknown"]
 uart-input = []
 # /proc in the layer, for the shell image of the utilities.
 procfs = ["posix-abi/procfs", "posix-platform/procfs"]

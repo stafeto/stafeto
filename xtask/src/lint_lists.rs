@@ -218,6 +218,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/debug",
     "posix-process-service/probe-hang",
     "posix-abi/break-fork-late-ask",
+    "posix-platform/break-fd-data-unknown",
     "posix-abi/break-delivery-send-defers",
     "posix-abi/break-fork-lock-call",
     "posix-abi/break-proc-fchdir",

@@ -136,6 +136,21 @@ pub unsafe extern "C" fn stafeto_fstatat(
     }
 }
 
+/// Whether `fd` names a file or a directory of `/data`, from the table of
+/// this process: no service is asked, so the answer waits for no lease. 0 for
+/// any other number.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_fd_data(fd: c_int) -> c_int {
+    let data = u32::try_from(fd).ok().and_then(|fd| {
+        posix_abi::shared::with_fd(fd, |files| {
+            Ok(matches!(files.target(fd), Ok(posix_fs::Target::Data(_))))
+        })
+        .ok()
+    });
+    // Deliberate breakage `break-fd-data-unknown`: no file is known.
+    c_int::from(data == Some(true) && !cfg!(feature = "break-fd-data-unknown"))
+}
+
 /// The PID of the directory of a process `number` names, if it is one.
 #[cfg(feature = "procfs")]
 fn proc_directory(number: u32) -> Option<posix_abi::procfs::Dir> {

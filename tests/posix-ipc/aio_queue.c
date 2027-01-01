@@ -194,3 +194,51 @@ static int aio_refused_wakes(void) {
     CHECK(aio_waiter_result == 0 && aio_error(&aio_refused) == EINVAL);
     return 0;
 }
+
+#define AIO_HELD 40
+
+/* Notices the system refuses hold no request back: with the signal blocked and
+ * the queue of signals full, forty writes of one file end within a second, and
+ * their notices come in order once there is room. */
+static int aio_notice_holds_nothing(void) {
+    sigset_t set, before;
+    sigemptyset(&set);
+    sigaddset(&set, SIGRTMIN);
+    CHECK(sigprocmask(SIG_BLOCK, &set, &before) == 0);
+    union sigval value = {.sival_int = 1};
+    while (sigqueue(getpid(), SIGRTMIN, value) == 0)
+        ;
+    CHECK(errno == EAGAIN);
+    int fd = open("/tmp/aio-notice", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(fd >= 0);
+    static struct aiocb w[AIO_HELD];
+    struct timespec from, to;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &from) == 0);
+    for (int i = 0; i < AIO_HELD; i++) {
+        memset(&w[i], 0, sizeof w[i]);
+        w[i].aio_fildes = fd;
+        w[i].aio_buf = "A";
+        w[i].aio_nbytes = 1;
+        w[i].aio_offset = i;
+        w[i].aio_sigevent.sigev_notify = SIGEV_SIGNAL;
+        w[i].aio_sigevent.sigev_signo = SIGRTMIN;
+        w[i].aio_sigevent.sigev_value.sival_int = AIO_VALUE + i;
+        CHECK(aio_write(&w[i]) == 0);
+    }
+    for (int i = 0; i < AIO_HELD; i++)
+        CHECK(aio_wait_end(&w[i]) == 0);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &to) == 0);
+    CHECK((to.tv_sec - from.tv_sec) * 1000 + (to.tv_nsec - from.tv_nsec) / 1000000 < 1000);
+    int told = 0;
+    siginfo_t info;
+    struct timespec shortly = {0, 300000000};
+    while (sigtimedwait(&set, &info, &shortly) == SIGRTMIN)
+        if (info.si_value.sival_int != 1) {
+            CHECK(info.si_value.sival_int == AIO_VALUE + told);
+            told++;
+        }
+    CHECK(told == AIO_HELD);
+    CHECK(sigprocmask(SIG_SETMASK, &before, NULL) == 0);
+    CHECK(close(fd) == 0 && unlink("/tmp/aio-notice") == 0);
+    return 0;
+}

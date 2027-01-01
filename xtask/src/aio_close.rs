@@ -24,6 +24,7 @@ const ROWS: &[&str] = &[
     "aio_notice_code",
     "aio_notice_attributes",
     "aio_refused_wakes",
+    "aio_notice_holds_nothing",
 ];
 
 /// Each break and the row of the probe that fails with it.
@@ -41,6 +42,7 @@ const BREAKS: &[(&str, &str)] = &[
     ("break-aio-notice-code", "aio_notice_code"),
     ("break-aio-attr-by-pointer", "aio_notice_attributes"),
     ("break-aio-refused-silent", "aio_refused_wakes"),
+    ("break-aio-notice-naps", "aio_notice_holds_nothing"),
 ];
 
 /// `cargo xtask posix-ipc-break-aio FEATURE`: one break in a run of xtask,

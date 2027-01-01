@@ -17,6 +17,7 @@ bench = false
 break-posix-cache-skip-live = ["posix-crt/break-posix-cache-skip-live"]
 break-posix-cache-fork = ["posix-crt/break-posix-cache-fork"]
 break-posix-cache-exec = ["posix-crt/break-posix-cache-exec"]
+break-posix-aio-kind-asked = ["posix-crt/break-posix-aio-kind-asked"]
 
 [dependencies]
 # The layer with the data file service at /data (the features `data`, `layer` and `trace` of

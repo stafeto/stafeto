@@ -991,13 +991,18 @@ pub fn absent_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The deliberate breaks of the service that `data-atomic` must catch, and the check each fails.
-pub const BREAKS: [(&str, &str); 3] = [
+pub const BREAKS: [(&str, &str); 4] = [
     (
         "break-datafs-lease-hold",
         "1 MiB writes and reads never mix",
     ),
     ("break-datafs-append-end", "O_APPEND 200 KiB records whole"),
     ("break-datafs-cell-kept", "the service keeps no cell mapped"),
+    // In a boot of its own: with no lease held, `fstat` answers at once.
+    (
+        "break-posix-aio-kind-asked",
+        "close in a handler with an aio request behind a lease",
+    ),
 ];
 
 /// The longest an atomic-break run lasts: a break is caught within minutes, and a run that is not

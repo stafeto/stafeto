@@ -243,14 +243,15 @@ pub extern "C" fn stafeto_killpg(pgrp: c_int, signal: c_int) -> c_int {
     value(call(|| posix_abi::process::killpg(pgrp, signal)).map(|()| 0)) as c_int
 }
 
-/// sigqueue through the process service: `value` is the bytes of the C
-/// union sigval (a pointer or an int, as the caller stored it).
-/// `sigqueue` to the caller's own process with the code SI_ASYNCIO: 0, or the negated errno.
+/// `sigqueue` to the caller's own process with the code SI_ASYNCIO: 0, or the
+/// negated errno. `sigval` is as for `stafeto_sigqueue`.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_sigqueue_asyncio(signal: c_int, sigval: u64) -> c_int {
     value(call(|| posix_abi::process::sigqueue_asyncio(signal, sigval)).map(|()| 0)) as c_int
 }
 
+/// sigqueue through the process service: `sigval` is the bytes of the C
+/// union sigval (a pointer or an int, as the caller stored it).
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_sigqueue(pid: c_int, signal: c_int, sigval: u64) -> c_int {
     value(call(|| posix_abi::process::sigqueue(pid, signal, sigval)).map(|()| 0)) as c_int

@@ -3562,7 +3562,9 @@ static int check_handler_write_body(void) {
 
 /* ---- close in a handler and the requests of aio (#1882) ---- */
 
-static struct aiocb h_aio;
+static struct aiocb h_aio, h_aio_read;
+static unsigned char h_aio_back[16];
+static volatile unsigned long long h_read_ms;
 static unsigned char h_aio_data[1000];
 
 static void on_usr2(int sig) {
@@ -3620,6 +3622,10 @@ static void *aio_submitter(void *arg) {
     while (h_stage != 1 && !h_stop) pause_ms(1);
     if (h_stage != 1) return (void *)1;
     int made = aio_write(&h_aio);
+    /* The interrupted call holds the lease: a submission waits for no answer about the file. */
+    unsigned long long t = now_ms();
+    if (made == 0) made = aio_read(&h_aio_read);
+    h_read_ms = now_ms() - t;
     h_stage = 2;
     return (void *)(intptr_t)made;
 }
@@ -3638,6 +3644,10 @@ static int check_aio_close_lease_body(void) {
     h_aio.aio_buf = h_aio_data;
     h_aio.aio_nbytes = sizeof h_aio_data;
     h_aio.aio_offset = (off_t)(2 * MIB);
+    memset(&h_aio_read, 0, sizeof h_aio_read);
+    h_aio_read.aio_fildes = fd;
+    h_aio_read.aio_buf = h_aio_back;
+    h_aio_read.aio_nbytes = sizeof h_aio_back;
     h_fd = fd;
     h_mode = 5;
     h_stage = 0;
@@ -3652,7 +3662,10 @@ static int check_aio_close_lease_body(void) {
     pthread_join(submit, &made);
     h_mode = 0;
     printf("posix-data: the close in the handler returned %ld after %llu ms\n", (long)h_wrote, h_ms);
+    printf("posix-data: a read was submitted in %llu ms while a call held the lease\n", h_read_ms);
     DATA_CHECK(made == NULL && h_wrote == 0);
+    DATA_CHECK(h_read_ms < 300);
+    DATA_CHECK(aio_end(&h_aio_read) == ECANCELED && aio_return(&h_aio_read) == -1);
     DATA_CHECK(h_ms >= 300 && h_ms < LAPSE_BOUND_MS(1));
     DATA_CHECK(aio_end(&h_aio) == 0 && aio_return(&h_aio) == (ssize_t)sizeof h_aio_data);
     fd = open("/data/al", O_RDONLY);
