@@ -118,6 +118,11 @@ break-init-skip-silent = []
 # `device` (xtask `host_breaks`).
 break-init-shutdown-fixed = []
 break-init-shutdown-unbounded = []
+# The end of a controller: one that is gone is waited for, one that has failed gets the time it
+# names, and a shutdown outside a stop gets no more than every confirmation.
+break-init-gone-waits = []
+break-init-cfs-named = []
+break-init-shutdown-short = []
 break-init-debt-dropped = []
 break-master-left = []
 table-test = []

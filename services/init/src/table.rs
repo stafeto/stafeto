@@ -605,6 +605,9 @@ pub struct Confirm {
     /// The device names the time this takes (RTD3E of an NVMe controller for its shutdown):
     /// the wait follows it (`device::confirm_deadline`).
     pub named: bool,
+    /// The register is `CSTS` of an NVMe controller: all ones says the device is gone, and
+    /// `CSTS.CFS` that it has failed (`device::wait_confirm`).
+    pub csts: bool,
 }
 
 /// A 32-bit register a Write depends on: at word `offset` of the record's
@@ -6126,6 +6129,7 @@ mod tests {
                 mask: 8,
                 value: 8,
                 named: false,
+                csts: false,
             }),
             ..aws::NET.quiesce[0]
         }];
@@ -6182,6 +6186,7 @@ mod tests {
                 mask: 1,
                 value: 1,
                 named: false,
+                csts: false,
             }),
             ..aws::NET.quiesce[0]
         }];

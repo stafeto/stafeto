@@ -26,5 +26,8 @@ break-nvme-wmb = []
 break-nvme-reset-wait = []
 break-nvme-sq-head = []
 break-nvme-abort-early = []
+break-nvme-shutdown-fixed = []
+break-nvme-gone-waits = []
+break-nvme-cfs-named = []
 # The model of the controller for the tests of a service (`nvme::model`).
 model = []

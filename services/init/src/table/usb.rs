@@ -92,6 +92,7 @@ const fn halt(controller: usize) -> Write {
             mask: HALTED,
             value: HALTED,
             named: false,
+            csts: false,
         }),
     }
 }

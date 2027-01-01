@@ -235,6 +235,7 @@ static NVME_STOP: [Write; 2] = [
             mask: NVME_SHST_MASK,
             value: NVME_SHST_COMPLETE,
             named: true,
+            csts: true,
         }),
     },
     Write {
@@ -250,6 +251,7 @@ static NVME_STOP: [Write; 2] = [
             mask: NVME_RDY,
             value: 0,
             named: false,
+            csts: true,
         }),
     },
 ];
@@ -440,6 +442,7 @@ const fn sd_reset(bit: u32) -> Write {
             mask: bit,
             value: 0,
             named: false,
+            csts: false,
         }),
     }
 }
@@ -1457,7 +1460,8 @@ mod tests {
                     if !c.named || at.get() >= asked.saturating_add(takes) {
                         c.value
                     } else {
-                        !c.value
+                        // Ready, the shutdown not complete.
+                        NVME_RDY
                     }
                 },
                 || {
@@ -1485,10 +1489,10 @@ mod tests {
         // The same inside a stop of the system of 30 s.
         let mut stopping = SlowShutdown::new(8 * SECOND, 8_000_000, 30 * SECOND);
         assert!(crate::device::stop(&NVME_QEMU_DATA, &mut stopping));
-        // A drive that names no time keeps the 2.5 s.
+        // A drive that names no time does not get them.
         let mut silent = SlowShutdown::new(8 * SECOND, 0, u64::MAX);
         assert!(!crate::device::stop(&NVME_QEMU_DATA, &mut silent));
-        assert!(silent.released() < 3 * SECOND, "{}", silent.released());
+        assert!(silent.released() < 6 * SECOND, "{}", silent.released());
         // One that answers at once costs no more than a look, whatever it names.
         let mut quick = SlowShutdown::new(0, 60_000_000, 30 * SECOND);
         assert!(crate::device::stop(&NVME_QEMU_DATA, &mut quick));
@@ -1514,6 +1518,83 @@ mod tests {
         let mut second = SlowShutdown::new(2 * SECOND, hour, 30 * SECOND);
         second.at.set(29 * SECOND);
         assert!(crate::device::stop(&NVME_QEMU_DATA, &mut second));
+    }
+
+    #[test]
+    fn a_shutdown_outside_a_stop_gets_five_seconds() {
+        // A drive that names no time, or less than it takes.
+        for named in [0, 1_000_000] {
+            let mut drive = SlowShutdown::new(4 * SECOND, named, u64::MAX);
+            assert!(
+                crate::device::stop(&NVME_QEMU_DATA, &mut drive),
+                "the shutdown of 4 s was cut off at {} ns",
+                drive.released()
+            );
+        }
+        // Inside a stop of the system it keeps the 2.5 s.
+        let mut stopping = SlowShutdown::new(4 * SECOND, 0, 30 * SECOND);
+        assert!(!crate::device::stop(&NVME_QEMU_DATA, &mut stopping));
+        assert!(stopping.released() < 3 * SECOND, "{}", stopping.released());
+    }
+
+    /// A controller whose CSTS always shows `csts`, on a clock of its own.
+    fn released_after(csts: u32, named_us: u32) -> u64 {
+        struct Dead {
+            csts: u32,
+            named_us: u32,
+            at: core::cell::Cell<u64>,
+        }
+        impl crate::device::Regs for Dead {
+            fn write(&mut self, _: &Record, _: &Write) -> bool {
+                true
+            }
+
+            fn confirmed(&mut self, _: &Record, c: Confirm) -> bool {
+                let at = &self.at;
+                crate::device::wait_confirm(
+                    c,
+                    self.named_us,
+                    || self.csts,
+                    || {
+                        at.set(at.get() + 10_000_000);
+                        at.get()
+                    },
+                    || u64::MAX,
+                    || {},
+                )
+            }
+
+            fn gate_open(&mut self, _: &Record, _: Gate) -> bool {
+                true
+            }
+        }
+        let mut dead = Dead {
+            csts,
+            named_us,
+            at: core::cell::Cell::new(0),
+        };
+        assert!(!crate::device::stop(&NVME_QEMU_DATA, &mut dead));
+        dead.at.get()
+    }
+
+    #[test]
+    fn a_controller_that_is_gone_ends_the_wait_at_once() {
+        let took = released_after(u32::MAX, 60_000_000);
+        assert!(
+            took < SECOND / 10,
+            "a gone controller was waited for {took} ns"
+        );
+    }
+
+    #[test]
+    fn a_failed_controller_gets_no_named_time() {
+        assert_eq!(crate::device::CSTS_CFS, nvme::regs::CSTS_CFS);
+        // Ready and failed: 2.5 s for the shutdown and 2.5 s for RDY to fall.
+        let took = released_after(NVME_RDY | crate::device::CSTS_CFS, 8_000_000);
+        assert!(
+            took < 6 * SECOND,
+            "a failed controller was waited for {took} ns"
+        );
     }
 
     /// A controller of which only CSTS.RDY matters to the stop.

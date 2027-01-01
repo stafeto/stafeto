@@ -10,9 +10,14 @@ use crate::table::{Confirm, Gate, Record, Write};
 
 /// The longest init waits for a device to show a confirmation it names no time for: above the
 /// 2000 ms reset timeout an ENA reports in its capabilities (t4g), so a device that is slow but
-/// alive confirms, and a dead one lets the stop go on after a bounded wait. An NVMe controller
-/// whose RTD3E is 0 gets this for its shutdown too.
+/// alive confirms, and a dead one lets the stop go on after a bounded wait.
 pub const CONFIRM_NS: u64 = 2_500_000_000;
+/// The least an NVMe shutdown gets outside a stop of the system, and what a controller whose
+/// RTD3E is 0 gets there: the default and the least of Linux (`shutdown_timeout`,
+/// drivers/nvme/host/core.c).
+pub const SHUTDOWN_NS: u64 = 5_000_000_000;
+/// `CSTS.CFS`, the controller fatal status (NVM Express Base Specification).
+pub const CSTS_CFS: u32 = 1 << 1;
 /// The most init waits for a shutdown whose device names its time, whatever it names.
 pub const NAMED_MOST_NS: u64 = 30_000_000_000;
 /// Added to the time a device names, so that one that takes just that long is not cut off.
@@ -20,12 +25,20 @@ pub const NAMED_SLACK_NS: u64 = 500_000_000;
 /// What a named wait leaves of a stop of the system to the records that stop after the disks.
 pub const AFTER_DEVICES_NS: u64 = 5_000_000_000;
 
-/// When a wait for a confirmation that began at `began` gives up: `named_us` is the time the
-/// device names for it in microseconds (0: none), `ends` the end of the stop of the system
-/// (`u64::MAX` while the system does not stop). Never earlier than `CONFIRM_NS` after `began`,
-/// so each of two drives gets that much even when the first used up the stop.
-pub fn confirm_deadline(began: u64, named_us: u32, ends: u64) -> u64 {
-    let floor = began.saturating_add(CONFIRM_NS);
+/// When a wait for a confirmation that began at `began` gives up: `shutdown` says it is the
+/// shutdown of a controller, `named_us` is the time the device names for it in microseconds
+/// (0: none), `ends` the end of the stop of the system (`u64::MAX` while the system does not
+/// stop). Never earlier than `CONFIRM_NS` after `began`, so each of two drives gets that much
+/// even when the first used up the stop; a shutdown outside a stop gets `SHUTDOWN_NS`.
+pub fn confirm_deadline(shutdown: bool, began: u64, named_us: u32, ends: u64) -> u64 {
+    // Deliberate break (host test `a_shutdown_outside_a_stop_gets_five_seconds`): the shutdown
+    // of a controller gets what every confirmation gets.
+    let least = if shutdown && ends == u64::MAX && !cfg!(feature = "break-init-shutdown-short") {
+        SHUTDOWN_NS
+    } else {
+        CONFIRM_NS
+    };
+    let floor = began.saturating_add(least);
     // Deliberate break (host test `a_slow_drive_confirms_before_bus_mastering_goes`): the time
     // the device names is not followed.
     if named_us == 0 || cfg!(feature = "break-init-shutdown-fixed") {
@@ -60,11 +73,20 @@ pub fn wait_confirm(
     let named_us = if c.named { named_us } else { 0 };
     let began = now();
     loop {
-        if read() & c.mask == c.value {
+        let shown = read();
+        if shown & c.mask == c.value {
             return true;
         }
+        // Deliberate break (host test `a_controller_that_is_gone_ends_the_wait_at_once`).
+        if c.csts && shown == u32::MAX && !cfg!(feature = "break-init-gone-waits") {
+            return false;
+        }
+        // A controller that has failed gets what every confirmation gets. Deliberate break
+        // (host test `a_failed_controller_gets_no_named_time`).
+        let failed = c.csts && shown & CSTS_CFS != 0 && !cfg!(feature = "break-init-cfs-named");
+        let named_us = if failed { 0 } else { named_us };
         let at = now();
-        if at >= confirm_deadline(began, named_us, ends()) {
+        if at >= confirm_deadline(c.named && !failed, began, named_us, ends()) {
             return false;
         }
         if at.saturating_sub(began) >= CONFIRM_NS {
