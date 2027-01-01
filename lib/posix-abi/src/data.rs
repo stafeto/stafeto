@@ -1249,6 +1249,12 @@ fn insert_description(target: DataTarget, flags: c_int) -> Result<c_int, i32> {
     }
 }
 
+/// What the `open` behind a pass of the layer service asked for (`adopt`).
+pub struct Opened {
+    pub synchronous: bool,
+    pub truncated: bool,
+}
+
 /// The descriptions with writes that no sync followed.
 static WRITTEN: Written = Written::new();
 
@@ -2208,14 +2214,14 @@ pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
 /// becomes a descriptor of this process (the lowest free one), with its rights as they were. The
 /// pass is spent, or closes with the error.
 ///
-/// `truncated`, for a pass the layer service made for an `open` of the program (None for a
-/// description another process passed): whether that open had O_TRUNC. The marks of the new
+/// `opened` is the flags of the `open` of the program the layer service made the pass for (None
+/// for a description another process passed). The marks of the new
 /// description are set before its descriptor is there, so no other thread closes it with none.
 pub fn adopt(
     pass: Handle<Channel>,
     cloexec: bool,
     clofork: bool,
-    truncated: Option<bool>,
+    opened: Option<Opened>,
 ) -> Result<c_int, i32> {
     let mut w = Writer::new();
     p::adopt(&mut w).map_err(|_| EIO)?;
@@ -2257,9 +2263,9 @@ pub fn adopt(
         handle: answer.0,
         directory: answer.1 == p::KIND_DIRECTORY,
     };
-    if let Some(truncated) = truncated {
-        WRITTEN.opened(target.handle, false);
-        if truncated && !cfg!(feature = "break-posix-adopt-unmarked") {
+    if let Some(opened) = opened {
+        WRITTEN.opened(target.handle, opened.synchronous);
+        if opened.truncated && !cfg!(feature = "break-posix-adopt-unmarked") {
             WRITTEN.wrote(target.handle);
         }
     }

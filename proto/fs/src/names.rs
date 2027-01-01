@@ -347,7 +347,8 @@ const OPEN_FLAGS: u32 = OPEN_MODE
     | crate::EXCLUSIVE
     | crate::TRUNCATE
     | crate::APPEND
-    | crate::NO_FOLLOW;
+    | crate::NO_FOLLOW
+    | crate::SYNC;
 
 /// Whether the flags of an OPEN write: an access for writing, a cut, or the legacy flag that stands
 /// for a create, a cut and an append at once. An append with read access writes nothing, and a
@@ -950,7 +951,7 @@ mod tests {
         let mut r = Reader::new(w.as_bytes());
         assert_eq!(Header::read(&mut r), Ok(NameMethod::Open.header()));
         assert_eq!(read_open(r), Ok((crate::DIRECTORY_ONLY, &b"/etc/motd"[..])));
-        for bad in [3u32, 1 << 20, crate::READ_WRITE | 1 << 9] {
+        for bad in [3u32, 1 << 20, crate::READ_WRITE | 1 << 10] {
             let mut w = Writer::new();
             w.u32(bad).unwrap();
             w.bytes(b"/x").unwrap();

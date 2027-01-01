@@ -299,6 +299,9 @@ break-layerd-squash-in-place = []
 # file after a cut); `break-layerd-rename-no-mark` the rename of a lower file leaves its old name
 # unmarked, so the lower name shows again (`cargo xtask layer-posix write breaks` and the host tests).
 break-layerd-copy-rename-open = []
+# `break-layerd-sync`: the open of a file of the layer drops O_SYNC (`cargo xtask layer-cut sync`
+# loses the write at its cut).
+break-layerd-sync = []
 break-layerd-rename-no-mark = []
 break-layerd-whiteout = []
 break-layerd-search = []

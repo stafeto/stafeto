@@ -4534,9 +4534,113 @@ pub fn cut_breaks(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+const PASSED_SYNC: &str = "layer-posix: sync verify checks passed";
+/// The checks after the cut that follows the writes with O_SYNC (`cargo xtask layer-cut sync`);
+/// the first three are files the layer service opens.
+pub const SYNC_CHECKS: [&str; 4] = [
+    "a new file opened with O_SYNC is on the disk",
+    "a lower file opened with O_SYNC is on the disk",
+    "an upper file opened with O_SYNC is on the disk",
+    "a file given O_SYNC by fcntl is on the disk",
+];
+/// The layer service that drops O_SYNC.
+const SYNC_BREAK: &str = "break-layerd-sync";
+
+fn sync_lower_files() -> Vec<crate::rootfs::RootFile> {
+    vec![
+        directory("/cutsync"),
+        pattern_file(
+            "/cutsync/lower",
+            0o644,
+            (0, 0),
+            "lp-sync-lower",
+            b"before\n",
+        ),
+    ]
+}
+
+/// The writes with O_SYNC, the machine killed once they have returned, and the lines of the boot
+/// that reads the files.
+fn cut_after_synced_writes(
+    machine: &qemu::Machine,
+    layerd: &'static [&'static str],
+) -> Result<(Vec<String>, u64), String> {
+    let disk = small_disk("cutsync", CUT_DISK_BYTES)?;
+    let marker = "layer-posix: sync cut now";
+    let (cut, _) = boot_until(
+        machine,
+        Build {
+            probe: &["phase-sync"],
+            layerd,
+            ..Build::default()
+        },
+        &disk,
+        sync_lower_files(),
+        LIMIT,
+        &[],
+        marker,
+    )?;
+    if !cut.stopped_on_marker {
+        return Err(format!(
+            "layer-cut sync: the probe never said {marker:?}: {:?}",
+            mine(&cut.lines)
+        ));
+    }
+    let (verify, seconds) = boot_until(
+        machine,
+        Build {
+            probe: &["phase-syncverify"],
+            layerd,
+            ..Build::default()
+        },
+        &disk,
+        sync_lower_files(),
+        LIMIT,
+        &[],
+        ENDS,
+    )?;
+    Ok((verify.lines, seconds))
+}
+
+/// `cargo xtask layer-cut sync` (#1867): a write with O_SYNC to a file of the layer of the user is
+/// on the disk when it returns.
+fn cut_sync(machine: &qemu::Machine) -> Result<(), String> {
+    let (lines, seconds) = cut_after_synced_writes(machine, &[])?;
+    read_checks(&lines, &SYNC_CHECKS, PASSED_SYNC)?;
+    println!(
+        "layer-cut sync on {}: the writes with O_SYNC are there after a cut ({seconds} s): ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// The break of O_SYNC loses the three writes of the files the layer service opened.
+fn sync_break(machine: &qemu::Machine) -> Result<(), String> {
+    let layerd: &'static [&'static str] = Box::leak(vec![SYNC_BREAK].into_boxed_slice());
+    let (lines, seconds) = cut_after_synced_writes(machine, layerd)?;
+    let mine = mine(&lines);
+    for check in &SYNC_CHECKS[..3] {
+        let wanted = format!("{check} FAILED");
+        if !mine.iter().any(|l| *l == wanted) {
+            return Err(format!(
+                "layer-cut breaks: {SYNC_BREAK} did not fail {check:?}; the lines: {mine:?}"
+            ));
+        }
+    }
+    println!(
+        "layer-cut breaks: {SYNC_BREAK} is caught by {:?} after a cut (in {seconds} s)",
+        SYNC_CHECKS[0]
+    );
+    Ok(())
+}
+
 pub fn cut(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("breaks") if args.len() == 1 => cut_breaks(machine),
+        Some("breaks") if args.len() == 1 => {
+            cut_breaks(machine)?;
+            sync_break(machine)
+        }
+        Some("sync") if args.len() == 1 => cut_sync(machine),
         _ => cut_command(args, machine),
     }
 }
@@ -4897,6 +5001,7 @@ mod tests {
             .chain(&crate::layer_tamper::TAMPER_CHECKS)
             .chain(&GROWTH_CHECKS)
             .chain(&CLONE_SHARE_CHECKS)
+            .chain(&SYNC_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
             assert_eq!(source.matches(&quoted).count(), 1, "{check}");
@@ -4909,6 +5014,7 @@ mod tests {
                 + WALKING_CHECKS.len()
                 + GROWTH_CHECKS.len()
                 + CLONE_SHARE_CHECKS.len()
+                + SYNC_CHECKS.len()
                 + SEAL_FIRST_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()

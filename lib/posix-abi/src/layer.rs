@@ -1948,6 +1948,10 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
     if flags & O_CREAT != 0 {
         wire = n::with_permissions(wire, mode & !umask & 0o7777);
     }
+    // O_SYNC goes to the layer service, which opens the file of the layer with it.
+    if flags & O_SYNC != 0 {
+        wire |= proto_fs::SYNC;
+    }
     let follow = flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != O_CREAT | O_EXCL;
     let opened = run(abs, follow, |at| {
         match ask(at, |a, w| {
@@ -1988,7 +1992,10 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
                 pass,
                 flags & O_CLOEXEC != 0,
                 flags & O_CLOFORK != 0,
-                Some(flags & O_TRUNC != 0),
+                Some(crate::data::Opened {
+                    synchronous: flags & O_SYNC != 0,
+                    truncated: flags & O_TRUNC != 0,
+                }),
             )?;
             // The file is of the root's device (`fstat` of it says so, as `stat` of its path).
             if let Some(data) = crate::data::data_target(fd) {

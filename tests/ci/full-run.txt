@@ -486,6 +486,7 @@ lane 0: layer-cut rollback
 lane 0: layer-cut squash
 lane 0: layer-cut remove
 lane 0: layer-cut copy
+lane 0: layer-cut sync
 lane 0: layer-cut breaks
 lane 0: layer-posix ash
 lane 0: layer-posix script

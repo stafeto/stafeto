@@ -84,6 +84,8 @@ fn main() {
         ("CARGO_FEATURE_PHASE_COPYFULLREREAD", "copyfullreread"),
         ("CARGO_FEATURE_PHASE_CUT", "cut"),
         ("CARGO_FEATURE_PHASE_CUTVERIFY", "cutverify"),
+        ("CARGO_FEATURE_PHASE_SYNC", "sync"),
+        ("CARGO_FEATURE_PHASE_SYNCVERIFY", "syncverify"),
         ("CARGO_FEATURE_PHASE_TAMPER", "tamper"),
         ("CARGO_FEATURE_PHASE_TAMPERCHECK", "tampercheck"),
         ("CARGO_FEATURE_PHASE_TAMPERREREAD", "tamperreread"),

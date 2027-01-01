@@ -222,11 +222,16 @@ pub fn export(_handle: u32) -> Result<Handle<Channel>, i32> {
     Err(crate::constants::EOPNOTSUPP)
 }
 
+pub struct Opened {
+    pub synchronous: bool,
+    pub truncated: bool,
+}
+
 pub fn adopt(
     _pass: Handle<Channel>,
     _cloexec: bool,
     _clofork: bool,
-    _truncated: Option<bool>,
+    _opened: Option<Opened>,
 ) -> Result<c_int, i32> {
     Err(EBADF)
 }
