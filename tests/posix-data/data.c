@@ -1768,6 +1768,9 @@ static int one_user_fills(unsigned way) {
     errno = 0;
     int root = fork_reads(fd);
     int other = second_user_forks();
+    /* The break of the check reads this line. */
+    printf("posix-data: clone-share: beside %s a fork of root: %d, of user 1001: %d\n",
+           way == DATA_BY_CLONE ? "CLONE" : "SESSION", root, other);
     DATA_CHECK(close(fd) == 0);
     DATA_CHECK(close(go[1]) == 0 && close(told[0]) == 0);
     DATA_CHECK(wait_ok(holder) == 0);

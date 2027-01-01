@@ -215,11 +215,15 @@ fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
     let feature = "break-datafs-clone-share";
     let (output, seconds) =
         boot_with(Mode::CloneShare, machine, Boot::default(), &[feature], None)?;
-    for check in CLONE_SHARE_CHECKS {
-        let failed = format!("{PREFIX}{check} FAILED");
-        if !output.lines.iter().any(|l| l.contains(&failed)) {
+    for way in ["CLONE", "SESSION"] {
+        let fork = format!("posix-data: clone-share: beside {way} a fork of root: ");
+        let refused = output
+            .lines
+            .iter()
+            .any(|l| l.contains(&fork) && !l.contains("a fork of root: 0,"));
+        if !refused {
             return Err(format!(
-                "data-posix clone-share: {feature} missed {check:?}"
+                "data-posix clone-share: {feature} left root its fork beside {way}"
             ));
         }
     }
