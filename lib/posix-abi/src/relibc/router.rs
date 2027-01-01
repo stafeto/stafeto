@@ -65,6 +65,11 @@ pub(crate) fn is_router(id: u64) -> bool {
     id != 0 && THREAD.load(Ordering::Acquire) == id
 }
 
+/// How many places of the table the routing thread holds.
+pub(super) fn count() -> usize {
+    usize::from(THREAD.load(Ordering::Acquire) != 0)
+}
+
 /// Records the CPU of the thread in place `index`, made with `cpu` for
 /// `thread_create_on`: the CPU plus one, or 0 for the caller's.
 pub(super) fn made_on(index: usize, cpu: u8) {

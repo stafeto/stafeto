@@ -687,12 +687,19 @@ pub fn each_live(mut f: impl FnMut(usize, u64, &Block)) {
     }
 }
 
-/// How many places hold a thread, for the probes and their measurements.
+/// How many places hold a thread of the program, for the probes and their measurements: the
+/// routing thread of the library is none of them (`routers`).
 pub fn occupied() -> usize {
     TABLE
         .iter()
-        .filter(|place| place.state.flags() != FREE)
+        .enumerate()
+        .filter(|(index, place)| place.state.flags() != FREE && !is_router(*index as u64 + 1))
         .count()
+}
+
+/// How many places the routing thread holds, 0 or 1.
+pub fn routers() -> usize {
+    router::count()
 }
 
 /// The places that hold a thread: index, flags and the kernel state of
@@ -1636,6 +1643,40 @@ pub(crate) fn probe_table_held_by_caller() -> bool {
 #[cfg(feature = "thread-probe")]
 fn probe_router_ended() {
     let router = ROUTER.load(Ordering::Acquire);
+    // With the routing thread of the library no thread of the program gets the router's role.
+    // Without it the main thread's role would have gone to a thread that ended past `rt` and
+    // been passed on here, which marks that thread as leaving: it is marked all the same, and
+    // the same line says so.
+    if is_router(router) {
+        // The main thread's role moves on only once the main thread has left.
+        if LEFT.load(Ordering::SeqCst) & 1 == 0 {
+            return;
+        }
+        let mut repaired = false;
+        {
+            let _table = TABLE_LOCK.lock();
+            for (index, place) in TABLE.iter().enumerate() {
+                // SAFETY: a LIVE place's block lives until the place goes, and only `collect`
+                // frees a place, under this lock.
+                let block =
+                    unsafe { (place.block.load(Ordering::Acquire) as *const Block).as_ref() };
+                if let Some(block) = block
+                    && place.state.flags() & LIVE != 0
+                    && block.flags.load(Ordering::SeqCst) & flag::EXITING == 0
+                    && sys::thread_info(&borrowed::<Thread>(place.native.load(Ordering::Acquire)))
+                        .is_ok_and(|info| info.state == ThreadState::Ended)
+                {
+                    block.flags.fetch_or(flag::EXITING, Ordering::SeqCst);
+                    LEFT.fetch_or(1 << index, Ordering::SeqCst);
+                    repaired = true;
+                }
+            }
+        }
+        if repaired {
+            rt::println!("router ended without handoff");
+        }
+        return;
+    }
     let Some(place) = usize::try_from(router)
         .ok()
         .and_then(|id| id.checked_sub(1))
