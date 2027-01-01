@@ -481,6 +481,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-datakey-plain",
     "posix-abi/break-protect-unprivileged",
     "posix-abi/break-no-raise-ceiling",
+    "posix-abi/break-start-wait",
 ];
 
 #[cfg(test)]
