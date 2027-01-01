@@ -22622,6 +22622,12 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.lint(
+        cargo()
+            .args(["clippy", "--package", "efi-loader", "--features"])
+            .arg(lint_lists::EFI_LOADER_LINT_FEATURES.join(","))
+            .args(["--target", "aarch64-unknown-uefi", "--", "-D", "warnings"]),
+    );
     // The kernel's code: every unsafe block says why it is sound.
     failed.lint(cargo().args([
         "clippy",

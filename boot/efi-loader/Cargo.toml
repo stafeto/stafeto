@@ -68,3 +68,9 @@ break-count-not-written = ["boot-ladder/break-not-written"]
 # The probe of a full store of variables: the loader fills it before it counts.
 probe-fill-store = []
 break-seed-in-heap = ["firmware-tree/break-seed-in-heap"]
+# A time-out of a disk command, made by the loader itself (`cargo xtask efi-breaks`): the first
+# open and the first read time out once, or every read does.
+probe-time-out-once = []
+probe-time-out-stays = []
+# The deliberate break of the repeats after a time-out: none is made.
+break-no-read-repeat = []

@@ -9,6 +9,9 @@
 //! refuses. One run of one process of xtask gets one new boot for that, said in the output and in
 //! the summary with its row. Every other failure of the loader, a second time-out and a second
 //! row with a time-out fail.
+//!
+//! The loader itself asks the firmware twice more after a time-out (stafeto#1849), so this new
+//! boot is for a stall that outlasts those repeats.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;

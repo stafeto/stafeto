@@ -32,13 +32,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicBool, Ordering};
 use firmware_tree::acpi::{self, Tables};
 use firmware_tree::check::{self, Placement};
 use firmware_tree::efimap::{self, Classified, Desc};
 use firmware_tree::platform::Platform;
 use firmware_tree::tree;
 use kboot::bootinfo::{MPIDR_AFFINITY, Region};
-use uefi::boot::{self, AllocateType, MemoryType};
+use uefi::boot::{self, AllocateType, MemoryType, ScopedProtocol};
 use uefi::prelude::*;
 use uefi::proto::media::file::{
     Directory, File, FileAttribute, FileInfo, FileMode, FileType, RegularFile,
@@ -133,70 +134,154 @@ fn up(x: u64) -> u64 {
 
 // ---- the files of the ESP ------------------------------------------------
 
-/// The root of the volume the loader came from. The protocols are opened
+/// The file system of the volume the loader came from. The protocols are opened
 /// without the exclusive attribute: an exclusive open of the file system
 /// stops the partition driver under it, and the first read then fails with
-/// MEDIA_CHANGED.
-fn open_volume() -> Directory {
-    use uefi::boot::{OpenProtocolAttributes, OpenProtocolParams};
-    use uefi::proto::loaded_image::LoadedImage;
-    let me = boot::image_handle();
-    let params = |handle| OpenProtocolParams {
-        handle,
-        agent: me,
-        controller: None,
-    };
-    // SAFETY: the loader's own image handle and the device it was loaded from;
-    // both protocols stay open until the exit.
-    let image = unsafe {
-        boot::open_protocol::<LoadedImage>(params(me), OpenProtocolAttributes::GetProtocol)
+/// MEDIA_CHANGED. They stay open until the exit.
+struct Volume(ScopedProtocol<SimpleFileSystem>);
+
+impl Volume {
+    fn of_the_loader() -> Self {
+        use uefi::boot::{OpenProtocolAttributes, OpenProtocolParams};
+        use uefi::proto::loaded_image::LoadedImage;
+        let me = boot::image_handle();
+        let params = |handle| OpenProtocolParams {
+            handle,
+            agent: me,
+            controller: None,
+        };
+        // SAFETY: the loader's own image handle and the device it was loaded from.
+        let image = unsafe {
+            boot::open_protocol::<LoadedImage>(params(me), OpenProtocolAttributes::GetProtocol)
+        }
+        .unwrap_or_else(|e| refuse(&format!("no loaded-image protocol: {e}")));
+        let device = image
+            .device()
+            .unwrap_or_else(|| refuse(&"the loader's image has no device"));
+        // SAFETY: as above.
+        let fs = unsafe {
+            boot::open_protocol::<SimpleFileSystem>(
+                params(device),
+                OpenProtocolAttributes::GetProtocol,
+            )
+        }
+        .unwrap_or_else(|e| refuse(&format!("no file system on the loader's volume: {e}")));
+        core::mem::forget(image);
+        Self(fs)
     }
-    .unwrap_or_else(|e| refuse(&format!("no loaded-image protocol: {e}")));
-    let device = image
-        .device()
-        .unwrap_or_else(|| refuse(&"the loader's image has no device"));
-    // SAFETY: as above.
-    let mut fs = unsafe {
-        boot::open_protocol::<SimpleFileSystem>(params(device), OpenProtocolAttributes::GetProtocol)
+
+    fn root(&mut self) -> Directory {
+        self.0
+            .open_volume()
+            .unwrap_or_else(|e| refuse(&format!("cannot open the volume: {e}")))
     }
-    .unwrap_or_else(|e| refuse(&format!("no file system on the loader's volume: {e}")));
-    let root = fs
-        .open_volume()
-        .unwrap_or_else(|e| refuse(&format!("cannot open the volume: {e}")));
-    core::mem::forget(fs);
-    core::mem::forget(image);
-    root
+
+    /// Opens `path` from a root of its own and runs `use_it` on the file. Both handles are
+    /// closed before this returns: the firmware's FAT driver keeps the error of a time-out with
+    /// the open handles and answers every later request on them with it (stafeto#1849).
+    fn with_file<T>(
+        &mut self,
+        path: &CStr16,
+        use_it: &mut dyn FnMut(&mut RegularFile) -> uefi::Result<T>,
+    ) -> T {
+        again_on_time_out(path, || {
+            let mut root = self
+                .0
+                .open_volume()
+                .map_err(|e| ("open the volume of", e))?;
+            injected_open_time_out().map_err(|e| ("open", e))?;
+            let handle = root
+                .open(path, FileMode::Read, FileAttribute::empty())
+                .map_err(|e| ("open", e))?;
+            let Ok(FileType::Regular(mut file)) = handle.into_type() else {
+                refuse(&format!("{path} is not a file"))
+            };
+            use_it(&mut file).map_err(|e| ("read", e))
+        })
+    }
+
+    fn size(&mut self, path: &CStr16) -> u64 {
+        let mut buf = [0u8; 512];
+        self.with_file(path, &mut |file| {
+            file.get_info::<FileInfo>(&mut buf)
+                .map(|info| info.file_size())
+                .map_err(|e| e.to_err_without_payload())
+        })
+    }
+
+    /// Reads the whole file into `dest`, which is at least its size. Every attempt reads a
+    /// freshly opened file, from its first byte into the first byte of `dest`, so the bytes of an
+    /// attempt that timed out are all written again before anything looks at them.
+    fn read(&mut self, path: &CStr16, dest: &mut [u8]) {
+        let done = self.with_file(path, &mut |file| {
+            injected_read_time_out(file, dest)?;
+            let mut done = 0;
+            while done < dest.len() {
+                match file.read(&mut dest[done..])? {
+                    0 => break,
+                    n => done += n,
+                }
+            }
+            Ok(done)
+        });
+        ensure!(done == dest.len(), "{path} is shorter than its size");
+    }
 }
 
-fn open_file(root: &mut Directory, path: &CStr16) -> RegularFile {
-    let handle = root
-        .open(path, FileMode::Read, FileAttribute::empty())
-        .unwrap_or_else(|e| refuse(&format!("cannot open {path}: {e}")));
-    match handle.into_type() {
-        Ok(FileType::Regular(f)) => f,
-        _ => refuse(&format!("{path} is not a file")),
-    }
-}
+/// How many times the loader asks the firmware again after a time-out of its disk command: one
+/// short stall of a disk would otherwise end the start (stafeto#1849).
+const TIME_OUT_REPEATS: u32 = 2;
 
-fn file_size(file: &mut RegularFile) -> u64 {
-    let mut buf = [0u8; 512];
-    let info = file
-        .get_info::<FileInfo>(&mut buf)
-        .unwrap_or_else(|_| refuse(&"cannot read the size of a file"));
-    info.file_size()
-}
-
-/// Reads the whole file into `dest`, which is at least its size.
-fn read_all(file: &mut RegularFile, dest: &mut [u8], name: &CStr16) {
-    let mut done = 0;
-    while done < dest.len() {
-        match file.read(&mut dest[done..]) {
-            Ok(0) => break,
-            Ok(n) => done += n,
-            Err(e) => refuse(&format!("cannot read {name}: {e}")),
+/// Runs `ask`, and runs it again while it ends in TIMEOUT, up to `TIME_OUT_REPEATS` times, with a
+/// line for each repeat. Every other status, and a time-out after the last repeat, refuses. An
+/// error names what could not be done to `path`.
+fn again_on_time_out<T>(
+    path: &CStr16,
+    mut ask: impl FnMut() -> Result<T, (&'static str, uefi::Error)>,
+) -> T {
+    let mut repeats = 0;
+    loop {
+        match ask() {
+            Ok(value) => return value,
+            Err((what, e))
+                if e.status() == Status::TIMEOUT
+                    && repeats < TIME_OUT_REPEATS
+                    && !cfg!(feature = "break-no-read-repeat") =>
+            {
+                repeats += 1;
+                say(&format!(
+                    "efi-loader: cannot {what} {path}: {e}: repeat {repeats} of {TIME_OUT_REPEATS}\n"
+                ));
+            }
+            Err((what, e)) => refuse(&format!("cannot {what} {path}: {e}")),
         }
     }
-    ensure!(done == dest.len(), "{name} is shorter than its size");
+}
+
+/// The time-outs of the rows of `cargo xtask efi-breaks`, made by the loader itself:
+/// `probe-time-out-once` times out the first open and the first read, `probe-time-out-stays`
+/// every read. A product image has neither feature, and every answer is the firmware's.
+fn injected_open_time_out() -> uefi::Result {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if cfg!(feature = "probe-time-out-once") && !ASKED.swap(true, Ordering::Relaxed) {
+        return Status::TIMEOUT.to_result();
+    }
+    Ok(())
+}
+
+/// The read's side of `injected_open_time_out`: half of the file is read into `dest` and then
+/// overwritten with other bytes, so a system that starts shows that the repeat wrote them all.
+fn injected_read_time_out(file: &mut RegularFile, dest: &mut [u8]) -> uefi::Result {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if cfg!(feature = "probe-time-out-stays")
+        || (cfg!(feature = "probe-time-out-once") && !ASKED.swap(true, Ordering::Relaxed))
+    {
+        let half = dest.len() / 2;
+        file.read(&mut dest[..half])?;
+        dest[..half].fill(0xa5);
+        return Status::TIMEOUT.to_result();
+    }
+    Ok(())
 }
 
 // ---- the memory map ---------------------------------------------------------
@@ -607,13 +692,11 @@ fn main() -> Status {
     tpm::probe();
     let boot_mpidr = cpu::mpidr() & MPIDR_AFFINITY;
 
-    let mut root = open_volume();
+    let mut volume = Volume::of_the_loader();
     #[cfg(feature = "break-writes-sector")]
     write_one_sector();
-    let mut kernel_file = open_file(&mut root, KERNEL_PATH);
-    let mut image_file = open_file(&mut root, BOOT_IMAGE_PATH);
-    let kernel_len = file_size(&mut kernel_file);
-    let image_len = file_size(&mut image_file);
+    let kernel_len = volume.size(KERNEL_PATH);
+    let image_len = volume.size(BOOT_IMAGE_PATH);
     ensure!(kernel_len >= 64, "Image is {kernel_len} bytes");
     ensure!(
         image_len > 0 && image_len.is_multiple_of(PAGE),
@@ -655,16 +738,12 @@ fn main() -> Status {
     // after the map could take the slot's pages.
     let buf = pages(16);
     let kernel_buf = pages(kernel_len.div_ceil(PAGE) as usize);
-    read_all(
-        &mut kernel_file,
-        &mut kernel_buf[..kernel_len as usize],
-        KERNEL_PATH,
-    );
+    volume.read(KERNEL_PATH, &mut kernel_buf[..kernel_len as usize]);
     let image_size =
         check::image_size(&kernel_buf[..kernel_len as usize]).unwrap_or_else(|e| refuse(&e));
     let first = snapshot(buf);
     if cfg!(feature = "dump") {
-        dump(&mut root, &tables, &first.descs);
+        dump(&mut volume.root(), &tables, &first.descs);
     }
     let slot_len = up(image_size) + efimap::TREE_ROOM;
     let slot = efimap::find_slot(&first.descs, slot_len).unwrap_or_else(|| {
@@ -702,7 +781,7 @@ fn main() -> Status {
     // SAFETY: the pages were just allocated for the image.
     let image_buf =
         unsafe { core::slice::from_raw_parts_mut(image_ptr.as_ptr(), image_len as usize) };
-    read_all(&mut image_file, image_buf, BOOT_IMAGE_PATH);
+    volume.read(BOOT_IMAGE_PATH, image_buf);
     // The ladder first: it may pause, and the time of the start is read after it.
     ladder::start(image_buf);
     stamp_time(image_buf);
