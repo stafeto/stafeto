@@ -697,6 +697,8 @@ pub fn changes_tree(request: &[u8]) -> bool {
 
 /// The files the walk beside the changes syncs in one step (a sync reads about what a part does).
 pub const PREP_FILES_PER_STEP: usize = 4;
+/// The descriptions a step of the end of a session closes (`Server::gone_step`).
+pub const GONE_PER_STEP: usize = 4;
 // `prep_mask` has one bit for each open file.
 const _: () = assert!(FILES <= u128::BITS as usize);
 
@@ -1113,10 +1115,16 @@ impl Server {
     /// Closes everything a session held, or gives up the reference of a pass whose last copy went
     /// (the label went).
     pub fn gone<D: Device>(&mut self, fs: &mut Fs<'_, D>, label: u64) {
+        while !self.gone_step(fs, label) {}
+    }
+
+    /// A part of `gone` that closes `GONE_PER_STEP` descriptions at most, so that the jobs of
+    /// other sessions run between the parts. Whether the label holds nothing any more.
+    pub fn gone_step<D: Device>(&mut self, fs: &mut Fs<'_, D>, label: u64) -> bool {
         if let Some(i) = self.passes.iter().position(|p| p.used && p.label == label) {
             self.passes[i].used = false;
             let _ = self.deref(fs, usize::from(self.passes[i].description));
-            return;
+            return true;
         }
         // What the session was growing gets its old size before anything closes it.
         self.grow_end_of(fs, label);
@@ -1127,13 +1135,26 @@ impl Server {
             .iter()
             .position(|s| s.used && s.label == label)
         {
+            // Deliberate break (host test `the_end_of_a_session_closes_a_few_files_a_step`):
+            // one job closes all of them.
+            let mut left = if cfg!(feature = "break-datafs-gone-all") {
+                DESCRIPTIONS
+            } else {
+                GONE_PER_STEP
+            };
             for di in 0..DESCRIPTIONS {
                 if self.sessions[si].held.has(di) {
+                    if left == 0 {
+                        return false;
+                    }
+                    left -= 1;
+                    self.sessions[si].held.remove(di);
                     let _ = self.deref(fs, di);
                 }
             }
             self.sessions[si] = Session::EMPTY;
         }
+        true
     }
 
     /// Closes every file and directory still open, for the stop of the service: a file's data

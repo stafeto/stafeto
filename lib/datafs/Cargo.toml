@@ -76,6 +76,8 @@ break-datafs-stop-tails-first = []
 break-datafs-stop-in-turn = []
 # `break-datafs-gone-one-open`: a file the program opened twice is copied whole at its end.
 break-datafs-gone-one-open = []
+# `break-datafs-gone-all`: the end of a session closes all its files in one step.
+break-datafs-gone-all = []
 # `break-datafs-gone-whole`: the end of a session copies the tail of its file in one job; `break-datafs-orphan-copied`:
 # the last close of a file with no name copies its tail first.
 break-datafs-gone-whole = []

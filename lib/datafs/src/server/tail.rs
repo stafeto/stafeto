@@ -120,6 +120,9 @@ impl Server {
                 .passes
                 .iter()
                 .any(|p| p.used && p.label == label && usize::from(p.description) == di);
+        if !holds {
+            return None;
+        }
         let d = &self.descriptions[di];
         let ni = usize::from(d.object);
         // The descriptions of the file that this session alone holds: a program may have opened it more than once.
@@ -142,8 +145,7 @@ impl Server {
         } else {
             ends
         };
-        (holds
-            && d.used
+        (d.used
             && d.kind == Kind::File
             && d.refs <= 1
             && usize::from(self.nodes[ni].refs) <= ends
