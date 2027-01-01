@@ -106,6 +106,8 @@ http {
   keepalive_timeout 65;
   keepalive_requests 100000000;
   output_buffers 2 32k;
+  # The limit is stafeto's (docs/data.md, open files of one user); Linux gets the same line so
+  # that both sides do the same work. Results taken with max=1000 do not compare with later ones.
   open_file_cache max=10 inactive=10s;
   server { listen 80 reuseport; server_name _; root /usr/share/nginx/html; location / { } }
 }

@@ -378,6 +378,7 @@ fn boot(
 /// client reads nothing.
 const AT_ONCE: usize = 40;
 const IN_TURN: usize = 100;
+/// The data volume of the row holds 31 MiB, so the files sent at once take 20 MiB of it.
 const LARGE: usize = 1 << 19;
 /// The time the answers of the files in turn come within: nginx keeps none of them that long.
 const IN_TURN_WITHIN: Duration = Duration::from_secs(60);
@@ -425,6 +426,7 @@ fn files_run(
             LARGE / 65536
         ))?;
         nginx_probe::marker(&mut guest, "files", Duration::from_secs(600))?;
+        whole_files(&mut guest)?;
         nginx_probe::start(&mut guest, "/etc/nginx/nginx.conf")?;
         first(address, "files")?;
         at_once(address)?;
@@ -437,6 +439,31 @@ fn files_run(
     }
     talked?;
     nginx_probe::verdict(&output.lines)
+}
+
+/// Every file of the row has its size before nginx starts: a volume with no room makes a short
+/// one, which nginx would send as it is.
+fn whole_files(guest: &mut qemu::Run) -> Result<(), String> {
+    guest.send(&format!(
+        "n=0; i=0; while [ $i -lt {AT_ONCE} ]; do [ $(wc -c </data/www/l$i) -eq {LARGE} ] && n=$((n+1)); i=$((i+1)); done"
+    ))?;
+    guest.send(&format!(
+        "i=0; while [ $i -lt {IN_TURN} ]; do [ $(wc -c </data/www/s$i) -eq {} ] && n=$((n+1)); i=$((i+1)); done; echo whole-$n",
+        page().len()
+    ))?;
+    let line = guest.expect_line(
+        "the count",
+        |l| l.starts_with("whole-"),
+        Duration::from_secs(600),
+    )?;
+    let whole = line.trim_start_matches("whole-").trim();
+    if whole != (AT_ONCE + IN_TURN).to_string() {
+        return Err(format!(
+            "nginx-cache files: {whole} of {} files have their size: the data volume has no room for the rest",
+            AT_ONCE + IN_TURN
+        ));
+    }
+    guest.expect("# ", DIALOG_STEP)
 }
 
 /// Every client asks for a file of its own and reads nothing for 8 s.

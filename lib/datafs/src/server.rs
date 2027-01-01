@@ -911,7 +911,7 @@ impl Server {
         self.nodes.iter().filter(|n| n.used).count()
     }
 
-    /// The handle of a description: its place plus one (bits 0 to 7), its generation (8 to 15) and
+    /// The handle of a description: its place (bits 0 to 7), its generation (8 to 15) and
     /// the epoch of the instance (16 to 31).
     fn handle_of(&self, index: usize) -> u32 {
         index as u32 | (u32::from(self.descriptions[index].generation) << 8) | (self.epoch << 16)

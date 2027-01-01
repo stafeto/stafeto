@@ -52,7 +52,7 @@
 //!   names of the volume (EXDEV across the mount), `link` of a file is EMLINK (a name of the volume
 //!   has one), `symlink`, `mkfifo`, `mknod` and `unlink` of a directory are EPERM, and
 //!   record locks are ENOLCK. A program is never run from the volume (EACCES).
-//! * Limits. At most 32 descriptions a session holds (EMFILE), a clone refused for its tree's clones
+//! * Limits. At most 64 descriptions a session holds (EMFILE), a clone refused for its tree's clones
 //!   or the table (EAGAIN), at most 2,048 metadata pairs a volume and 1,024 directories (ENOSPC for
 //!   MKDIR, the creation of a file and a RENAME into another directory; removal, writes, truncation
 //!   and changes of mode and times are never refused by these caps), no inline data (a file takes
@@ -2122,7 +2122,7 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
     // A child's clone is bound by its first call that needs an identity, and ADOPT is none: a
     // session of nobody would take the description out of the share of the unnamed, which all
     // such sessions have together (#1847).
-    // Deliberate break (`cargo xtask layer-posix open-share break`): ADOPT goes unbound.
+    // Deliberate break (`cargo xtask layer-posix clone-share break`): ADOPT goes unbound.
     if !cfg!(feature = "break-adopt-unbound") && !BOUND.load(Ordering::Acquire) {
         // A BIND that fails leaves the description to the share of the unnamed; the ADOPT says
         // what is wrong with the service.
