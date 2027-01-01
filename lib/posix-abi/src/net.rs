@@ -624,6 +624,7 @@ fn abandon_on_session() {
 /// session.
 pub(crate) fn clone_kept(
     mut portion: impl FnMut(&mut [u32; CLONE_MAX]) -> Result<(usize, bool), i32>,
+    until: u64,
 ) -> Result<Option<Handle<Channel>>, i32> {
     // The parent's CPU is not the child's: the clone must not home the parent.
     let Some(raw) = session_passive() else {
@@ -638,16 +639,16 @@ pub(crate) fn clone_kept(
     list.asks = identity.is_some();
     let mut w = Writer::new();
     Request::Clone(list).write(&mut w).map_err(|_| EIO)?;
-    let made =
-        crate::fork::asking(
-            &IDENTITY_SENT,
-            proto_net::NEED_ID,
-            identity,
-            |identity| match identity {
-                Some(identity) => crate::fork::clone_word_with(&service, w.as_bytes(), identity),
-                None => rt::service::clone_session_word(&service, w.as_bytes()),
-            },
-        );
+    let made = crate::fork::asking(
+        &IDENTITY_SENT,
+        proto_net::NEED_ID,
+        identity,
+        until,
+        |identity| match identity {
+            Some(identity) => crate::fork::clone_word_with(&service, w.as_bytes(), identity),
+            None => rt::service::clone_session_word(&service, w.as_bytes()),
+        },
+    );
     let (clone, birth) = match made {
         Ok(made) => made,
         Err(Status::Kernel(Error::PeerClosed)) => {

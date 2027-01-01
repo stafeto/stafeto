@@ -2722,6 +2722,8 @@ fn commit(
         return Err(EIO);
     }
     drop(object);
+    // The other threads run on beside a spawn.
+    let until = crate::fork::ask_until(true);
     // The child's own sessions: clones of the caller's, the one of the
     // RAM files sharing the descriptions the child starts with.
     let clock = crate::clock::session().ok_or(EIO)?;
@@ -2756,7 +2758,7 @@ fn commit(
         Some(_) if NO_PIPES_SESSION.load(Ordering::Relaxed) => None,
         Some(pipes) => {
             let (ends, count) = shadow.shared_pipes()?;
-            Some(crate::fork::pipes_clone(pipes, &ends[..count])?)
+            Some(crate::fork::pipes_clone(pipes, &ends[..count], until)?)
         }
         None => None,
     };
@@ -2765,7 +2767,11 @@ fn commit(
     let terminal = match crate::shared::with_files(|fs| Ok(fs.terminal().map(Handle::raw)))? {
         Some(terminal) => {
             let (ids, count) = shadow.shared_terminals()?;
-            Some(crate::terminal::clone_kept(terminal, Some(&ids[..count]))?)
+            Some(crate::terminal::clone_kept(
+                terminal,
+                Some(&ids[..count]),
+                until,
+            )?)
         }
         None => None,
     };
@@ -2788,10 +2794,13 @@ fn commit(
     let layer = shadow.clone_layer()?;
     let (nets, count) = shadow.shared_nets()?;
     // The child carries 64 descriptors at most: one portion.
-    let net = crate::net::clone_kept(|out| {
-        out[..count].copy_from_slice(&nets[..count]);
-        Ok((count, false))
-    })?;
+    let net = crate::net::clone_kept(
+        |out| {
+            out[..count].copy_from_slice(&nets[..count]);
+            Ok((count, false))
+        },
+        until,
+    )?;
     let sessions = [
         (Slot::Files, Some(files)),
         (Slot::Clock, Some(clock)),
