@@ -2242,6 +2242,68 @@ static void a_timer_deleted_under_a_call_is_refused(void) {
     printf("relibc-threads: a call on a timer deleted under it is refused ok\n");
 }
 
+/* The helper of a one-shot timer on processor time stands 200 ms between the
+ * disarm and the signal (stafeto_probe_timer_gap). A read and a disarming setting made there
+ * show the expiry once the signal exists, and the signal comes once. */
+void stafeto_probe_timer_gap(void (*run)(void));
+static volatile int gap_entered, gap_signals, gap_handler_saw;
+static timer_t gap_timer;
+static void stands_in_gap(void) {
+    gap_entered = 1;
+    sleep_ms(200);
+}
+static void gap_handler(int signal) {
+    (void)signal;
+    struct itimerspec at;
+    if (timer_gettime(gap_timer, &at) != 0 || at.it_value.tv_sec || at.it_value.tv_nsec)
+        gap_handler_saw = 1;
+    gap_signals++;
+}
+/* The timer counts the processor time of the process: the waits below spin
+ * while it must run. */
+static void arm_into_the_gap(void) {
+    struct itimerspec once = {{0, 0}, {0, 10000000}};
+    gap_entered = gap_signals = 0;
+    stafeto_probe_timer_gap(stands_in_gap);
+    CHECK(timer_settime(gap_timer, 0, &once, NULL) == 0);
+    for (long long until = now_ns() + 6000000000LL; !gap_entered && now_ns() < until;) {
+    }
+    CHECK(gap_entered);
+}
+static void a_one_shot_reads_as_expired_once_its_signal_exists(void) {
+    struct sigevent event;
+    struct sigaction action, old_action;
+    struct itimerspec at, off;
+    memset(&event, 0, sizeof event);
+    memset(&off, 0, sizeof off);
+    memset(&action, 0, sizeof action);
+    event.sigev_notify = SIGEV_SIGNAL;
+    event.sigev_signo = SIGUSR2;
+    action.sa_handler = gap_handler;
+    CHECK(sigaction(SIGUSR2, &action, &old_action) == 0);
+    CHECK(timer_create(CLOCK_PROCESS_CPUTIME_ID, &event, &gap_timer) == 0);
+    arm_into_the_gap();
+    for (;;) {
+        CHECK(timer_gettime(gap_timer, &at) == 0);
+        if (!at.it_value.tv_sec && !at.it_value.tv_nsec) break;
+        sleep_ms(1);
+    }
+    for (int i = 0; i < 50 && !gap_signals; i++) sleep_ms(1);
+    if (!gap_signals) FAIL("a one-shot timer read as expired with no signal");
+    sleep_ms(250);
+    CHECK(gap_signals == 1 && !gap_handler_saw);
+    arm_into_the_gap();
+    CHECK(timer_settime(gap_timer, 0, &off, &at) == 0);
+    CHECK(!at.it_value.tv_sec && !at.it_value.tv_nsec);
+    for (int i = 0; i < 500 && !gap_signals; i++) sleep_ms(1);
+    if (!gap_signals) FAIL("the signal of an expiry read as past was lost at a disarming");
+    sleep_ms(250);
+    CHECK(gap_signals == 1 && !gap_handler_saw);
+    CHECK(timer_delete(gap_timer) == 0);
+    CHECK(sigaction(SIGUSR2, &old_action, NULL) == 0);
+    printf("relibc-threads: a one-shot timer reads as expired once its signal exists ok\n");
+}
+
 static void one_notice_at_a_time(void) {
     struct sigevent event;
     struct itimerspec every = {{0, 1000000}, {0, 1000000}};
@@ -2346,6 +2408,7 @@ static void creation_has_no_inversion(void) {
     a_handler_under_the_timer_lock_returns();
     a_held_caller_reads_at_most_an_interval();
     a_timer_deleted_under_a_call_is_refused();
+    a_one_shot_reads_as_expired_once_its_signal_exists();
 }
 
 

@@ -210,7 +210,8 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
         for job in jobs {
             let _place = gate.clone().map(|g| Place::take(g, job.weight));
             let began = Instant::now();
-            let result = (job.run)().map_err(|e| format!("{}: {e}", job.name));
+            let result = crate::loader_watch::in_row(&job.name, job.run)
+                .map_err(|e| format!("{}: {e}", job.name));
             crate::release_private_images(result.is_err());
             // The line a run of several jobs prints, so that the weights of ci
             // (xtask/src/ci.rs) come from the lines of any lane.
@@ -265,8 +266,10 @@ pub fn run_all(jobs: Vec<Job>, limit: usize) -> Result<(), String> {
                     let began = Instant::now();
                     // Order 0 is outside the jobs: the jobs count from 1.
                     let (result, output) = crate::out::capture(index + 1, || {
-                        catch_unwind(AssertUnwindSafe(job.run))
-                            .unwrap_or_else(|_| Err("panicked".to_owned()))
+                        catch_unwind(AssertUnwindSafe(|| {
+                            crate::loader_watch::in_row(&job.name, job.run)
+                        }))
+                        .unwrap_or_else(|_| Err("panicked".to_owned()))
                     });
                     crate::release_private_images(result.is_err());
                     if result.as_ref().is_err_and(|e| !is_deferred(e)) && !keeps_going() {

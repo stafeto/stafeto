@@ -279,7 +279,10 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 27] = [
+pub(crate) const OWN_STEPS: [&[&str]; 28] = [
+    // The upstream tests of BusyBox under the guest's shell, in a process of their own: the
+    // suite's image and script are settled once in a process (stafeto#1830).
+    &["busybox-tests"],
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
@@ -2572,6 +2575,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
                 || n.starts_with("screen-probe")
                 || n.starts_with("gpio-probe")
                 || n.starts_with("ctl-loop")
+                || n == "busybox-tests"
                 || n.starts_with("posix-so tls-") =>
         {
             Stage::Tail
@@ -2979,7 +2983,7 @@ fn run_step(step: Step, earlier: &[Report]) -> Report {
         };
     }
     let began = Instant::now();
-    let result = (step.run)();
+    let result = crate::loader_watch::in_row(&step.name, step.run);
     let took = began.elapsed();
     let outcome = match result {
         Ok(()) => Outcome::Ok,
@@ -3287,6 +3291,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("GITHUB_OUTPUT: {e}"))?;
     }
     lines.extend(retry_summary(&retries, &quarantined_so_far(), &flakes));
+    lines.extend(crate::loader_watch::new_boot_summary());
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
     println!("{text}");

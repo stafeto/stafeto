@@ -231,7 +231,8 @@ pub const LOADERS_OF_PARENT: usize = 2;
 /// LOADERS_OF_PARENT of them, so eight processes of one user held all, with no end in time.
 pub const LOADER_RESERVE: usize = 4;
 /// The places of the loaders one real user ID other than 0 holds at most (#719): half of those
-/// past LOADER_RESERVE, so that one such user leaves places for another.
+/// past LOADER_RESERVE, so that one such user leaves places for another. A burst of a shell
+/// takes more than these, and the POSIX layer asks a refused start again for a second.
 pub const LOADERS_OF_USER: usize = 6;
 
 /// Where a load is.

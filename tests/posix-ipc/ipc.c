@@ -674,7 +674,9 @@ static int sem_processes(void) {
     pid_t pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) _exit(semop(id, &take, 1) == 0 ? 0 : 1);
-    pause_ms(40);
+    /* The waiter has to be counted; a stall of the host can take the whole
+     * of one short sleep, so the wait for it has a bound of its own. */
+    for (int i = 0; i < 1000 && semctl(id, 0, GETNCNT) != 1; i++) pause_ms(5);
     CHECK(semctl(id, 0, GETNCNT) == 1 && semctl(id, 0, GETZCNT) == 0);
     CHECK(semop(id, &give, 1) == 0);
     CHECK(wait_ok(pid));
@@ -686,7 +688,7 @@ static int sem_processes(void) {
     pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) _exit(semop(id, &zero, 1) == 0 ? 0 : 1);
-    pause_ms(40);
+    for (int i = 0; i < 1000 && semctl(id, 0, GETZCNT) != 1; i++) pause_ms(5);
     CHECK(semctl(id, 0, GETZCNT) == 1);
     CHECK(semop(id, &take, 1) == 0);
     CHECK(wait_ok(pid));
@@ -715,7 +717,8 @@ static int sem_processes(void) {
         errno = 0;
         _exit(semop(id, &take, 1) == -1 && errno == EIDRM ? 0 : 1);
     }
-    pause_ms(40);
+    for (int i = 0; i < 1000 && semctl(id, 0, GETNCNT) != 1; i++) pause_ms(5);
+    CHECK(semctl(id, 0, GETNCNT) == 1);
     CHECK(semctl(id, 0, IPC_RMID) == 0);
     CHECK(wait_ok(pid));
     return 0;

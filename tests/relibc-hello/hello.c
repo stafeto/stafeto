@@ -9,8 +9,11 @@
 #include <sched.h>
 #include <assert.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <langinfo.h>
+#include <locale.h>
 #include <complex.h>
 #include <sys/select.h>
 #include <math.h>
@@ -499,6 +502,127 @@ _Static_assert(_POSIX_VERSION == 202405L, "_POSIX_VERSION is not POSIX.1-2024");
 #include <pthread.h>
 _Static_assert(_POSIX_THREADS == 202405L, "_POSIX_THREADS changed with the include order");
 
+/* setlocale reads the variable of each category, a query of LC_ALL gives a
+ * string that restores the categories, and CODESET follows the encoding of
+ * LC_CTYPE (POSIX setlocale; ASCII in the C locale, as in musl). Each row
+ * starts from the C locale with no locale variable, and every row runs.
+ * Prints "relibc-hello: locales ok" and returns 0, or names each failure and
+ * returns the code of the first. */
+static int c_locale(void) {
+    unsetenv("LC_ALL");
+    unsetenv("LANG");
+    unsetenv("LC_CTYPE");
+    unsetenv("LC_MESSAGES");
+    return setlocale(LC_ALL, "C") != NULL;
+}
+
+static int is(int category, const char *name) {
+    const char *got = setlocale(category, NULL);
+    return got != NULL && strcmp(got, name) == 0;
+}
+
+static int row_c_codeset(void) {
+    return strcmp(nl_langinfo(CODESET), "ASCII") == 0 && MB_CUR_MAX == 1;
+}
+
+static int row_utf8_codeset(void) {
+    return setlocale(LC_CTYPE, "C.UTF-8") != NULL && strcmp(nl_langinfo(CODESET), "UTF-8") == 0;
+}
+
+static int row_mixed_restores(void) {
+    char mixed[128];
+    if (setlocale(LC_CTYPE, "C.UTF-8") == NULL) return 0;
+    const char *all = setlocale(LC_ALL, NULL);
+    if (all == NULL || strlen(all) >= sizeof mixed) return 0;
+    strcpy(mixed, all);
+    return setlocale(LC_ALL, "C") != NULL && setlocale(LC_ALL, mixed) != NULL &&
+           is(LC_CTYPE, "C.UTF-8") && is(LC_NUMERIC, "C");
+}
+
+static int row_ctype_variable(void) {
+    return setenv("LANG", "C", 1) == 0 && setenv("LC_CTYPE", "C.UTF-8", 1) == 0 &&
+           setlocale(LC_ALL, "") != NULL && is(LC_CTYPE, "C.UTF-8") && is(LC_TIME, "C");
+}
+
+static int row_messages_variable(void) {
+    return setenv("LANG", "C", 1) == 0 && setenv("LC_MESSAGES", "POSIX", 1) == 0 &&
+           setlocale(LC_ALL, "") != NULL && is(LC_MESSAGES, "POSIX");
+}
+
+/* A name of the environment with no definition file: what a query gave is
+ * taken back by name. */
+static int row_kept_name_restores(void) {
+    char saved[128];
+    if (setenv("LANG", "en_US.UTF-8", 1) != 0 || setlocale(LC_ALL, "") == NULL) return 0;
+    const char *all = setlocale(LC_ALL, NULL);
+    if (all == NULL || strlen(all) >= sizeof saved) return 0;
+    strcpy(saved, all);
+    return strcmp(saved, "en_US.UTF-8") == 0 && setlocale(LC_ALL, "C") != NULL &&
+           setlocale(LC_ALL, saved) != NULL && strcmp(nl_langinfo(CODESET), "UTF-8") == 0;
+}
+
+static int row_unknown_name_refused(void) {
+    return setlocale(LC_ALL, "xx_XX.UTF-8") == NULL;
+}
+
+static int row_empty_parts_refused(void) {
+    return setlocale(LC_ALL, ";;;;;") == NULL;
+}
+
+static int row_no_such_category(void) {
+    return setlocale(-1, NULL) == NULL && setlocale(100, NULL) == NULL;
+}
+
+/* Rows 41, 46 and 47 passed before the locales by category too: they guard
+ * what must stay. The others failed there. */
+static int locales(void) {
+    static const struct {
+        int code;
+        const char *name;
+        int (*row)(void);
+    } rows[] = {
+        {40, "the C locale is ASCII", row_c_codeset},
+        {41, "C.UTF-8 is UTF-8", row_utf8_codeset},
+        {42, "the string of LC_ALL restores mixed categories", row_mixed_restores},
+        {43, "\"\" reads LC_CTYPE", row_ctype_variable},
+        {44, "\"\" reads LC_MESSAGES", row_messages_variable},
+        {45, "a saved name of the environment is taken back", row_kept_name_restores},
+        {46, "a name with no data is refused", row_unknown_name_refused},
+        {47, "empty names are refused", row_empty_parts_refused},
+        {48, "a category that does not exist gives NULL", row_no_such_category},
+    };
+    int first = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        fflush(stdout);
+        if (!c_locale() || !rows[i].row()) {
+            printf("relibc-hello: locales: %s: failed\n", rows[i].name);
+            if (!first) first = rows[i].code;
+        }
+    }
+    if (first) return first;
+    printf("relibc-hello: locales ok\n");
+    return 0;
+}
+
+/* dladdr in a program with no dynamic section: the object is the program, and
+ * there is no symbol to name. An address of no object gives 0. */
+static int object_of_an_address(void) {
+    Dl_info info;
+    int local = 0;
+    memset(&info, 0xff, sizeof info);
+    if (dladdr((void *)object_of_an_address, &info) == 0 || info.dli_fname == NULL ||
+        info.dli_fbase == NULL || info.dli_sname != NULL || info.dli_saddr != NULL) {
+        printf("relibc-hello: dladdr of a function of the program failed\n");
+        return 49;
+    }
+    if (dladdr(&local, &info) != 0 || dlerror() == NULL) {
+        printf("relibc-hello: dladdr of an address of no object failed\n");
+        return 50;
+    }
+    printf("relibc-hello: dladdr ok\n");
+    return 0;
+}
+
 static int constants(void) {
     struct {
         const char *name;
@@ -950,6 +1074,10 @@ int main(int argc, char **argv) {
     status = thread_timers();
     if (status) return status;
     status = constants();
+    if (status) return status;
+    status = locales();
+    if (status) return status;
+    status = object_of_an_address();
     if (status) return status;
     /* The image has the entropy service (a program on relibc needs it for its stack canary). */
     unsigned char random_bytes[16];

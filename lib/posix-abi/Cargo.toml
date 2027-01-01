@@ -26,6 +26,9 @@ break-proc-leaving = []
 # Deliberate break (`cargo xtask layer-posix breaks`): the layered root sends a link into /proc to
 # the RAM file service (#1823).
 break-layer-proc-link = ["layer"]
+# Deliberate break (`cargo xtask posix-procs user-wait-break`): a start that the process service
+# answers with AGAIN is not asked again (#719).
+break-start-wait = []
 # Deliberate break (`cargo xtask posix-threads-break-lock-hook`): posix-sync/break-lock-hook.
 break-lock-hook = ["posix-sync/break-lock-hook"]
 # Deliberate break (`cargo xtask posix-threads-break-lock-wait`): posix-sync/break-lock-wait-spin.

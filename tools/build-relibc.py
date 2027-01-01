@@ -302,7 +302,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # a thread in exit is not cancelled; tagged pin-07852f8c.
 # A set-ID program takes no file its caller names in TZ, NLSPATH, DATEMSK or TMPDIR (#1807); tagged pin-cbc5487a.
 # gmtime converts with UTC whatever TZ names (#1811); tagged pin-6719da5b.
-COMMIT = "6719da5b6ee6899917befa8578b07d00c62936d2"
+# wait4 fills the processor times and works from several threads, locales by category, hashes the
+# library cannot check are refused, dladdr, and DNS replies for the name asked only (#1166, #792,
+# #816, #813, #409); tagged pin-72a984fb.
+COMMIT = "72a984fb60947413a2294407e64154859cb7cc9c"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

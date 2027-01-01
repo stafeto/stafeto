@@ -4,6 +4,8 @@
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
 mod build_paths;
+mod lint_lists;
+mod loader_watch;
 mod low_lpi;
 #[macro_use]
 mod out;
@@ -1227,6 +1229,12 @@ const POSIX_USER_LOADERS_BREAK_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[3].3 = &["break-user-loaders-each"];
+    programs
+};
+/// `posix-procs user-wait-break`: a POSIX layer that asks no refused start again.
+const POSIX_USER_WAIT_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-start-wait"];
     programs
 };
 /// `posix-procs user-pool-break`: a process service that keeps no room of its pool for user 0.
@@ -3967,7 +3975,7 @@ commands:
   smp-speedup-efi read FILE CPUS
                       judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
-  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
@@ -4018,10 +4026,11 @@ commands:
   posix-procs users        the share of one user of the process service beside the
                            superuser, on a pool past its records (2 GiB)
   posix-procs user-records-break | user-loaders-break | user-loaders-each-break
-              | user-pool-break
+              | user-wait-break | user-pool-break
                            the probe on a process service with no share of records, no
                            free places of loaders, no share of them for each user or no
-                           reserve of the pool for user 0 (each must be caught)
+                           reserve of the pool for user 0, and on a POSIX layer that asks
+                           no refused start again (each must be caught)
   posix-procs places-break  the probe on a RAM file service with no share for a user and
                            no reserve: the chain of one user takes the whole table and
                            the superuser's set-ID start beside it fails (must be caught)
@@ -4993,6 +5002,9 @@ fn main() {
                 if args[1..] == ["user-loaders-each-break"] {
                     return posix_procs_user_loaders_each_break(machine);
                 }
+                if args[1..] == ["user-wait-break"] {
+                    return posix_procs_user_wait_break(machine);
+                }
                 if args[1..] == ["user-pool-break"] {
                     return posix_procs_user_pool_break(machine);
                 }
@@ -5074,7 +5086,8 @@ fn main() {
             Some("breaks") => relibc_threads_lazy_breaks(),
             Some("break-timer-gone") => relibc_threads_timer_break(TIMER_GONE_BREAK),
             Some("break-timer-section") => relibc_threads_timer_break(TIMER_SECTION_BREAK),
-            Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section]"
+            Some("break-timer-firing") => relibc_threads_timer_break(TIMER_FIRING_BREAK),
+            Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing]"
                 .to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
@@ -9710,7 +9723,7 @@ fn relibc_hello_probe() -> Result<(), String> {
     // stand in front of it.
     qemu::expect_line_end(
         &outcome,
-        "end_badly: hello.c:461: Assertion `how == NULL` failed.",
+        "end_badly: hello.c:464: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
     Ok(())
@@ -11682,7 +11695,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-wait-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -11749,8 +11762,13 @@ fn posix_procs_places_bind_break(machine: &qemu::Machine) -> Result<(), String> 
 
 /// `cargo xtask posix-procs users`: one user takes its share of the records of the process
 /// service, beside which the superuser forks and makes a set-ID start and another user forks
-/// (#719). The guest has 2 GiB.
+/// (#719). Then the bursts of one user's shell go through. The guest has 2 GiB and 4 CPUs: the
+/// bursts of two shells meet the share of the loaders on several CPUs alone.
 fn posix_procs_users(machine: &qemu::Machine) -> Result<(), String> {
+    qemu::on_cpus(4, || posix_procs_users_run(machine))
+}
+
+fn posix_procs_users_run(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
     let kernel = probe_kernel(&POSIX_USERS_PROGRAMS)?;
@@ -11819,6 +11837,19 @@ fn posix_procs_user_loaders_each_break(machine: &qemu::Machine) -> Result<(), St
         ],
     )?;
     println!("posix-procs user-loaders-each-break: break-user-loaders-each is caught");
+    Ok(())
+}
+
+/// `cargo xtask posix-procs user-wait-break`: with `break-start-wait` a refused exec is asked
+/// once, where it is asked again for a second (#719).
+fn posix_procs_user_wait_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_share_caught(
+        machine,
+        &POSIX_USER_WAIT_BREAK_PROGRAMS,
+        "boot-posix-procs-user-wait.img",
+        &["posix-procs: users: loaders of one user: the asks of a refused exec are many gave 0 "],
+    )?;
+    println!("posix-procs user-wait-break: break-start-wait is caught");
     Ok(())
 }
 
@@ -12236,7 +12267,7 @@ fn posix_procs_verdict(outcome: &qemu::Outcome) -> Result<(), String> {
     )?;
     qemu::expect_marker(
         outcome,
-        "posix-procs: libc: exit, fclose, exec of scripts, fork locks, atomics, memory streams ok",
+        "posix-procs: libc: exit, fclose, exec of scripts, fork locks, atomics, memory streams, execvpe, wait4 ok",
     )?;
     qemu::expect_marker(outcome, "posix-procs: ok")?;
     qemu::expect_marker(outcome, "posix-procs: the last image ran")?;
@@ -14842,7 +14873,15 @@ const TIMER_SECTION_BREAK: (&str, &str) = (
     "relibc-threads: a handler that calls a timer function while its thread holds the timers' lock did not return",
 );
 
-/// `cargo xtask relibc-threads break-timer-gone` and `break-timer-section`: one
+/// `break-timer-firing`: a call on a one-shot timer does not wait for the
+/// signal of its expiry.
+const TIMER_FIRING_BREAK: (&str, &str) = (
+    "break-timer-firing",
+    "relibc-threads: a one-shot timer read as expired with no signal",
+);
+
+/// `cargo xtask relibc-threads break-timer-gone`, `break-timer-section` and
+/// `break-timer-firing`: one
 /// break in a run of xtask, since a run builds the probe once.
 fn relibc_threads_timer_break((feature, said): (&str, &str)) -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
@@ -15633,6 +15672,12 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
         r#"/libexec/crypt-probe crypt"#,
         &[
             r#"crypt-probe: a key of 257 to 1024 bytes against *, !, x, an empty field and a borrowed $6$ salt is refused: ok"#,
+            r#"crypt-probe: $8$ with 10,000,000 iterations gives EINVAL: ok"#,
+            r#"crypt-probe: $argon2 with 4 GiB of memory gives EINVAL: ok"#,
+            r#"crypt-probe: $argon2 with 64 MiB of memory gives EINVAL: ok"#,
+            r#"crypt-probe: $2a$, $2b$, $2x$ and $2y$ give EINVAL: ok"#,
+            r#"crypt-probe: $7$ with the default cost of scrypt hashes or gives ENOMEM: ok"#,
+            r#"crypt-probe: $argon2id of a password verifies: ok"#,
             r#"crypt-probe: 0 failures"#,
         ],
     ),
@@ -16965,6 +17010,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("posix-procs user-loaders-each-break", || {
             posix_procs_user_loaders_each_break(&qemu::VIRT)
+        }),
+        job("posix-procs user-wait-break", || {
+            posix_procs_user_wait_break(&qemu::VIRT)
         }),
         job("posix-procs user-pool-break", || {
             posix_procs_user_pool_break(&qemu::VIRT)
@@ -22284,485 +22332,6 @@ fn no_transport_probe() -> Result<(), String> {
     Ok(())
 }
 
-/// The packages `ci_lints` checks as one command with `SERVICE_LINT_FEATURES`.
-const SERVICE_LINT_PACKAGES: &[&str] = &[
-    "proto-init",
-    "proto-fs",
-    "proto-uart",
-    "proto-wire",
-    "proto-clock",
-    "proto-pipe",
-    "rt",
-    "posix-fs",
-    "posix-signal-queue",
-    "entries",
-    "rtc",
-    "boot-ladder",
-    "levels",
-    "posix-abi",
-    "posix-crt",
-    "posix-abi-probe",
-    "posix-clock",
-    "posix-clock-service",
-    "posix-process-service",
-    "process-client",
-    "posix-clock-peer",
-    "posix-tls-probe",
-    "posix-thread",
-    "posix-sync",
-    "posix-thread-probe",
-    "posix-shared-probe",
-    "ext4ro",
-    "init",
-    "ramfs",
-    "pipe",
-    "shell",
-    "uart",
-    "virtio-console",
-    "loader",
-    "test-init",
-    "test-child",
-    "ext4ro-probe",
-    "ramfs-probe",
-    "service-budget",
-    "test-svc",
-    "rtbench",
-    "rtbench-posix",
-    "rtbench-load",
-    "tty",
-    "tty-probe",
-    "virtio-rng",
-    "entropy-probe",
-    "console-lines",
-    "console-flood",
-    "pc-probe",
-    "pc-capture",
-    "obj-watch",
-    "wake-latency",
-    "ctl-loop",
-    "rp1-probe",
-    "fb-probe",
-    "screen",
-    "gpio",
-    "rp1",
-    "gem",
-    "gem-hw",
-    "gem-probe",
-    "entropy",
-    "virtio-gpu",
-    "compositor",
-    "wm",
-    "frame-load",
-    "gpu-probe",
-    "comp-probe",
-    "focus-probe",
-    "virtio-input",
-    "input-probe",
-    "usb-input",
-    "usb-input-probe",
-    "netd",
-    "net-probe",
-    "pci-walk",
-    "virtio-blk",
-    "nvme-blk",
-    "sd-blk",
-    "datafsd",
-    "datakey",
-    "data-probe",
-    "blk-probe",
-    "pkgd",
-    "store-probe",
-    "pkg",
-    "gdbstub",
-    "debug-target",
-    "layer",
-    "runas",
-    "layerd",
-    "layer-names",
-];
-
-/// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
-/// merge.
-const SERVICE_LINT_FEATURES: &[&str] = &[
-    "init/break-band-no-budget",
-    "init/break-gpio-stop-blind",
-    "init/break-console-line-strict",
-    "init/break-gate-window-blind",
-    "init/break-watch-band-thread",
-    "gpio/hang",
-    "gpio/count",
-    "gpio/break-gpio-band-kept",
-    "ctl-loop/check",
-    "ctl-loop/break-loop-low",
-    "gpio/measure",
-    "gpio/break-gpio-foreign-pin",
-    "gpio/break-gpio-band-freed-early",
-    "gpio/break-gpio-output-kept",
-    "screen/break-screen-winsize",
-    "tty/break-tty-master-any",
-    "screen/shell",
-    "loader/break-tls-library-base",
-    "rp1-probe/break-ignore-link",
-    "fb-probe/paint",
-    "screen/probe-cpu",
-    "screen/probe-crash",
-    "screen/probe-discard",
-    "screen/break-screen-draw-per-line",
-    "screen/break-screen-keep-region",
-    "virtio-input/probe-crash",
-    "tty/probe-crash",
-    "screen/break-screen-log-seen",
-    "screen/break-screen-needs-fb",
-    "screen/break-screen-no-redraw",
-    "screen/break-screen-boot-twice",
-    "rp1/break-ungated",
-    "rp1/no-cycle",
-    "rp1/break-ready-always",
-    "rp1/break-rp1-live",
-    "rp1/break-usb-window-left-open",
-    "rp1/break-usb-window-unchecked",
-    "rp1/break-usb-readback-unchecked",
-    "rp1/probe-stay",
-    "rp1/break-low-beat",
-    "rp1/probe-rp1-cycle",
-    "rp1/probe-rp1-follow",
-    "posix-clock-service/publish-delay",
-    "posix-clock-service/break-publish-late",
-    "posix-clock-service/break-clock-clone-places",
-    "posix-clock-service/break-clock-shared-identity",
-    "pipe/break-pipe-clone-share",
-    "tty/break-tty-clone-share",
-    "gem/break-no-clean",
-    "gem/break-no-invalidate-before",
-    "gem/break-no-invalidate-after",
-    "gem/break-no-barrier",
-    "gem/break-early-enable",
-    "gem/break-window-early",
-    "gem/break-link-unchecked",
-    "gem/break-usb-window-unseen",
-    "gem/break-speed-kept",
-    "gem/break-msix-not-opened",
-    "netd/break-idle-no-fence",
-    "netd/break-gem-no-held",
-    "netd/break-gem-missed-reset",
-    "netd/break-gem-no-watchdog",
-    "netd/break-gem-no-kick",
-    "netd/break-gem-hresp-ignored",
-    "netd/break-gem-down-armed",
-    "netd/break-gem-restart-held",
-    "netd/break-gem-polled-for-good",
-    "netd/break-gem-full-missed",
-    "netd/break-gem-send-ends",
-    "netd/break-gem-send-unlimited",
-    "netd/break-gem-busy-ends",
-    "netd/break-gem-rx-no-ask",
-    "netd/break-gem-rx-unlimited",
-    "netd/break-gem-rx-room",
-    "netd/break-gem-rx-fault",
-    "netd/probe-gem-die",
-    "netd/probe-gem-faults",
-    "netd/probe-gem-cycle",
-    "netd/probe-gem-poll",
-    "netd/probe-gem-no-iack",
-    "uart/crash",
-    "uart/restart-probe",
-    "uart/break-uart-no-receive-interrupt",
-    "virtio-console/crash",
-    "init/dma-watch",
-    "test-init/break-place-sent-late",
-    "test-init/break-timer-low",
-    "test-init/break-test-hang",
-    "init/break-init-follow-counted",
-    "init/break-stop-no-more-time",
-    "init/break-vpn-snapshot-writable",
-    "init/break-identity-order",
-    "init/break-identity-keep",
-    "init/break-vpn-fresh-key",
-    "init/break-no-start-watch",
-    "init/break-status-write",
-    "init/break-fb-stride",
-    "init/break-fb-in-ram",
-    "init/break-fb-reserved",
-    "init/break-restart-silent",
-    "posix-shared-probe/input-probe",
-    "posix-process-service/adoption-refusals",
-    "posix-process-service/break-child-kept",
-    "posix-process-service/break-fsize-finite",
-    "posix-process-service/debug",
-    "posix-abi/break-fork-late-ask",
-    "posix-abi/break-delivery-send-defers",
-    "posix-abi/break-fork-lock-call",
-    "posix-abi/break-proc-fchdir",
-    "posix-abi/break-proc-dot-dot",
-    "posix-abi/break-proc-access",
-    "posix-abi/break-proc-leaving",
-    "posix-abi/break-layer-proc-link",
-    "ramfs/break-ramfs-proc-link",
-    "posix-abi/rtbench",
-    "init/cost",
-    "netd/profile",
-    "virtio-rng/crash",
-    "virtio-rng/steps",
-    "entropy/steps",
-    "entropy/report",
-    "virtio-gpu/crash",
-    "virtio-gpu/steps",
-    "compositor/steps",
-    "compositor/calibrate",
-    "compositor/irq-trace",
-    "compositor/late-open",
-    "compositor/break-compositor-chunk-map",
-    "compositor/break-compositor-map-on-step",
-    "compositor/break-compositor-unmap-early",
-    "compositor/break-compositor-status",
-    "compositor/break-link-raises",
-    "comp-probe/quick",
-    "focus-probe/quick",
-    "virtio-input/steps",
-    "usb-input/crash",
-    "usb-input/steps",
-    "input-probe/quick",
-    "netd/probe",
-    "netd/break-udp-close-drop",
-    "netd/break-udp-whole-ignored",
-    "netd/steps",
-    "netd/switch-response",
-    "netd/switch-tx-hold",
-    "netd/break-switch-rest-load",
-    "netd/switch-stamps",
-    "netd/switch-stamps-short",
-    "netd/switch-budget-state",
-    "netd/demand-record",
-    "netd/break-switch-below-stack",
-    "virtio-blk/crash",
-    "virtio-blk/probe-blk-owes-flush",
-    "virtio-blk/steps",
-    "sd-blk/crash",
-    "sd-blk/break-sd-blk-flush-unasked",
-    "sd-blk/break-sd-blk-flush-first",
-    "sd-blk/break-sd-blk-range",
-    "sd-blk/break-sd-blk-write-lost",
-    "sd-blk/break-sd-blk-error-ok",
-    "sd-blk/break-sd-blk-write-offset",
-    "nvme-blk/steps",
-    "nvme-blk/crash",
-    "nvme-blk/break-nvme-identity",
-    "nvme-blk/break-nvme-write-offset",
-    "nvme-blk/probe-controller-down",
-    "nvme-blk/probe-slow-disk",
-    "nvme-blk/probe-slow-fail",
-    "nvme-blk/probe-mismatch-fails",
-    "nvme-blk/probe-mismatch-faults",
-    "nvme-blk/break-nvme-exit-with-cache",
-    "datafsd/probe-disk-crash-stop",
-    "datafsd/break-datafs-connect-first",
-    "pkgd/steps",
-    "pkgd/crash",
-    "pkgd/no-ready",
-    "pkgd/break-pkgd-busy-yields",
-    "pkgd/probe-disk-crash",
-    "pkgd/probe-other-disk",
-    "pkgd/break-follow-none",
-    "datafsd/steps",
-    "datafsd/crash",
-    "layerd/steps",
-    "layerd/probe-restart",
-    "layerd/hold-lines",
-    "layerd/break-layerd-hasher-below-programs",
-    "layerd/probe-line-pile",
-    "layerd/break-layerd-lines-in-one-step",
-    "layerd/break-layerd-lend-off",
-    "layerd/probe-lend",
-    "layerd/probe-waits",
-    "layerd/break-layerd-commit-long",
-    "datafsd/wake-stats",
-    "datafsd/break-datafs-worker-at-programs",
-    "layerd/break-layerd-whiteout",
-    "layerd/break-layerd-search",
-    "layerd/break-layerd-no-mark",
-    "layerd/break-layerd-sticky",
-    "layerd/break-layerd-truncate-gap",
-    "layerd/break-layerd-one-step",
-    "layerd/break-layerd-change-one-step",
-    "layerd/break-layerd-slots",
-    "layerd/break-layerd-compact-one-step",
-    "layerd/break-layerd-chain-unlink",
-    "layerd/break-layerd-epoch",
-    "layerd/break-layerd-copy-counter-ino",
-    "layerd/break-layerd-copy-attrs",
-    "layerd/break-layerd-copy-in-loop",
-    "layerd/break-layerd-copy-elf",
-    "layerd/break-layerd-copy-recheck",
-    "layerd/break-layerd-build-order",
-    "layerd/break-layerd-work-at-start",
-    "layerd/break-layerd-worker-walk-waits",
-    "layerd/break-layerd-bounce-keeps-waiters",
-    "layerd/break-layerd-bounce-ignored",
-    "layerd/break-layerd-gates-open",
-    "layerd/break-layerd-unnamed-at-start",
-    "layerd/break-layerd-walk-open-raw",
-    "layerd/break-layerd-walk-stored",
-    "layerd/break-layerd-walk-swallowed",
-    "layerd/break-layerd-move-walk-failed",
-    "layerd/break-layerd-build-over-work",
-    "layerd/break-layerd-frozen-no-mark",
-    "layerd/break-layerd-frozen-copy-source",
-    "layerd/break-layerd-freeze-writers",
-    "layerd/break-layerd-writers-at-once",
-    "layerd/break-layerd-verity-descriptor",
-    "layerd/break-layerd-manifest-order",
-    "layerd/break-layerd-hash-in-loop",
-    "layerd/break-layerd-check-no-read",
-    "layerd/break-layerd-frozen-link-exdev",
-    "layerd/break-layerd-no-quiesce",
-    "layerd/break-layerd-freeze-admits",
-    "layerd/break-layerd-freeze-patient",
-    "layerd/break-layerd-stat-in-request",
-    "datakey/break-datakey-no-wait",
-    "datakey/break-datakey-home-once",
-    "datafsd/probe-restart",
-    "datafsd/probe-disk-crash",
-    "datafsd/probe-disk-crash-every",
-    "datafsd/probe-writes-refused",
-    "datafsd/break-datafs-start-refused-ends",
-    "datafsd/break-follow-none",
-    "datafsd/break-follow-no-repeat",
-    "datafsd/break-follow-any-disk",
-    "datafsd/break-follow-unbounded",
-    "datafsd/break-follow-starved-lost",
-    "datafsd/break-datafs-stats-writes",
-    "datafsd/break-iostats-walk",
-    "datafsd/probe-disk-delay",
-    "datafsd/break-datafs-flush-each",
-    "datafsd/break-datafs-stop-ignored",
-    "datafsd/probe-stop-slow",
-    "datafsd/probe-stop-silent",
-    "datafsd/break-datafs-data-cache-off",
-    "datafsd/break-datafs-data-cache-stale",
-    "datafsd/break-datafs-step-uncapped",
-    "datafsd/break-datafs-walk-whole-tree",
-    "datafsd/break-datafs-walk-unsynced",
-    "datafsd/break-datafs-close-unsynced",
-    "datafsd/break-datafs-flush-mark",
-    "datafsd/break-datafs-open-flush",
-    "datafsd/break-datafs-statfs-walks",
-    "datafsd/break-datafs-alloc-unmarked",
-    "datafsd/break-datafs-walk-wait-never-holds",
-    "datafsd/break-datafs-walk-no-second-look",
-    "datafsd/break-datafs-short-pick",
-    "datafsd/break-datafs-work-skip",
-    "datafsd/break-datafs-copy-tail",
-    "datafsd/break-datafs-walk-wake-lost",
-    "datafsd/break-datafs-walk-waiter-unlent",
-    "datafsd/break-datafs-worker-unboosted",
-    "datafsd/break-datafs-raise-kept",
-    "datafsd/probe-slow-change",
-    "datafsd/break-datafs-lend-ignored",
-    "datafsd/break-datafs-walk-lend-dropped",
-    "datafsd/break-datafs-disk-timer-low",
-    "datafsd/probe-pred-check",
-    "datafsd/probe-pred-map-off",
-    "datafsd/break-datafs-layers-visible",
-    "datafsd/break-grow-whole",
-    "datafsd/break-grow-unheld",
-    "datafsd/break-grow-stat-held",
-    "datafsd/break-grow-walk-blind",
-    "datafsd/break-grow-walk-syncs",
-    "datafsd/break-grow-kept",
-    "datafsd/break-grow-discard-silent",
-    "datafsd/break-grow-move-held",
-    "datafsd/break-grow-move-syncs",
-    "datafsd/break-grow-attach-kept",
-    "datafsd/break-grow-trunc-held",
-    "datafsd/break-datafs-broken-open",
-    "datafsd/break-datafs-walk-file-whole",
-    "datafsd/break-datafs-files-24",
-    "layer/break-layer-check-exit",
-    "layerd/break-layerd-data-in-loop",
-    "layerd/break-layerd-data-no-check",
-    "layerd/probe-slow-build",
-    "layerd/break-layerd-build-stall-unwatched",
-    "layerd/break-layerd-build-starved-as-stall",
-    "layerd/break-layerd-ready-waiter-unlent",
-    "layerd/break-layerd-lock-waiter-unlent",
-    "layerd/break-layerd-walk-waiter-unlent",
-    "layerd/break-layerd-walk-write-unlent",
-    "layerd/break-layerd-lend-kept",
-    "layerd/break-layerd-queued-unlent",
-    "layerd/break-layerd-build-data-unlent",
-    "layerd/break-layerd-own-check-holds",
-    "layerd/break-layerd-freeze-stops-check",
-    "layerd/break-layerd-seal-behind-check",
-    "layerd/break-layerd-held-unbounded",
-    "layerd/break-layerd-check-yields-for-ever",
-    "layerd/break-layerd-check-before-key",
-    "layerd/break-layerd-sealed-unlent",
-    "layerd/break-layerd-beat-drops-lend",
-    "layerd/break-layerd-posted-unlent",
-    "layerd/break-layerd-jobs-unreserved",
-    "layerd/break-layerd-jobs-age-lost",
-    "layerd/break-layerd-sealed-untold",
-    "layerd/break-layerd-freeze-waits-seal",
-    "layerd/break-layerd-rollback-unsealed",
-    "layerd/probe-stall-build",
-    "layerd/break-layerd-ready-unnotified",
-    "layerd/break-layerd-walk-unnotified",
-    "layerd/break-layerd-walk-end-lost",
-    "layerd/break-layerd-change-in-loop",
-    "layerd/break-layerd-reap-in-loop",
-    "layerd/break-layerd-change-resent",
-    "layerd/break-layerd-walk-spin",
-    "layerd/break-layerd-walk-blocks",
-    "layerd/break-layerd-walk-chatter",
-    "layerd/break-layerd-register-late",
-    "pipe/break-memfd-zero-floor",
-    "pipe/pipe-counters",
-    "ramfs/break-ramfs-pass-leak",
-    "ramfs/break-ramfs-unmap-level",
-    "ramfs/break-ramfs-reclaim-wake",
-    "ramfs/break-ramfs-capacity-signal",
-    "ramfs/break-ramfs-places-share",
-    "ramfs/break-ramfs-places-bind",
-    "posix-process-service/break-user-records",
-    "posix-process-service/break-user-loaders",
-    "posix-process-service/break-user-loaders-each",
-    "posix-process-service/break-user-pool",
-    "ramfs/break-fastmem-step",
-    "pipe/break-eventfd-no-sequence",
-    "pipe/break-pipe-page-unchecked",
-    "pipe/break-pollout-one-byte",
-    "netd/break-consumer-share-over-budget",
-    "netd/break-switch-timer-cancel",
-    "netd/break-epoch-unconfirmed",
-    "netd/break-txwd-restamp-always",
-    "netd/break-txwd-restamp-kept",
-    "netd/break-net-bytes-consumer",
-    "netd/break-conn-scan-whole",
-    "netd/break-census-unasked",
-    "netd/break-census-counted-early",
-    "netd/break-census-wakes-each",
-    "netd/census-count",
-    "netd/switch-period-trace",
-    "layerd/probe-slow-copy",
-    "layerd/break-layerd-copy-full-starting",
-    "layerd/break-layerd-copy-place-unwoken",
-    "netd/break-vpn-methods-open",
-    "netd/boot-peers",
-    "netd/break-boot-data-after-window",
-    "netd/boot-crash-once",
-    "netd/boot-hang-once",
-    "init/vpn-boot-probe",
-    "init/break-boot-kill-behind-worker",
-    "netd/break-join-answers-early",
-    "init/probe-beat-spin",
-    "init/probe-walk-stuck",
-    "init/break-search-unbounded",
-    "init/break-rp1-plain",
-    "init/break-datakey-plain",
-    "posix-abi/break-protect-unprivileged",
-    "posix-abi/break-no-raise-ceiling",
-];
-
 /// The lints of `ci` of the host crates and the programs. All of them run and the error names
 /// those that failed. The lints of the kernel's builds are `ci_kernel_lints`.
 fn ci_lints() -> Result<(), String> {
@@ -23044,12 +22613,14 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "clippy::undocumented_unsafe_blocks",
     ]));
-    let packages = SERVICE_LINT_PACKAGES.iter().flat_map(|p| ["--package", p]);
+    let packages = lint_lists::SERVICE_LINT_PACKAGES
+        .iter()
+        .flat_map(|p| ["--package", p]);
     failed.lint(
         cargo()
             .arg("clippy")
             .args(packages)
-            .args(["--features", &SERVICE_LINT_FEATURES.join(",")])
+            .args(["--features", &lint_lists::SERVICE_LINT_FEATURES.join(",")])
             .args(["--target", PROGRAM_TARGET, "--", "-D", "warnings"]),
     );
     // wgd has no allocator, and the features of the services above would give it one: apart.
@@ -23582,23 +23153,6 @@ mod workspace_root_tests {
 #[cfg(test)]
 mod entropy_in_images_tests;
 
-#[cfg(test)]
-mod lint_tests {
-    use super::{SERVICE_LINT_FEATURES, SERVICE_LINT_PACKAGES};
-
-    /// cargo refuses the whole command when a feature names a package that is not selected, and
-    /// then no package of the list is checked.
-    #[test]
-    fn every_lint_feature_names_a_listed_package() {
-        for feature in SERVICE_LINT_FEATURES {
-            let (package, _) = feature.split_once('/').expect("package/feature");
-            assert!(
-                SERVICE_LINT_PACKAGES.contains(&package),
-                "{feature}: add {package} to SERVICE_LINT_PACKAGES or lint it apart"
-            );
-        }
-    }
-}
 #[cfg(test)]
 mod test_init_faults_tests {
     use super::test_init_faults;
