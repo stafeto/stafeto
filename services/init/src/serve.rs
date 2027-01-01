@@ -72,9 +72,7 @@ use proto_init::{
     Stats, VERSION, Work,
 };
 use proto_wire::{Name, Status};
-#[cfg(feature = "dma-watch")]
-use rt::handle::Memory;
-use rt::handle::{Any, Channel, MsiDevice, Outgoing, Process, Resource, Thread, Timer};
+use rt::handle::{Any, Channel, Memory, MsiDevice, Outgoing, Process, Resource, Thread, Timer};
 use rt::loader::Spawned;
 use rt::service::{Answer, Notice, Pending, Request, Service, Session};
 use rt::startup::Giver;
@@ -161,9 +159,9 @@ impl Instance {
         &self.process
     }
 
-    /// Init's handle to the instance's first DMA object, if any, which
-    /// the probe of a stop reads (feature `dma-watch`).
-    #[cfg(feature = "dma-watch")]
+    /// Init's handle to the instance's first DMA object, if any, which the worker reads once
+    /// the device stopped: the word of a disk's cache debt, and the probe of a stop (feature
+    /// `dma-watch`).
     pub fn dma(&self) -> Option<&Handle<Memory>> {
         self.dma.first().and_then(Option::as_ref)
     }
@@ -1384,8 +1382,48 @@ impl Init {
                 }
                 self.finish(stopping);
             }
+            #[cfg(feature = "pi5-hold-stop")]
+            if self.holds_stop(next, stopping) {
+                return;
+            }
             self.start_wave(next, stopping);
         }
+    }
+
+    /// The planted long stop of the probe of the feed (`pi5-hold-stop`, `cargo xtask pi5-feed`):
+    /// the wave of the RAM file service waits until 20 s of the stop, as it would behind a data
+    /// file service that writes out. With `pi5-hang-stop` init blocks for good 5 s into it.
+    #[cfg(feature = "pi5-hold-stop")]
+    fn holds_stop(&mut self, wave: Mask, stopping: Stop) -> bool {
+        let held = (0..table::table().len())
+            .any(|p| wave & (1 << p) != 0 && table::table()[p].name == "ramfs");
+        if !held {
+            return false;
+        }
+        let at = now();
+        let over = stopping.began + 20 * S;
+        let hang = stopping.began + 5 * S;
+        if cfg!(feature = "pi5-hang-stop") && at >= hang {
+            println!("init: the planted hang in the stop at {} ms", at / MS);
+            let hole = sys::channel_create(1);
+            loop {
+                if let Ok(hole) = &hole {
+                    let _ = sys::receive(hole);
+                }
+            }
+        }
+        let wake = if at >= over {
+            println!("init: the planted stop is over at {} ms", at / MS);
+            stopping.ends
+        } else if cfg!(feature = "pi5-hang-stop") {
+            hang
+        } else {
+            over
+        };
+        if let Some(timer) = self.stop_timer.as_ref() {
+            let _ = sys::timer_set(timer, wake);
+        }
+        at < over
     }
 
     /// The records of `wave` get their notice (`notify_stop`) and a deadline;

@@ -8,7 +8,10 @@
 //! The records stop in waves, the reverse of their connections: a wave is
 //! the live records that no other live record connects to. The records of
 //! POSIX processes are in no wave of their own: they end with the process
-//! service, and its wave carries those that still live. The driver of the
+//! service, and its wave carries those that still live. The service that
+//! feeds the board's watchdog (the program `wdog`) goes after all of them,
+//! so that the watchdog is fed for as long as they take; the file service it
+//! looks into may be gone by then. The driver of the
 //! console (`log`, which reads the kernel log) goes last, so
 //! that the lines of the stop reach the port. (The `console` flag of a
 //! record gives it the right to print and many records have it.) Each wave
@@ -52,6 +55,8 @@ pub const OVERALL_MOST_NS: u64 = FILES_STOP_MOST_NS + OVERALL_NS;
 
 /// The name of the file service of the data volume (table/pkg.rs).
 const FILES_SERVICE: &str = "datafs";
+/// The program that feeds the hardware watchdog of the Raspberry Pi 5 (services/wdog).
+const FEEDER_PROGRAM: &str = "wdog";
 
 /// The time `record` has to end after the stop notice.
 pub fn stop_ns(record: &Record) -> u64 {
@@ -99,11 +104,12 @@ pub fn wave(table: &[Record], alive: Mask) -> Mask {
     let process = table.iter().position(|r| r.name == PROCESS_SERVICE);
     let process_alive = process.is_some_and(|p| alive & (1 << p) != 0);
     let native = alive & !posix;
-    // The records stop by tiers: the others, then the driver of the console.
-    // The console never holds another record back, so a record of it that
-    // connects to services stops after them all.
+    // The records stop by tiers: the others, then the feeder of the watchdog,
+    // then the driver of the console. A later tier never holds a record of an
+    // earlier one back, so a record of it that connects to services stops
+    // after them all.
     let tier = |t: u8| mask_of(table, |r| tier_of(r) == t);
-    let Some(first) = (0..2).find(|&t| native & tier(t) != 0) else {
+    let Some(first) = (0..3).find(|&t| native & tier(t) != 0) else {
         return 0;
     };
     let candidates = native & tier(first);
@@ -136,10 +142,16 @@ pub fn wave(table: &[Record], alive: Mask) -> Mask {
     wave
 }
 
-/// The tier of `record`: 1 for the driver of the console (`log`, which reads
-/// the kernel log and so prints the lines of the stop), 0 for the others.
+/// The tier of `record`: 2 for the driver of the console (`log`, which reads
+/// the kernel log and so prints the lines of the stop), 1 for the feeder of
+/// the watchdog, which feeds at each answered heartbeat until its notice, and
+/// 0 for the others.
 fn tier_of(record: &Record) -> u8 {
-    u8::from(record.log)
+    let feeds = record.program == FEEDER_PROGRAM && !cfg!(feature = "break-wdog-early-stop");
+    match record.log {
+        true => 2,
+        false => u8::from(feeds),
+    }
 }
 
 /// The deadline of a record that gets the notice at `now`: its time, cut at
@@ -333,6 +345,22 @@ mod tests {
     }
 
     #[cfg(not(feature = "pc-capture"))]
+    #[test]
+    fn the_feeder_of_the_watchdog_stops_after_every_service_but_the_console() {
+        // The table of the board's shell, and the EC2 table, which has the data
+        // file service and its disk, with `wdog` as its power service.
+        let mut full = aws::TABLE.to_vec();
+        let at = full.iter().position(|r| r.name == POWER_SERVICE).unwrap();
+        full[at].program = FEEDER_PROGRAM;
+        for table in [crate::table::pi5::TABLE.to_vec(), full] {
+            let waves = waves(&table);
+            assert_eq!(index(&waves, POWER_SERVICE), waves.len() - 2, "{waves:?}");
+            assert_eq!(waves[waves.len() - 2], [POWER_SERVICE], "{waves:?}");
+            // The RAM file service it connects to ends before it.
+            assert!(index(&waves, "ramfs") < waves.len() - 2, "{waves:?}");
+        }
+    }
+
     #[test]
     fn the_aws_table_stops_in_the_order_of_the_decision() {
         // The table of the shell on EC2, with its record `power`.

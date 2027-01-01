@@ -988,6 +988,9 @@ impl Device for Disk {
         if REFUSE_FLUSH.swap(false, core::sync::atomic::Ordering::AcqRel) {
             return Err(DeviceError);
         }
+        if cfg!(feature = "probe-flush-refused") {
+            return Err(DeviceError);
+        }
         #[cfg(feature = "steps")]
         stretch::end();
         let done = self.request(Blk::Flush, 0, 0);

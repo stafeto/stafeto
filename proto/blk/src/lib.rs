@@ -45,6 +45,20 @@
 //! its device stays alive and answers IO. The sectors of a request that had
 //! no answer hold the old or the new bytes. READ, WRITE and FLUSH may be
 //! sent again to the new instance.
+//!
+//! A device with a volatile write cache may lose it at a reset of its
+//! controller, or at a new start of a device that was not shut down. Every
+//! disk service keeps this rule. When the cache may be gone and a WRITE that
+//! answered READY had no FLUSH READY after it, one FLUSH answers IO: the
+//! next one, or the one the reset ended with IO. Later FLUSHes answer as the
+//! device does. With every answered WRITE flushed, and on a device with no
+//! volatile write cache, no FLUSH answers IO for this. A client that gets IO
+//! from FLUSH takes it that any WRITE answered since its last FLUSH READY may
+//! be gone. The debt belongs to the disk, and the first FLUSH takes it. The
+//! NVMe service answers NO_BUFFER to a FLUSH of a session that gave no
+//! buffer, so the session that reads and writes is the one told. It keeps the
+//! debt until that session sends its next request, so a service that ends
+//! between the answer and its delivery tells the loss again.
 
 #![cfg_attr(not(test), no_std)]
 

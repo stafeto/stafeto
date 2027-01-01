@@ -1148,9 +1148,11 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 52] = [
         "the map outlives a failed commit",
     ),
     (
+        // A failed flush marks the volume by itself (#1768), so the first case that shows the
+        // break is a failed read.
         "break-datafs-commit-again",
         "tests_cut::a_failed_call_of_the_device_in_a_move_leaves_one_name",
-        "Beside, open false",
+        ", Last, open false",
     ),
     (
         "break-datafs-move-half",

@@ -38,8 +38,10 @@
 //! looks for the file once a second (`poller`); the look is a call to the file service, which runs
 //! above level 30, so it stays out of the step at the heartbeat. Init stops its records and
 //! exits, and the kernel calls PSCI SYSTEM_RESET. The record is named `power`, a name init
-//! answers SHUTDOWN for. When init asks the service to stop, it feeds once more, so that the
-//! board does not reset before the stop is over.
+//! answers SHUTDOWN for. Init stops this service after every other but the driver of the
+//! console, so the feed goes on for as long as the stop takes, by the same rule; a hung init
+//! answers no heartbeat and the board resets. At its own notice the service feeds once more,
+//! for the console's last lines and the reset.
 //!
 //! The registers are those of the power manager of the Raspberry Pi SoCs (the layout of the
 //! `bcm2835_wdt` driver of Linux): `PM_WDOG` at 0x24 holds the ticks left, 1/65536 s each, in
@@ -512,7 +514,7 @@ extern "C" fn poller(parent: u64) -> ! {
                 asked = ask(&parent);
             }
             Verdict::FilesLost => {
-                rt::println!("power: the file service is gone, the system is reset");
+                rt::println!("power: the file service is gone, asking init for a reset");
                 asked = ask(&parent);
             }
         }
@@ -622,8 +624,9 @@ impl Service<0> for Dog {
         help_poller(since_boot);
     }
 
-    /// Init stops the system: one more feed, so that the stop (init's waves, the exit of init
-    /// and the kernel's reset) is over before the watchdog bites.
+    /// Init stops the system, and every service but the console has ended: one more feed, so
+    /// that the rest (the console's wave, the exit of init and the kernel's reset) is over
+    /// before the watchdog bites.
     fn stop(&mut self) {
         if !self.limited && !wdog::limit_passed(since_boot(), self.limit) {
             feed();
