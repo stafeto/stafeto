@@ -73,6 +73,8 @@ pub struct Scenario {
     /// SHST reaches 2 this long after CC.SHN = 1; or never.
     pub shutdown_delay_ns: u64,
     pub shutdown_never: bool,
+    /// RTD3E of Identify Controller, microseconds.
+    pub rtd3e_us: u32,
     /// Every admin command with this opcode answers with this (SCT, SC).
     pub admin_error: Option<(u8, u8, u8)>,
     /// Every I/O command with this opcode answers with this (SCT, SC).
@@ -109,6 +111,7 @@ impl Default for Scenario {
             io_delay_ns: 0,
             shutdown_delay_ns: 0,
             shutdown_never: false,
+            rtd3e_us: 0,
             admin_error: None,
             io_error: None,
             drop_cache_on_reset: false,
@@ -854,6 +857,11 @@ impl Inner {
         Self::put(&mut b, cmd::IDC_VENDOR_NAME, b"/dev/sdf");
         b[cmd::IDC_MDTS] = self.scenario.mdts;
         Self::put(&mut b, cmd::IDC_VER, &0x0002_0000u32.to_le_bytes());
+        Self::put(
+            &mut b,
+            cmd::IDC_RTD3E,
+            &self.scenario.rtd3e_us.to_le_bytes(),
+        );
         Self::put(&mut b, cmd::IDC_NN, &1u32.to_le_bytes());
         b[cmd::IDC_VWC] = self.scenario.vwc as u8;
         b

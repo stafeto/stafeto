@@ -243,6 +243,28 @@ const REAPED: u64 = 1 << 63 | 0xFFFA;
 const REAPER_EXIT: u64 = 1 << 63 | 0xFFF9;
 /// The label of the notice with which the clock service tells that it published the calendar.
 const CALENDAR: u64 = 1 << 63 | 0xFFF8;
+
+/// The label of the timer at which the loop hangs (`probe-hang`, xtask user-flood): 20 s of the
+/// machine's time, whatever the clients do; past it the loop answers nothing, its heartbeat
+/// included.
+const HANG: u64 = 1 << 63 | 0xFFF7;
+const HANG_AT_NS: u64 = 20_000_000_000;
+
+/// Arms the hang on a copy of the loop's channel. The timer and the copy live as long as the
+/// service.
+fn arm_hang(channel: &Handle<Channel>, level: u8) -> Result<(), abi::Error> {
+    let notice = sys::handle_label(channel, Rights::RECEIVE, HANG, level)?;
+    let timer = sys::timer_create(&notice, level)?;
+    sys::timer_set(&timer, HANG_AT_NS)?;
+    core::mem::forget((notice, timer));
+    Ok(())
+}
+
+fn hang() -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
+}
 /// The label of the notice that makes the next portion of a Create (the
 /// service's own place, as STEP is).
 const CREATING: u64 = 1 << 63 | 0xFFFD;
@@ -574,6 +596,12 @@ fn main(_: u64) -> u64 {
         .ok();
         rt::console::set(console);
     }
+    // The kernel time budget of the request thread (init's table).
+    let serve = if cfg!(feature = "break-budget-unbound") {
+        None
+    } else {
+        rt::budget::take(&mut start, rt::budget::SERVE)
+    };
     if cfg!(feature = "exit-early") {
         return 9;
     }
@@ -601,6 +629,12 @@ fn main(_: u64) -> u64 {
     let Ok(identities) = sys::channel_create(1) else {
         return 3;
     };
+    // The loop is this thread: it works under its budget before the service takes a request,
+    // and a budget the kernel refuses is a start error.
+    let Ok(serve) = rt::budget::bind("posix", "serve", serve, &start.thread) else {
+        return 10;
+    };
+    rt::service::step_budget(serve);
     if rt::service::register(&start.parent, &channel).is_err() {
         return 4;
     }
@@ -728,6 +762,9 @@ fn main(_: u64) -> u64 {
         return 7;
     };
     owner.timer = Some(timer);
+    if cfg!(feature = "probe-hang") && arm_hang(&channel, level).is_err() {
+        return 7;
+    }
     let Ok(calendar) = sys::handle_label(
         &channel,
         Rights::NOTIFY | Rights::TRANSFER | Rights::DUPLICATE,
@@ -753,6 +790,8 @@ fn main(_: u64) -> u64 {
             "absent"
         }
     );
+    #[cfg(feature = "rate-stats")]
+    rt::service::rate_name("posix");
     let _ = rt::service::run::<Processes, SESSIONS, 0>(&channel, owner, config);
     5
 }
@@ -3693,6 +3732,7 @@ const HANDLES: usize = 1024;
 fn free_quota() -> u64 {
     sys::process_memory(&make::own()).map_or(0, |m| m.quota.saturating_sub(m.used))
 }
+
 impl Processes {
     /// SpawnStart of the record in `index` (5c, spec 2, 3.2): a child from
     /// a file (`start_child`), with the credentials of an exec and the
@@ -4768,10 +4808,10 @@ impl Processes {
             if let Some(start) = place.held.start {
                 let _ = start.answer(&proto_wire::reply(status), Outgoing::new());
             }
-            // An exec's new process goes; the record keeps its old one.
+            // An exec's new process goes, at the service's level of cleanup: its quota comes
+            // from the same pool as a child's, and the record keeps its old one.
             if let Some(incoming) = place.held.incoming {
-                let level = self.records.get(child).map_or(0, |r| r.level);
-                let _ = sys::process_kill_at(&incoming, level);
+                let _ = sys::process_kill(&incoming);
                 return;
             }
         }
@@ -5662,6 +5702,9 @@ impl Service<0> for Processes {
         if n.source == Source::Session && n.label & PORTION_MASK == PORTION {
             self.portion(n.label & !PORTION_MASK);
             return;
+        }
+        if n.source == Source::Timer && n.label == HANG {
+            hang();
         }
         if n.source == Source::Timer && n.label == TIMERS {
             rt::service::step_detail(DETAIL_TIMERS);

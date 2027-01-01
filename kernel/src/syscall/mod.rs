@@ -389,9 +389,19 @@ fn caller(thread: NonNull<Thread>) -> NonNull<Process> {
     unsafe { thread.as_ref() }.process()
 }
 
-/// The level of the cleanup the caller's call causes: its effective
-/// priority (spec 7.7).
+/// The level of the cleanup the caller's call causes (spec 7.7,
+/// `Node::cleanup_level`).
 fn cause(thread: NonNull<Thread>) -> u8 {
+    // SAFETY: the thread that made the call is alive.
+    unsafe { thread.as_ref() }.cleanup_level()
+}
+
+/// The level no call of `thread` names a level above: its effective
+/// priority.
+fn ceiling_of(thread: NonNull<Thread>) -> u8 {
+    if cfg!(feature = "break-ceiling-cleanup-level") {
+        return cause(thread);
+    }
     // SAFETY: the thread that made the call is alive.
     unsafe { thread.as_ref() }.priority()
 }

@@ -264,7 +264,7 @@ fn without_name_server(client: &Client, key: &Path, line: &str) -> Result<(), St
     )?;
     let driven = (|| {
         run.expect_seen("net: resolv.conf no server", BOOT_TIMEOUT)?;
-        let server = format!("dropbear: dropbear -F -s -j -k -w -r {HOST_KEY}");
+        let server = format!("dropbear: dropbear -F -s -j -k -w -K 60 -r {HOST_KEY}");
         run.expect_seen(&server, LOGIN_WITHIN)?;
         let began = Instant::now();
         run.expect_seen("Not backgrounding", LOGIN_WITHIN)?;

@@ -169,10 +169,22 @@ pub fn source_text(p: &Package, all: &[Package], b: &Build<'_>) -> String {
          Built by {} of https://github.com/stafeto/stafeto at commit {}; the recipe {} names its inputs.\n",
         p.name, p.version, p.release, p.license, p.url, p.sha256, p.build, b.commit, b.recipe
     );
-    let linked: Vec<String> = p
+    let deps: Vec<&Package> = p
         .build_depends
         .iter()
         .filter_map(|d| all.iter().find(|q| q.name == *d))
+        .collect();
+    for q in std::iter::once(p).chain(deps.iter().copied()) {
+        if !q.changes.is_empty() {
+            out += &format!(
+                "The source of {} is changed by {} of stafeto.\n",
+                q.name,
+                q.changes.join(", ")
+            );
+        }
+    }
+    let linked: Vec<String> = deps
+        .iter()
         .map(|d| format!("{} {} ({})", d.name, d.version, d.license))
         .collect();
     if !linked.is_empty() {
@@ -405,6 +417,83 @@ mod tests {
             source_archive(&user, &all).unwrap(),
             "src/b-e257a095-2-src.tar.xz"
         );
+    }
+
+    #[test]
+    fn the_source_note_names_the_changes_of_the_package_and_of_what_it_links() {
+        let mut library = package("a", "MIT");
+        library.changes = vec!["ports/a/a.patch".into()];
+        let mut user = package("b", "MIT");
+        user.build_depends = vec!["a".into()];
+        user.changes = vec!["tools/b/one.patch".into(), "tools/b/two.patch".into()];
+        let all = [library, user.clone()];
+        let build = Build {
+            commit: &"1".repeat(40),
+            relibc: None,
+            recipe: &"2".repeat(64),
+        };
+        let text = source_text(&user, &all, &build);
+        assert!(text.contains(
+            "\nThe source of b is changed by tools/b/one.patch, tools/b/two.patch of stafeto.\n"
+        ));
+        assert!(text.contains("\nThe source of a is changed by ports/a/a.patch of stafeto.\n"));
+        assert!(!source_text(&package("c", "MIT"), &all, &build).contains("changed by"));
+    }
+
+    /// Every patch of the tree is named by a package, and every package whose
+    /// script edits its source names what does it.
+    #[test]
+    fn the_packages_name_every_change_of_their_sources() {
+        fn patches(dir: &Path, into: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    patches(&path, into);
+                } else if path.extension().is_some_and(|e| e == "patch") {
+                    let short = path.strip_prefix(crate::root()).unwrap();
+                    into.push(short.to_str().unwrap().to_string());
+                }
+            }
+        }
+        // Applied only under STAFETO_FAST_SENDFILE=1, which no release sets.
+        const NOT_RELEASED: &[&str] = &["tools/nginx/fast-sendfile.patch"];
+        const UNCHANGED: &[&str] = &[
+            "chimerautils",
+            "musl-fts",
+            "nbase",
+            "ncompress",
+            "paxmirabilis",
+            "pcre2",
+            "sbase",
+            "toybox",
+            "util-linux",
+        ];
+        let all = packages::load().unwrap();
+        let named: Vec<&String> = all.iter().flat_map(|p| &p.changes).collect();
+        let mut found = Vec::new();
+        patches(&crate::root().join("tools"), &mut found);
+        patches(&crate::root().join("ports"), &mut found);
+        assert!(found.len() > NOT_RELEASED.len());
+        for patch in &found {
+            assert!(
+                NOT_RELEASED.contains(&patch.as_str()) || named.contains(&patch),
+                "no package names {patch} in changes"
+            );
+        }
+        for p in &all {
+            for path in &p.changes {
+                assert!(crate::root().join(path).is_file(), "{}: no {path}", p.name);
+            }
+            let script = std::fs::read_to_string(crate::root().join(&p.build)).unwrap();
+            // One script builds several packages: these it takes as they are.
+            if !UNCHANGED.contains(&p.name.as_str())
+                && ["\"patch\"", "def patch_", "def apply_patches"]
+                    .iter()
+                    .any(|mark| script.contains(mark))
+            {
+                assert!(!p.changes.is_empty(), "{}: {} patches", p.name, p.build);
+            }
+        }
     }
 
     #[test]

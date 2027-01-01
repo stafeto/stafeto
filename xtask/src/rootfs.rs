@@ -1081,6 +1081,8 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::FILES_LOST_IMAGE
         || name == crate::pi5::NO_LEND_IMAGE
         || crate::pi5::FEED_IMAGES.contains(&name)
+        || crate::user_flood::IMAGES.contains(&name)
+        || crate::pi5::STOP_IMAGES.contains(&name)
     {
         return crate::pi5::IMAGE;
     }
@@ -2660,9 +2662,11 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-lock-pages.img",
     "boot-posix-lock-fifo.img",
     "boot-posix-spawn-churn.img",
+    "boot-posix-spawn-churn-steps.img",
     "boot-posix-sync.img",
     "boot-posix-math.img",
     "boot-posix-park.img",
+    "boot-posix-glob.img",
     "boot-posix-fifo.img",
     "boot-posix-fifo-steps.img",
     "boot-posix-fifo-break.img",
@@ -2943,7 +2947,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-service-budget-pipe-unbound.img"
         | "boot-service-budget-tty-unbound.img"
         | "boot-service-budget-beat-spin.img"
-        | "boot-service-budget-uncounted.img" => service_budget(),
+        | "boot-service-budget-uncounted.img"
+        | "boot-service-budget-core.img"
+        | "boot-service-budget-core-unbound.img" => service_budget(),
         "boot-ramfs-cleanup.img"
         | "boot-loader-abort.img"
         | "boot-loader-abort-steps.img"
@@ -3586,9 +3592,11 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-lock-pages.img"
         | "boot-posix-lock-fifo.img"
         | "boot-posix-spawn-churn.img"
+        | "boot-posix-spawn-churn-steps.img"
         | "boot-posix-sync.img"
         | "boot-posix-math.img"
         | "boot-posix-park.img"
+        | "boot-posix-glob.img"
         | "boot-posix-fifo.img"
         | "boot-posix-fifo-steps.img"
         | "boot-posix-fifo-break.img"
@@ -4154,10 +4162,14 @@ fn keep_alive(files: &mut [RootFile]) {
     static SCRIPT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     let script = SCRIPT.get_or_init(|| {
         let script = include_str!("../../tools/rc/dropbear");
-        let options = "args=\"-F -s -j -k -w";
+        let options = "args=\"-F -s -j -k -w -K 60";
         assert!(script.contains(options), "the options of rc/dropbear");
         script
-            .replacen(options, &format!("{options} -K {DEBUG_KEEP_ALIVE}"), 1)
+            .replacen(
+                options,
+                &format!("args=\"-F -s -j -k -w -K {DEBUG_KEEP_ALIVE}"),
+                1,
+            )
             .into_bytes()
     });
     for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
@@ -4665,6 +4677,7 @@ mod tests {
             "boot-posix-lock-pages.img",
             "boot-posix-lock-fifo.img",
             "boot-posix-spawn-churn.img",
+            "boot-posix-spawn-churn-steps.img",
             "boot-posix-sync.img",
             "boot-posix-resources.img",
             "boot-posix-map.img",
@@ -5124,6 +5137,7 @@ mod tests {
                 "boot-sched-recipe-break.img" => &crate::SCHED_RECIPE_BREAK_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
+                "boot-posix-glob.img" => &crate::POSIX_GLOB_PROGRAMS,
                 "boot-posix-fifo.img" => &crate::POSIX_FIFO_PROGRAMS,
                 "boot-posix-fifo-steps.img" => &crate::POSIX_FIFO_STEPS_PROGRAMS,
                 "boot-posix-fifo-break.img" => &crate::POSIX_FIFO_BREAK_PROGRAMS,
@@ -5133,6 +5147,7 @@ mod tests {
                 "boot-posix-lock-pages.img" => &crate::POSIX_LOCK_PAGE_PROGRAMS,
                 "boot-posix-lock-fifo.img" => &crate::POSIX_LOCK_FIFO_PROGRAMS,
                 "boot-posix-spawn-churn.img" => &crate::POSIX_SPAWN_CHURN_PROGRAMS,
+                "boot-posix-spawn-churn-steps.img" => &crate::POSIX_SPAWN_CHURN_STEPS_PROGRAMS,
                 "boot-posix-sync.img" => &crate::POSIX_SYNC_PROGRAMS,
                 "boot-posix-resources.img" => &crate::POSIX_RESOURCES_PROGRAMS,
                 "boot-posix-map.img" => &crate::POSIX_MAP_PROGRAMS,
@@ -5256,6 +5271,7 @@ mod tests {
             "boot-posix-lock-pages.img",
             "boot-posix-lock-fifo.img",
             "boot-posix-spawn-churn.img",
+            "boot-posix-spawn-churn-steps.img",
             "boot-posix-sync.img",
             "boot-posix-resources.img",
             "boot-posix-map.img",

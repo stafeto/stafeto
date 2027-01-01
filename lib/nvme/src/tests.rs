@@ -266,8 +266,10 @@ fn a_controller_comes_up_and_identify_is_read() {
     s.vwc = true;
     s.mdts = 3;
     s.blocks = 4096;
+    s.rtd3e_us = 8_000_000;
     let r = up(s);
     let i = r.dev.info().unwrap();
+    assert_eq!(i.rtd3e_us, 8_000_000);
     assert_eq!(i.version, 0x0002_0000);
     assert_eq!(&i.serial[..17], b"MODEL-SERIAL-0001");
     assert!(i.model.starts_with(b"stafeto model controller"));
@@ -1012,6 +1014,49 @@ fn a_shutdown_the_controller_never_finishes_is_a_failure_after_five_seconds() {
     let e = r.until(30 * S, |e| matches!(e, Event::Failed(_)));
     assert_eq!(e, [Event::Failed(Failure::Shutdown)]);
     assert!(r.model.now() - t0 >= 5 * S);
+}
+
+/// A controller that is up, with its shutdown asked for and the wait begun.
+fn shutting_down(rtd3e_us: u32, change: impl FnOnce(&mut Scenario)) -> Rig {
+    let mut sc = s();
+    sc.rtd3e_us = rtd3e_us;
+    let mut r = up(sc);
+    r.model.set(change);
+    r.dev.shutdown();
+    r
+}
+
+#[test]
+fn a_shutdown_waits_the_time_the_controller_names() {
+    let mut r = shutting_down(8_000_000, |s| s.shutdown_delay_ns = 7 * S);
+    let e = r.until(30 * S, |e| matches!(e, Event::Stopped | Event::Failed(_)));
+    assert_eq!(e, [Event::Stopped], "the shutdown was cut off");
+    // One that names an hour and never finishes gets 30 s.
+    let mut r = shutting_down(3_600_000_000, |s| s.shutdown_never = true);
+    let t0 = r.model.now();
+    r.until(40 * S, |e| matches!(e, Event::Failed(_)));
+    let took = r.model.now() - t0;
+    assert!((30 * S..31 * S).contains(&took), "{took}");
+}
+
+#[test]
+fn a_controller_gone_in_a_shutdown_fails_it_at_once() {
+    let mut r = shutting_down(8_000_000, |s| s.shutdown_never = true);
+    let t0 = r.model.now();
+    r.model.set_gone(true);
+    r.until(40 * S, |e| matches!(e, Event::Failed(_)));
+    let took = r.model.now() - t0;
+    assert!(took < S, "a gone controller was waited for {took} ns");
+}
+
+#[test]
+fn a_controller_failed_in_a_shutdown_gets_no_named_time() {
+    let mut r = shutting_down(8_000_000, |s| s.shutdown_never = true);
+    let t0 = r.model.now();
+    r.model.inject_fatal();
+    r.until(40 * S, |e| matches!(e, Event::Failed(_)));
+    let took = r.model.now() - t0;
+    assert!(took < 7 * S, "a failed controller was waited for {took} ns");
 }
 
 #[test]

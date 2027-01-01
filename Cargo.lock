@@ -2461,7 +2461,11 @@ name = "service-budget"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "levels",
+ "proto-clock",
+ "proto-entropy",
  "proto-pipe",
+ "proto-process",
  "proto-tty",
  "proto-wire",
  "rt",
@@ -2877,6 +2881,18 @@ dependencies = [
  "proto-init",
  "proto-input",
  "proto-wire",
+ "rt",
+]
+
+[[package]]
+name = "user-flood"
+version = "0.1.0"
+dependencies = [
+ "posix-abi",
+ "posix-crt",
+ "proto-clock",
+ "proto-entropy",
+ "proto-process",
  "rt",
 ]
 

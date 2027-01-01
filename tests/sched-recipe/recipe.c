@@ -311,6 +311,9 @@ static struct loop row(const char *name, int priority, int other, int apart, int
     /* Every thread and program is made before the load begins: main may
      * stand behind it afterwards. */
     long long start = now() + 200000000LL;
+    /* The start of the other program takes 36 to 45 ms of QEMU's own clock on one CPU. On more the clock
+     * is the host's, and a loaded host stretched it to 365 ms. */
+    if (other >= 0 && sysconf(_SC_NPROCESSORS_ONLN) > 1) start += 1800000000LL;
     if (apart) use_cpus(0, 0);
     if (other >= 0) pid = start_other(other, other == SCHED_OTHER ? 0 : 1, start, quiet);
     logger.start = start;
@@ -371,6 +374,7 @@ static int alone_loop(int priority, int periods, int cpu) {
 
 static volatile long long ceiling_end, ceiling_longest, ceiling_stall;
 static volatile int ceiling_over;
+static volatile unsigned long ceiling_turns, ceiling_passed;
 
 static void lock_the_table(void) {
     int copy = dup(1);
@@ -379,12 +383,17 @@ static void lock_the_table(void) {
 
 static void *ceiling_busy(void *arg) {
     while (now() < ceiling_end) {
-        sleep_until(now() + 2 * PERIOD_NS);
-        /* The longest time between two looks at the clock: more than a few milliseconds is a stop of
-         * the CPU itself, for nothing above this thread runs that long. */
-        long long last = now();
-        for (long long until = last + CEILING_SPIN_NS, t; (t = now()) < until; last = t)
+        long long last = now() + 2 * PERIOD_NS;
+        sleep_until(last);
+        /* The longest time between two looks at the clock, the wake included: more than a few
+         * milliseconds is a stop of the CPU itself, for nothing above this thread runs that long. */
+        if (now() - last > ceiling_stall) ceiling_stall = now() - last;
+        last = now();
+        /* The look that ends the spin counts as well: a stop as long as the spin always ends it. */
+        for (long long until = last + CEILING_SPIN_NS, t; last < until; last = t) {
+            t = now();
             if (t - last > ceiling_stall) ceiling_stall = t - last;
+        }
     }
     return arg;
 }
@@ -392,10 +401,14 @@ static void *ceiling_busy(void *arg) {
 static void *ceiling_urgent(void *arg) {
     while (now() < ceiling_end) {
         sleep_until(now() + PERIOD_NS);
+        unsigned long turns = ceiling_turns;
         long long from = now();
         lock_the_table();
         long long took = now() - from;
-        if (took > ceiling_longest) ceiling_longest = took;
+        if (took > ceiling_longest) {
+            ceiling_longest = took;
+            ceiling_passed = ceiling_turns - turns;
+        }
         if (took >= CEILING_WAIT_NS) ceiling_over++;
     }
     return arg;
@@ -415,12 +428,18 @@ static pthread_t fifo_thread(void *(*body)(void *), int priority) {
 }
 
 static int ceiling_child(void) {
+    /* The busy thread sees a stop of its own CPU alone, so all three threads share one: this
+     * thread started on CPU 0 (`ceiling_row`), and a real-time thread starts where its creator runs. */
+    CHECK(sched_getcpu() == 0);
     ceiling_end = now() + CEILING_NS;
     pthread_t urgent = fifo_thread(ceiling_urgent, 32), busy = fifo_thread(ceiling_busy, 10);
-    while (now() < ceiling_end) lock_the_table();
+    while (now() < ceiling_end) {
+        lock_the_table();
+        ceiling_turns++;
+    }
     CHECK(pthread_join(urgent, NULL) == 0 && pthread_join(busy, NULL) == 0);
-    printf("recipe: ceiling: a SCHED_FIFO 32 thread waited %lld us at most for a lock of the layer, %d waits over the limit, longest stop of a spin %lld us\n",
-           ceiling_longest / 1000, ceiling_over, ceiling_stall / 1000);
+    printf("recipe: ceiling: a SCHED_FIFO 32 thread waited %lld us at most for a lock of the layer, %d waits over the limit, longest stop of a spin %lld us, the holder took it %lu times in the longest wait\n",
+           ceiling_longest / 1000, ceiling_over, ceiling_stall / 1000, ceiling_passed);
     /* On one CPU the clock is QEMU's own and no wait may pass the limit. On more it is the host's, which
      * may stop the CPU of the three threads: one long wait is let pass when the busy thread stood still
      * for half of it at least. A holder below the busy thread waits while that one runs. */
@@ -428,11 +447,15 @@ static int ceiling_child(void) {
     return ceiling_over == 0 || stopped ? 0 : 1;
 }
 
-/* Runs the row ceiling; whether it passed. */
+/* Runs the row ceiling on CPU 0; whether it passed. The mask has to stand before the start: a thread
+ * stays on the CPU it started on. */
 static int ceiling_row(char *self) {
     char *argv[] = {self, "ceiling", NULL};
     pid_t child;
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    use_cpus(0, 0);
     CHECK(posix_spawn(&child, "/bin/procs-child", NULL, NULL, argv, environ) == 0);
+    use_cpus(0, cpus - 1);
     int status = 0;
     CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status));
     CHECK(WEXITSTATUS(status) <= 1);

@@ -141,6 +141,10 @@ break-budget-short-period = []
 break-budget-merge-always = []
 break-budget-no-overrun = []
 break-budget-keep-level = []
+# A thread with a budget causes cleanup at its effective priority.
+break-cleanup-budget-level = []
+# The level of the cleanup a thread with a budget causes forgets its base.
+break-cleanup-no-floor = []
 break-budget-keep-slot = []
 # The level a request tells once its send ended the budget (Node::asks_at) is the one the budget left.
 break-lent-low = []

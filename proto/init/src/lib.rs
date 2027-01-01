@@ -5,6 +5,12 @@
 //! of its methods, which never change once given, and their bodies.
 //! Every number goes low byte first.
 //!
+//! The reply to any method may come late, or be LIMIT_REACHED with the request not run: init
+//! takes 32 requests of a record at once and then 320 a second (services/init, `allowance`), and
+//! a request past that waits for its turn. Then only PING and a request whose header init
+//! refuses get the status they would get at once; the handles the request brought are closed. A
+//! client that must have its request run sends it again.
+//!
 //! START: a program asks its parent for its start data through its start
 //! channel (spec 13.3); the request is the header alone, and each START
 //! gets the next reply until one with LAST. A reply that is not a refusal
@@ -1053,6 +1059,9 @@ pub const SERVICE_ARGS_FIXED: usize = 24;
 pub mod cache_debt {
     /// Where the word (u32) lies in the object: a page the driver's queues leave free.
     pub const AT: usize = 0x7000;
+    /// Where the disk service leaves for init the time its controller names for a shutdown
+    /// (u32, microseconds: RTD3E of Identify Controller, 0 when it names none).
+    pub const SHUTDOWN_US_AT: usize = AT + 4;
     /// A write ended well since the last FLUSH that did.
     pub const UNFLUSHED: u32 = 1;
     /// Answered writes may be gone: the next FLUSH answers IO, once.

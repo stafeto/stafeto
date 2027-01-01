@@ -91,6 +91,8 @@ const fn halt(controller: usize) -> Write {
             offset: at + USBSTS,
             mask: HALTED,
             value: HALTED,
+            named: false,
+            csts: false,
         }),
     }
 }

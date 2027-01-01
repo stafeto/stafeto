@@ -4,6 +4,16 @@
 //! What `ci_lints` checks the services and their probes with: the packages of one clippy command
 //! and the features of it.
 
+/// The features of the EFI loader `ci_lints` checks it with beside its plain build: the injected
+/// time-outs of `cargo xtask efi-breaks` and the break of the repeats after them.
+pub const EFI_LOADER_LINT_FEATURES: &[&str] = &[
+    "probe-time-out-once",
+    "probe-time-out-stays",
+    "probe-reconnect-fails-once",
+    "probe-reconnect-fails-stays",
+    "break-no-read-repeat",
+];
+
 /// The packages `ci_lints` checks as one command with `SERVICE_LINT_FEATURES`.
 pub const SERVICE_LINT_PACKAGES: &[&str] = &[
     "proto-init",
@@ -146,8 +156,10 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/break-low-beat",
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
+    "posix-clock-service/break-budget-unbound",
     "posix-clock-service/publish-delay",
     "posix-clock-service/break-publish-late",
+    "posix-clock-service/probe-hang",
     "posix-clock-service/break-clock-clone-places",
     "posix-clock-service/break-clock-shared-identity",
     "pipe/break-pipe-clone-share",
@@ -216,9 +228,12 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-restart-silent",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
+    "posix-process-service/break-adopt-no-retry",
+    "posix-process-service/break-budget-unbound",
     "posix-process-service/break-child-kept",
     "posix-process-service/break-fsize-finite",
     "posix-process-service/debug",
+    "posix-process-service/probe-hang",
     "posix-abi/break-fork-late-ask",
     "posix-abi/break-delivery-send-defers",
     "posix-abi/break-fork-lock-call",
@@ -237,10 +252,13 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "ramfs/break-ramfs-proc-link",
     "posix-abi/rtbench",
     "init/cost",
+    "init/adoption-limited",
     "netd/profile",
     "virtio-rng/crash",
     "virtio-rng/steps",
+    "entropy/break-budget-unbound",
     "entropy/steps",
+    "test-svc/short-victim",
     "entropy/report",
     "entropy/break-entropy-own-clones",
     "virtio-gpu/crash",
@@ -387,6 +405,11 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-close-unsynced",
     "datafsd/break-datafs-close-answer",
     "init/break-init-skip-silent",
+    "init/break-init-shutdown-fixed",
+    "init/break-init-shutdown-unbounded",
+    "init/break-init-gone-waits",
+    "init/break-init-cfs-named",
+    "init/break-init-shutdown-short",
     "init/break-init-debt-dropped",
     "nvme-blk/break-nvme-reset-forgets",
     "nvme-blk/break-nvme-told-still-owed",
@@ -394,6 +417,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "nvme-blk/probe-cache-unready",
     "nvme-blk/probe-cache-crash",
     "nvme-blk/probe-cache-down",
+    "nvme-blk/probe-named-shutdown",
+    "nvme-blk/break-nvme-shutdown-unsaid",
     "nvme-blk/break-nvme-told-before-heard",
     "nvme-blk/break-nvme-carried-needs-cache",
     "nvme-blk/break-nvme-vwc-kept",

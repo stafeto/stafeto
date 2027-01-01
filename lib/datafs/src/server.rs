@@ -1176,10 +1176,13 @@ impl Server {
             };
             for di in 0..DESCRIPTIONS {
                 if self.sessions[si].held.has(di) {
-                    if left == 0 {
-                        return false;
+                    // One that another session still holds costs no disk call and no part.
+                    if self.descriptions[di].refs == 1 {
+                        if left == 0 {
+                            return false;
+                        }
+                        left -= 1;
                     }
-                    left -= 1;
                     self.sessions[si].held.remove(di);
                     let _ = self.deref(fs, di);
                 }

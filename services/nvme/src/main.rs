@@ -214,7 +214,7 @@ fn msi_plan(
     Some((msix, messages))
 }
 
-/// Waits (at most `MAPPED_LIMIT_NS`, with a heartbeat on the way) until the ITS has run the
+/// Waits (at most `MAPPED_LIMIT_NS`, with a heartbeat every `BEAT_NS` on the way) until the ITS has run the
 /// commands of each binding's event: `irq_ack` says WOULD_BLOCK until it has. A message the
 /// device writes before that is lost, so the table is written once it is done.
 fn wait_mapped(
@@ -223,6 +223,7 @@ fn wait_mapped(
     sleeper: &Sleeper,
 ) -> bool {
     let began = now_ns();
+    let mut beat = began;
     for binding in irq.iter().flatten() {
         while let Err(Error::WouldBlock) = sys::irq_ack(binding) {
             let now = now_ns();
@@ -230,7 +231,11 @@ fn wait_mapped(
                 rt::println!("nvme: the mapping of a vector is not done after 2 s: polling");
                 return false;
             }
-            heartbeat(parent);
+            // Init takes 320 requests a second of a service: a beat a tick would pass that.
+            if now - beat > BEAT_NS {
+                beat = now;
+                heartbeat(parent);
+            }
             sleeper.sleep(BRINGUP_TICK_NS);
         }
     }
@@ -470,6 +475,16 @@ fn main(_: u64) -> u64 {
     let Some(found) = controller.info().copied() else {
         return NO_DEVICE;
     };
+    // The time the controller names for its shutdown, which init reads when it stops the device.
+    let named_us = if cfg!(feature = "break-nvme-shutdown-unsaid") {
+        0
+    } else if cfg!(feature = "probe-named-shutdown") {
+        8_000_000
+    } else {
+        found.rtd3e_us
+    };
+    // SAFETY: the word lies beside the debt's word, in a page the library leaves alone.
+    unsafe { rt::mmio::write32(NVME_AT + cache_debt::SHUTDOWN_US_AT, named_us) };
     // What an earlier instance left, which init seeded in the queues' object.
     // SAFETY: the word lies in the object mapped at NVME_AT, in a page the library leaves alone
     // (`nvme::OWNER_AT`); init wrote it before this service ran.

@@ -17,6 +17,8 @@ from hashlib import sha256
 from pathlib import Path
 import bz2
 import gzip
+import io
+import json
 import lzma
 import os
 import shutil
@@ -79,11 +81,32 @@ def tar_bytes(data: bytes) -> bytes:
     return data
 
 
-def fetch_tar(url: str, digest: str, cache: Path) -> Path:
-    """`fetch` for an archive that the server makes on demand: `digest` is the SHA-256 of the tar
-    stream inside, which stays when the server compresses it another way."""
-    return netfetch.download(url, cache / Path(url).name,
-                             check=lambda file: sha256(tar_bytes(file.read_bytes())).hexdigest() == digest)
+def archive_digest(data: bytes) -> str:
+    """One SHA-256 of what a tar archive holds: type, mode, name below the one top directory,
+    link target and contents of every member. The compression, the name of the top directory,
+    the order, the times and the owners stay out of it."""
+    rows = []
+    tops = set()
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes(data)), mode="r:") as members:
+        for member in members:
+            top, _, name = member.name.partition("/")
+            tops.add(top)
+            contents = sha256(members.extractfile(member).read()).hexdigest() if member.isreg() else ""
+            rows.append([member.type.decode("latin-1"), member.mode, name, member.linkname, contents])
+    if len(tops) != 1:
+        raise ValueError(f"{len(tops)} top directories")
+    return sha256(json.dumps(sorted(rows)).encode()).hexdigest()
+
+
+def fetch_tree(url: str, digest: str, cache: Path) -> Path:
+    """`fetch` for an archive that the server makes on demand: `digest` is its `archive_digest`,
+    which stays when the server compresses it another way or names its top directory anew."""
+    def right(file: Path) -> bool:
+        try:
+            return archive_digest(file.read_bytes()) == digest
+        except tarfile.TarError:
+            return False
+    return netfetch.download(url, cache / Path(url).name, check=right)
 
 
 def unpack(archive: Path, into: Path) -> Path:

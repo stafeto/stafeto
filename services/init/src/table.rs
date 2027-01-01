@@ -602,6 +602,12 @@ pub struct Confirm {
     pub offset: u64,
     pub mask: u32,
     pub value: u32,
+    /// The device names the time this takes (RTD3E of an NVMe controller for its shutdown):
+    /// the wait follows it (`device::confirm_deadline`).
+    pub named: bool,
+    /// The register is `CSTS` of an NVMe controller: all ones says the device is gone, and
+    /// `CSTS.CFS` that it has failed (`device::wait_confirm`).
+    pub csts: bool,
 }
 
 /// A 32-bit register a Write depends on: at word `offset` of the record's
@@ -655,14 +661,10 @@ pub const BUDGET_SHARE_MAX_PPM: u64 = 750_000;
 pub const LOW_BUDGET_SHARE_MAX_PPM: u64 = 40_000;
 
 /// What the budgets of CPU 0 leave free of `BUDGET_SHARE_MAX_PPM` for the budgets the table
-/// does not have yet: the process service and the package service (3 %). The sum of the
-/// table's budgets on CPU 0 and this is at most the limit, so a budget added later for either
-/// finds its room. The reserve keeps the table's budgets on CPU 0 at 72 % of the 75 % the
-/// limit allows, so the work no budget covers (the kernel, the interrupts, the drivers, init,
-/// the levels above the budgets) keeps its 25 % and more. It promises the levels of the POSIX
-/// processes nothing: the three services work at level 32 once their budget is spent, above
-/// them (the guarantee of the budgets is for the levels at 33 and above).
-pub const CPU0_RESERVE_PPM: u64 = 30_000;
+/// does not have yet: none. The process, clock and entropy services took the 3 % that stood
+/// here, so the budgets of the fullest table take 75 % of CPU 0 and the work no budget covers
+/// (the kernel, the interrupts, the drivers, init, the levels above the budgets) keeps 25 %.
+pub const CPU0_RESERVE_PPM: u64 = 0;
 
 /// What the budgets of CPU 1 leave free of `BUDGET_SHARE_MAX_PPM` for the budgets the table
 /// does not have yet: the data thread of the layer service first (3 %). The sum of the table's
@@ -2248,6 +2250,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-tty-vz") as usize
     + cfg!(feature = "table-tty-steps") as usize
     + cfg!(feature = "table-service-budget") as usize
+    + cfg!(feature = "table-service-budget-core") as usize
     + cfg!(feature = "table-posix-tty") as usize
     + cfg!(feature = "table-posix-tty-vz") as usize
     + cfg!(feature = "table-entropy") as usize
@@ -2414,6 +2417,7 @@ const _: () = assert!(
     feature = "table-tty-vz",
     feature = "table-tty-steps",
     feature = "table-service-budget",
+    feature = "table-service-budget-core",
     feature = "table-posix-tty",
     feature = "table-posix-tty-vz",
     feature = "table-entropy",
@@ -2696,6 +2700,8 @@ pub const TABLE: &[Record] = vz::TTY_TABLE;
 pub const TABLE: &[Record] = ramfs::TTY_STEPS_TABLE;
 #[cfg(feature = "table-service-budget")]
 pub const TABLE: &[Record] = ramfs::SERVICE_BUDGET_TABLE;
+#[cfg(feature = "table-service-budget-core")]
+pub const TABLE: &[Record] = ramfs::SERVICE_BUDGET_CORE_TABLE;
 #[cfg(feature = "table-posix-tty")]
 pub const TABLE: &[Record] = ramfs::POSIX_TTY_TABLE;
 #[cfg(feature = "table-posix-tty-vz")]
@@ -3013,7 +3019,7 @@ mod tests {
     /// sum stays within the share.
     #[test]
     fn the_vpn_tables_hold_one_cpu() {
-        for (table, share) in [(net::VPN_TABLE, 730_000), (aws::VPN_TABLE, 745_000)] {
+        for (table, share) in [(net::VPN_TABLE, 705_000), (aws::VPN_TABLE, 720_000)] {
             let mut ppm = CPU0_RESERVE_PPM;
             for r in table {
                 for b in r.budgets {
@@ -5134,7 +5140,11 @@ mod tests {
             if wants {
                 let service =
                     service.expect("a client of the entropy service, and none in the image");
-                assert_eq!(start_data_names(service), 2, "console and the seed page");
+                assert_eq!(
+                    start_data_names(service),
+                    3,
+                    "console, the seed page and the budget"
+                );
                 if !service.connects.contains(&"rng") {
                     seed_only += 1;
                 }
@@ -6122,6 +6132,8 @@ mod tests {
                 offset: 0x4000,
                 mask: 8,
                 value: 8,
+                named: false,
+                csts: false,
             }),
             ..aws::NET.quiesce[0]
         }];
@@ -6177,6 +6189,8 @@ mod tests {
                 offset: 0,
                 mask: 1,
                 value: 1,
+                named: false,
+                csts: false,
             }),
             ..aws::NET.quiesce[0]
         }];
@@ -6479,7 +6493,7 @@ mod tests {
     fn the_low_levels_have_a_cap_of_their_own() {
         static FOUR: [Budget; 1] = [budget("four", 0, 40_000, 1_000_000)];
         static MORE: [Budget; 1] = [budget("more", 0, 41_000, 1_000_000)];
-        static HIGH: [Budget; 1] = [budget("high", 0, 720_000, 1_000_000)];
+        static HIGH: [Budget; 1] = [budget("high", 0, 750_000, 1_000_000)];
         let at = |name, budgets, level| {
             let mut r = budgeted(name, budgets);
             r.priority = level;
@@ -6509,11 +6523,11 @@ mod tests {
     #[test]
     fn the_budgets_of_a_cpu_take_three_quarters_of_it_at_most() {
         static HALF: [Budget; 1] = [budget("half", 0, 500_000, 1_000_000)];
-        static QUARTER: [Budget; 1] = [budget("quarter", 0, 1_100_000, 5_000_000)];
+        static QUARTER: [Budget; 1] = [budget("quarter", 0, 1_250_000, 5_000_000)];
         static MORE: [Budget; 1] = [budget("more", 0, 10_000, 1_000_000)];
         static ON_ONE: [Budget; 1] = [budget("one", 1, 700_000, 1_000_000)];
         let table = |a: Record, b: Record| -> Vec<Record> { vec![a, b] };
-        // 50 % and 22 % on CPU 0 and the reserve of 3 % are the 75 % the table allows.
+        // 50 % and 25 % on CPU 0 are the 75 % the table allows.
         let both = table(budgeted("a", &HALF), budgeted("b", &QUARTER));
         assert!(check(&both).is_ok(), "{:?}", check(&both));
         // A little more is refused, and the error says which CPU and how much.
@@ -6535,7 +6549,7 @@ mod tests {
         assert!(check(&apart).is_ok());
         // Rounding goes up: a share a part per million over the limit is refused.
         static EDGE: [Budget; 2] = [
-            budget("edge", 0, 720_001, 1_000_000),
+            budget("edge", 0, 750_001, 1_000_000),
             budget("zero", 2, 10_000, 1_000_000),
         ];
         assert_eq!(
@@ -6559,7 +6573,7 @@ mod tests {
         );
         static FULL2: [Budget; 1] = [budget("full", 2, 750_000, 1_000_000)];
         assert!(check(&[budgeted("a", &FULL2)]).is_ok());
-        assert_eq!(CPU0_RESERVE_PPM, 30_000);
+        assert_eq!(CPU0_RESERVE_PPM, 0);
         assert_eq!(CPU1_RESERVE_PPM, 30_000);
     }
 
@@ -6834,7 +6848,7 @@ mod tests {
                 630_000
             }
         );
-        assert_eq!(BUDGET_SHARE_MAX_PPM - on_zero - CPU0_RESERVE_PPM, 40_000);
+        assert_eq!(BUDGET_SHARE_MAX_PPM - on_zero - CPU0_RESERVE_PPM, 70_000);
     }
 
     #[test]

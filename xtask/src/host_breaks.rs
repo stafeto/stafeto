@@ -68,7 +68,7 @@ pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 8] = [
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 78] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 86] = [
     (
         "pci",
         "break-measure-console",
@@ -92,6 +92,54 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 78] = [
         "break-cap-limit",
         "tests::a_loop_in_the_capability_list_ends_after_48_steps",
         "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-init-shutdown-fixed",
+        "table::pkg::tests::a_slow_drive_confirms_before_bus_mastering_goes",
+        "assertion failed: crate::device::stop(&NVME_QEMU_DATA, &mut slow)",
+    ),
+    (
+        "init",
+        "break-init-shutdown-unbounded",
+        "table::pkg::tests::a_named_time_stays_inside_the_bounds",
+        "the wait ran",
+    ),
+    (
+        "init",
+        "break-init-gone-waits",
+        "table::pkg::tests::a_controller_that_is_gone_ends_the_wait_at_once",
+        "a gone controller was waited for",
+    ),
+    (
+        "init",
+        "break-init-cfs-named",
+        "table::pkg::tests::a_failed_controller_gets_no_named_time",
+        "a failed controller was waited for",
+    ),
+    (
+        "init",
+        "break-init-shutdown-short",
+        "table::pkg::tests::a_shutdown_outside_a_stop_gets_five_seconds",
+        "the shutdown of 4 s was cut off",
+    ),
+    (
+        "nvme",
+        "break-nvme-shutdown-fixed",
+        "tests::a_shutdown_waits_the_time_the_controller_names",
+        "the shutdown was cut off",
+    ),
+    (
+        "nvme",
+        "break-nvme-gone-waits",
+        "tests::a_controller_gone_in_a_shutdown_fails_it_at_once",
+        "a gone controller was waited for",
+    ),
+    (
+        "nvme",
+        "break-nvme-cfs-named",
+        "tests::a_controller_failed_in_a_shutdown_gets_no_named_time",
+        "a failed controller was waited for",
     ),
     (
         "init",

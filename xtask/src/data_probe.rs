@@ -1531,6 +1531,26 @@ const PROGRAMS_CACHE_RESET_CRASH_BROKEN: [ImageProgram; 5] = cache_programs(
     &["table-data-probe", "nvme-store", "break-init-debt-dropped"],
 );
 
+const PROGRAMS_NAMED_SHUTDOWN: [ImageProgram; 5] =
+    cache_programs(&["probe-cache-crash", "probe-named-shutdown"], INIT_CACHE);
+const PROGRAMS_NAMED_SHUTDOWN_BROKEN: [ImageProgram; 5] = cache_programs(
+    &[
+        "probe-cache-crash",
+        "probe-named-shutdown",
+        "break-nvme-shutdown-unsaid",
+    ],
+    INIT_CACHE,
+);
+/// The line of init for a controller that names 8 s for its shutdown.
+const NAMED: &str = "init: datadisk: its shutdown may take 8000 ms, as the controller names it";
+
+/// Whether init learned the time the disk service left it: the service crashes with the
+/// controller ready, and init stops the device by the words of the instance that ended.
+fn named_shutdown(programs: &'static [ImageProgram], tag: &str) -> Result<bool, String> {
+    let lines = nvme_boot_mode(programs, tag, "lost", &[], ENDS, BOOT_TIMEOUT * 6)?;
+    Ok(lines.iter().any(|l| l.contains(NAMED)) && lines.iter().any(|l| l.contains(ENDED)))
+}
+
 /// What the writer of a cache row says of its FSYNC.
 const FSYNC_EIO: &str = "data-probe: lost: fsync answers EIO";
 const FSYNC_OK: &str = "data-probe: lost: fsync answers success";
@@ -1590,8 +1610,8 @@ const CACHE_ROWS: [CacheRow; 5] = [
 
 /// One boot of a cache row, and whether it holds: the strike, the answer of FSYNC, the error
 /// carried or not, and a write after it that is synced.
-fn cache_row(row: CacheRow, programs: &'static [ImageProgram]) -> Result<bool, String> {
-    let (tag, _, strike, fsync, carried) = row;
+fn cache_row(row: CacheRow, programs: &'static [ImageProgram], tag: &str) -> Result<bool, String> {
+    let (_, _, strike, fsync, carried) = row;
     let lines = nvme_boot_mode(programs, tag, "lost", &[], ENDS, BOOT_TIMEOUT * 6)?;
     let has = |what: &str| lines.iter().any(|l| l.contains(what));
     let holds = has(strike)
@@ -1616,16 +1636,22 @@ fn cache_row(row: CacheRow, programs: &'static [ImageProgram]) -> Result<bool, S
 /// hears of writes a reset may have dropped, and of nothing after a plain crash.
 fn cache_rows() -> Result<(), String> {
     for row in CACHE_ROWS {
-        if !cache_row(row, row.1)? {
+        if !cache_row(row, row.1, row.0)? {
             return Err(format!("data-probe reconnect: the row {} fails", row.0));
         }
         println!("data-probe reconnect: {}: ok", row.0);
     }
+    if !named_shutdown(&PROGRAMS_NAMED_SHUTDOWN, "named-shutdown")? {
+        return Err("data-probe reconnect: init did not learn the time of the shutdown".into());
+    }
+    println!("data-probe reconnect: named-shutdown: ok");
     Ok(())
 }
 
 /// Each break of the protection, seen by its row.
 fn cache_breaks() -> Result<(), String> {
+    // Each break boots under a tag of its own: `ci` runs the rows beside their breaks, and the
+    // disk of the loader and the machine's files carry the tag.
     for (row, programs, name) in [
         (
             CACHE_ROWS[0],
@@ -1643,7 +1669,7 @@ fn cache_breaks() -> Result<(), String> {
             "break-init-debt-dropped",
         ),
     ] {
-        if cache_row(row, programs)? {
+        if cache_row(row, programs, &format!("{}-break", row.0))? {
             return Err(format!(
                 "data-probe reconnect breaks: {name} is not caught by the row {}",
                 row.0
@@ -1651,6 +1677,10 @@ fn cache_breaks() -> Result<(), String> {
         }
         println!("data-probe reconnect breaks: {name} is caught by {}", row.0);
     }
+    if named_shutdown(&PROGRAMS_NAMED_SHUTDOWN_BROKEN, "named-shutdown-unsaid")? {
+        return Err("data-probe reconnect breaks: break-nvme-shutdown-unsaid is not caught".into());
+    }
+    println!("data-probe reconnect breaks: break-nvme-shutdown-unsaid is caught by named-shutdown");
     Ok(())
 }
 
@@ -1691,10 +1721,17 @@ fn nvme_boot_mode(
     ends: &str,
     limit: std::time::Duration,
 ) -> Result<Vec<String>, String> {
+    // The probe of a loss waits for the data service to convert the fresh volume: the cache
+    // probes strike at a FLUSH, and one of the conversion would end it with its disk gone.
+    let wait = if mode == "lost" {
+        VERIFY_WAIT_S.to_string()
+    } else {
+        "0".to_owned()
+    };
     let env = [
         ("STAFETO_DATA_PROBE_MODE", mode),
         ("STAFETO_DATA_PROBE_MIN", "0"),
-        ("STAFETO_DATA_PROBE_WAIT_S", "0"),
+        ("STAFETO_DATA_PROBE_WAIT_S", wait.as_str()),
         ("STAFETO_DATA_PROBE_V3", "1"),
     ];
     let name: &'static str = Box::leak(format!("boot-data-probe-{tag}.img").into_boxed_str());

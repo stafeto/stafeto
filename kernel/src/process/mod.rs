@@ -1054,7 +1054,7 @@ const _: () = ::core::assert!(core::mem::offset_of!(Process, refs) >= 8);
 /// thread_start, thread_create and mem_map of the process give BAD_STATE.
 /// In the call itself only the running thread leaves the scheduler for
 /// good, when it is one of the process's, and the process is queued for
-/// its teardown at `cause`, the effective priority of the thread that made
+/// its teardown at `cause`, the cleanup level of the thread that made
 /// the call or the fault (`begin`): its other threads leave at its stage
 /// Threads, and its stage Stop follows, both at its ceiling; the rest runs
 /// at the level of the cause, and what the teardown releases is queued at
