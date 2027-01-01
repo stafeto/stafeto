@@ -46,6 +46,8 @@ pub enum Error {
     TooManyOpenFiles,
     InvalidArgument,
     Io,
+    /// The number is taken by an `open` under way (`Table::take_number`): `dup2` and `dup3` onto it.
+    Busy,
     /// The number lies in the page `k` of entries, which the table does not
     /// have yet: the caller maps a page, gives it to `add_page`, and asks again.
     NeedPage(usize),
@@ -201,7 +203,23 @@ enum EntryState<T> {
     Empty,
     Pending(usize),
     Closing(CloseToken),
+    /// Taken by an `open` under way whose backend is not known yet: `mark` is the caller's word
+    /// about the frame of that open.
+    Held {
+        owner: OwnerToken,
+        mark: u64,
+        /// The empty place the open has at a service (`Table::set_place`), which whoever gives
+        /// the number up closes.
+        place: Option<u32>,
+    },
     Open(Entry<T>),
+}
+
+/// A number an `open` under way has taken (`Table::take_number`), with the generation of its entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TakenNumber {
+    pub fd: u32,
+    generation: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -1125,6 +1143,143 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
         None
     }
 
+    /// Takes the lowest free number for an `open` that has no backend yet. The number answers
+    /// `BadFileDescriptor` to every call but `dup2` and `dup3` onto it (`Busy`), no other call
+    /// takes it, and it is no part of the snapshot of `fork` or `exec`. Nothing waits for it.
+    pub fn take_number(&mut self, owner: OwnerToken, mark: u64) -> Result<TakenNumber, Error> {
+        if self.allocation_limit == 0 {
+            return Err(Error::TooManyOpenFiles);
+        }
+        let fd = self.vacant(0)?;
+        let Some(slot) = self.slot_mut(fd) else {
+            return Err(Error::Io);
+        };
+        let generation = slot.generation.checked_add(1).ok_or(Error::Io)?;
+        slot.generation = generation;
+        self.set_state(
+            fd,
+            EntryState::Held {
+                owner,
+                mark,
+                place: None,
+            },
+        );
+        Ok(TakenNumber { fd, generation })
+    }
+
+    /// Whether the number is still the open's: a jump, the end of the thread and `fork` give it
+    /// up.
+    pub fn holds(&self, held: TakenNumber) -> bool {
+        matches!(self.slot(held.fd), Some(slot)
+            if slot.generation == held.generation && matches!(slot.state, EntryState::Held { .. }))
+    }
+
+    /// The place recorded at the held number; None with no place, or when the number is given up.
+    pub fn held_place(&self, held: TakenNumber) -> Option<u32> {
+        match self.slot(held.fd) {
+            Some(EntrySlot {
+                generation,
+                state: EntryState::Held { place, .. },
+            }) if *generation == held.generation => *place,
+            _ => None,
+        }
+    }
+
+    /// Records the place of the held number, or takes it away, and gives the one it had.
+    /// `BadFileDescriptor` when the number is given up: the place is the caller's to close.
+    pub fn set_place(
+        &mut self,
+        held: TakenNumber,
+        place: Option<u32>,
+    ) -> Result<Option<u32>, Error> {
+        match self.slot_mut(held.fd) {
+            Some(EntrySlot {
+                generation,
+                state: EntryState::Held { place: kept, .. },
+            }) if *generation == held.generation => Ok(core::mem::replace(kept, place)),
+            _ => Err(Error::BadFileDescriptor),
+        }
+    }
+
+    /// The place of one held number, taken from its record: what an `exec` closes. None when no
+    /// held number has one.
+    pub fn take_held_place(&mut self) -> Option<u32> {
+        let mut from = 0;
+        while let Some(fd) = self.next_used(from) {
+            from = fd + 1;
+            if let Some(EntrySlot {
+                state: EntryState::Held { place, .. },
+                ..
+            }) = self.slot_mut(fd)
+                && place.is_some()
+            {
+                return place.take();
+            }
+            if from as usize >= Self::FDS {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The held number becomes the descriptor of `backend`, whatever the limit is by now.
+    /// `BadFileDescriptor` when the number was given up meanwhile (a `fork` inside a handler).
+    pub fn publish_number(
+        &mut self,
+        held: TakenNumber,
+        backend: T,
+        flags: Flags,
+    ) -> Result<u32, Error> {
+        if !self.holds(held) {
+            return Err(Error::BadFileDescriptor);
+        }
+        self.install(held.fd, backend, flags)?;
+        Ok(held.fd)
+    }
+
+    /// Gives the held number back and the place it had, which is the caller's to close; nothing
+    /// when the number was given up already.
+    pub fn drop_number(&mut self, held: TakenNumber) -> Option<u32> {
+        let place = self.held_place(held);
+        if self.holds(held) {
+            self.set_state(held.fd, EntryState::Empty);
+        }
+        place
+    }
+
+    /// Gives back every number `owner` holds whose mark `left` answers for: the frames a jump or
+    /// the end of a thread leaves behind. How many; `lost` gets the place of each that had one.
+    pub fn drop_numbers_left(
+        &mut self,
+        owner: OwnerToken,
+        left: impl Fn(u64) -> bool,
+        mut lost: impl FnMut(u32),
+    ) -> usize {
+        let mut freed = 0;
+        let mut from = 0;
+        while let Some(fd) = self.next_used(from) {
+            from = fd + 1;
+            if let Some(EntryState::Held {
+                owner: holder,
+                mark,
+                place,
+            }) = self.slot(fd).map(|s| s.state)
+                && holder == owner
+                && left(mark)
+            {
+                if let Some(place) = place {
+                    lost(place);
+                }
+                self.set_state(fd, EntryState::Empty);
+                freed += 1;
+            }
+            if from as usize >= Self::FDS {
+                break;
+            }
+        }
+        freed
+    }
+
     pub fn close(&mut self, fd: u32) -> Result<Option<T>, Error> {
         let backend = self.get(fd)?;
         self.set_state(fd, EntryState::Empty);
@@ -1214,6 +1369,13 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
         }
         if self.closing(target).is_some() {
             return Err(Error::Io);
+        }
+        if matches!(
+            self.slot(target).map(|s| s.state),
+            Some(EntryState::Held { .. })
+        ) && !cfg!(feature = "break-open-number-replaced")
+        {
+            return Err(Error::Busy);
         }
         let old = self.entry(target).ok();
         // A page that is not there yet is asked for before any change.
@@ -1678,7 +1840,7 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
                 left &= left - 1;
                 if matches!(
                     self.slot(fd).map(|s| s.state),
-                    Some(EntryState::Pending(_) | EntryState::Closing(_))
+                    Some(EntryState::Pending(_) | EntryState::Closing(_) | EntryState::Held { .. })
                 ) {
                     self.set_state(fd, EntryState::Empty);
                 }
@@ -2088,6 +2250,91 @@ mod tests {
             panic!("an acquired claim")
         };
         token
+    }
+
+    #[test]
+    fn a_held_number_is_taken_and_names_nothing() {
+        let mut table = Table::<u32, 8>::default();
+        let owner = OwnerToken::new(7).unwrap();
+        let first = table.insert(10, Flags::default()).unwrap();
+        let held = table.take_number(owner, 5).unwrap();
+        assert_eq!(held.fd, 1);
+        assert_eq!(table.get(held.fd), Err(Error::BadFileDescriptor));
+        assert_eq!(table.close(held.fd), Err(Error::BadFileDescriptor));
+        assert_eq!(
+            table.dup2(first, held.fd),
+            Err(Error::Busy),
+            "the number is the open's"
+        );
+        assert_eq!(table.insert(11, Flags::default()), Ok(2));
+        assert_eq!(table.open().count(), 2);
+        assert_eq!(table.publish_number(held, 12, Flags::default()), Ok(1));
+        assert_eq!(table.get(1), Ok(12));
+    }
+
+    #[test]
+    fn the_place_of_a_held_number_goes_with_whoever_gives_the_number_up() {
+        let mut table = Table::<u32, 8>::default();
+        let owner = OwnerToken::new(7).unwrap();
+        let first = table.take_number(owner, 5).unwrap();
+        assert_eq!(table.set_place(first, Some(100)), Ok(None));
+        assert_eq!(table.held_place(first), Some(100));
+        assert_eq!(table.set_place(first, Some(101)), Ok(Some(100)));
+        let second = table.take_number(owner, 3).unwrap();
+        table.set_place(second, Some(102)).unwrap();
+        let mut lost = [0; 2];
+        let mut n = 0;
+        assert_eq!(
+            table.drop_numbers_left(
+                owner,
+                |mark| mark < 4,
+                |place| {
+                    lost[n] = place;
+                    n += 1;
+                }
+            ),
+            1
+        );
+        assert_eq!(lost, [102, 0]);
+        assert_eq!(table.drop_number(second), None, "given up already");
+        assert_eq!(table.take_held_place(), Some(101));
+        assert_eq!(table.take_held_place(), None);
+        table.set_place(first, Some(103)).unwrap();
+        table.discard_open_after_fork();
+        assert_eq!(table.drop_number(first), None, "the child has no place");
+        assert_eq!(
+            table.set_place(first, Some(104)),
+            Err(Error::BadFileDescriptor)
+        );
+    }
+
+    #[test]
+    fn a_held_number_given_up_is_not_published() {
+        let mut table = Table::<u32, 8>::default();
+        let (me, other) = (OwnerToken::new(7).unwrap(), OwnerToken::new(8).unwrap());
+        let held = table.take_number(me, 5).unwrap();
+        let theirs = table.take_number(other, 5).unwrap();
+        // A jump: the frames below the target go, the others stay.
+        assert_eq!(table.drop_numbers_left(me, |mark| mark < 5, |_| {}), 0);
+        assert_eq!(table.drop_numbers_left(me, |mark| mark <= 5, |_| {}), 1);
+        assert_eq!(
+            table.publish_number(held, 1, Flags::default()),
+            Err(Error::BadFileDescriptor)
+        );
+        // The child of a fork holds nothing.
+        table.discard_open_after_fork();
+        assert_eq!(
+            table.publish_number(theirs, 2, Flags::default()),
+            Err(Error::BadFileDescriptor)
+        );
+        // A number held again is another lifetime.
+        let again = table.take_number(me, 1).unwrap();
+        assert_eq!(again.fd, held.fd);
+        assert_eq!(table.drop_number(held), None);
+        assert_eq!(
+            table.publish_number(again, 3, Flags::default()),
+            Ok(again.fd)
+        );
     }
 
     #[test]

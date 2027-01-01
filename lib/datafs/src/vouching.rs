@@ -74,6 +74,29 @@ pub enum Looked {
     Lapsed,
 }
 
+/// The sessions whose binding is looked at before a job that `sender` sent: the sender's own, and
+/// for OPEN_INTO the session that holds the place.
+pub fn looked_at(server: &Server, sender: u64, request: &[u8]) -> [Option<u64>; 2] {
+    if proto_data::is_root(sender) {
+        return [None, None];
+    }
+    let placed = match cfg!(feature = "break-datafs-place-unlooked") {
+        true => None,
+        false => place_owner(server, request),
+    };
+    [Some(sender), placed]
+}
+
+/// The session that holds the empty place an OPEN_INTO names.
+fn place_owner(server: &Server, request: &[u8]) -> Option<u64> {
+    let mut r = proto_wire::Reader::new(request);
+    let header = proto_wire::Header::read(&mut r).ok()?;
+    if proto_data::Method::from_number(header.method) != Some(proto_data::Method::OpenInto) {
+        return None;
+    }
+    server.place_owner(r.u32().ok()?)
+}
+
 /// Before a job of the session `label`: reads the generation of its record again (`generation`,
 /// the word of the page for the record's place, read with Acquire) and, when it moved, asks Vouch
 /// once more (`ask`, with the stored copy of the identity session). The answer of another process

@@ -78,6 +78,22 @@ break-posix-cache-exec = []
 # drops the answer of its last sync.
 break-posix-close-dropped = []
 break-posix-close-unmarked = ["posix-fs/break-posix-close-unmarked"]
+# `break-posix-number-late`: `open` on `/data` takes its descriptor number after the service
+# answered, so a full table is found out about a file that was cut or made.
+break-posix-number-late = []
+# The places of `open` (#1864). `break-posix-place-unowed`: a jump out of a handler forgets the
+# place of the open it leaves. `break-posix-exec-places`: `exec` hands the session over with the
+# places of the opens under way. `break-posix-open-forked`: the open a `fork` interrupted does not
+# start again in the child.
+break-posix-place-unowed = []
+break-posix-exec-places = []
+break-posix-open-forked = ["layer"]
+# `break-posix-lapsed-final`: a place whose session lost its identity is an error at once.
+break-posix-lapsed-final = ["layer"]
+# `break-posix-open-unheld`: handlers enter while the answer of an open is out.
+break-posix-open-unheld = ["layer"]
+# `probe-place-hook`: the probe's function runs once an open has recorded its empty place.
+probe-place-hook = ["layer"]
 # Deliberate breakage (cargo xtask data-posix cache-breaks), each for a row of `restart`: the
 # O_SYNC that fcntl takes away stays; a truncation, or a part of a large write, of an O_SYNC file
 # is taken to be durable; a close that failed after the service ran it keeps the session from the

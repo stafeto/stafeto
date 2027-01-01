@@ -54,7 +54,7 @@ use layerd::copy::{self, Waiters};
 use layerd::gaveup;
 use layerd::identity::{Binding, Vouched, vouched_from};
 use layerd::index::Index;
-use layerd::names::{Begun, Client, Core, Done, OpenCont, Prewalk, StatCont, State};
+use layerd::names::{Asks, Begun, Client, Core, Done, OpenCont, Prewalk, StatCont, State};
 use layerd::scan::Scan;
 use layerd::sessions::{SESSIONS, admit, user_room};
 use layerd::volume::Volume as _;
@@ -1061,7 +1061,7 @@ enum Stage {
 }
 
 enum JobKind {
-    Open { flags: u32 },
+    Open { asks: Asks, flags: u32 },
     Stat { flags: u32 },
     Access { bits: u32, flags: u32 },
     Readlink,
@@ -1353,6 +1353,7 @@ const METHODS: &[u16] = &[
     NameMethod::Readlink as u16,
     NameMethod::Change as u16,
     NameMethod::Wait as u16,
+    NameMethod::OpenPlace as u16,
 ];
 
 /// The payer that stands for the session `label` in `Owner::payer`: the counter of its label
@@ -2063,14 +2064,12 @@ impl Layerd {
                 self.probe_done(
                     job.label,
                     match &result {
-                        Ok(Done::Pass(_)) => (reply_code(w.as_bytes()), true),
                         Ok(_) => (reply_code(w.as_bytes()), false),
                         Err(status) => (reply_code(&proto_wire::reply(*status)), false),
                     },
                 );
                 let _ = match result {
                     Ok(Done::Written) => job.pending.answer(w.as_bytes(), none()),
-                    Ok(Done::Pass(pass)) => job.pending.answer(w.as_bytes(), [pass]),
                     Ok(Done::Continue(_)) => unreachable!(),
                     Err(status) => job.pending.answer(&proto_wire::reply(status), none()),
                 };
@@ -4243,7 +4242,7 @@ impl Layerd {
                     });
                 };
                 match kind {
-                    JobKind::Open { flags } => {
+                    JobKind::Open { asks, flags } => {
                         // An OPEN that creates a name the layer does not hold is a change job, and so
                         // is one that writes a name of the lower set (it is copied up first).
                         if (flags & proto_fs::CREATE != 0 && walked.is_missing())
@@ -4251,6 +4250,7 @@ impl Layerd {
                         {
                             return match self.changes[place].start_create(
                                 place as u8,
+                                asks,
                                 flags,
                                 walked.path(),
                                 walked.trailing(),
@@ -4274,7 +4274,7 @@ impl Layerd {
                             };
                         }
                         self.core
-                            .open_walked(&c, flags, Some(walked), true, b"", &mut w)
+                            .open_walked(&c, asks, flags, Some(walked), true, b"", &mut w)
                     }
                     JobKind::Stat { flags } => {
                         match self.core.stat_begin(&c, flags, Some(walked), b"", &mut w) {
@@ -4358,7 +4358,6 @@ impl Layerd {
         #[cfg(feature = "probe-waits")]
         match &done {
             Ok(Done::Continue(_)) => {}
-            Ok(Done::Pass(_)) => self.probe_done(label, (reply_code(w.as_bytes()), true)),
             Ok(Done::Written) => self.probe_done(label, (reply_code(w.as_bytes()), false)),
             Err(status) => self.probe_done(label, (reply_code(&proto_wire::reply(*status)), false)),
         }
@@ -4377,7 +4376,6 @@ impl Layerd {
                 });
             }
             Ok(Done::Written) => pending.answer(w.as_bytes(), none()),
-            Ok(Done::Pass(pass)) => pending.answer(w.as_bytes(), [pass]),
             Err(status) => pending.answer(&proto_wire::reply(status), none()),
         };
         None
@@ -4476,12 +4474,18 @@ impl Layerd {
             NameMethod::Bind => self.bind(place, r),
             NameMethod::Clone => self.clone_session(place, r),
             NameMethod::CloneMore => self.clone_more(place, r),
-            NameMethod::Open => {
+            NameMethod::Open | NameMethod::OpenPlace => {
                 let who = match needs(&who) {
                     Ok(w) => w,
                     Err(a) => return a,
                 };
-                let Ok((flags, path)) = n::read_open(body) else {
+                let read = if method == NameMethod::Open {
+                    n::read_open(body).map(|(flags, path)| (Asks::Open, flags, path))
+                } else {
+                    n::read_open_place(body)
+                        .map(|(place, flags, path)| (Asks::Place(place), flags, path))
+                };
+                let Ok((asks, flags, path)) = read else {
                     return bad;
                 };
                 #[cfg(feature = "probe-restart")]
@@ -4520,7 +4524,7 @@ impl Layerd {
                         r,
                         who,
                         label,
-                        JobKind::Open { flags },
+                        JobKind::Open { asks, flags },
                         Stage::Walking(Prewalk::new(path, false, follow)),
                     )
                 {
@@ -4534,7 +4538,7 @@ impl Layerd {
                 // path: the largest step is one exchange with the data file service.
                 let opened = self
                     .core
-                    .open_walked(&c, flags, None, true, path, r.reply());
+                    .open_walked(&c, asks, flags, None, true, path, r.reply());
                 #[cfg(feature = "steps")]
                 rt::service::step_detail(match &opened {
                     Ok(Done::Continue(_)) => 7301,
@@ -4543,9 +4547,14 @@ impl Layerd {
                 });
                 match opened {
                     Ok(Done::Written) => Answer::Reply(rt::handle::Outgoing::new()),
-                    Ok(Done::Pass(pass)) => Answer::Reply([pass].into()),
                     Ok(Done::Continue(cont)) => self
-                        .defer_walk(r, who, label, JobKind::Open { flags }, Stage::Opening(cont))
+                        .defer_walk(
+                            r,
+                            who,
+                            label,
+                            JobKind::Open { asks, flags },
+                            Stage::Opening(cont),
+                        )
                         .unwrap_or(Answer::Status(Status::BadSize)),
                     Err(status) => Answer::Status(status),
                 }
@@ -5131,8 +5140,7 @@ impl Service<0> for Layerd {
             for job in self.jobs.iter_mut().flatten() {
                 job.waits = false;
             }
-            // What nobody will take is dropped (a description a successful OPEN opened is closed),
-            // and the closes that waited for a place go out.
+            // What nobody will take is dropped (a description a successful OPEN opened is closed).
             let owned: [bool; layerd::orders::PLACES] = core::array::from_fn(|i| {
                 if i < JOBS {
                     self.jobs[i].is_some()
@@ -5154,7 +5162,6 @@ impl Service<0> for Layerd {
                         place == layerd::orders::REAPER && reaping
                     }
                 });
-            self.core.drain_closes();
             // The jobs, the commit job and the reaper that waited for an answer go on.
             if self.has_jobs() || self.core.reap_runnable() {
                 let _ = sys::notify(&self.walk_step, 1);

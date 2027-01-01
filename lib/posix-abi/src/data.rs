@@ -160,8 +160,14 @@ pub unsafe fn init(session: Option<Handle<Channel>>) {
 pub unsafe fn after_fork(session: Option<Handle<Channel>>) {
     SESSION.store(session.map_or(0, |s| s.into_raw().0), Ordering::Release);
     BOUND.store(false, Ordering::Release);
-    // The child's session is the clone: the parent's failed close is not its own.
+    // The child's session is the clone: the parent's failed close is not its own, and it holds no
+    // place of the parent's opens.
     CLOSE_FAILED.store(false, Ordering::Release);
+    TAKEN.store(0, Ordering::Relaxed);
+    ASKING.store(0, Ordering::Relaxed);
+    DEBTS
+        .iter()
+        .for_each(|debt| debt.store(0, Ordering::Relaxed));
     if SESSION.load(Ordering::Acquire) == 0 {
         CWD_HANDLE.store(NONE, Ordering::Release);
         CWD_CHECKED.store(false, Ordering::Release);
@@ -699,7 +705,7 @@ impl Failed {
 
 /// `call_with`, with the status of a failed reply kept (a part needs NO_WINDOW).
 fn call_status(request: &[u8], take: bool) -> Result<Answer, Failed> {
-    call_held(request, take, false, None)
+    call_held(request, take, false, None, None)
 }
 
 /// Ends the deferral of `call_held` and clears the record's mark of a part sent: no lease of an
@@ -774,6 +780,7 @@ fn lapsed(answer: &Answer) -> bool {
 /// otherwise run its handler on the return from the send, before the lease is recorded, and the
 /// jump would leave the lease to run out on its timer). A send that a signal interrupts drops
 /// the deferral first, so that the handler runs, and goes on with a new one.
+#[inline(never)]
 fn call_held(
     request: &[u8],
     take: bool,
@@ -782,6 +789,7 @@ fn call_held(
         &mut Option<rt::upcall::DeferredEntry>,
         Option<&datawin::Live>,
     )>,
+    number: Option<&Number>,
 ) -> Result<Answer, Failed> {
     let mut bound = false;
     let mut reborn = false;
@@ -809,13 +817,21 @@ fn call_held(
             forget(session);
             continue;
         }
-        if let Some((held, live)) = held.as_mut() {
+        if let Some((held, live)) = held.as_mut()
+            && !(number.is_some() && cfg!(feature = "break-posix-open-unheld"))
+        {
             // `transfer` never runs with an outer deferral held (`rt::fs::send_on_with` guards its
             // own use with `!entries_deferred()`), so the deferral is always granted here.
             **held = Some(rt::upcall::defer_entries().expect("data part entry deferral"));
             if let Some(live) = live {
                 live.sending();
             }
+        }
+        // A handler that ran before this pass forked: the number is the parent's, and the
+        // child's open begins again.
+        if number.is_some_and(|number| !number.held()) {
+            release_held(&mut held);
+            return Err(Failed::local(EIO));
         }
         let reply = match rt::sys::send(&channel, request) {
             Ok(reply) => reply,
@@ -835,7 +851,12 @@ fn call_held(
                 continue;
             }
             Err(Error::PeerClosed) => {
-                release_held(&mut held);
+                // The service may have carried out the open of a number: its handlers stay held
+                // until the caller has its answer.
+                let retried = take && !reborn && p::replay_of(request).may_resend();
+                if number.is_none() || retried {
+                    release_held(&mut held);
+                }
                 why!("the session closed: the service went");
                 forget(session);
                 // A request that only reads goes on at once with a session of the new instance (a
@@ -855,7 +876,9 @@ fn call_held(
                 return Err(Failed::local(EIO));
             }
             Err(error) => {
-                release_held(&mut held);
+                if number.is_none() {
+                    release_held(&mut held);
+                }
                 why!("request not sent to the session: {error:?}");
                 return Err(Failed::local(EIO));
             }
@@ -880,11 +903,14 @@ fn call_held(
             }
             return Ok(answer);
         }
-        release_held(&mut held);
-        if status != 0 {
-            why!("call answered with status {status}");
+        // A final answer to the open of a number keeps its handlers held until the caller has
+        // looked: a fork in one would start a failed open again.
+        if number.is_none() {
+            release_held(&mut held);
         }
+        why!("call answered with status {status}");
         if status == p::NOT_BOUND && !bound {
+            release_held(&mut held);
             bound = true;
             bind(session).map_err(Failed::local)?;
             continue;
@@ -895,6 +921,7 @@ fn call_held(
         // answer and keeps the count.
         if status == busy_code() && (tries < BUSY_TRIES || (closing && !posix_sync::critical())) {
             tries = tries.saturating_add(1);
+            release_held(&mut held);
             pause_for(1_000_000, firm).map_err(Failed::local)?;
             continue;
         }
@@ -903,6 +930,7 @@ fn call_held(
         // signal ends the wait where the call may fail with EINTR.
         if status == p::WALKING {
             DATA_WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+            release_held(&mut held);
             walk_wait(&mut last_walk_wait, !firm, crate::layer::KIND_WALK_DATA)
                 .map_err(Failed::local)?;
             continue;
@@ -929,6 +957,21 @@ fn ask(build: impl FnOnce(&mut Writer) -> Result<(), Status>) -> Result<Answer, 
     let mut w = Writer::new();
     build(&mut w).map_err(|_| EIO)?;
     call(w.as_bytes())
+}
+
+/// `ask` for an OPEN whose answer a number waits for: signal handlers are held off from the send
+/// and stay held in `entry`, for the caller to drop once the number is published, so that no
+/// handler forks or jumps between the service's work and the descriptor. A send that a signal
+/// interrupts runs its handler first.
+fn ask_open(
+    entry: &mut Option<rt::upcall::DeferredEntry>,
+    number: Option<&Number>,
+    build: impl FnOnce(&mut Writer) -> Result<(), Status>,
+) -> Result<Answer, i32> {
+    let mut w = Writer::new();
+    build(&mut w).map_err(|_| EIO)?;
+    let held = number.map(|_| (entry, None));
+    call_held(w.as_bytes(), true, false, held, number).map_err(|failed| failed.errno)
 }
 
 // ---------------------------------------------------------------- paths
@@ -1156,11 +1199,24 @@ fn open_search(path: &[u8]) -> Result<u32, i32> {
 /// The requests of an OPEN: the path, the protocol's flags and mode. The answer is the handle and
 /// whether it names a directory. A directory opened for reading with no O_DIRECTORY gets
 /// IS_DIRECTORY from the service for a file open: the layer asks again for a listing.
-fn open_raw(vol: &Vol, flags: u32, mode: u32) -> Result<(u32, bool), i32> {
-    let (answer, listing) = match ask(|w| p::open(vol.bytes(), flags, mode, w)) {
+fn open_raw(
+    vol: &Vol,
+    flags: u32,
+    mode: u32,
+    entry: &mut Option<rt::upcall::DeferredEntry>,
+    number: Option<&Number>,
+) -> Result<(u32, bool), i32> {
+    let first = ask_open(entry, number, |w| p::open(vol.bytes(), flags, mode, w));
+    let (answer, listing) = match first {
         Ok(answer) => (answer, flags & p::DIRECTORY != 0),
         Err(EISDIR) if flags & (p::WRITE | p::DIRECTORY) == 0 => (
-            ask(|w| p::open(vol.bytes(), flags | p::DIRECTORY, mode, w))?,
+            // Nothing was opened: the handlers run before the next request.
+            {
+                *entry = None;
+                ask_open(entry, number, |w| {
+                    p::open(vol.bytes(), flags | p::DIRECTORY, mode, w)
+                })?
+            },
             true,
         ),
         Err(errno) => return Err(errno),
@@ -1173,6 +1229,7 @@ fn open_raw(vol: &Vol, flags: u32, mode: u32) -> Result<(u32, bool), i32> {
 
 /// open of a path of the volume: `flags` are the layer's, the mode and the creation mask are the
 /// caller's (`posix_fs::data::open_plan` translates them). The descriptor is the lowest free one.
+#[inline(never)]
 pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32> {
     // The flags the file service takes, and no others.
     let known = O_ACCMODE
@@ -1192,6 +1249,52 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
     if flags & !known != 0 {
         return Err(EINVAL);
     }
+    // The number comes before the service is asked (#1873). A `fork` inside a handler leaves the
+    // child's open with no number: it starts once from the beginning.
+    for _ in 0..2 {
+        let number = if cfg!(feature = "break-posix-number-late") {
+            None
+        } else {
+            Some(Number::take()?)
+        };
+        // Dropped before the number: the handlers held for the open run once it is published.
+        let mut entry = None;
+        let target = match open_description(vol, flags, mode, umask, &mut entry, number.as_ref()) {
+            Ok(target) => target,
+            // A hold that stands says the request may have been carried out (`layer::call_held`).
+            Err(_) if entry.is_none() && number.as_ref().is_some_and(|number| !number.held()) => {
+                continue;
+            }
+            Err(errno) => return Err(errno),
+        };
+        match &number {
+            None => return insert_description(target, flags),
+            Some(number) => {
+                if let Ok(fd) = publish(number, target, flags) {
+                    return Ok(fd);
+                }
+                // The number went: the description closes with no handler held off. What the open
+                // made or cut stays, and is not made or cut again.
+                drop(entry.take());
+                let _ = close_description(target.handle);
+                if flags & (O_CREAT | O_TRUNC) != 0 {
+                    return Err(EIO);
+                }
+            }
+        }
+    }
+    Err(EIO)
+}
+
+/// The description of the service that `open` asks for.
+fn open_description(
+    vol: &Vol,
+    flags: c_int,
+    mode: u32,
+    umask: u32,
+    entry: &mut Option<rt::upcall::DeferredEntry>,
+    number: Option<&Number>,
+) -> Result<DataTarget, i32> {
     // O_SEARCH (and O_PATH): a directory is opened to be searched alone, a description with no
     // access bits on which only the path calls and `fchdir` act (the service refuses READDIR on
     // it); a file named so is opened for reading as any other.
@@ -1199,34 +1302,301 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
         && flags & (O_CREAT | O_TRUNC | O_ACCMODE) == 0
         && let Ok(handle) = open_search(vol.bytes())
     {
-        return insert_description(
-            DataTarget {
-                handle,
-                directory: true,
-            },
-            flags,
-        );
+        return Ok(DataTarget {
+            handle,
+            directory: true,
+        });
     }
-    let mut plan = pure::open_plan(flags, mode, umask)?;
+    let plan = pure::open_plan(flags, mode, umask)?;
     // A name that ends in a slash is a directory: no file is made or opened for it.
     if vol.trailing_slash && flags & O_CREAT != 0 {
         return Err(EISDIR);
     }
-    if plan.truncate_first {
-        // The truncation (and the creation) is an open for writing of its own, which closes at
-        // once; the caller's description is the reading one that follows.
-        let first = pure::truncating_open(plan);
-        let (handle, _) = open_raw(vol, first.flags, first.mode)?;
-        WRITTEN.wrote(handle);
-        close_description(handle).map_err(crate::error)?;
-        plan = pure::reading_open(plan);
-    }
-    let (handle, directory) = open_raw(vol, plan.flags, plan.mode)?;
+    let (handle, directory) = open_raw(vol, plan.flags, plan.mode, entry, number)?;
     if vol.trailing_slash && !directory {
-        let _ = close_description(handle);
+        // The number takes the description and closes it when it is given back, after the hold.
+        let recorded = number.is_some_and(|number| {
+            crate::shared::with_files(|files| {
+                files
+                    .set_place(number.0, Some(handle))
+                    .map_err(crate::error)
+            })
+            .is_ok()
+        });
+        if !recorded {
+            *entry = None;
+            let _ = close_description(handle);
+        }
         return Err(ENOTDIR);
     }
-    insert_description(DataTarget { handle, directory }, flags)
+    Ok(DataTarget { handle, directory })
+}
+
+/// The numbers this process has taken for opens under way, so that a jump or the end of a thread
+/// looks at the table only when there is one.
+static TAKEN: AtomicU32 = AtomicU32::new(0);
+
+/// The threads whose EMPTY has no answer recorded yet: an `exec` that finds one sends DROP_EMPTY.
+static ASKING: AtomicU32 = AtomicU32::new(0);
+
+/// The places to close that a jump or the end of a thread left: a handle with the top word 1, 0
+/// for a free word. The next open closes them.
+static DEBTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+fn owe(place: u32) {
+    if cfg!(feature = "break-posix-place-unowed") {
+        return;
+    }
+    let word = 1 << 32 | u64::from(place);
+    let kept = DEBTS.iter().any(|debt| {
+        debt.compare_exchange(0, word, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    });
+    if !kept {
+        // The place stays in the session, which the next image must not get.
+        CLOSE_FAILED.store(true, Ordering::Release);
+    }
+}
+
+/// Closes the places that a jump or the end of a thread left: at the next open, `close` or `exec`.
+#[inline(never)]
+pub(crate) fn pay_debts() {
+    for debt in &DEBTS {
+        let word = debt.load(Ordering::Acquire);
+        if word != 0 {
+            // Cleared after the CLOSE: a jump in between leaves the debt for the next open.
+            let _ = close_description(word as u32);
+            let _ = debt.compare_exchange(word, 0, Ordering::AcqRel, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The mark a taken number carries: the frame of its open.
+fn mark_of_frame(frame: entries::Frame) -> u64 {
+    (u64::from(frame.z) << 63) | frame.sp
+}
+
+fn frame_of_mark(mark: u64) -> entries::Frame {
+    entries::Frame {
+        z: (mark >> 63) as u8,
+        sp: mark & !(1 << 63),
+    }
+}
+
+fn this_owner() -> Result<posix_fs::open::OwnerToken, i32> {
+    posix_fs::open::OwnerToken::new(datawin::owner()).map_err(|_| EIO)
+}
+
+/// A descriptor number taken before the service is asked, given back unless it was published.
+pub(crate) struct Number(posix_fs::open::TakenNumber);
+
+impl Number {
+    /// EMFILE with a full table, before anything is opened, made or cut.
+    #[inline(never)]
+    pub(crate) fn take() -> Result<Number, i32> {
+        pay_debts();
+        let owner = this_owner()?;
+        let mark = mark_of_frame(crate::change::frame());
+        // Counted before it is taken: a jump in between finds a number to give back.
+        TAKEN.fetch_add(1, Ordering::Relaxed);
+        crate::shared::growing(|files| {
+            files
+                .take_number(owner, mark)
+                .map_err(crate::shared::page_error)
+        })
+        .map(Number)
+        .inspect_err(|_| {
+            TAKEN.fetch_sub(1, Ordering::Relaxed);
+        })
+    }
+}
+
+impl Number {
+    /// Whether the number is still this open's (a child of a `fork` inside a handler has none).
+    pub(crate) fn held(&self) -> bool {
+        crate::shared::with_files(|files| Ok(files.holds_number(self.0))).unwrap_or(false)
+    }
+
+    /// The empty place the open has.
+    pub(crate) fn place(&self) -> Option<u32> {
+        crate::shared::with_files(|files| Ok(files.place_of(self.0))).unwrap_or(None)
+    }
+
+    /// Closes the place, if the open has one: the number stays taken.
+    #[inline(never)]
+    pub(crate) fn drop_place(&self) {
+        // The place is closed while the number still has it: a jump out of a handler in between
+        // owes it again, and the second CLOSE of it changes nothing.
+        if let Some(place) = self.place() {
+            let _ = close_description(place);
+            let _ = crate::shared::with_files(|files| {
+                Ok(files.set_place(self.0, None).unwrap_or(None))
+            });
+        }
+    }
+
+    /// The number became a descriptor: it is counted as taken no more, here and not at its end, which
+    /// a jump out of a handler may keep from running.
+    fn published(&self) {
+        let _ = TAKEN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    }
+
+    /// The file is open in the place: the number becomes its descriptor. `Err` when the number
+    /// was given up, with the place the caller closes. The file is of the root's device (`fstat` of it says so, as `stat` of its
+    /// path): the mark is there before the descriptor is.
+    pub(crate) fn opened(&self, flags: c_int) -> Result<c_int, Option<u32>> {
+        let handle = self.place().ok_or(None)?;
+        posix_fs::layer::mark_data(handle);
+        let target = DataTarget {
+            handle,
+            directory: false,
+        };
+        publish(self, target, flags).map_err(|()| Some(handle))
+    }
+
+    /// The number becomes the descriptor of `target`, which is no description of this session.
+    pub(crate) fn publish(&self, target: Target, flags: c_int) -> Result<c_int, i32> {
+        let flags_of = crate::descriptor_flags(flags);
+        crate::shared::with_files(|files| {
+            files
+                .publish_number(self.0, target, flags_of)
+                .map_err(crate::error)
+        })
+        .map(|fd| {
+            self.published();
+            fd as c_int
+        })
+    }
+
+    /// The place the open has no use for goes to the debts, closed at a later open or `close`.
+    pub(crate) fn owe_place(&self) {
+        let old =
+            crate::shared::with_files(|files| Ok(files.set_place(self.0, None).unwrap_or(None)));
+        if let Ok(Some(place)) = old {
+            owe(place);
+        }
+    }
+}
+
+impl Drop for Number {
+    #[inline(never)]
+    fn drop(&mut self) {
+        self.drop_place();
+        // A published number is counted already, and one that went (a jump, a `fork`) by whoever
+        // took it.
+        if self.held() {
+            let _ = crate::shared::with_files(|files| Ok(files.drop_number(self.0)));
+            self.published();
+        }
+    }
+}
+
+/// EMPTY: an empty place in the session with the data file service, recorded at `number`. Signal
+/// handlers are held off from the send until it is recorded, so that a jump out of one finds it.
+#[inline(never)]
+pub(crate) fn empty_place(number: &Number) -> Result<(), i32> {
+    ASKING.fetch_add(1, Ordering::AcqRel);
+    let mut held = None;
+    let mut orphan = None;
+    let taken = call_held(
+        &p::Method::Empty.header().bytes(),
+        true,
+        false,
+        Some((&mut held, None)),
+        None,
+    )
+    .map_err(|failed| failed.errno)
+    .and_then(|answer| answer.reader().u32().map_err(|_| EIO))
+    .map(|place| {
+        let recorded = crate::shared::with_files(|files| {
+            files.set_place(number.0, Some(place)).map_err(crate::error)
+        });
+        if recorded.is_err() {
+            // The number went (an `exec` of another thread): the place is closed once the
+            // handlers are let in.
+            orphan = Some(place);
+        }
+    });
+    // A child of a `fork` counts from zero: it takes nothing from the count.
+    let _ = ASKING.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| n.checked_sub(1));
+    // The handlers that waited run here: the place is recorded.
+    drop(held);
+    if let Some(place) = orphan {
+        let _ = close_description(place);
+    }
+    #[cfg(feature = "probe-place-hook")]
+    probe_place_recorded();
+    taken
+}
+
+/// The probe of `cargo xtask layer-posix write`: a function the program sets, called once an
+/// `empty_place` has recorded its place, with the handlers let in.
+#[cfg(feature = "probe-place-hook")]
+static PLACE_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Sets or takes away the function `PLACE_HOOK` calls.
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_place_hook(hook: Option<extern "C" fn()>) {
+    PLACE_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+#[cfg(feature = "probe-place-hook")]
+fn probe_place_recorded() {
+    let hook = PLACE_HOOK.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: a value other than 0 was stored from a function of this type.
+        let hook = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
+}
+
+/// CLOSE of a place of the data file session that no number has.
+pub(crate) fn close_place(place: u32) {
+    let _ = close_description(place);
+}
+
+/// Binds the session again: its binding lapsed.
+pub(crate) fn bind_again() -> Result<(), i32> {
+    BOUND.store(false, Ordering::Release);
+    bind(ensure(false)?)
+}
+
+/// Gives back the numbers of the calling thread that `left` answers for.
+fn drop_numbers(left: impl Fn(entries::Frame) -> bool) {
+    if TAKEN.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let Ok(owner) = this_owner() else {
+        return;
+    };
+    let _ = crate::shared::with_files(|files| {
+        let freed = files.drop_numbers_left(owner, |mark| left(frame_of_mark(mark)), owe);
+        let _ = TAKEN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            Some(n.saturating_sub(freed as u32))
+        });
+        Ok(())
+    });
+}
+
+/// Puts the description `handle` of an open at the number it took. `Err` when the number was
+/// given up meanwhile: a `fork` inside a handler, whose child holds no number of the open.
+fn publish(number: &Number, target: DataTarget, flags: c_int) -> Result<c_int, ()> {
+    WRITTEN.opened(target.handle, flags & O_SYNC != 0);
+    if flags & O_TRUNC != 0 {
+        WRITTEN.wrote(target.handle);
+    }
+    let flags_of = crate::descriptor_flags(flags);
+    crate::shared::with_files(|files| {
+        files
+            .publish_number(number.0, Target::Data(target), flags_of)
+            .map_err(crate::error)
+    })
+    .map(|fd| {
+        number.published();
+        fd as c_int
+    })
+    .map_err(|_| ())
 }
 
 /// The lowest free descriptor for the description `target`, with the close-on-exec and
@@ -1791,12 +2161,14 @@ fn release_lease(session: u64, lease: u32) {
 /// parts of this thread that it leaves give their cells back and their leases up.
 pub fn abandon_frames(target: entries::Frame) {
     datawin::abandon(target, release_lease);
+    drop_numbers(|frame| entries::nested(frame, target));
 }
 
 /// The calling thread ends (`relibc::exit_thread`): its calls of parts give their cells back and
 /// their leases up.
 pub fn abandon_thread() {
     datawin::abandon_thread(release_lease);
+    drop_numbers(|_| true);
 }
 
 /// A call of more than one message on the description `handle`, in parts: at `offset` or at the
@@ -1868,7 +2240,13 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
             break Err(EIO);
         }
         let mut held = None;
-        let answer = match call_held(w.as_bytes(), true, false, Some((&mut held, live.as_ref()))) {
+        let answer = match call_held(
+            w.as_bytes(),
+            true,
+            false,
+            Some((&mut held, live.as_ref())),
+            None,
+        ) {
             Ok(answer) => answer,
             Err(failed) if failed.status == p::NO_WINDOW && cell.is_some() => {
                 // The service has no window for this session (it restarted): register again and
@@ -1990,7 +2368,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
 fn sync_written(handle: u32) -> bool {
     let mut w = Writer::new();
     p::handle_call(p::Method::Fsync, handle, &mut w).is_ok()
-        && call_held(w.as_bytes(), true, true, None).is_ok()
+        && call_held(w.as_bytes(), true, true, None, None).is_ok()
 }
 
 /// The session of the process now, if it has one.
@@ -2240,6 +2618,7 @@ pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
 /// `opened` is the flags of the `open` of the program the layer service made the pass for (None
 /// for a description another process passed). The marks of the new
 /// description are set before its descriptor is there, so no other thread closes it with none.
+#[inline(never)]
 pub fn adopt(
     pass: Handle<Channel>,
     cloexec: bool,
@@ -2630,6 +3009,22 @@ pub fn session_for_exec() -> Option<rt::abi::Handle> {
         let _ = close_description(old);
         posix_sync::leave();
     }
+    // The places of the opens under way are none of the new image: they close, and an EMPTY whose
+    // answer no thread recorded may have made one more, which DROP_EMPTY closes. A failure of
+    // either counts as a failed close.
+    posix_sync::enter();
+    pay_debts();
+    while !cfg!(feature = "break-posix-exec-places")
+        && let Ok(Some(place)) = crate::shared::with_files(|files| Ok(files.take_held_place()))
+    {
+        let _ = close_description(place);
+    }
+    if ASKING.swap(0, Ordering::AcqRel) != 0
+        && call_status(&p::Method::DropEmpty.header().bytes(), false).is_err()
+    {
+        CLOSE_FAILED.store(true, Ordering::Release);
+    }
+    posix_sync::leave();
     // A close that failed left a description in the session with no descriptor: the new image
     // takes a session of its own.
     if CLOSE_FAILED.swap(false, Ordering::AcqRel) {

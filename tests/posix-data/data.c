@@ -1662,11 +1662,46 @@ static int access_w_utimensat_and_o_excl(void) {
     return 0;
 }
 
+/* Renames between paths that the service walks in steps (more than 32 names) and short ones
+ * (#1892). The first rename walks two deep paths below /dw/w, the second ends at a short path
+ * whose third name is a file, and the last one ends at a short path below /dw/w again: its third
+ * name is a directory, whatever a table of the service held at that depth before. */
+static int rename_deep_and_short(void) {
+    char deep[160] = "/data/dw/w/t", one[170], two[170];
+    DATA_CHECK(mkdir("/data/dw", 0755) == 0 && mkdir("/data/dw/w", 0755) == 0);
+    DATA_CHECK(mkdir("/data/dw/w/v", 0755) == 0 && mkdir("/data/dr", 0755) == 0);
+    DATA_CHECK(mkdir(deep, 0755) == 0);
+    for (int i = 0; i < 40; i++) {
+        strcat(deep, "/a");
+        DATA_CHECK(mkdir(deep, 0755) == 0);
+    }
+    snprintf(one, sizeof one, "%s/f", deep);
+    snprintf(two, sizeof two, "%s/g", deep);
+    int fd = open("/data/dr/file", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    DATA_CHECK(rename(one, two) == 0);
+    DATA_CHECK(rename(two, "/data/dr/file") == 0);
+    fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    DATA_CHECK(rename(one, "/data/dw/w/v/f") == 0);
+    DATA_CHECK(rename("/data/dw/w/v/f", one) == 0 && unlink(one) == 0);
+    for (int i = 0; i < 40; i++) {
+        DATA_CHECK(rmdir(deep) == 0);
+        deep[strlen(deep) - 2] = 0;
+    }
+    DATA_CHECK(rmdir(deep) == 0 && unlink("/data/dr/file") == 0 && rmdir("/data/dr") == 0);
+    DATA_CHECK(rmdir("/data/dw/w/v") == 0 && rmdir("/data/dw/w") == 0 && rmdir("/data/dw") == 0);
+    return 0;
+}
+
 static int write_run(void) {
     if (getuid() != 0) {
         printf("posix-data: the probe is not user 0\n");
         return 20;
     }
+    run_check("rename between a deep path and a short one", rename_deep_and_short);
     run_check("create with umask 027", umask_and_owner);
     run_check("create owner is the effective uid", owner_from_the_effective_uid);
     run_check("write pwrite and read back", write_pwrite_and_read_back);
@@ -2376,6 +2411,36 @@ static int restart_close_after_a_cut_write(void) {
     return 0;
 }
 
+/* A full table of descriptors is found out before the service is asked: nothing is cut and
+ * nothing is made (#1873). An open for reading with O_TRUNC is one open: its descriptor reads. */
+static int restart_full_table_leaves_the_file_whole(void) {
+    struct stat st;
+    struct rlimit whole, few;
+    unlink("/data/full");
+    unlink("/data/none");
+    int fd = open("/data/full", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && write(fd, "whole", 5) == 5 && close(fd) == 0);
+    DATA_CHECK(getrlimit(RLIMIT_NOFILE, &whole) == 0);
+    few = whole;
+    few.rlim_cur = 12;
+    DATA_CHECK(setrlimit(RLIMIT_NOFILE, &few) == 0);
+    int last = -1, held[12], n = 0;
+    while (n < 12 && (last = dup(0)) >= 0) held[n++] = last;
+    DATA_CHECK(last == -1 && errno == EMFILE);
+    DATA_CHECK(open("/data/full", O_WRONLY | O_TRUNC) == -1 && errno == EMFILE);
+    DATA_CHECK(open("/data/full", O_RDONLY | O_TRUNC) == -1 && errno == EMFILE);
+    DATA_CHECK(open("/data/none", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EMFILE);
+    while (n > 0) close(held[--n]);
+    DATA_CHECK(setrlimit(RLIMIT_NOFILE, &whole) == 0);
+    DATA_CHECK(stat("/data/full", &st) == 0 && st.st_size == 5);
+    DATA_CHECK(stat("/data/none", &st) == -1 && errno == ENOENT);
+    fd = open("/data/full", O_RDONLY | O_TRUNC);
+    DATA_CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_size == 0);
+    DATA_CHECK(write(fd, "x", 1) == -1 && errno == EBADF);
+    DATA_CHECK(close(fd) == 0);
+    return 0;
+}
+
 static int restart_run(void) {
     run_check("stale descriptor EIO", restart_stale_descriptor);
     run_check("close of a stale descriptor", restart_close_of_a_stale_descriptor);
@@ -2390,6 +2455,8 @@ static int restart_run(void) {
     run_check("close after fcntl takes O_SYNC away", restart_close_after_setfl);
     run_check("close after a truncation with O_SYNC", restart_close_after_a_truncation);
     run_check("close after a write cut between its parts", restart_close_after_a_cut_write);
+    run_check("open with a full table leaves the file whole",
+              restart_full_table_leaves_the_file_whole);
     if (failures != 0) {
         printf("posix-data: %d checks failed\n", failures);
         return 20;

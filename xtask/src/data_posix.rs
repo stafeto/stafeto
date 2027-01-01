@@ -162,6 +162,7 @@ impl Mode {
                 "close after fcntl takes O_SYNC away",
                 "close after a truncation with O_SYNC",
                 "close after a write cut between its parts",
+                "open with a full table leaves the file whole",
             ],
             Mode::Throughput => &["dd 64 MiB there and back"],
             Mode::Fast => &[
@@ -254,6 +255,19 @@ fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask data-posix write break`: the table of a path that had no walk serves a lookup
+/// (`break-datafs-slot-unwalked`, #1892), and a rename between a deep path and a short one fails.
+pub fn write_break(machine: &qemu::Machine) -> Result<(), String> {
+    const FEATURE: &str = "break-datafs-slot-unwalked";
+    const MARKER: &str = "rename between a deep path and a short one FAILED";
+    let (output, seconds) = boot_with(Mode::Write, machine, Boot::default(), &[FEATURE], None)?;
+    if !output.lines.iter().any(|l| l.contains(MARKER)) {
+        return Err(format!("data-posix write break: {FEATURE} missed {MARKER}"));
+    }
+    println!("data-posix write break: {FEATURE} is caught in {seconds} s");
+    Ok(())
+}
+
 /// The checks of the atomic role, in the order the probe runs them.
 pub const ATOMIC_CHECKS: [&str; 22] = [
     "1 MiB writes and reads never mix",
@@ -329,7 +343,8 @@ pub const READ_CHECKS: [&str; 33] = [
 ];
 
 /// The checks of the write role.
-pub const WRITE_CHECKS: [&str; 25] = [
+pub const WRITE_CHECKS: [&str; 26] = [
+    "rename between a deep path and a short one",
     "create with umask 027",
     "create owner is the effective uid",
     "write pwrite and read back",
@@ -530,6 +545,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => probe(Mode::Read, machine),
         Some("write") if args.len() == 1 => probe(Mode::Write, machine),
+        Some("write") if args.len() == 2 && args[1] == "break" => write_break(machine),
         Some("cap") if args.len() == 1 => probe(Mode::Cap, machine),
         Some("clone-share") if args.len() == 1 => probe(Mode::CloneShare, machine),
         Some("clone-share") if args.len() == 2 && args[1] == "break" => clone_share_break(machine),
@@ -898,7 +914,7 @@ fn run(mode: Mode, machine: &qemu::Machine, how: Boot) -> Result<(), String> {
     Ok(())
 }
 
-pub const CACHE_BREAKS: [(&str, &str); 9] = [
+pub const CACHE_BREAKS: [(&str, &str); 10] = [
     (
         "break-posix-cache-skip-live",
         "pread(fd, buf, sizeof buf, 0) == -1 && errno == EIO (errno 0)",
@@ -928,6 +944,10 @@ pub const CACHE_BREAKS: [(&str, &str); 9] = [
     (
         "break-posix-close-handed",
         "exec after a close that failed FAILED",
+    ),
+    (
+        "break-posix-number-late",
+        "open with a full table leaves the file whole FAILED",
     ),
 ];
 

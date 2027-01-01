@@ -199,6 +199,8 @@ pub const fn needs_binding(method: Method) -> bool {
             | Method::PreadInto
             | Method::Release
             | Method::Stats
+            // The exec that drops the empty places may come with the binding gone.
+            | Method::DropEmpty
     )
 }
 
@@ -299,6 +301,7 @@ mod tests {
                     | Method::PreadInto
                     | Method::Release
                     | Method::Stats
+                    | Method::DropEmpty
             );
             assert_eq!(needs_binding(m), !free, "{m:?}");
         }

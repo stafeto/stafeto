@@ -579,6 +579,37 @@ fn an_open_with_truncation_for_a_program_is_told_to_come_again() {
     assert_eq!(size(&mut rig, b"/d/f"), 0);
 }
 
+/// The same for a file opened into a place of the program (OPEN_INTO): the layer service sends it on
+/// the same thread.
+#[test]
+fn an_open_into_a_place_with_truncation_is_told_to_come_again() {
+    let (mut rig, _, mut q) = growing_with(false);
+    let place = rig
+        .call(OTHER, |w| p::header_only(p::Method::Empty, w))
+        .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+        .unwrap();
+    let into = p::OpenInto {
+        handle: place,
+        pid: 2100,
+        flags: p::WRITE | p::TRUNCATE,
+        mode: 0,
+        path: b"/d/f",
+        name: b"",
+    };
+    q.add(2, crate::tests_perm::ROOT, |w| p::open_into(&into, w));
+    let log: Vec<Ran> = (0..3).map(|_| q.run(&mut rig, false)).collect();
+    let answer = log
+        .iter()
+        .find(|r| r.id == 2)
+        .and_then(|r| r.answer.clone());
+    assert_eq!(answer, Some(Err(p::code(p::WALKING))));
+    assert!(!rig.server.walk_pending(&rig.fs), "a walk is owed");
+    q.drain(&mut rig);
+    q.add(3, crate::tests_perm::ROOT, |w| p::open_into(&into, w));
+    assert!(q.run(&mut rig, false).answer.unwrap().is_ok());
+    assert_eq!(size(&mut rig, b"/d/f"), 0);
+}
+
 /// Walks beside the changes in the middle of a growth, one of them after a change of the mode: the
 /// growing file keeps its blocks, and nothing of the growth reaches the volume.
 #[test]
