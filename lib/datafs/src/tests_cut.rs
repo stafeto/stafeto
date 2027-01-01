@@ -876,4 +876,186 @@ mod attributes {
             }
         }
     }
+
+    /// A volume to convert, and the paths on it with the bytes of each file (None: a directory).
+    type Unconverted = (
+        fn() -> MemDevice,
+        &'static [(&'static [u8], Option<&'static [u8]>)],
+    );
+
+    const UNCONVERTED: [Unconverted; 2] = [
+        (
+            version_two,
+            &[
+                (b"/", None),
+                (b"/ssh", None),
+                (b"/ssh/host_key", Some(b"secret")),
+                (b"/etc", None),
+                (b"/etc/conf", Some(b"c")),
+                (b"/etc/inner", None),
+                (b"/etc/inner/deep", Some(b"d")),
+                (b"/top", Some(b"t")),
+            ],
+        ),
+        (
+            inline_volume,
+            &[
+                (b"/", None),
+                (b"/ssh", None),
+                (b"/ssh/host_key", Some(INLINE_FILES[0].1)),
+                (b"/note", Some(INLINE_FILES[1].1)),
+                (b"/empty", Some(INLINE_FILES[2].1)),
+            ],
+        ),
+    ];
+
+    fn marked(fs: &mut Fs<'_, MemDevice>) -> bool {
+        let mut mark = [0u8; 4];
+        matches!(
+            fs.getattr(b"/", crate::attr::ATTR_FORMAT_TYPE, &mut mark),
+            Ok(4) if u32::from_le_bytes(mark) == crate::attr::VOLUME_FORMAT
+        )
+    }
+
+    /// Every entry has its record and no file is inline.
+    fn converted(fs: &mut Fs<'_, MemDevice>, paths: &[(&[u8], Option<&[u8]>)]) -> bool {
+        paths.iter().all(|&(path, data)| {
+            let mut record = [0u8; 64];
+            fs.getattr(path, crate::attr::ATTR_TYPE, &mut record)
+                .is_ok()
+                && (data.is_none() || !fs.outline(path, true).unwrap())
+        })
+    }
+
+    /// One conversion of `device` with the fault `fault` set after the mount: whether a step
+    /// failed or the disk refused a commit, and the device after it.
+    fn converts_with(device: MemDevice, fault: impl Fn(&mut MemDevice)) -> (bool, bool, MemDevice) {
+        let mut state = Storage::boxed();
+        let mut fs = Fs::new(device, &mut state).unwrap();
+        fs.mount().unwrap();
+        let mut server = server::Server::new();
+        server.mount_work(&mut fs).unwrap();
+        fault(fs.device());
+        let mut failed = false;
+        while server.conversion_pending() {
+            failed |= server.convert_step(&mut fs).is_err();
+            // The worker parks at a refused commit, and gives the job up at an error.
+            if failed || fs.commit_failed() {
+                server.abandon_conversion(&mut fs);
+            }
+        }
+        let refused = fs.commit_failed();
+        let mut device = fs.into_device();
+        device.fail_read_after(None);
+        (failed, refused, device)
+    }
+
+    /// The next mount of `device` finishes the job, with every file whole.
+    fn the_next_mount_finishes(device: MemDevice, paths: &[(&[u8], Option<&[u8]>)], what: &str) {
+        let mut state = Storage::boxed();
+        let mut fs = Fs::new(device, &mut state).unwrap();
+        fs.mount().unwrap();
+        for &(path, data) in paths {
+            if let Some(data) = data {
+                assert_eq!(bytes_of(&mut fs, path), data, "{what} {path:?}");
+            }
+        }
+        let mut server = server::Server::new();
+        server.mount_work(&mut fs).unwrap();
+        convert_to_the_end(&mut server, &mut fs);
+        assert!(marked(&mut fs) && converted(&mut fs, paths), "{what}");
+    }
+
+    #[test]
+    fn each_flush_of_the_conversion_that_fails_leaves_no_mark() {
+        for (volume, (make, paths)) in UNCONVERTED.into_iter().enumerate() {
+            let mut k = 0;
+            loop {
+                let (_, refused, device) = converts_with(make(), |d| {
+                    d.drop_cache_on_failed_flush(true);
+                    d.fail_flush_after(Some(k));
+                });
+                // Past the last flush of the conversion.
+                if !refused {
+                    break;
+                }
+                let what = format!("volume {volume} flush {k}:");
+                let mut state = Storage::boxed();
+                let mut fs = Fs::new(device, &mut state).unwrap();
+                fs.mount().unwrap();
+                assert!(
+                    !marked(&mut fs),
+                    "{what} a mark over an unfinished conversion"
+                );
+                the_next_mount_finishes(fs.into_device(), paths, &what);
+                k += 1;
+            }
+            assert!(k >= 5, "volume {volume}: {k} flushes");
+        }
+    }
+
+    /// Fills the volume with files of the directory `/fill`, large ones first, until not even one
+    /// of a block is taken; their paths.
+    fn fill(fs: &mut Fs<'_, MemDevice>) -> Vec<String> {
+        fs.mkdir(b"/fill").unwrap();
+        let mut files = Vec::new();
+        for blocks in [64, 8, 1] {
+            loop {
+                let path = format!("/fill/{}", files.len());
+                let Ok(f) = fs.open(path.as_bytes(), Open::WRITE.with(Open::CREATE)) else {
+                    break;
+                };
+                let whole = (0..blocks).all(|_| fs.write(f, &[7; 4096]) == Ok(4096));
+                if fs.close(f).is_err() || !whole {
+                    let _ = fs.remove(path.as_bytes());
+                    break;
+                }
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn a_full_volume_in_the_conversion_leaves_no_mark() {
+        // A directory of short names with no record, which take four times their room, and no free
+        // block for its pairs to split into.
+        let names: Vec<String> = (0..400).map(|i| format!("/full/{i:03}")).collect();
+        let mut state = Storage::boxed();
+        let mut fs = Fs::new(version_two(), &mut state).unwrap();
+        fs.mount().unwrap();
+        fs.mkdir(b"/full").unwrap();
+        for name in &names {
+            let f = fs
+                .open(name.as_bytes(), Open::WRITE.with(Open::CREATE))
+                .unwrap();
+            fs.close(f).unwrap();
+        }
+        let filled = fill(&mut fs);
+        fs.unmount().unwrap();
+        let (failed, _, device) = converts_with(fs.into_device(), |_| {});
+        let mut state = Storage::boxed();
+        let mut fs = Fs::new(device, &mut state).unwrap();
+        fs.mount().unwrap();
+        let recorded = |fs: &mut Fs<'_, MemDevice>| {
+            names.iter().all(|name| {
+                let mut record = [0u8; 64];
+                fs.getattr(name.as_bytes(), crate::attr::ATTR_TYPE, &mut record)
+                    .is_ok()
+            })
+        };
+        assert!(
+            !marked(&mut fs) || recorded(&mut fs),
+            "a mark over an entry passed over"
+        );
+        assert!(failed, "the volume took every record");
+        // With room again the next mount finishes the job.
+        for path in filled {
+            fs.remove(path.as_bytes()).unwrap();
+        }
+        let mut server = server::Server::new();
+        server.mount_work(&mut fs).unwrap();
+        convert_to_the_end(&mut server, &mut fs);
+        assert!(marked(&mut fs) && recorded(&mut fs));
+    }
 }

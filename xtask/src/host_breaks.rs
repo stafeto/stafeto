@@ -976,7 +976,7 @@ pub(crate) type HostBreak = (&'static str, &'static str, &'static str);
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [HostBreak; 52] = [
+pub(crate) const DATAFS_BREAKS: [HostBreak; 54] = [
     (
         "break-datafs-sync",
         "tests_lease::a_call_that_lapses_by_the_bound_returns_what_was_done_and_syncs_with_sync",
@@ -1046,6 +1046,16 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 52] = [
         "break-datafs-lease-allowance",
         "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
         "the call held the file for ",
+    ),
+    (
+        "break-datafs-convert-mark-early",
+        "tests_cut::attributes::each_flush_of_the_conversion_that_fails_leaves_no_mark",
+        "a mark over an unfinished conversion",
+    ),
+    (
+        "break-datafs-convert-passes-errors",
+        "tests_cut::attributes::a_full_volume_in_the_conversion_leaves_no_mark",
+        "a mark over an entry passed over",
     ),
     (
         "break-datafs-watch-jobs",

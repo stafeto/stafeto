@@ -29,6 +29,10 @@ break-follow-starved-lost = ["blk-follow/break-follow-starved-lost"]
 break-datafs-walk-unsynced = []
 # `break-datafs-close-unsynced`: the last close of a file whose sync failed does not sync it again.
 break-datafs-close-unsynced = []
+# `break-datafs-convert-mark-early`: the conversion writes the mark 4 at its first step.
+break-datafs-convert-mark-early = []
+# `break-datafs-convert-passes-errors`: the conversion passes over an entry at any error.
+break-datafs-convert-passes-errors = []
 # `break-datafs-flush-goes-on`: after a failed flush of the disk the volume takes changes still;
 # `tests_flush` catches it.
 break-datafs-flush-goes-on = []

@@ -266,10 +266,11 @@ impl Server {
         // The root's record first.
         if !c.root_done {
             c.root_done = true;
-            if c.records
-                && let Ok(root) = entry_of(fs, b"/", Kind::Directory)
-                && root.standing == Standing::Missing
-            {
+            // Deliberate break (host test `each_flush_of_the_conversion_that_fails_leaves_no_mark`).
+            if cfg!(feature = "break-datafs-convert-mark-early") {
+                fs.setattr(b"/", ATTR_FORMAT_TYPE, &VOLUME_FORMAT.to_le_bytes())?;
+            }
+            if c.records && standing(fs, b"/", Kind::Directory)? == Some(Standing::Missing) {
                 let a = default_attr(Kind::Directory, b"/");
                 fs.setattr(b"/", ATTR_TYPE, &a.to_bytes())?;
                 c.converted += 1;
@@ -343,20 +344,23 @@ impl Server {
         child[n..n + name.len()].copy_from_slice(name);
         n += name.len();
         let child_path = &child[..n];
-        // An entry a client removed or renamed since the walk read its name is passed over.
-        let Ok(rec) = entry_of(fs, child_path, entry.kind) else {
+        // An entry a client removed or renamed since the walk read its name is passed over. Any
+        // other error ends the job with the mark unwritten.
+        let Some(found) = standing(fs, child_path, entry.kind)? else {
             return Ok(None);
         };
-        if c.records && rec.standing == Standing::Missing {
+        if c.records && found == Standing::Missing {
             // The record is what the entry already shows (the closed default and the number its path
             // gives), written down.
             let a = default_attr(entry.kind, child_path);
-            if fs.setattr(child_path, ATTR_TYPE, &a.to_bytes()).is_ok() {
+            if present(fs.setattr(child_path, ATTR_TYPE, &a.to_bytes()))?.is_some() {
                 c.converted += 1;
             }
         }
-        if entry.kind == Kind::File && fs.outline(child_path, true).unwrap_or(false) {
-            fs.outline(child_path, false)?;
+        if entry.kind == Kind::File
+            && present(fs.outline(child_path, true))? == Some(true)
+            && present(fs.outline(child_path, false))?.is_some()
+        {
             c.moved += 1;
         }
         if entry.kind == Kind::Directory && c.depth + 1 < CONVERT_DEPTH {
@@ -368,6 +372,33 @@ impl Server {
             c.done[c.depth] = 0;
         }
         Ok(None)
+    }
+}
+
+/// What a call of the walk of the conversion gave for its entry: None when the entry is gone.
+fn present<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::NoEntry) => Ok(None),
+        // Deliberate break (host test `a_full_volume_in_the_conversion_leaves_no_mark`).
+        Err(_) if cfg!(feature = "break-datafs-convert-passes-errors") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// How the record of the entry at `path` stands: None when the entry is gone.
+fn standing<D: Device>(
+    fs: &mut Fs<'_, D>,
+    path: &[u8],
+    kind: Kind,
+) -> Result<Option<Standing>, Error> {
+    let mut buf = [0u8; 64];
+    match fs.getattr(path, ATTR_TYPE, &mut buf) {
+        Ok(n) => Ok(Some(
+            read_entry(kind, path, Some(&buf[..n.min(64)])).standing,
+        )),
+        Err(Error::NoAttr) => Ok(Some(Standing::Missing)),
+        Err(e) => present(Err(e)),
     }
 }
 

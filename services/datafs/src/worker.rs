@@ -2003,7 +2003,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 }
                 Err(_) => {
                     rt::println!(
-                        "datafs: the conversion of the volume failed: the mark stays and the next mount starts again"
+                        "datafs: the conversion of the volume failed: the next mount looks at the mark and goes on from there"
                     );
                     server.abandon_conversion(fs);
                 }

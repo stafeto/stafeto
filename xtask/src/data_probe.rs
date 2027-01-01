@@ -1588,11 +1588,29 @@ const CACHE_ROWS: [CacheRow; 5] = [
     ),
 ];
 
+/// The strike of a cache row is meant to meet a converted volume: "conversion ended" comes
+/// before the marker is written.
+fn converted_first(lines: &[String]) -> Result<(), String> {
+    let at = |what: &str| lines.iter().position(|l| l.contains(what));
+    match (
+        at("datafs: conversion ended"),
+        at("nvme: probe: the marker is written"),
+    ) {
+        (Some(converted), Some(marker)) if converted < marker => Ok(()),
+        (_, None) => Ok(()),
+        _ => Err(
+            "data-probe reconnect: the strike may meet the conversion of the volume: \"conversion ended\" does not come before \"the marker is written\""
+                .into(),
+        ),
+    }
+}
+
 /// One boot of a cache row, and whether it holds: the strike, the answer of FSYNC, the error
 /// carried or not, and a write after it that is synced.
 fn cache_row(row: CacheRow, programs: &'static [ImageProgram], tag: &str) -> Result<bool, String> {
     let (_, _, strike, fsync, carried) = row;
     let lines = nvme_boot_mode(programs, tag, "lost", &[], ENDS, BOOT_TIMEOUT * 6)?;
+    converted_first(&lines)?;
     let has = |what: &str| lines.iter().any(|l| l.contains(what));
     let holds = has(strike)
         && has(fsync)
@@ -2539,5 +2557,20 @@ mod tests {
         let (first, second) = lost.split_at(5);
         assert!(steps_verdict(first, second).is_ok());
         assert!(steps_verdict(first, &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cache_order_tests {
+    #[test]
+    fn a_strike_before_the_end_of_the_conversion_is_told() {
+        let lines = |l: &[&str]| l.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let (ended, marker) = (
+            "datafs: conversion ended after 5 ms",
+            "nvme: probe: the marker is written",
+        );
+        assert!(super::converted_first(&lines(&[ended, marker])).is_ok());
+        assert!(super::converted_first(&lines(&[marker, ended])).is_err());
+        assert!(super::converted_first(&lines(&[marker])).is_err());
     }
 }

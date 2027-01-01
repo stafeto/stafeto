@@ -121,6 +121,8 @@ break-datafs-step-uncapped = ["datafs/break-datafs-step-uncapped"]
 break-datafs-walk-whole-tree = ["datafs/break-datafs-walk-whole-tree"]
 break-datafs-walk-unsynced = ["datafs/break-datafs-walk-unsynced"]
 break-datafs-close-unsynced = ["datafs/break-datafs-close-unsynced"]
+break-datafs-convert-mark-early = ["datafs/break-datafs-convert-mark-early"]
+break-datafs-convert-passes-errors = ["datafs/break-datafs-convert-passes-errors"]
 # No FLUSH before the volume is opened: the IO a restarted disk service may owe meets the open
 # (`cargo xtask data-posix walk breaks`).
 break-datafs-open-flush = []
