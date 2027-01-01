@@ -749,7 +749,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-posix clone-share", 30),
     ("data-posix clone-share break", 30),
     ("data-posix write", 37),
-    ("data-posix write break", 30),
+    ("data-posix write break", 23),
     ("data-posix cache-breaks", 192),
     ("data-fast", 95),
     ("data-fast breaks", 81),

@@ -1661,29 +1661,37 @@ static int access_w_utimensat_and_o_excl(void) {
     return 0;
 }
 
-/* A rename between a path that the service walks in steps (more than 32 names) and a short one
- * below a directory both share (#1892). It runs first: no job before it has walked two deep
- * paths, so the second table of the service is as it was at the start. */
+/* Renames between paths that the service walks in steps (more than 32 names) and short ones
+ * (#1892). The first rename walks two deep paths below /dw/w, the second ends at a short path
+ * whose third name is a file, and the last one ends at a short path below /dw/w again: its third
+ * name is a directory, whatever a table of the service held at that depth before. */
 static int rename_deep_and_short(void) {
-    char deep[160] = "/data/dw/t", path[170];
-    struct stat st;
+    char deep[160] = "/data/dw/w/t", one[170], two[170];
     DATA_CHECK(mkdir("/data/dw", 0755) == 0 && mkdir("/data/dw/w", 0755) == 0);
+    DATA_CHECK(mkdir("/data/dw/w/v", 0755) == 0 && mkdir("/data/dr", 0755) == 0);
     DATA_CHECK(mkdir(deep, 0755) == 0);
     for (int i = 0; i < 40; i++) {
         strcat(deep, "/a");
         DATA_CHECK(mkdir(deep, 0755) == 0);
     }
-    snprintf(path, sizeof path, "%s/f", deep);
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    snprintf(one, sizeof one, "%s/f", deep);
+    snprintf(two, sizeof two, "%s/g", deep);
+    int fd = open("/data/dr/file", O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
-    DATA_CHECK(rename(path, "/data/dw/w/f") == 0);
-    DATA_CHECK(rename("/data/dw/w/f", path) == 0);
-    DATA_CHECK(stat(path, &st) == 0 && unlink(path) == 0);
+    fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    DATA_CHECK(rename(one, two) == 0);
+    DATA_CHECK(rename(two, "/data/dr/file") == 0);
+    fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    DATA_CHECK(rename(one, "/data/dw/w/v/f") == 0);
+    DATA_CHECK(rename("/data/dw/w/v/f", one) == 0 && unlink(one) == 0);
     for (int i = 0; i < 40; i++) {
         DATA_CHECK(rmdir(deep) == 0);
         deep[strlen(deep) - 2] = 0;
     }
-    DATA_CHECK(rmdir(deep) == 0 && rmdir("/data/dw/w") == 0 && rmdir("/data/dw") == 0);
+    DATA_CHECK(rmdir(deep) == 0 && unlink("/data/dr/file") == 0 && rmdir("/data/dr") == 0);
+    DATA_CHECK(rmdir("/data/dw/w/v") == 0 && rmdir("/data/dw/w") == 0 && rmdir("/data/dw") == 0);
     return 0;
 }
 

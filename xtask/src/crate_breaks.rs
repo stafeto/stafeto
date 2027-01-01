@@ -259,8 +259,8 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "datafs/break-datafs-slot-unwalked",
-        "tests_deep::a_rename_from_a_short_path_to_a_deep_one_runs",
-        "left: Err(1215)",
+        "tests_deep::a_short_path_is_checked_against_the_directories_on_it",
+        "a file was moved past a directory of mode 0700",
     ),
     (
         "datafs/break-datafs-hint-any-chain",
