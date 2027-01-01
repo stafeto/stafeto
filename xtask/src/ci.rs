@@ -3415,6 +3415,7 @@ mod tests {
                 "net-otel-live",
                 "net-otel-live breaks",
                 "net-ssh",
+                "net-ssh start-limit-break",
                 "debug-probe refusals",
                 "debug-probe session",
                 "debug-probe ends",

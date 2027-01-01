@@ -4153,10 +4153,14 @@ fn keep_alive(files: &mut [RootFile]) {
     static SCRIPT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     let script = SCRIPT.get_or_init(|| {
         let script = include_str!("../../tools/rc/dropbear");
-        let options = "args=\"-F -s -j -k -w";
+        let options = "args=\"-F -s -j -k -w -K 60";
         assert!(script.contains(options), "the options of rc/dropbear");
         script
-            .replacen(options, &format!("{options} -K {DEBUG_KEEP_ALIVE}"), 1)
+            .replacen(
+                options,
+                &format!("args=\"-F -s -j -k -w -K {DEBUG_KEEP_ALIVE}"),
+                1,
+            )
             .into_bytes()
     });
     for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {

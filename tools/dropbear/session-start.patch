@@ -1,0 +1,68 @@
+Dropbear 2026.95 for stafeto (tools/build-dropbear.py): the server ends an
+authenticated connection on which no shell, command or subsystem has started
+SESSION_START_TIMEOUT seconds after the authentication
+(tools/dropbear/localoptions.h; stafeto#1841). The client has no part in it.
+No other file of Dropbear changes; its licence (the file LICENSE of the
+archive) covers the changed files.
+
+--- a/src/common-session.c
++++ b/src/common-session.c
+@@ -549,6 +549,13 @@
+ 			dropbear_close("Timeout before auth");
+ 	}
+ 
++	/* An authenticated connection that starts nothing holds the memory of a
++	 * process for good. An opened channel with no request starts nothing. */
++	if (SESSION_START_TIMEOUT > 0 && ses.nothing_started_since > 0
++		&& elapsed(now, ses.nothing_started_since) >= SESSION_START_TIMEOUT) {
++			dropbear_close("No session started");
++	}
++
+ 	/* we can't rekey if we haven't done remote ident exchange yet */
+ 	if (ses.remoteident == NULL) {
+ 		return;
+@@ -625,6 +632,9 @@
+ 		update_timeout(AUTH_TIMEOUT, now, ses.connect_time, &timeout);
+ 	}
+ 
++	update_timeout(SESSION_START_TIMEOUT, now, ses.nothing_started_since,
++		&timeout);
++
+ 	if (ses.authstate.authdone) {
+ 		update_timeout(opts.keepalive_secs, now,
+ 			MAX(ses.last_packet_time_keepalive_recv, ses.last_packet_time_keepalive_sent),
+--- a/src/session.h
++++ b/src/session.h
+@@ -175,6 +175,11 @@
+ 								idle timeout purposes so ignores SSH_MSG_IGNORE
+ 								or responses to keepalives. Not real-world clock */
+ 
++	/* Server: the time of authentication while no shell, command or subsystem
++	 * has started on the connection, 0 before and after (SESSION_START_TIMEOUT).
++	 * Not real-world clock */
++	time_t nothing_started_since;
++
+ 
+ 	/* KEX/encryption related */
+ 	struct KEXState kexstate;
+--- a/src/svr-auth.c
++++ b/src/svr-auth.c
+@@ -455,6 +455,7 @@
+ 	/* authdone must be set after encrypt_packet() for 
+ 	 * delayed-zlib mode */
+ 	ses.authstate.authdone = 1;
++	ses.nothing_started_since = monotonic_now();
+ 
+ #if DROPBEAR_SVR_DROP_PRIVS
+ 	/* Drop privileges as soon as authentication has happened. */
+--- a/src/svr-chansession.c
++++ b/src/svr-chansession.c
+@@ -762,6 +762,8 @@
+ 
+ 	if (ret == DROPBEAR_FAILURE) {
+ 		m_free(chansess->cmd);
++	} else {
++		ses.nothing_started_since = 0;
+ 	}
+ 	TRACE(("leave sessioncommand, ret %d", ret))
+ 	return ret;
