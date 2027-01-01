@@ -308,6 +308,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "nvme-blk/break-nvme-exit-with-cache",
     "datafsd/probe-disk-crash-stop",
     "datafsd/break-datafs-connect-first",
+    "datafsd/break-datafs-connect-counts-silent",
+    "datafsd/break-datafs-connect-unbounded",
     "datafsd/break-datafs-clone-share",
     "datafsd/break-datafs-open-share",
     "pkgd/steps",

@@ -14,7 +14,7 @@
 //! volume again. The jobs count because a call in parts that is served from the cache makes no disk
 //! call, and the job that waits for its lease may be in the table for longer than `STUCK_NS`.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// The longest the worker may go without completing a disk call or a job while a job is in the table: 20 s.
 /// One disk call (at most 16 KiB, or a flush) takes milliseconds on a healthy volume and a bounded
@@ -26,37 +26,48 @@ pub const STUCK_NS: u64 = 20_000_000_000;
 /// end a healthy service.
 pub const BOOST_NS: u64 = 5_000_000_000;
 
-/// The instant, in nanoseconds, of the last disk call or job the worker completed, and whether
-/// it connects to its disk service again.
-pub struct Progress(AtomicU64, AtomicBool);
+/// The most a connection in the making counts as progress: the disk's shutdown (30 s at most),
+/// init's pause before the next start and a bring-up of 60 s, with room.
+pub const CONNECT_MOST_NS: u64 = 120_000_000_000;
+
+/// The instant, in nanoseconds, of the last disk call or job the worker completed, and the
+/// instant it began to connect to its disk service again (0: it does not).
+pub struct Progress(AtomicU64, AtomicU64);
 
 impl Progress {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Progress {
-        Progress(AtomicU64::new(0), AtomicBool::new(false))
+        Progress(AtomicU64::new(0), AtomicU64::new(0))
     }
 
-    /// The worker connects to a disk service that starts again: init holds the CONNECT while the
-    /// device stops, and the new instance answers after its controller came up, which together
-    /// may take longer than `STUCK_NS`. Init watches that service.
-    pub fn connect_sent(&self) {
-        self.1.store(true, Ordering::Release);
+    /// The worker begins at `now` to connect to a disk service that starts again: init holds
+    /// the CONNECT while the device stops, and the new instance answers after its controller
+    /// came up, which together may take longer than `STUCK_NS`. Init watches that service, and
+    /// keeps the CONNECT over every new start of it, so the wait counts as progress for
+    /// `CONNECT_MOST_NS` alone.
+    pub fn connect_sent(&self, now: u64) {
+        self.1.store(now.max(1), Ordering::Release);
     }
 
     /// The connection stands or is given up, at `now`.
     pub fn connect_answered(&self, now: u64) {
         self.disk_call(now);
-        self.1.store(false, Ordering::Release);
+        self.1.store(0, Ordering::Release);
     }
 
-    /// The progress a look at `now` sees: a connection in the making is progress.
+    /// The progress a look at `now` sees: a connection in the making is progress up to its
+    /// bound, and the silence counts from there.
     pub fn seen(&self, now: u64) -> u64 {
+        let since = self.1.load(Ordering::Acquire);
         // Deliberate break (host test `a_held_connect_is_progress`).
-        if self.1.load(Ordering::Acquire) && !cfg!(feature = "break-datafs-connect-counts-silent") {
-            now
-        } else {
-            self.last()
+        if since == 0 || cfg!(feature = "break-datafs-connect-counts-silent") {
+            return self.last();
         }
+        // Deliberate break (host test `a_connect_held_for_150_s_ends_the_service`).
+        if cfg!(feature = "break-datafs-connect-unbounded") {
+            return now;
+        }
+        now.min(since.saturating_add(CONNECT_MOST_NS))
     }
 
     /// A disk call completed at `now`.
@@ -273,11 +284,21 @@ mod tests {
     }
 
     #[test]
+    fn a_connect_held_for_150_s_ends_the_service() {
+        const S: u64 = 1_000_000_000;
+        let progress = Progress::new();
+        progress.connect_sent(S);
+        let stuck = |now| must_exit(false, now, 0, progress.seen(now), [2 * S], STUCK_NS);
+        assert!(!stuck(140 * S));
+        assert!(stuck(151 * S), "the service waits for its disk for ever");
+    }
+
+    #[test]
     fn a_held_connect_is_progress() {
         const S: u64 = 1_000_000_000;
         let progress = Progress::new();
         progress.disk_call(S);
-        progress.connect_sent();
+        progress.connect_sent(S);
         let stuck = |now| must_exit(false, now, 0, progress.seen(now), [2 * S], STUCK_NS);
         assert!(!stuck(30 * S), "the service ends while init holds the call");
         progress.connect_answered(31 * S);

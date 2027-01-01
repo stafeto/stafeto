@@ -453,7 +453,7 @@ impl Link for Disk {
     fn connect(&mut self) -> Result<Identity, Connect> {
         // Init may hold the CONNECT while it stops the device and starts the service again, and
         // the new instance answers its first request after its controller came up.
-        PROGRESS.connect_sent();
+        PROGRESS.connect_sent(self.now_ns());
         let found = self.connect_disk_anew();
         PROGRESS.connect_answered(self.now_ns());
         found

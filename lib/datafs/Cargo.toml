@@ -147,6 +147,8 @@ break-datafs-watch-jobs = []
 break-datafs-lease-progress = []
 # `break-datafs-connect-counts-silent`: a CONNECT that init holds counts as silence of the worker.
 break-datafs-connect-counts-silent = []
+# `break-datafs-connect-unbounded`: a CONNECT in the making counts as progress without an end.
+break-datafs-connect-unbounded = []
 # `break-datafs-lease-turns`: a part of a holder takes its borrowed place at every choice, with
 # no turn for the jobs beside its lease.
 break-datafs-lease-turns = []

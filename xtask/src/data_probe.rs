@@ -1561,14 +1561,17 @@ const STUCK: &str = "datafs: no disk call and no job completed in 20 s with a jo
 
 /// Whether the data service outlives a CONNECT to its disk that init holds for 25 s, with the
 /// call of a second client in its queue.
-fn held_connect(programs: &'static [ImageProgram], tag: &str) -> Result<bool, String> {
+/// The second of the two results: the line of a data service that ended for a stuck worker was
+/// there, which is what the broken run has to show.
+fn held_connect(programs: &'static [ImageProgram], tag: &str) -> Result<(bool, bool), String> {
     let lines = nvme_boot_mode(programs, tag, "held", &[], ENDS, BOOT_TIMEOUT * 6)?;
     let has = |what: &str| lines.iter().any(|l| l.contains(what));
-    Ok(has("nvme: probe: ready late")
+    let holds = has("nvme: probe: ready late")
         && !has(STUCK)
         && has("datafs: connected to the disk service again")
         && has("data-probe: lost: a write after it is synced")
-        && has(ENDED))
+        && has(ENDED);
+    Ok((holds, has("nvme: probe: ready late") && has(STUCK)))
 }
 
 /// The line of init for a controller that names 8 s for its shutdown.
@@ -1675,7 +1678,7 @@ fn cache_rows() -> Result<(), String> {
         return Err("data-probe reconnect: init did not learn the time of the shutdown".into());
     }
     println!("data-probe reconnect: named-shutdown: ok");
-    if !held_connect(&PROGRAMS_HELD, "held-connect")? {
+    if !held_connect(&PROGRAMS_HELD, "held-connect")?.0 {
         return Err("data-probe reconnect: the row held-connect fails".into());
     }
     println!("data-probe reconnect: held-connect: ok");
@@ -1715,7 +1718,7 @@ fn cache_breaks() -> Result<(), String> {
         return Err("data-probe reconnect breaks: break-nvme-shutdown-unsaid is not caught".into());
     }
     println!("data-probe reconnect breaks: break-nvme-shutdown-unsaid is caught by named-shutdown");
-    if held_connect(&PROGRAMS_HELD_BROKEN, "held-connect-silent")? {
+    if !held_connect(&PROGRAMS_HELD_BROKEN, "held-connect-silent")?.1 {
         return Err(
             "data-probe reconnect breaks: break-datafs-connect-counts-silent is not caught".into(),
         );
@@ -1765,7 +1768,7 @@ fn nvme_boot_mode(
 ) -> Result<Vec<String>, String> {
     // The probe of a loss waits for the data service to convert the fresh volume: the cache
     // probes strike at a FLUSH, and one of the conversion would end it with its disk gone.
-    let wait = if mode == "lost" {
+    let wait = if mode == "lost" || mode == "held" {
         VERIFY_WAIT_S.to_string()
     } else {
         "0".to_owned()

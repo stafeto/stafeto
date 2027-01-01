@@ -1961,9 +1961,8 @@ fn ask_other_drives(place: usize) {
     }
     let ended = DRIVES_ENDED.load(Ordering::Acquire) & others;
     for (other, record) in table::table().iter().enumerate() {
-        if ended & (1 << other) != 0 {
+        if ended & (1 << other) != 0 && init::device::announce(record, &mut Hw { named_us: 0 }) {
             rt::println!("init: {} shutdown asked ahead of its teardown", record.name);
-            init::device::announce(record, &mut Hw { named_us: 0 });
         }
     }
 }

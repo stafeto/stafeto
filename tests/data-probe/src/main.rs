@@ -422,8 +422,6 @@ extern "C" fn second(_: u64) -> ! {
 /// waits in its queue.
 fn held(c: &Client, start: &rt::startup::Startup) -> Result<(), Fail> {
     let level = LEVEL.load(Ordering::Relaxed);
-    // The volume is converted by then.
-    sleep(level, 4_000_000_000);
     c.put(b"/lost", 16, 1).map_err(|_| "held: put")?;
     let session = rt::service::connect(&start.parent, "datafs").map_err(|_| "held: no session")?;
     SECOND.store(session.into_raw().0, Ordering::Release);

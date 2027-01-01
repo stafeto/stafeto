@@ -1557,7 +1557,10 @@ mod tests {
                 asked: [None; 2],
                 drive: 0,
             };
-            crate::device::announce(&NVME_QEMU_BLK, &mut drives);
+            assert_eq!(
+                crate::device::announce(&NVME_QEMU_BLK, &mut drives),
+                !cfg!(feature = "break-init-drives-in-turn")
+            );
             [&NVME_QEMU_DATA, &NVME_QEMU_BLK].map(|record| crate::device::stop(record, &mut drives))
         }
     }

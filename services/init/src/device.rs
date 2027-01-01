@@ -131,19 +131,23 @@ pub fn names_shutdown(record: &Record) -> bool {
 
 /// Asks the drive of `record`, whose service ended, for its shutdown ahead of its teardown, so
 /// that the drives of one stop of the system shut down at the same time: the writes with a named
-/// confirmation and their gates, and no wait. `stop` writes the same again and waits.
-pub fn announce(record: &Record, regs: &mut impl Regs) {
+/// confirmation and their gates, and no wait. `stop` writes the same again and waits. A drive
+/// whose service ignores the stop is not asked ahead, and gets the floor of `CONFIRM_NS` when
+/// a dead one before it used up the stop. True when it wrote.
+pub fn announce(record: &Record, regs: &mut impl Regs) -> bool {
     // Deliberate break (host test `two_slow_drives_of_one_wave_both_confirm`): each drive is
     // asked when its turn comes.
     if cfg!(feature = "break-init-drives-in-turn") {
-        return;
+        return false;
     }
+    let mut wrote = false;
     for q in record.quiesce {
         if q.confirm.is_some_and(|c| c.named) && q.only_if.is_none_or(|g| regs.gate_open(record, g))
         {
-            let _ = regs.write(record, q);
+            wrote |= regs.write(record, q);
         }
     }
+    wrote
 }
 
 /// Stops the device of `record` once an instance ended: the writes of
