@@ -1220,7 +1220,9 @@ impl Init {
         println!("init: stopping the system ({what})");
         let began = now();
         let label = self.arm_overall(began);
-        self.stopping = Some(Stop::new(kind, began, label));
+        let stop = Stop::new(kind, began, label);
+        crate::worker::stop_ends(stop.ends);
+        self.stopping = Some(stop);
         for place in 0..table::table().len() {
             let busy =
                 self.jobs.holds(place) || self.jobs.current().is_some_and(|j| j.record == place);
@@ -3603,6 +3605,7 @@ impl Init {
                 self.set_deadline(place, at);
                 if let Some(stop) = self.stopping.as_mut() {
                     stop.works(at);
+                    crate::worker::stop_ends(stop.ends);
                     if let Some(timer) = self.stop_timer.as_ref() {
                         let _ = sys::timer_set(timer, stop.ends);
                     }

@@ -136,6 +136,8 @@ pub struct Info {
     pub vendor_name: [u8; 32],
     /// The namespaces the controller reports.
     pub nn: u32,
+    /// The time the controller names for its shutdown, in microseconds (RTD3E); 0: none.
+    pub rtd3e_us: u32,
     /// Whether the controller has a volatile write cache (Identify
     /// controller VWC bit 0): then only Flush makes completed writes durable.
     pub vwc: bool,
@@ -1021,6 +1023,7 @@ impl<P: Platform> Nvme<P> {
             firmware: self.bytes(cmd::IDC_FR),
             vendor_name: self.bytes(cmd::IDC_VENDOR_NAME),
             nn: self.get32(IDENT_AT + cmd::IDC_NN),
+            rtd3e_us: self.get32(IDENT_AT + cmd::IDC_RTD3E),
             vwc: self.get8(IDENT_AT + cmd::IDC_VWC) & 1 != 0,
             mdts,
             max_transfer,

@@ -68,7 +68,7 @@ pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 8] = [
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 78] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 80] = [
     (
         "pci",
         "break-measure-console",
@@ -92,6 +92,18 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 78] = [
         "break-cap-limit",
         "tests::a_loop_in_the_capability_list_ends_after_48_steps",
         "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-init-shutdown-fixed",
+        "table::pkg::tests::a_slow_drive_confirms_before_bus_mastering_goes",
+        "assertion failed: crate::device::stop(&NVME_QEMU_DATA, &mut slow)",
+    ),
+    (
+        "init",
+        "break-init-shutdown-unbounded",
+        "table::pkg::tests::a_named_time_stays_inside_the_bounds",
+        "the wait ran",
     ),
     (
         "init",

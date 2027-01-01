@@ -1053,6 +1053,9 @@ pub const SERVICE_ARGS_FIXED: usize = 24;
 pub mod cache_debt {
     /// Where the word (u32) lies in the object: a page the driver's queues leave free.
     pub const AT: usize = 0x7000;
+    /// Where the disk service leaves for init the time its controller names for a shutdown
+    /// (u32, microseconds: RTD3E of Identify Controller, 0 when it names none).
+    pub const SHUTDOWN_US_AT: usize = AT + 4;
     /// A write ended well since the last FLUSH that did.
     pub const UNFLUSHED: u32 = 1;
     /// Answered writes may be gone: the next FLUSH answers IO, once.

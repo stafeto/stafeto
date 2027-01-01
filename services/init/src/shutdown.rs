@@ -273,7 +273,9 @@ pub const fn connect_allowed(stopping: bool) -> bool {
 /// nanoseconds, for `table`, with every record ignoring the notice: the
 /// whole stop, plus what the worker still does after the last kill (the
 /// stop of each device with a confirmation, CONFIRM_NS twice at most for
-/// each of `devices` records, one after the other).
+/// each of `devices` records, one after the other; a wait that follows the
+/// time a controller names ends inside the whole stop,
+/// `device::confirm_deadline`).
 pub const fn worst_case_ns(devices: u64, confirm_ns: u64) -> u64 {
     OVERALL_MOST_NS + devices * 2 * confirm_ns
 }

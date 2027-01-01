@@ -871,6 +871,7 @@ const GEM_STOP: [super::Write; 1] = [super::Write {
         offset: 0x14,
         mask: 1 << 3,
         value: 0,
+        named: false,
     }),
 }];
 

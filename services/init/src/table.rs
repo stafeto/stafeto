@@ -602,6 +602,9 @@ pub struct Confirm {
     pub offset: u64,
     pub mask: u32,
     pub value: u32,
+    /// The device names the time this takes (RTD3E of an NVMe controller for its shutdown):
+    /// the wait follows it (`device::confirm_deadline`).
+    pub named: bool,
 }
 
 /// A 32-bit register a Write depends on: at word `offset` of the record's
@@ -6122,6 +6125,7 @@ mod tests {
                 offset: 0x4000,
                 mask: 8,
                 value: 8,
+                named: false,
             }),
             ..aws::NET.quiesce[0]
         }];
@@ -6177,6 +6181,7 @@ mod tests {
                 offset: 0,
                 mask: 1,
                 value: 1,
+                named: false,
             }),
             ..aws::NET.quiesce[0]
         }];

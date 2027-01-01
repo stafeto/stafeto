@@ -8,6 +8,71 @@
 
 use crate::table::{Confirm, Gate, Record, Write};
 
+/// The longest init waits for a device to show a confirmation it names no time for: above the
+/// 2000 ms reset timeout an ENA reports in its capabilities (t4g), so a device that is slow but
+/// alive confirms, and a dead one lets the stop go on after a bounded wait. An NVMe controller
+/// whose RTD3E is 0 gets this for its shutdown too.
+pub const CONFIRM_NS: u64 = 2_500_000_000;
+/// The most init waits for a shutdown whose device names its time, whatever it names.
+pub const NAMED_MOST_NS: u64 = 30_000_000_000;
+/// Added to the time a device names, so that one that takes just that long is not cut off.
+pub const NAMED_SLACK_NS: u64 = 500_000_000;
+/// What a named wait leaves of a stop of the system to the records that stop after the disks.
+pub const AFTER_DEVICES_NS: u64 = 5_000_000_000;
+
+/// When a wait for a confirmation that began at `began` gives up: `named_us` is the time the
+/// device names for it in microseconds (0: none), `ends` the end of the stop of the system
+/// (`u64::MAX` while the system does not stop). Never earlier than `CONFIRM_NS` after `began`,
+/// so each of two drives gets that much even when the first used up the stop.
+pub fn confirm_deadline(began: u64, named_us: u32, ends: u64) -> u64 {
+    let floor = began.saturating_add(CONFIRM_NS);
+    // Deliberate break (host test `a_slow_drive_confirms_before_bus_mastering_goes`): the time
+    // the device names is not followed.
+    if named_us == 0 || cfg!(feature = "break-init-shutdown-fixed") {
+        return floor;
+    }
+    let named = (u64::from(named_us) * 1_000)
+        .saturating_add(NAMED_SLACK_NS)
+        .min(NAMED_MOST_NS);
+    // Deliberate break (host test `a_named_time_stays_inside_the_bounds`): the time the device
+    // names is the only bound.
+    if cfg!(feature = "break-init-shutdown-unbounded") {
+        return began.saturating_add(u64::from(named_us) * 1_000);
+    }
+    began
+        .saturating_add(named)
+        .min(ends.saturating_sub(AFTER_DEVICES_NS))
+        .max(floor)
+}
+
+/// Reads the register of `c` with `read` until it shows its state or the time is over
+/// (`confirm_deadline`). `now` is the time in nanoseconds, `ends` the end of the stop as it
+/// stands at each look, and `pause` is called between two looks once the wait passed
+/// `CONFIRM_NS`, so that a long wait leaves the CPU to others.
+pub fn wait_confirm(
+    c: Confirm,
+    named_us: u32,
+    mut read: impl FnMut() -> u32,
+    mut now: impl FnMut() -> u64,
+    ends: impl Fn() -> u64,
+    mut pause: impl FnMut(),
+) -> bool {
+    let named_us = if c.named { named_us } else { 0 };
+    let began = now();
+    loop {
+        if read() & c.mask == c.value {
+            return true;
+        }
+        let at = now();
+        if at >= confirm_deadline(began, named_us, ends()) {
+            return false;
+        }
+        if at.saturating_sub(began) >= CONFIRM_NS {
+            pause();
+        }
+    }
+}
+
 /// The access to the registers of a device through the windows of its record.
 pub trait Regs {
     /// Writes `q` and reads its register back until the bits of `q.settled`

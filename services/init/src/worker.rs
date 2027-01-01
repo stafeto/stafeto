@@ -843,7 +843,7 @@ fn load(
         return Err(Error::BadState);
     }
     // A device a stop turned off comes back before its next instance runs.
-    if !init::device::start(record, &mut Hw) {
+    if !init::device::start(record, &mut Hw { named_us: 0 }) {
         return Err(Error::BadState);
     }
     if !record.start.is_empty() {
@@ -1783,6 +1783,43 @@ fn with_debt_word(object: &Handle<Memory>, use_word: impl FnOnce(usize)) -> bool
     true
 }
 
+/// Sleeps 1 ms between two looks at a register, on a channel and a timer made at the first
+/// call. With neither it returns at once.
+fn pause_ms(sleeper: &mut Option<(Handle<Channel>, rt::wait::Waiter)>) {
+    if sleeper.is_none() {
+        *sleeper = sys::channel_create(WORKER_IDLE).ok().and_then(|channel| {
+            let waiter = rt::wait::Waiter::new(&channel, 0, WORKER_IDLE).ok()?;
+            Some((channel, waiter))
+        });
+    }
+    if let Some((channel, waiter)) = sleeper {
+        let deadline = rt::time::ticks_to_ns(rt::time::now()).saturating_add(1_000_000);
+        let _ = waiter.receive_until(channel, deadline);
+    }
+}
+
+/// The time the controller of `record` names for its shutdown, as the instance `gone` left it
+/// beside its cache debt: 0 for another device, or when the instance ended before it asked.
+fn named_shutdown_us(record: &Record, gone: &Instance) -> u32 {
+    if !init::device::keeps_cache_debt(record) {
+        return 0;
+    }
+    let Some(object) = gone.dma() else { return 0 };
+    let mut named = 0;
+    let at_word = proto_init::cache_debt::SHUTDOWN_US_AT - proto_init::cache_debt::AT;
+    // SAFETY: the word lies in the page of the debt's word, which is mapped, and the instance
+    // that wrote it ended.
+    with_debt_word(object, |at| named = unsafe { mmio::read32(at + at_word) });
+    if u64::from(named) * 1_000 > init::device::CONFIRM_NS {
+        rt::println!(
+            "init: {}: its shutdown may take {} ms, as the controller names it",
+            record.name,
+            named / 1_000
+        );
+    }
+    named
+}
+
 /// Reads what the instance of the record at `place`, whose device stopped, left of the debt.
 fn note_cache_debt(place: usize, record: &Record, gone: &Instance, skipped: bool) {
     if !init::device::keeps_cache_debt(record) {
@@ -1836,7 +1873,8 @@ pub fn take_stuck(place: usize) -> bool {
 fn stop(place: usize, mut gone: Instance) {
     let record = &table::table()[place];
     let mut skipped = false;
-    let mut stopped = init::device::stop_noting(record, &mut Hw, &mut skipped);
+    let named_us = named_shutdown_us(record, &gone);
+    let mut stopped = init::device::stop_noting(record, &mut Hw { named_us }, &mut skipped);
     // The probe of a stop that does not confirm while the record looks for its function.
     if cfg!(feature = "probe-walk-stuck") && resolve::looking(place) {
         stopped = false;
@@ -1863,16 +1901,22 @@ fn stop(place: usize, mut gone: Instance) {
     gone.release();
 }
 
-/// The longest the worker waits for the register of a confirmation
-/// (Write::confirm): above the 2000 ms reset timeout an ENA reports in its
-/// capabilities (t4g), so a device that is slow but alive confirms, and a dead
-/// one lets the stop go on after a bounded wait. The wait is the worker's: init's
-/// main thread does not wait for it.
-const CONFIRM_NS: u64 = 2_500_000_000;
+/// When the stop of the system is over (`shutdown::Stop::ends`), `u64::MAX` while the system
+/// does not stop: the main thread writes it, the worker's waits for devices stay inside it.
+static STOP_ENDS: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// The main thread says when the stop of the system is over.
+pub fn stop_ends(at: u64) {
+    STOP_ENDS.store(at, Ordering::Release);
+}
 
 /// The register access of the worker (init::device::Regs): each access maps the
 /// page of the record's window that holds the register at QUIESCE_WINDOW.
-struct Hw;
+struct Hw {
+    /// The time the controller of the record names for its shutdown, in microseconds
+    /// (`proto_init::cache_debt::SHUTDOWN_US_AT`); 0 when it names none.
+    named_us: u32,
+}
 
 impl init::device::Regs for Hw {
     fn write(&mut self, record: &Record, q: &Write) -> bool {
@@ -1907,7 +1951,8 @@ impl init::device::Regs for Hw {
     }
 
     /// Reads the register of `c` through a window of init's own at QUIESCE_WINDOW
-    /// until it shows its state or CONFIRM_NS passed.
+    /// until it shows its state or its time is over
+    /// (`init::device::wait_confirm`).
     fn confirmed(&mut self, record: &Record, c: Confirm) -> bool {
         let Some(w) = record.windows.iter().find(|w| w.name == c.window) else {
             return false;
@@ -1922,18 +1967,18 @@ impl init::device::Regs for Hw {
             return false;
         }
         let at = QUIESCE_WINDOW + (c.offset - page) as usize;
-        let began = rt::time::now();
-        let shown = loop {
+        let mut sleeper = None;
+        let shown = init::device::wait_confirm(
+            c,
+            self.named_us,
             // SAFETY: the window maps the register's page at QUIESCE_WINDOW as
             // device memory, read; the register is a word within it (the checks
             // of the table).
-            if unsafe { mmio::read32(at) } & c.mask == c.value {
-                break true;
-            }
-            if rt::time::ticks_to_ns(rt::time::now().wrapping_sub(began)) >= CONFIRM_NS {
-                break false;
-            }
-        };
+            || unsafe { mmio::read32(at) },
+            || rt::time::ticks_to_ns(rt::time::now()),
+            || STOP_ENDS.load(Ordering::Acquire),
+            || pause_ms(&mut sleeper),
+        );
         // SAFETY: only the worker maps and uses QUIESCE_WINDOW.
         let _ = unsafe { sys::mem_unmap(&own, QUIESCE_WINDOW, PAGE) };
         shown

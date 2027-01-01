@@ -266,8 +266,10 @@ fn a_controller_comes_up_and_identify_is_read() {
     s.vwc = true;
     s.mdts = 3;
     s.blocks = 4096;
+    s.rtd3e_us = 8_000_000;
     let r = up(s);
     let i = r.dev.info().unwrap();
+    assert_eq!(i.rtd3e_us, 8_000_000);
     assert_eq!(i.version, 0x0002_0000);
     assert_eq!(&i.serial[..17], b"MODEL-SERIAL-0001");
     assert!(i.model.starts_with(b"stafeto model controller"));

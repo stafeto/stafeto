@@ -1531,6 +1531,26 @@ const PROGRAMS_CACHE_RESET_CRASH_BROKEN: [ImageProgram; 5] = cache_programs(
     &["table-data-probe", "nvme-store", "break-init-debt-dropped"],
 );
 
+const PROGRAMS_NAMED_SHUTDOWN: [ImageProgram; 5] =
+    cache_programs(&["probe-cache-crash", "probe-named-shutdown"], INIT_CACHE);
+const PROGRAMS_NAMED_SHUTDOWN_BROKEN: [ImageProgram; 5] = cache_programs(
+    &[
+        "probe-cache-crash",
+        "probe-named-shutdown",
+        "break-nvme-shutdown-unsaid",
+    ],
+    INIT_CACHE,
+);
+/// The line of init for a controller that names 8 s for its shutdown.
+const NAMED: &str = "init: datadisk: its shutdown may take 8000 ms, as the controller names it";
+
+/// Whether init learned the time the disk service left it: the service crashes with the
+/// controller ready, and init stops the device by the words of the instance that ended.
+fn named_shutdown(programs: &'static [ImageProgram], tag: &str) -> Result<bool, String> {
+    let lines = nvme_boot_mode(programs, tag, "lost", &[], ENDS, BOOT_TIMEOUT * 6)?;
+    Ok(lines.iter().any(|l| l.contains(NAMED)) && lines.iter().any(|l| l.contains(ENDED)))
+}
+
 /// What the writer of a cache row says of its FSYNC.
 const FSYNC_EIO: &str = "data-probe: lost: fsync answers EIO";
 const FSYNC_OK: &str = "data-probe: lost: fsync answers success";
@@ -1621,6 +1641,10 @@ fn cache_rows() -> Result<(), String> {
         }
         println!("data-probe reconnect: {}: ok", row.0);
     }
+    if !named_shutdown(&PROGRAMS_NAMED_SHUTDOWN, "named-shutdown")? {
+        return Err("data-probe reconnect: init did not learn the time of the shutdown".into());
+    }
+    println!("data-probe reconnect: named-shutdown: ok");
     Ok(())
 }
 
@@ -1651,6 +1675,10 @@ fn cache_breaks() -> Result<(), String> {
         }
         println!("data-probe reconnect breaks: {name} is caught by {}", row.0);
     }
+    if named_shutdown(&PROGRAMS_NAMED_SHUTDOWN_BROKEN, "named-shutdown-unsaid")? {
+        return Err("data-probe reconnect breaks: break-nvme-shutdown-unsaid is not caught".into());
+    }
+    println!("data-probe reconnect breaks: break-nvme-shutdown-unsaid is caught by named-shutdown");
     Ok(())
 }
 
