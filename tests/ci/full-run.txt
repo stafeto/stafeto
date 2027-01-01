@@ -409,6 +409,8 @@ lane 2: ping-flood
 lane 3: user-flood
 lane 3: user-flood timer
 lane 3: user-flood breaks
+lane 3: user-flood ends
+lane 3: user-flood ends breaks
 lane 0: never-policy
 lane 0: never-policy breaks
 lane 0: pkg-slot

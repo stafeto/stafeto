@@ -730,9 +730,11 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("watch-slow", 20),
     ("watch-slow breaks", 40),
     ("ping-flood", 45),
-    ("user-flood", 159),
-    ("user-flood timer", 190),
-    ("user-flood breaks", 150),
+    ("user-flood", 187),
+    ("user-flood timer", 219),
+    ("user-flood breaks", 203),
+    ("user-flood ends", 100),
+    ("user-flood ends breaks", 104),
     ("never-policy", 12),
     ("never-policy breaks", 114),
     ("pkg-slot", 35),
@@ -1138,11 +1140,13 @@ const HEAVY: [&str; 15] = [
 ///
 /// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
 /// sound one after it.
-const SOLO: [&str; 8] = [
+const SOLO: [&str; 10] = [
     // The shares of CPU 0 and the times of the guest: no guest beside them.
     "user-flood",
     "user-flood timer",
     "user-flood breaks",
+    "user-flood ends",
+    "user-flood ends breaks",
     "nvme-persist steps",
     "layer-cli",
     "layer-cli breaks",
@@ -1244,6 +1248,8 @@ const TIMING: &[&str] = &[
     "user-flood",
     "user-flood timer",
     "user-flood breaks",
+    "user-flood ends",
+    "user-flood ends breaks",
 ];
 
 /// The kind of a probe.
@@ -4365,6 +4371,8 @@ mod tests {
                 "user-flood",
                 "user-flood timer",
                 "user-flood breaks",
+                "user-flood ends",
+                "user-flood ends breaks",
             ]
         );
         // A step past its bound is the defect the step probes exist to catch.

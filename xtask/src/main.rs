@@ -4681,7 +4681,7 @@ commands:
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
-  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; in every phase a thread at 40 keeps 60 % of its share beside spinning threads and the gap between feeds of the power service grows by the inverse at most (on HVF it keeps half of CPU 0 and 500 ms too); `user-flood timer` boots the lateness of a timer, the hung services and the allowance; `user-flood breaks` requires each deliberate break to fail its boot
+  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; in every phase a thread at 40 keeps 60 % of its share beside spinning threads and the gap between feeds of the power service grows by the inverse at most (on HVF it keeps half of CPU 0 and 500 ms too); `user-flood timer` boots the lateness of a timer, the hung services and the allowance; `user-flood ends` the end of an aborted exec beside the flood and the stop, `user-flood ends breaks` their breaks; `user-flood breaks` requires each deliberate break to fail its boot
   ping-flood    threads of one program on other CPUs send requests to init without a pause, on four CPUs: init answers no more than its allowance of them, every thread ends, and on HVF a thread on CPU 0 keeps its share; then the breaks of the allowance
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
@@ -4940,6 +4940,11 @@ fn main() {
             None => user_flood::run(&args[1..]),
             Some("breaks") => user_flood::breaks(),
             Some("timer") => user_flood::timer(),
+            Some("ends") => match args.get(2).map(String::as_str) {
+                None => user_flood::ends(),
+                Some("breaks") => user_flood::ends_breaks(),
+                Some(other) => Err(format!("user-flood ends: unknown argument {other:?}")),
+            },
             Some("abort") => user_flood::abort_row(),
             Some("abort-breaks") => user_flood::abort_breaks(),
             Some("stop") => user_flood::stop_row(),
@@ -17481,6 +17486,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // Each budget of the three services unbound, the cleanup at the budgeted level and init
         // that passes no `free`: a phase of the flood must fail its bound under each.
         job("user-flood breaks", user_flood::breaks),
+        // The end of an aborted exec beside the flood, and the stop.
+        job("user-flood ends", user_flood::ends),
+        job("user-flood ends breaks", user_flood::ends_breaks),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),

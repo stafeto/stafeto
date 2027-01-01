@@ -407,9 +407,19 @@ pub fn timer() -> Result<(), String> {
     crate::bash_build()?;
     timer_boots()?;
     hung_boot()?;
-    allowance_break()?;
+    allowance_break()
+}
+
+/// `cargo xtask user-flood ends`: the end of an aborted exec beside the flood, and the stop.
+pub fn ends() -> Result<(), String> {
     abort_row()?;
     stop_row()
+}
+
+/// `cargo xtask user-flood ends breaks`: the deliberate breaks of both.
+pub fn ends_breaks() -> Result<(), String> {
+    abort_breaks()?;
+    stop_breaks()
 }
 
 /// The end of an aborted exec under the flood, in us after ExecAbort: at most this many times
@@ -561,7 +571,7 @@ fn stopped(lines: &[String]) -> Result<String, String> {
     Ok(format!("{saved}; {line}"))
 }
 
-/// `cargo xtask user-flood stop`, part of `timer`: a plain stop, and one in which the service has
+/// `cargo xtask user-flood stop`, part of `ends`: a plain stop, and one in which the service has
 /// not heard of the saver's end when its wait is over.
 pub fn stop_row() -> Result<(), String> {
     crate::relibc()?;
@@ -576,7 +586,7 @@ pub fn stop_row() -> Result<(), String> {
     Ok(())
 }
 
-/// The deliberate breaks of the stop, part of `breaks`: no wait before SIGKILL, and a count taken
+/// The deliberate breaks of the stop, part of `ends breaks`: no wait before SIGKILL, and a count taken
 /// from the records while an end is unheard.
 pub fn stop_breaks() -> Result<(), String> {
     crate::relibc()?;
@@ -608,7 +618,7 @@ pub fn stop_breaks() -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask user-flood abort`, part of `timer`.
+/// `cargo xtask user-flood abort`, part of `ends`.
 pub fn abort_row() -> Result<(), String> {
     crate::relibc()?;
     crate::busybox_build()?;
@@ -621,7 +631,7 @@ pub fn abort_row() -> Result<(), String> {
     Ok(())
 }
 
-/// The deliberate breaks of the end of an aborted exec, part of `breaks`: the new process is not
+/// The deliberate breaks of the end of an aborted exec, part of `ends breaks`: the new process is not
 /// killed (the channel never closes, on the quiet machine too), or killed at the level of the
 /// process (it closes on the quiet machine alone).
 pub fn abort_breaks() -> Result<(), String> {
@@ -784,9 +794,7 @@ pub fn breaks() -> Result<(), String> {
             );
         }
     }
-    hung_break()?;
-    abort_breaks()?;
-    stop_breaks()
+    hung_break()
 }
 
 /// The time between two feeds at most after a service hangs, in ms, and the time the feed must
