@@ -65,6 +65,7 @@ quiet boot: init tests 2G
 quiet boot: init tests GICv3
 quiet boot: init tests EL2
 quiet step: timing boots
+tail step: busybox-tests
 tail step: pi5-feed
 tail step: pi5-feed breaks
 tail step: pi5-rp1
@@ -135,6 +136,12 @@ lane 0: posix-files
 lane 0: posix-files steps
 lane 0: posix-procs
 lane 0: posix-procs cwd-break
+lane 0: posix-procs users
+lane 0: posix-procs user-records-break
+lane 0: posix-procs user-loaders-break
+lane 0: posix-procs user-loaders-each-break
+lane 0: posix-procs user-wait-break
+lane 0: posix-procs user-pool-break
 lane 0: posix-procs places-break
 lane 0: posix-procs places-bind-break
 lane 0: posix-procs kept-break

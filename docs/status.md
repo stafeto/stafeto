@@ -510,24 +510,78 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   user at its share is refused its own starts and `exec` (EAGAIN); an `exec`
   whose image still fit and whose new session does not ends the process with
   status 127.
-  What still stops a start of others. In this service: several users other
+  What still stops a start of others in this service: several users other
   than 0 can together take every place outside the 32, after which only user
   0 starts programs, and a change of real user ID moves the places of a
-  process with no check. The process service has no limit for a user on its
-  256 records; the memory pool of the processes has none either (31 programs
-  of one user emptied it on a 512 MiB machine); and the loader has 16 places
-  for the loads under way, 2 for one parent, which several parents can all
-  hold (stafeto#719). The pipe and terminal services give the same share of
-  their clones: 192 for a user other than 0 and 32 left free for user 0. A
-  clone that counts for a user has no bound of a tree of processes. A user
-  other than 0 therefore holds 192 processes with a pipe or terminal session
-  at most, counted for the user that made them. Programs of the 0.11 series
-  show no identity with CLONE: all of them together, of every user, hold 48
-  clones of each of these services at most, and one user can use up those 48
+  process with no check. The clock service gives a clone no place of its own,
+  so no user can use up its table. The pipe and terminal services give the
+  same share of their clones: 192 for a user other than 0 and 32 left free for
+  user 0. A clone that counts for a user has no bound of a tree of processes. A
+  user other than 0 therefore holds 192 processes with a pipe or terminal
+  session at most, counted for the user that made them. Programs of the 0.11
+  series show no identity with CLONE: all of them together, of every user, hold
+  48 clones of each of these services at most, and one user can use up those 48
   and stop the `fork` of the others that run such programs. One user that
   takes both shares leaves 48 places of each service to all the others, less
   those that root and the others hold already, so on a machine with many
-  sessions a further user can still find none.
+  sessions a further user can still find none (stafeto#1835). The network,
+  layer, data and UART services have no share for a user yet (stafeto#1837).
+- A share of the process service for one user (stafeto#719), by real user ID,
+  so a set-ID program counts for its caller. A user other than 0 has 160
+  processes at most, zombies and loads among them, and takes none of the last
+  48 of the 256 records (EAGAIN). One such user holds 6 of the 16 places of the
+  loaders at most, and all of them together leave 4 places free (EAGAIN).
+  Together they leave 2 quotas of the caller's record in the pool of memory
+  (ENOMEM). The loaders and the pool are checked for `fork`, `posix_spawn` and
+  `exec`. When no place of the loaders is free for a start or an `exec`, the
+  service says so with AGAIN_PLACE (an older layer reads EAGAIN), and the POSIX
+  layer asks again, after pauses of 1 ms that double to 16 ms, for a second of
+  the monotonic clock; the caller gets EAGAIN after that. A place comes back
+  when its load ends, so an ordinary burst of a shell waits and goes through.
+  Every other limit answers EAGAIN at once. `posix_spawn` and `exec` may
+  therefore take a second, also in a thread of a real-time priority, and a
+  large enough burst still gets EAGAIN. `fork` waits only in a process with one
+  thread, since its other threads stand stopped while it runs; with more it asks
+  once. The signals of a thread that waits in `fork` or `exec` wait with it, so
+  Ctrl-C can be up to a second late there. Each ask counts as a refusal.
+  `posix-procs users` shows pipelines of 8 and of 16 commands and 16 commands
+  started at once by one shell on 4 CPUs with no command lost. Two and three
+  such shells of one user lose commands to EAGAIN when the machine is slow (seen
+  in QEMU on a loaded host), so `posix-procs users` prints their result and
+  holds them to nothing.
+  `posix-procs` shows a `fork` and an `exec` with no place asked
+  again for a second, a `fork` beside a second thread asked once while that
+  thread keeps running, and forks at 32 children, at 160 records and at a full
+  pool refused in under 50 ms; `user-wait-break` shows the wait taken out.
+  `posix-procs` shows that each limit reached by users leaves user 0 a
+  `fork` and a set-ID start; user 1001 starts a program beside a full share of
+  records and beside user 1000 at its share of places, and is refused beside
+  three users who hold the 12 places or beside a full pool. `net-ssh` shows that
+  with the pool filled by a session of `user` the console's shell, root's, runs
+  an external command. Programs that `init` loads skip the checks.
+  Pools of a fixed size: the images with the network and the image of EC2 grew
+  by two quotas of a command (EC2 has 26), the images of `nginx-fast` from 5 to
+  7. The release for the Raspberry Pi 5 keeps 24, since 1 GiB has no memory for
+  two more, so users have 22 of them there. The images of the switch keep 10,
+  those of the F-Stack probe keep 4 (users have 2), and the dialog of the shell,
+  the screen and the games images keep theirs (users have two quotas less). The
+  base and full images size the pool at boot, and users have two quotas less
+  than it holds. What stays open:
+  the reserve helps only processes of user 0 that exist already: root cannot
+  log in over SSH, and when users have filled the pool a new login of `user`
+  fails, so the owner gets in by a session or a console that is open
+  (stafeto#1840, a share of memory for each user);
+  idle SSH connections of an account hold memory, and repeated ones keep logins
+  out (stafeto#1841);
+  a change of real user ID (`setuid`) moves a process with no check, so a user
+  may pass 160 processes;
+  a load has no time limit, so a user may hold its places for as long as it
+  lives;
+  the reserve of the pool is measured by the quota of the caller's record, so it
+  is small for user 0 whose programs have a larger quota;
+  a server that forks as user 0 for a user (an SSH server before it drops its
+  user) takes from the reserve;
+  and `sysconf(_SC_CHILD_MAX)` answers 160 as the limit does.
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
   (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the

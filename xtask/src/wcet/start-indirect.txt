@@ -63,7 +63,7 @@ posix-data-probe | blr | 1 | posix_sync::park | wait or wake hook
 posix-data-probe | blr | 2 | posix_sync::futex_wake | wait or wake hook
 posix-data-probe | br | 1 | posix_sync::leave | local dispatch or tail transfer
 posix-data-probe | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
-posix-data-probe | blr | 2 | relibc::pthread::exit_current_thread | thread teardown hook
+posix-data-probe | blr | 3 | relibc::pthread::exit_current_thread | thread teardown hook, the destructors inlined
 posix-data-probe | br | 1 | rt::upcall::run_exit_hook | local dispatch or tail transfer
 posix-data-probe | blr | 1 | stafeto_call_on | thunk on a separate stack
 posix-data-probe | blr | 2 | stafeto_cancel | cancellation hook
@@ -148,7 +148,7 @@ libc.so | blr | 1 | posix_sync::park | wait or wake hook
 libc.so | blr | 2 | posix_sync::futex_wake | wait or wake hook
 libc.so | br | 1 | posix_sync::leave | local dispatch or tail transfer
 libc.so | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
-libc.so | blr | 2 | relibc::pthread::exit_current_thread | thread teardown hook
+libc.so | blr | 3 | relibc::pthread::exit_current_thread | thread teardown hook, the destructors inlined
 libc.so | br | 1 | rt::upcall::run_exit_hook | local dispatch or tail transfer
 libc.so | blr | 1 | stafeto_call_on | thunk on a separate stack
 posix-data-probe | blr | 4 | elfcore::note | the sink of a core dump (file or console)

@@ -197,6 +197,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -237,6 +238,7 @@ unsigned long stafeto_probe_start_refusals(unsigned long long *out, unsigned lon
 void stafeto_probe_yield(void);
 void stafeto_probe_park(void);
 int stafeto_probe_fork_abort(int *pid);
+int stafeto_probe_hold_loads(void);
 unsigned long long stafeto_probe_map_mappings(void);
 void stafeto_probe_fork_window(void (*window)(void));
 int stafeto_probe_hold(int which, unsigned long long us);
@@ -2129,23 +2131,23 @@ static int fork_bare(void) {
     return failures;
 }
 
-/* Role forkpool, while a sleeper of its parent's lives: 31 bare children
- * take the rest of the process service's pool (33 quotas of the probe's,
- * tests/init's table), and the 32nd fork, which the service's limit of
- * children would take, is ENOMEM. */
+/* Role forkpool, while a sleeper of its parent's lives, run as user 65534: 29 bare children
+ * take what the process service's pool has for a user (33 quotas of the probe's, tests/init's
+ * table, less the 2 that stay for user 0, #719), and the 30th fork, which the service's limit
+ * of children would take, is ENOMEM. */
 static int fork_pool(void) {
-    int pids[31], live = 0;
-    for (; live < 31; live++) {
+    int pids[29], live = 0;
+    for (; live < 29; live++) {
         pids[live] = stafeto_probe_fork_bare(bare_park, NULL, NULL);
         if (pids[live] <= 0) {
-            printf("posix-procs: bare child %d of 31 gave %d\n", live + 1, pids[live]);
+            printf("posix-procs: bare child %d of 29 gave %d\n", live + 1, pids[live]);
             failures++;
             break;
         }
     }
-    if (live == 31) expect("a fork past the pool", stafeto_probe_fork_bare(bare_park, NULL, NULL), -ENOMEM);
+    if (live == 29) expect("a fork past the pool", stafeto_probe_fork_bare(bare_park, NULL, NULL), -ENOMEM);
     for (int i = 0; i < live; i++) kill(pids[i], SIGKILL);
-    for (int i = 0; i < live; i++) reap("one of 31 bare children", pids[i], 0, SIGKILL);
+    for (int i = 0; i < live; i++) reap("one of 29 bare children", pids[i], 0, SIGKILL);
     return failures;
 }
 
@@ -2556,9 +2558,9 @@ static int fork_threads(void) {
                 /* Where the refused fork stopped, and the process service's
                  * counts of refused starts by reason. */
                 unsigned long long where = stafeto_probe_fork_refusal();
-                unsigned long long refused[7] = {0};
-                unsigned long counted = stafeto_probe_start_refusals(refused, 7);
-                printf("posix-procs: pair %d forks gave %d and %d, errno %d; step %llu, clone step %llu, status %llu; refused starts (children, loaders, label, generations, pool, create, piece) of %lu:",
+                unsigned long long refused[10] = {0};
+                unsigned long counted = stafeto_probe_start_refusals(refused, 10);
+                printf("posix-procs: pair %d forks gave %d and %d, errno %d; step %llu, clone step %llu, status %llu; refused starts (children, loaders, label, generations, pool, create, piece, user, user loaders, user pool) of %lu:",
                        i, (int)a, (int)b, err, where & 0xff, (where >> 8) & 0xff, where >> 16, counted);
                 for (unsigned long k = 0; k < counted; k++) printf(" %llu", refused[k]);
                 printf("\n");
@@ -4326,6 +4328,432 @@ static int places_root_role(void) {
 }
 #endif
 
+#if !CHANGE_STEPS
+/* The share of one user of the process service (#719): its records, its pool of memory and its
+ * places of the loaders. */
+
+/* What one holder of user 1000 came to: what it made, the errno that refused the next (0 for
+ * none), and the errno of an exec made after that refusal (0 for an exec that went through). */
+struct claim {
+    int made, refusal, code;
+};
+
+/* The holders one case starts at most, and the counters of refused starts. */
+enum { HOLDERS_MOST = 16, REFUSAL_COUNTS = 16 };
+
+/* The indices of the counters of refused starts (proto_process REFUSED_*). */
+enum { REFUSED_OF_LOADERS = 1, REFUSED_OF_USER = 7, REFUSED_OF_USER_LOADERS = 8, REFUSED_OF_USER_POOL = 9 };
+
+/* The image an exec of a holder gives when it goes through. */
+static int users_execed_role(void) {
+    int e = 0;
+    if (write(10, &e, sizeof e) != sizeof e) return 2;
+    for (;;) pause();
+}
+
+/* The forks a holder asks for once it can start no more: alone, and, for a holder of loads,
+ * beside a thread that ticks every millisecond. `asks` counts the refusals of places each met,
+ * `gap` is the longest time in ms between two ticks. */
+struct forks {
+    int error, ms, asks, beside, beside_asks, gap;
+};
+
+static int ms_between(const struct timespec *from, const struct timespec *to) {
+    return (int)((to->tv_sec - from->tv_sec) * 1000 + (to->tv_nsec - from->tv_nsec) / 1000000);
+}
+
+static void refused_fork(int *error, int *ms, int *asks) {
+    unsigned long long before[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
+    struct timespec began, ended;
+    stafeto_probe_start_refusals(before, REFUSAL_COUNTS);
+    clock_gettime(CLOCK_MONOTONIC, &began);
+    pid_t pid = fork();
+    if (pid == 0) _exit(0);
+    *error = pid < 0 ? errno : 0;
+    clock_gettime(CLOCK_MONOTONIC, &ended);
+    stafeto_probe_start_refusals(after, REFUSAL_COUNTS);
+    if (pid > 0) waitpid(pid, NULL, 0);
+    *ms = ms_between(&began, &ended);
+    *asks = (int)(after[REFUSED_OF_LOADERS] - before[REFUSED_OF_LOADERS] +
+                  after[REFUSED_OF_USER_LOADERS] - before[REFUSED_OF_USER_LOADERS]);
+}
+
+static atomic_int beat_count, beat_gap, beat_stop;
+
+static void *ticker(void *arg) {
+    (void)arg;
+    struct timespec last, now;
+    clock_gettime(CLOCK_MONOTONIC, &last);
+    while (!atomic_load(&beat_stop)) {
+        pause_ms(1);
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int gap = ms_between(&last, &now);
+        if (gap > atomic_load(&beat_gap)) atomic_store(&beat_gap, gap);
+        atomic_fetch_add(&beat_count, 1);
+        last = now;
+    }
+    return NULL;
+}
+
+static void ticks_past(int past) {
+    while (atomic_load(&beat_count) < past) pause_ms(1);
+}
+
+static void refused_fork_beside_a_thread(struct forks *said) {
+    pthread_t thread;
+    said->beside = pthread_create(&thread, NULL, ticker, NULL);
+    if (said->beside != 0) return;
+    ticks_past(5);
+    atomic_store(&beat_gap, 0);
+    int ms;
+    refused_fork(&said->beside, &ms, &said->beside_asks);
+    ticks_past(atomic_load(&beat_count) + 2);
+    said->gap = atomic_load(&beat_gap);
+    atomic_store(&beat_stop, 1);
+    pthread_join(thread, NULL);
+}
+
+/* User `uid` in a group of its own, which ends with SIGKILL: bare forks up to 32, or loads held
+ * open. Once it can start no more it forks, and after a refusal it tries an exec. */
+static int users_hog_role(uid_t uid, int loads) {
+    struct claim said = {0, 0, 0};
+    if (setpgid(0, 0) != 0 || setuid(uid) != 0) return 2;
+    if (loads) {
+        int held = stafeto_probe_hold_loads();
+        said.made = held & 0xff;
+        said.refusal = held >> 8 & 0xff;
+        said.code = held >> 16;
+    } else {
+        while (said.made < 32) {
+            int pid = stafeto_probe_fork_bare(bare_park, NULL, NULL);
+            if (pid <= 0) {
+                said.refusal = -pid;
+                break;
+            }
+            said.made++;
+        }
+    }
+    if (write(10, &said, sizeof said) != sizeof said) return 3;
+    if (said.refusal != 0 || said.made == 32) {
+        struct forks forks = {0};
+        refused_fork(&forks.error, &forks.ms, &forks.asks);
+        if (loads) refused_fork_beside_a_thread(&forks);
+        if (write(10, &forks, sizeof forks) != sizeof forks) return 5;
+    }
+    if (said.refusal != 0) {
+        char *next[] = {"procs-child", "usersexeced", NULL};
+        char *envp[] = {NULL};
+        unsigned long long before[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
+        stafeto_probe_start_refusals(before, REFUSAL_COUNTS);
+        execve("/bin/procs-child", next, envp);
+        int refused[2] = {errno, 0};
+        stafeto_probe_start_refusals(after, REFUSAL_COUNTS);
+        refused[1] = (int)(after[REFUSED_OF_USER_LOADERS] - before[REFUSED_OF_USER_LOADERS]);
+        if (write(10, refused, sizeof refused) != sizeof refused) return 4;
+    }
+    for (;;) pause();
+}
+
+/* Another user forks and starts a program: its exit status is the errno of the first that
+ * fails, 0 when both went through. */
+static int users_other_role(void) {
+    if (setuid(1001) != 0) return 200;
+    pid_t pid = fork();
+    if (pid == 0) _exit(0);
+    if (pid < 0) return errno;
+    reap("the fork of user 1001", pid, 0, 0);
+    int e = spawn(&pid, "exit7", NULL, NULL);
+    if (e != 0) return e;
+    reap("the program of user 1001", pid, 7, 0);
+    return failures ? 201 : 0;
+}
+
+/* The holders of one case, started one after the other until one makes nothing or none starts. */
+struct claims {
+    pid_t holder[HOLDERS_MOST];
+    int holders, made, refusal, exec, asked, start, code;
+    /* Over the holders that could start no more: how many made 32 and how many were refused
+     * below that; the errno of their forks (-1: they differ), the longest and the shortest of
+     * those, the fewest asks of a fork alone and the most beside a thread, the longest gap of
+     * the thread's ticks. */
+    int children, short_of, fork_error, longest, shortest, fewest, beside_error, beside_asks, gap;
+};
+
+/* The holders of each of the `count` roles in turn. */
+static void users_claim(struct claims *all, const char *const *roles, int count) {
+    *all = (struct claims){.exec = -1, .shortest = INT_MAX, .fewest = INT_MAX};
+    for (int r = 0; r < count; r++) {
+        while (all->holders < HOLDERS_MOST) {
+            int up[2];
+            if (pipe(up) != 0) return;
+            posix_spawn_file_actions_t actions;
+            posix_spawn_file_actions_init(&actions);
+            posix_spawn_file_actions_adddup2(&actions, up[1], 10);
+            posix_spawn_file_actions_addclose(&actions, up[0]);
+            posix_spawn_file_actions_addclose(&actions, up[1]);
+            pid_t pid = -1;
+            all->start = spawn(&pid, roles[r], &actions, NULL);
+            posix_spawn_file_actions_destroy(&actions);
+            close(up[1]);
+            if (all->start != 0) {
+                close(up[0]);
+                return;
+            }
+            all->holder[all->holders++] = pid;
+            struct claim said = {0, -1, 0};
+            if (read(up[0], &said, sizeof said) != sizeof said) said.refusal = -1;
+            all->made += said.made;
+            if (said.refusal > 0 || said.made == 32) {
+                struct forks f = {0};
+                if (read(up[0], &f, sizeof f) != sizeof f) f.error = -1;
+                int first = all->children + all->short_of == 0;
+                all->fork_error = first || all->fork_error == f.error ? f.error : -1;
+                all->beside_error = first || all->beside_error == f.beside ? f.beside : -1;
+                if (said.made == 32) all->children++;
+                else all->short_of++;
+                if (f.ms > all->longest) all->longest = f.ms;
+                if (f.ms < all->shortest) all->shortest = f.ms;
+                if (f.asks < all->fewest) all->fewest = f.asks;
+                if (f.beside_asks > all->beside_asks) all->beside_asks = f.beside_asks;
+                if (f.gap > all->gap) all->gap = f.gap;
+            }
+            if (said.refusal > 0) {
+                all->refusal = said.refusal;
+                all->code = said.code;
+                int e[2] = {-1, -1};
+                if (read(up[0], e, sizeof e) != sizeof e) e[0] = -1;
+                all->exec = e[0];
+                all->asked = e[1];
+            }
+            close(up[0]);
+            if (said.made == 0) break;
+        }
+    }
+}
+
+static void users_release(struct claims *all) {
+    for (int i = 0; i < all->holders; i++) kill(-all->holder[i], SIGKILL);
+    for (int i = 0; i < all->holders; i++)
+        reap("a holder of a share", all->holder[i], 0, SIGKILL);
+}
+
+static int spawn_file(pid_t *pid, const char *path, char *const argv[], char *const envp[],
+                      const posix_spawnattr_t *attr);
+
+/* The status user 1001's fork ends with, -1 when the role did not start. */
+static int users_other(void) {
+    char *argv[] = {"procs-child", "usersother", NULL};
+    char *envp[] = {NULL};
+    pid_t pid = -1;
+    if (spawn_file(&pid, "/bin/procs-child", argv, envp, NULL) != 0) return -1;
+    int status = -1;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return -1;
+    return WEXITSTATUS(status);
+}
+
+/* The holders of one case: whom they are, the counter of the refusal they meet, its errno,
+ * what user 1001's fork and start come to, and what they make (0: the case says nothing). */
+struct share {
+    const char *what;
+    const char *roles[3];
+    int count, counter, refusal, other, made;
+};
+
+/* One case: the holders take all they can, then the superuser forks and makes a set-ID start
+ * and user 1001 forks and starts a program. No limit refuses the superuser. */
+static void users_case(const struct share *share) {
+    const char *what = share->what;
+    unsigned long long before[REFUSAL_COUNTS] = {0}, held[REFUSAL_COUNTS] = {0};
+    unsigned long long rooted[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
+    unsigned long counts = stafeto_probe_start_refusals(before, REFUSAL_COUNTS);
+    struct claims all;
+    users_claim(&all, share->roles, share->count);
+    stafeto_probe_start_refusals(held, REFUSAL_COUNTS);
+
+    pid_t child = fork();
+    if (child == 0) _exit(7);
+    int forked = child < 0 ? errno : 0;
+    if (child > 0) reap("the fork beside the holders", child, 7, 0);
+    char *argv[] = {"posix-procs", "exit7", NULL};
+    char *envp[] = {NULL};
+    pid_t setid = -1;
+    int started = posix_spawn(&setid, "/bin/procs-setid", NULL, NULL, argv, envp);
+    if (started == 0) reap("the set-ID program beside the holders", setid, 7, 0);
+    stafeto_probe_start_refusals(rooted, REFUSAL_COUNTS);
+    int second = users_other();
+    stafeto_probe_start_refusals(after, REFUSAL_COUNTS);
+
+    printf("posix-procs: users: %s: forks of holders %d..%d ms, asks alone %d at least, beside a "
+           "thread %d at most, ticks %d ms apart at most\n",
+           what, all.shortest, all.longest, all.fewest, all.beside_asks, all.gap);
+    printf("posix-procs: users: %s: %d holders made %d, refusal %d, exec %d, a holder start %d; "
+           "root fork %d, set-ID %d; user 1001 %d; refused",
+           what, all.holders, all.made, all.refusal, all.exec, all.start, forked, started,
+           second);
+    for (unsigned long k = 0; k < counts; k++) printf(" %llu", after[k] - before[k]);
+    printf("\n");
+
+    char name[96];
+#define USERS_EXPECT(text, got, want) \
+    (snprintf(name, sizeof name, "users: %s: %s", what, text), expect(name, got, want))
+    USERS_EXPECT("a fork by the superuser", forked, 0);
+    USERS_EXPECT("a set-ID start", started, 0);
+    USERS_EXPECT("a start by user 1001", second, share->other);
+    USERS_EXPECT("the refusal of the holders", all.refusal, share->refusal);
+    USERS_EXPECT("their refusal is counted", held[share->counter] > before[share->counter], 1);
+    int others = 0;
+    for (unsigned long k = 0; k < counts; k++) {
+        others += (int)(after[k] - rooted[k]);
+        if (rooted[k] != held[k]) {
+            snprintf(name, sizeof name, "users: %s: refused[%lu] of the superuser", what, k);
+            expect(name, (int)(rooted[k] - held[k]), 0);
+        }
+    }
+    USERS_EXPECT("refusals of user 1001", others > 0, share->other != 0);
+    if (share->counter == REFUSED_OF_USER) {
+        /* 160 records of user 1000: the holders and their forks; a holder that made nothing
+         * changed its user with the share full. */
+        /* {CHILD_MAX} is what the forks of the user reach. */
+        USERS_EXPECT("the records of user 1000", all.made + all.holders - 1,
+                     (int)sysconf(_SC_CHILD_MAX));
+        USERS_EXPECT("holders at 32 children and at the share",
+                     all.children > 0 && all.short_of > 0, 1);
+        USERS_EXPECT("their forks", all.fork_error, EAGAIN);
+        /* A limit that no load frees is told at once. */
+        USERS_EXPECT("their forks take under 50 ms", all.longest < 50, 1);
+    } else if (share->counter == REFUSED_OF_USER_LOADERS) {
+        USERS_EXPECT("the loads they hold", all.made, share->made);
+        USERS_EXPECT("an exec of a holder", all.exec, EAGAIN);
+        /* The service says that a place is missing (AGAIN_PLACE), which the layer's errno, as
+         * an older layer's, reads as EAGAIN. */
+        USERS_EXPECT("the code of the refusal", all.code, 512);
+        /* The layer asks again after 1 to 8 ms and then every 16 ms, for a second in all: a
+         * process with one thread in fork and in exec, one with more in neither fork. */
+        USERS_EXPECT("the asks of a refused exec are many", all.asked > 10, 1);
+        USERS_EXPECT("the fork of a holder", all.fork_error, EAGAIN);
+        USERS_EXPECT("a fork alone asks for a second", all.fewest > 10 && all.shortest >= 900, 1);
+        USERS_EXPECT("the fork beside a thread", all.beside_error, EAGAIN);
+        USERS_EXPECT("a fork beside a thread asks once", all.beside_asks, 1);
+        USERS_EXPECT("the other thread keeps running", all.gap < 200, 1);
+    } else {
+        USERS_EXPECT("the holders made programs", all.made > 0, 1);
+        USERS_EXPECT("an exec of a holder", all.exec, ENOMEM);
+        USERS_EXPECT("the forks of the holders", all.fork_error, ENOMEM);
+        USERS_EXPECT("their forks take under 50 ms", all.longest < 50, 1);
+    }
+    users_release(&all);
+
+    /* What an ended holder took comes back in the service's own work. */
+    int made = all.made;
+    for (int try = 0;; try++) {
+        users_claim(&all, share->roles, share->count);
+        users_release(&all);
+        if (all.made == made || try == 50) break;
+        pause_ms(20);
+    }
+    USERS_EXPECT("the share came back after SIGKILL", all.made, made);
+#undef USERS_EXPECT
+}
+
+/* The bursts of an ordinary shell (#719): BusyBox's ash of user 1000 starts many programs at
+ * once, each of which takes a place of the loaders while it loads. A round that loses a command
+ * or a stage of a pipeline is counted. */
+#define BURST_CAT " | /bin/cat"
+#define BURST_CAT7 BURST_CAT BURST_CAT BURST_CAT BURST_CAT BURST_CAT BURST_CAT BURST_CAT
+#define BURST_PIPELINE(cats, rounds) \
+    "i=0; bad=0; while [ $i -lt " #rounds " ]; do r=$(/bin/cat /bin/data" cats "); " \
+    "[ \"$r\" = data ] || bad=$((bad+1)); i=$((i+1)); done; echo bad=$bad"
+#define BURST_AT_ONCE(rounds) \
+    "i=0; bad=0; while [ $i -lt " #rounds " ]; do p=; j=0; while [ $j -lt 16 ]; do " \
+    "/bin/cat /dev/null & p=\"$p $!\"; j=$((j+1)); done; " \
+    "for c in $p; do wait $c || bad=$((bad+1)); done; i=$((i+1)); done; echo bad=$bad"
+
+static void burst(const char *what, const char *script, int all_through) {
+    unsigned long long before[16] = {0}, after[16] = {0};
+    unsigned long counts = stafeto_probe_start_refusals(before, 16);
+    int out[2];
+    if (pipe(out) != 0) {
+        expect("burst: pipe", errno, 0);
+        return;
+    }
+    struct timespec began, ended;
+    clock_gettime(CLOCK_MONOTONIC, &began);
+    pid_t child = fork();
+    if (child == 0) {
+        char *argv[] = {"busybox", "ash", "-c", (char *)script, NULL};
+        if (setuid(1000) != 0 || dup2(out[1], 1) < 0 || dup2(out[1], 2) < 0) _exit(120);
+        close(out[0]);
+        close(out[1]);
+        execv("/bin/cat", argv);
+        _exit(121);
+    }
+    close(out[1]);
+    /* The last line holds the count; the earlier ones are the shell's complaints. */
+    char said[512];
+    size_t held = 0;
+    ssize_t n;
+    while ((n = read(out[0], said + held, sizeof said - 1 - held)) > 0) {
+        held += (size_t)n;
+        if (held > sizeof said / 2) {
+            fwrite(said, 1, held - 64, stdout);
+            memmove(said, said + held - 64, 64);
+            held = 64;
+        }
+    }
+    said[held] = 0;
+    close(out[0]);
+    int status = -1;
+    if (child > 0) waitpid(child, &status, 0);
+    clock_gettime(CLOCK_MONOTONIC, &ended);
+    stafeto_probe_start_refusals(after, 16);
+    long ms = (ended.tv_sec - began.tv_sec) * 1000 + (ended.tv_nsec - began.tv_nsec) / 1000000;
+    printf("%s", said);
+    printf("posix-procs: burst: %s: status %d, %ld ms, refused", what, status, ms);
+    for (unsigned long k = 0; k < counts; k++) printf(" %llu", after[k] - before[k]);
+    printf("\n");
+    char name[96];
+    snprintf(name, sizeof name, "burst: %s: every command came through", what);
+    const char *bad = said;
+    int clean = strstr(said, "bad=0\n") != NULL;
+    while ((bad = strstr(bad, "bad=")) != NULL) {
+        if (bad[4] != '0') clean = 0;
+        bad += 4;
+    }
+    if (all_through) expect(name, status == 0 && clean, 1);
+}
+
+static void bursts(void) {
+    burst("a pipeline of 8", BURST_PIPELINE(BURST_CAT7, 10), 1);
+    burst("a pipeline of 16", BURST_PIPELINE(BURST_CAT7 BURST_CAT7 BURST_CAT, 5), 1);
+    burst("16 at once", BURST_AT_ONCE(20), 1);
+    /* Past what the wait holds on a slow machine, so its losses are printed and no more. */
+    burst("two shells, each 16 at once", "(" BURST_AT_ONCE(10) ") & (" BURST_AT_ONCE(10) ") & wait",
+          0);
+}
+
+/* A superuser's child of init's client, as an SSH server is. `big`: the image whose pool holds
+ * more programs than one user may have. */
+static int users_root_role(int big) {
+    static const struct share records = {"records", {"usersforks"}, 1, REFUSED_OF_USER, EAGAIN, 0, 0};
+    static const struct share memory = {"memory", {"usersforks"}, 1, REFUSED_OF_USER_POOL, ENOMEM,
+                                        ENOMEM, 0};
+    static const struct share one = {"loaders of one user", {"usersloads"}, 1,
+                                     REFUSED_OF_USER_LOADERS, EAGAIN, 0, 6};
+    static const struct share three = {"loaders", {"usersloads", "usersloads2", "usersloads3"}, 3,
+                                       REFUSED_OF_USER_LOADERS, EAGAIN, EAGAIN, 12};
+    if (big) {
+        users_case(&records);
+        bursts();
+    } else {
+        users_case(&memory);
+        users_case(&one);
+        users_case(&three);
+    }
+    if (!failures) printf("posix-procs: users: the superuser starts beside a full share ok\n");
+    return failures ? 1 : 0;
+}
+#endif
+
 static int role(const char *name) {
     if (strcmp(name, "execloop") == 0) return execloop_role();
 #if PROCFS
@@ -4474,6 +4902,14 @@ static int role(const char *name) {
     if (strcmp(name, "placeshog") == 0) return places_hog_role();
     if (strcmp(name, "placeswait") == 0) return places_wait_role();
     if (strcmp(name, "placesother") == 0) return places_other_role();
+    if (strcmp(name, "usersroot") == 0) return users_root_role(0);
+    if (strcmp(name, "usersbig") == 0) return users_root_role(1);
+    if (strcmp(name, "usersforks") == 0) return users_hog_role(1000, 0);
+    if (strcmp(name, "usersloads") == 0) return users_hog_role(1000, 1);
+    if (strcmp(name, "usersloads2") == 0) return users_hog_role(1002, 1);
+    if (strcmp(name, "usersloads3") == 0) return users_hog_role(1003, 1);
+    if (strcmp(name, "usersexeced") == 0) return users_execed_role();
+    if (strcmp(name, "usersother") == 0) return users_other_role();
     if (strcmp(name, "placesfill") == 0) return places_fill_role();
 #endif
     if (strcmp(name, "nobody") == 0) {
@@ -6799,6 +7235,12 @@ int main(int argc, char **argv) {
     }
     if (argc > 1 && strcmp(argv[1], "free") == 0) return free_record();
     if (argc > 2 && strcmp(argv[1], "free-image") == 0) return free_image(argv[2]);
+#if !CHANGE_STEPS
+    if (argc > 1 && strcmp(argv[1], "users") == 0) {
+        run_role("/bin/procs-child", "usersbig", NULL);
+        return failures != 0;
+    }
+#endif
     if (argc > 1) return role(argv[1]);
     if (JOB_CONTROL_PROBE) {
         pid_t child = -1;
@@ -6849,6 +7291,8 @@ int main(int argc, char **argv) {
 #if !CHANGE_STEPS
     printf("posix-procs: stage places\n");
     run_role("/bin/procs-child", "placesroot", NULL);
+    printf("posix-procs: stage users\n");
+    run_role("/bin/procs-child", "usersroot", NULL);
     printf("posix-procs: stage libc\n");
     run_role("/bin/procs-child", "libc", NULL);
 #endif

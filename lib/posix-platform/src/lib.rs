@@ -1312,6 +1312,14 @@ pub unsafe extern "C" fn stafeto_probe_fork_abort(pid: *mut c_int) -> c_int {
     result
 }
 
+/// Holds loads of ForkStart open until one is refused
+/// (posix_abi::fork::probe_hold_loads): the number held in the low byte and
+/// the errno above it.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_hold_loads() -> c_int {
+    call(|| Ok::<_, c_int>(posix_abi::fork::probe_hold_loads())).unwrap_or(EINVAL << 8)
+}
+
 /// Holds a lock of the layer for `us` microseconds
 /// (posix_abi::fork::probe_hold): 0 the heap's, 1 the files', 2 a bucket's.
 #[unsafe(no_mangle)]

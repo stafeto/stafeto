@@ -23,7 +23,7 @@
 //! before it returns.
 
 use crate::constants::*;
-use crate::process::{ask, ask_loader, client, load_errno, request, start_errno};
+use crate::process::{ask, ask_loader, load_errno, request, start_errno};
 use core::cell::UnsafeCell;
 #[cfg(feature = "fork-observe")]
 use core::sync::atomic::AtomicUsize;
@@ -443,14 +443,15 @@ fn parent(window: Option<fn()>, sessions: Sessions) -> Result<i32, i32> {
         .map_err(|_| EIO)?;
     start.write(&mut w).map_err(|_| EIO)?;
     let mut buffer = [0; rt::abi::MESSAGE_MAX];
-    let mut reply = loop {
-        match rt::sys::send(client().session(), w.as_bytes()) {
-            Err(rt::abi::Error::Interrupted) => continue,
-            Err(_) => {
-                sessions.close();
-                return Err(EAGAIN);
-            }
-            Ok(reply) => break reply,
+    // The other threads stand while this one is here (`stop_others`), so a wait for a place
+    // of the loaders is for a process with no other thread.
+    let mut live = 0;
+    crate::relibc::each_live(|_, _, _| live += 1);
+    let mut reply = match crate::process::send_start(w.as_bytes(), live == 1) {
+        Ok(reply) => reply,
+        Err(_) => {
+            sessions.close();
+            return Err(EAGAIN);
         }
     };
     let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
@@ -604,6 +605,41 @@ pub fn probe_abort(pid: &mut i32) -> i32 {
     } else {
         spawn | early << 8
     }
+}
+
+/// Loads of ForkStart the caller leaves open, with no commit and no abort,
+/// until the service refuses one: the client that holds places of the
+/// loaders (#719). The copies of C are kept, so the loads end with the
+/// process alone. The number held in the low byte and the errno of the
+/// refusal above it (0 for none in `HELD_MOST` calls).
+pub fn probe_hold_loads() -> i32 {
+    use proto_process::Method::ForkStart;
+    const HELD_MOST: i32 = 8;
+    let start = proto_process::ForkStart {
+        level: crate::threads::own_block()
+            .base_level
+            .load(Ordering::Relaxed) as u8,
+        ignored: 0,
+        caught: 0,
+        flags: 0,
+    };
+    let mut w = Writer::new();
+    if ForkStart.header().write(&mut w).is_err() || start.write(&mut w).is_err() {
+        return EIO << 8;
+    }
+    for held in 0..HELD_MOST {
+        let mut buffer = [0; rt::abi::MESSAGE_MAX];
+        let Ok(mut reply) = crate::process::send_again(&w) else {
+            return held | EIO << 8;
+        };
+        let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
+        let status = Status::from_code(r.u32().unwrap_or(proto_wire::BAD_SIZE));
+        if status != Status::Ok {
+            return held | start_errno(status) << 8 | (status.code() as i32) << 16;
+        }
+        core::mem::forget(reply.handles.take::<Channel>(0));
+    }
+    HELD_MOST
 }
 
 /// How many shared objects the memory map holds, for the probes.

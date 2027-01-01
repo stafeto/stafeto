@@ -430,6 +430,11 @@ fn boot(disk: &Path, tpm: &Path, name: &str) -> Result<(Counts, String, String),
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let copy = work.join("disk.raw");
     std::fs::copy(disk, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    // The firmware flushes its disk and gives a command a few seconds: the host writes the copy
+    // out now, so that no flush of the guest waits for the whole of it (stafeto#1838).
+    std::fs::File::open(&copy)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| format!("{}: {e}", copy.display()))?;
     let before = crate::aws::vpn_image::sha256_hex(&copy)?;
     let fw = efi::firmware()?;
     let bulk = bulk_binary()?;

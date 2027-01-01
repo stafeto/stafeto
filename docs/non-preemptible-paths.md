@@ -1022,10 +1022,12 @@ probe. The restored probe passes. Its log is
 
 ### PTY inheritance at the session limit
 
-`cargo xtask posix-pty-steps` holds 32 real slave descriptions and fills a
-root's 255 clone places with the initial child and 254 further sessions.
-It checks the limit, releases one place, then performs a real fork and
-checks all 32 descriptors in the grandchild. After retirement completes,
+`cargo xtask posix-pty-steps` holds 32 real slave descriptions and fills the
+table of clones (320 places) with a chain of 318 sessions, each CLONE naming
+the 32 descriptions and bringing the identity of the superuser, whose clones
+have no share and no bound of a tree (#1835). It checks the refusal, releases
+the last two links, then performs a real fork and checks all 32 descriptors
+in the grandchild. After retirement completes,
 it snapshots Clone (7) and the service's own step (65) before printing.
 The measured interval includes receive return, dispatch, identity checks
 and reply, with B fixed at 20,538 and no overhead subtracted (E1: both commands now
@@ -1037,6 +1039,9 @@ generation and side, deduplicates selected slots, and preserves request
 order. Clone reservation counts the root and finds its first free place
 in one pass. Retired descriptions close one per step; each cleanup phase
 finishes its step before UART work starts.
+
+With the full table of #1835 Clone takes at most 19,032 ticks of its own part
+and the own step 3,465, against B=20,410.
 
 ### Terminal latency scenarios
 

@@ -86,6 +86,28 @@ pub fn fork_mark(
     })
 }
 
+/// The quotas of a command that a user other than 0 leaves in the pool past RESERVE (#719):
+/// what a fork and the exec of its child hold at once, so a process of user 0 that exists
+/// already, such as the console's shell, starts a program and a set-ID start goes through.
+/// Root cannot log in over SSH in the images that ship (Dropbear runs with `-w`): the owner logs
+/// in as `user` and reaches root with `doas`, and such a login takes its processes from the part
+/// that users share, so the reserve does not help it (stafeto#1840). More takes sessions from
+/// the users: with 4 the image with the network gave a user 5 sessions with a terminal of the 7
+/// that `net-ssh` asks for.
+pub const USER_RESERVE_QUOTAS: u64 = 2;
+
+/// The bytes of the pool a start by real user ID `uid` leaves for user 0, when the record of
+/// the caller has `quota` bytes: the programs below one launcher have its quota.
+pub const fn user_reserve(uid: u32, quota: u64) -> u64 {
+    // Deliberate breakage (`cargo xtask posix-procs user-pool-break`): no reserve, so one
+    // user empties the pool.
+    if uid == 0 || cfg!(feature = "break-user-pool") {
+        0
+    } else {
+        quota.saturating_mul(USER_RESERVE_QUOTAS)
+    }
+}
+
 /// Whether the pool admits a child of `quota` bytes: the service's free
 /// quota `free` less the reserve of the free places of the grants (a child
 /// that `holder`s a place takes them) keeps RESERVE after the child.
@@ -94,12 +116,16 @@ pub fn pool_admits(
     grants: &proto_init::Grants,
     held: impl Fn(u8) -> u32,
     holder: bool,
+    user: u64,
     quota: u64,
 ) -> bool {
-    let reserve = if holder || grants.len == 0 {
+    // A child that holds a place takes pages set apart for it.
+    let reserve = if holder {
         0
+    } else if grants.len == 0 {
+        user
     } else {
-        pool_reserve(grants, held)
+        pool_reserve(grants, held).saturating_add(user)
     };
     pool_allows(free.saturating_sub(reserve), quota)
 }
@@ -201,6 +227,14 @@ pub const LOADERS: usize = 16;
 /// children's loaders lag may hold many of them for a short time.
 pub const LOADERS_OF_PARENT: usize = 2;
 
+/// The places of the loaders that users other than 0 leave free (#719): a process holds
+/// LOADERS_OF_PARENT of them, so eight processes of one user held all, with no end in time.
+pub const LOADER_RESERVE: usize = 4;
+/// The places of the loaders one real user ID other than 0 holds at most (#719): half of those
+/// past LOADER_RESERVE, so that one such user leaves places for another. A burst of a shell
+/// takes more than these, and the POSIX layer asks a refused start again for a second.
+pub const LOADERS_OF_USER: usize = 6;
+
 /// Where a load is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -287,6 +321,28 @@ impl<T> Loaders<T> {
             .iter()
             .zip(&self.generations)
             .any(|(place, &generation)| place.is_none() && generation != u32::MAX)
+    }
+
+    /// Whether a load of a process of real user ID `uid` may take a place: any free one for
+    /// user 0, else one of those past LOADER_RESERVE while the user holds fewer than
+    /// LOADERS_OF_USER. `uid_of` gives the real user ID of the record a place loads. One walk
+    /// of the LOADERS places.
+    pub fn user_room(&self, uid: u32, uid_of: impl Fn(usize) -> Option<u32>) -> bool {
+        if uid == 0 {
+            return true;
+        }
+        let (mut free, mut own) = (0, 0);
+        for (place, &generation) in self.places.iter().zip(&self.generations) {
+            match place {
+                Some(place) if uid_of(place.record) == Some(uid) => own += 1,
+                None if generation != u32::MAX => free += 1,
+                _ => {}
+            }
+        }
+        // Deliberate breakages (`cargo xtask posix-procs user-loaders-break`: no places are
+        // left free of users; `user-loaders-each-break`: one user takes all of them).
+        (cfg!(feature = "break-user-loaders") || free > LOADER_RESERVE)
+            && (cfg!(feature = "break-user-loaders-each") || own < LOADERS_OF_USER)
     }
 
     /// Whether the record in `parent` may start another load: a place is
@@ -573,10 +629,10 @@ mod tests {
         let free = RESERVE + 100 * page + all;
         let none = |_| 0;
         // fork, posix_spawn and exec of a process that holds nothing:
-        assert!(pool_admits(free, &g, none, false, 100 * page));
-        assert!(!pool_admits(free, &g, none, false, 101 * page));
+        assert!(pool_admits(free, &g, none, false, 0, 100 * page));
+        assert!(!pool_admits(free, &g, none, false, 0, 101 * page));
         // a child that holds a place takes from the reserve:
-        assert!(pool_admits(free, &g, none, true, 65_536 * page));
+        assert!(pool_admits(free, &g, none, true, 0, 65_536 * page));
         // no grants, no reserve:
         let no = proto_init::Grants::NONE;
         assert!(pool_admits(
@@ -584,12 +640,43 @@ mod tests {
             &no,
             none,
             false,
+            0,
             101 * page
         ));
         // the grants fit a pool that holds their places and RESERVE:
         assert!(grants_fit(RESERVE + all, &g));
         assert!(!grants_fit(RESERVE + all - 1, &g));
         assert!(!grants_fit(10, &g));
+    }
+
+    #[test]
+    fn the_pool_keeps_room_for_user_0() {
+        let no = proto_init::Grants::NONE;
+        let page = 4096u64;
+        let quota = 1024 * page;
+        let none = |_| 0;
+        assert_eq!(user_reserve(0, quota), 0);
+        let keep = user_reserve(1000, quota);
+        assert_eq!(keep, 2 * quota);
+        // A user starts a child while two quotas stay after it; user 0 takes them.
+        let free = RESERVE + keep + quota;
+        assert!(pool_admits(free, &no, none, false, keep, quota));
+        assert!(!pool_admits(free - page, &no, none, false, keep, quota));
+        assert!(pool_admits(free - page, &no, none, false, 0, quota));
+        // The reserve of the grants stands beside it, and a child that holds a place takes
+        // the pages set apart for it.
+        let g = grants();
+        let all = (2 * 65_536 + 16_384) * page;
+        assert!(pool_admits(free + all, &g, none, false, keep, quota));
+        assert!(!pool_admits(
+            free + all - page,
+            &g,
+            none,
+            false,
+            keep,
+            quota
+        ));
+        assert!(pool_admits(RESERVE + quota, &g, none, true, keep, quota));
     }
 
     #[test]
@@ -763,6 +850,55 @@ mod tests {
         assert!(t.take(50, 8, 1, ()).is_some(), "another parent's");
         t.free(1);
         assert!(t.take(51, 7, 1, ()).is_some());
+    }
+
+    #[test]
+    fn users_leave_four_places_free() {
+        let mut t = Loaders::<()>::new();
+        // The record a place loads, and the real user ID of that record.
+        let uid_of = |record: usize| {
+            Some(if record <= LOADERS_OF_USER {
+                1000
+            } else {
+                1002
+            })
+        };
+        for record in 1..=LOADERS - LOADER_RESERVE {
+            assert!(
+                t.user_room(uid_of(record).unwrap(), uid_of),
+                "place {record}"
+            );
+            assert!(t.take(record, record + 100, 1, ()).is_some());
+        }
+        assert!(!t.user_room(1001, uid_of));
+        assert!(!t.user_room(65534, uid_of));
+        for record in LOADERS - LOADER_RESERVE + 1..=LOADERS {
+            assert!(t.user_room(0, uid_of));
+            assert!(t.take(record, record + 100, 1, ()).is_some());
+        }
+        assert!(!t.room());
+        t.free(1);
+        assert!(t.user_room(0, uid_of) && !t.user_room(1001, uid_of));
+    }
+
+    #[test]
+    fn one_user_holds_six_places_at_most() {
+        let mut t = Loaders::<()>::new();
+        let uid_of = |_| Some(1000);
+        for record in 1..=LOADERS_OF_USER {
+            assert!(t.user_room(1000, uid_of), "place {record}");
+            assert!(t.take(record, record + 100, 1, ()).is_some());
+        }
+        assert!(!t.user_room(1000, uid_of));
+        assert!(t.user_room(1001, uid_of), "another user's");
+        assert!(t.user_room(0, uid_of));
+        // A committed place counts until its Take.
+        let slot = t.of(1).unwrap();
+        t.get_mut(slot).unwrap().stage = Stage::Loaded;
+        t.commit(1).unwrap();
+        assert!(!t.user_room(1000, uid_of));
+        t.free(1);
+        assert!(t.user_room(1000, uid_of));
     }
 
     /// Places the parent committed (Ready) wait for the child's Take and do

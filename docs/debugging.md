@@ -426,7 +426,8 @@ some math cases print `X` for tolerated differences. The build rejects
 empty tables because upstream omits some long-double vectors on binary128.
 The suite excludes API compilation probes and the remaining regressions.
 
-`cargo xtask busybox-tests` runs in `nightly-boots`. A fresh shell image
+`cargo xtask busybox-tests` is a step of the full `cargo xtask ci`, and
+`nightly-boots` runs it too. A fresh shell image
 expands `testsuite/runtest`, `testing.sh`, the utilities build's `.config`
 and the 50 old-style cases in `tools/busybox-pass.txt` into `/tmp/bb`.
 Guest ash runs the upstream harness against `/bin/busybox`. This image

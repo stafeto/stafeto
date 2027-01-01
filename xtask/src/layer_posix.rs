@@ -1231,13 +1231,14 @@ const PASSED_RESTART: &str = "layer-posix: restart checks passed";
 /// restart`), in the order the probe runs them. The layer service and the data file service are
 /// built to end after a change of a name `.die-after` (`.data-die-after` for the data file service) and before the answer, and on an open of
 /// `.die` for writing with O_TRUNC.
-pub const RESTART_CHECKS: [&str; 12] = [
+pub const RESTART_CHECKS: [&str; 13] = [
     "layer: a mkdir carried out before the service went is EIO and made once",
     "layer: a mkdir that waits for the new root is not ended by a handler",
     "layer: an rmdir carried out before the service went is EIO and done once",
     "layer: a stat that waits for the new root goes on at a handler with SA_RESTART",
     "layer: a read is sent once to the next instance",
     "layer: a change on a session that died with nothing in flight succeeds",
+    "layer: the resolver reads the resolv.conf written after the restart",
     "data: a mkdir carried out before the service went is EIO and made once",
     "data: an rmdir carried out before the service went is EIO and done once",
     "data: an exclusive create carried out before the service went is EIO and made once",

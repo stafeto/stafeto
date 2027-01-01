@@ -3,11 +3,12 @@
 
 //! Running QEMU with a deadline and judging its console output.
 
+use crate::loader_watch::{self, FAILED_MARKER, Loader};
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
@@ -1076,6 +1077,15 @@ pub struct Run {
     watch: Option<Watch>,
     /// The times of a run of QEMU, printed when the run is dropped, however it ends.
     _clock: Option<Clock>,
+    /// The command, for the new boot after a time-out of the firmware (`loader_watch`).
+    cmd: Command,
+    loader: Loader,
+    /// Where the one new boot of the process is given out.
+    new_boot: &'static std::sync::OnceLock<String>,
+    /// The new boots of this run: a wait that keeps a place in the transcript starts over when
+    /// it changes.
+    boots: u32,
+    began: Instant,
 }
 
 /// The wall and CPU time of one run of QEMU: one line on the output of the job that dropped it,
@@ -1153,6 +1163,35 @@ fn schedstat(text: &str) -> Option<(u64, u64)> {
 fn steal_ticks(text: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with("cpu "))?;
     line.split_whitespace().nth(8)?.parse().ok()
+}
+
+/// A thread that reads a child's standard output in pieces as they come.
+fn read_pieces(
+    mut stdout: ChildStdout,
+    #[cfg(test)] done: Arc<AtomicBool>,
+) -> (JoinHandle<()>, mpsc::Receiver<Vec<u8>>) {
+    let (tx, pieces) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut buf = [0; 4096];
+        // A read error ends the output as its end does.
+        while let Ok(n @ 1..) = stdout.read(&mut buf) {
+            if tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+        #[cfg(test)]
+        done.store(true, Ordering::Release);
+    });
+    (reader, pieces)
+}
+
+/// A thread that keeps a child's standard error.
+fn read_errors(mut stderr: ChildStderr) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    })
 }
 
 /// The line that tells a stall of the host from one of the guest: what each thread of QEMU that
@@ -1366,30 +1405,14 @@ impl Run {
             .spawn()
             .map_err(|e| format!("{cmd:?}: {e}"))?;
         let clock = qemu.then(|| Clock::start(child.id()));
-        let errors = child.stderr.take().map(|mut stderr| {
-            std::thread::spawn(move || {
-                let mut text = Vec::new();
-                let _ = stderr.read_to_end(&mut text);
-                String::from_utf8_lossy(&text).into_owned()
-            })
-        });
-        let mut stdout = child.stdout.take().expect("stdout is piped");
-        let (tx, pieces) = mpsc::channel();
+        let errors = child.stderr.take().map(read_errors);
         #[cfg(test)]
         let ended = Arc::new(AtomicBool::new(false));
-        #[cfg(test)]
-        let done = Arc::clone(&ended);
-        let reader = std::thread::spawn(move || {
-            let mut buf = [0; 4096];
-            // A read error ends the output as its end does.
-            while let Ok(n @ 1..) = stdout.read(&mut buf) {
-                if tx.send(buf[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
+        let (reader, pieces) = read_pieces(
+            child.stdout.take().expect("stdout is piped"),
             #[cfg(test)]
-            done.store(true, Ordering::Release);
-        });
+            Arc::clone(&ended),
+        );
         Ok(Run {
             stdin: child.stdin.take(),
             child,
@@ -1406,7 +1429,58 @@ impl Run {
             echo,
             watch,
             _clock: clock,
+            cmd,
+            loader: Loader::default(),
+            new_boot: &loader_watch::NEW_BOOT,
+            boots: 0,
+            began: Instant::now(),
         })
+    }
+
+    /// Ends the machine of a boot whose firmware timed out and boots it again: the text of that
+    /// boot, printed already, is left out of the transcript and of the lines a probe judges.
+    fn boot_again(&mut self) -> Result<(), String> {
+        let after = self.began.elapsed().as_secs_f64();
+        if let Some(clock) = &self._clock {
+            clock.print_host();
+        }
+        println!(
+            "xtask: EFI-NEW-BOOT: the firmware's NVMe command timed out before the first line of the kernel ({FAILED_MARKER} {after:.1} s after the start of QEMU); the host's disk: {}; the one new boot of this run of xtask",
+            loader_watch::host_disk()
+        );
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        drop(self.stdin.take());
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        if let Some(Ok(text)) = self.errors.take().map(JoinHandle::join) {
+            crate::out::write(&text, true);
+        }
+        self.end_line();
+        for line in &mut self.lines {
+            *line = "xtask: a line of the boot that was made again".to_owned();
+        }
+        self.transcript = Transcript::new(&[]);
+        self.line_start = 0;
+        self.rejoin = Rejoin::default();
+        self.boots += 1;
+        let mut child = self
+            .cmd
+            .spawn()
+            .map_err(|e| format!("{:?}: {e}", self.cmd))?;
+        self._clock = self._clock.is_some().then(|| Clock::start(child.id()));
+        self.errors = child.stderr.take().map(read_errors);
+        let (reader, pieces) = read_pieces(
+            child.stdout.take().expect("stdout is piped"),
+            #[cfg(test)]
+            Arc::clone(&self.ended),
+        );
+        (self.reader, self.pieces) = (Some(reader), pieces);
+        self.stdin = child.stdin.take();
+        self.child = child;
+        self.began = Instant::now();
+        Ok(())
     }
 
     /// Takes in a piece of output: the lines it ends are kept and echoed.
@@ -1418,6 +1492,7 @@ impl Run {
             let raw = &bytes[self.line_start..self.line_start + len];
             let line = String::from_utf8_lossy(raw.strip_suffix(b"\r").unwrap_or(raw));
             (self.echo)(&line);
+            self.loader.line(&line);
             if line.contains(SILENT_LINE)
                 && let Some(clock) = &self._clock
             {
@@ -1438,6 +1513,7 @@ impl Run {
             let raw = &bytes[self.line_start..];
             let line = String::from_utf8_lossy(raw.strip_suffix(b"\r").unwrap_or(raw));
             (self.echo)(&line);
+            self.loader.line(&line);
             self.rejoin.push(line.into_owned(), &mut self.lines);
             self.line_start = bytes.len();
         }
@@ -1449,6 +1525,10 @@ impl Run {
         // A reader that is slower than the output (a host busy with a flood) finds a piece
         // queued at every wait, and `recv_timeout` gives a queued piece whatever the time left:
         // without this check the deadline would never be seen.
+        // A loader that failed has nothing more to say: the machine powers off or stays.
+        let deadline = self.loader.failed().map_or(deadline, |at| {
+            deadline.min(at + loader_watch::AFTER_FAILURE)
+        });
         loop {
             let now = Instant::now();
             let left = deadline.saturating_duration_since(now);
@@ -1462,6 +1542,12 @@ impl Run {
                         watch.hear();
                     }
                     self.take(&piece);
+                    if self.loader.take_new_boot(self.new_boot)
+                        && let Err(e) = self.boot_again()
+                    {
+                        println!("xtask: the new boot did not start: {e}");
+                        return Wait::Ended;
+                    }
                     return Wait::Came;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => match &mut self.watch {
@@ -1489,6 +1575,7 @@ impl Run {
     pub fn comes(&mut self, what: &str, timeout: Duration) -> Result<bool, String> {
         let deadline = Instant::now() + guard(timeout);
         while !self.transcript.find(what) {
+            self.loader_gave_up(&format!("{what:?}"))?;
             match self.wait(deadline) {
                 Wait::Deadline => return Ok(false),
                 Wait::Came => {}
@@ -1515,7 +1602,11 @@ impl Run {
         let deadline = Instant::now() + guard(timeout);
         let mut seen = 0;
         let mut rejoin = Rejoin::default();
+        let mut boots = self.boots;
         loop {
+            if boots != self.boots {
+                (seen, rejoin, boots) = (0, Rejoin::default(), self.boots);
+            }
             if let Some(line) = self
                 .transcript
                 .find_line_resuming(&wanted, &mut seen, &mut rejoin)
@@ -1529,6 +1620,7 @@ impl Run {
     /// One wait of `expect` or `expect_line` for `what`; an error shows
     /// the last lines, the one no LF ended yet among them.
     fn wait_on(&mut self, deadline: Instant, what: &str) -> Result<(), String> {
+        self.loader_gave_up(what)?;
         match self.wait(deadline) {
             Wait::Came => Ok(()),
             Wait::Deadline => Err(format!(
@@ -1537,6 +1629,19 @@ impl Run {
             )),
             Wait::Ended => Err(format!(
                 "the output ended before {what}; last lines: {:?}",
+                tail(&self.transcript.lines())
+            )),
+        }
+    }
+
+    /// An error when the EFI loader has said it failed: nothing that is waited for can come.
+    fn loader_gave_up(&self, what: &str) -> Result<(), String> {
+        match self.loader.failed() {
+            None => Ok(()),
+            Some(at) => Err(format!(
+                "the EFI loader failed ({FAILED_MARKER}) {:.1} s after the start of QEMU, before {what}; the host's disk: {}; last lines: {:?}",
+                at.duration_since(self.began).as_secs_f64(),
+                loader_watch::host_disk(),
                 tail(&self.transcript.lines())
             )),
         }
@@ -2844,6 +2949,62 @@ mod tests {
         let mut c = Command::new("sh");
         c.args(["-c", script]);
         c
+    }
+
+    /// A machine whose loader failed ends a wait for a line of the kernel at once.
+    #[test]
+    fn a_failed_loader_ends_the_wait_at_once() {
+        let script = "echo 'efi-loader: refused: not an arm64 Image'; echo STAFETO-EFI-LOADER-FAILED; exec sleep 60";
+        let mut run = Run::start(sh(script), Input::Null).unwrap();
+        let began = Instant::now();
+        let e = run
+            .expect_seen(" booting", Duration::from_secs(60))
+            .unwrap_err();
+        assert!(e.contains("the EFI loader failed"), "{e}");
+        assert!(began.elapsed() < Duration::from_secs(30));
+        // The marker itself and what came before it are still found.
+        run.expect_seen("STAFETO-EFI-LOADER-FAILED", Duration::from_secs(1))
+            .unwrap();
+        run.stop();
+    }
+
+    /// A time-out of the firmware boots the machine once more, with a transcript of the new boot
+    /// alone; a second row with a time-out fails.
+    #[test]
+    fn a_time_out_of_the_firmware_boots_the_machine_once_more() {
+        let dir = std::env::temp_dir().join(format!("stafeto-new-boot-{}", crate::unique_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let timed_out = "echo 'NvmExpressPassThru: Timeout occurs for an NVMe command.'; \
+             echo 'efi-loader: refused: cannot read stafeto: UEFI Error TIMEOUT: ()'; \
+             echo STAFETO-EFI-LOADER-FAILED";
+        let given: &'static std::sync::OnceLock<String> = Box::leak(Box::default());
+        for first in [true, false] {
+            let mark = dir.join(if first { "first" } else { "second" });
+            let script = format!(
+                "if [ -e '{0}' ]; then echo 'stafeto booting'; else : > '{0}'; {timed_out}; fi; exec sleep 60",
+                mark.display()
+            );
+            let mut run = Run::start(sh(&script), Input::Null).unwrap();
+            run.new_boot = given;
+            // The wait is under way when the machine boots again: its place in the longer
+            // transcript of the failed boot starts over.
+            let waited = run.expect_line(
+                "a line of the kernel",
+                |l| l.starts_with("stafeto "),
+                Duration::from_secs(60),
+            );
+            if first {
+                assert_eq!(waited.unwrap(), "stafeto booting");
+                assert!(!run.transcript.seen(b"refused"));
+                let lines = run.stop().lines;
+                assert!(!lines.iter().any(|l| l.contains("refused")), "{lines:?}");
+            } else {
+                let e = waited.unwrap_err();
+                assert!(e.contains("the EFI loader failed"), "{e}");
+                run.stop();
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
