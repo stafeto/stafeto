@@ -828,7 +828,6 @@ fn call_held(
         if status == p::NOT_BOUND && !bound {
             bound = true;
             bind(session).map_err(Failed::local)?;
-            rt::println!("TMP not-bound {:?}", request.get(..4));
             continue;
         }
         if status == busy_code() && tries < BUSY_TRIES {
@@ -2124,7 +2123,6 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
     // session of nobody would take the description out of the share of the unnamed, which all
     // such sessions have together (#1847).
     // Deliberate break (`cargo xtask layer-posix open-share break`): ADOPT goes unbound.
-    rt::println!("TMP adopt bound {}", BOUND.load(Ordering::Acquire));
     if !cfg!(feature = "break-adopt-unbound") && !BOUND.load(Ordering::Acquire) {
         // A BIND that fails leaves the description to the share of the unnamed; the ADOPT says
         // what is wrong with the service.
