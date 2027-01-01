@@ -214,12 +214,14 @@ const fn phase(name: &'static str, kind: Kind, each: usize) -> Phase {
 
 /// The phases of a boot with a deliberate break (`cargo xtask user-flood breaks`): those the
 /// breaks are judged by.
-const SHORT: [&str; 6] = [
+const SHORT: [&str; 8] = [
     "quiet",
     "posix-4",
     "clock-4",
     "entropy-4",
+    "spin-e",
     "close-ramfs-4",
+    "spin-f",
     "notify-4",
 ];
 
