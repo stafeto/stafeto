@@ -854,6 +854,7 @@ pub(crate) fn route() -> bool {
         threads::each_block(|block| {
             let flags = block.flags.load(Ordering::SeqCst);
             if flags & (flag::SIGNAL_WAIT | flag::SIGNAL_POLL) != 0
+                && flags & flag::EXITING == 0
                 && block.end.load(Ordering::SeqCst) == 0
                 && block.wait_set.load(Ordering::SeqCst) & bit != 0
             {
@@ -1098,8 +1099,9 @@ fn take_from_page(signal: i32) -> Option<SigInfo> {
     let taken = claim_page(signal, ticket).map(|_| info);
     drop(_guard);
     if taken.is_some() {
-        // A wait that took it is over: its mark goes before the service is asked for the next
-        // occurrence, whose router has to give that one to another thread.
+        // A wait that took it is over. Its mark goes before the service is asked for the next
+        // occurrence, so the router wakes this thread for nothing no more; the look at the page as
+        // the wait leaves (`look_again`) brings that occurrence to its waiter in any case.
         if !cfg!(feature = "break-next-while-waiting") {
             own().flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst);
         }
@@ -2936,10 +2938,6 @@ unsafe fn deliver_signal(
     let window = block.cancel_point.swap(0, Ordering::SeqCst);
     let signal_wait =
         block.flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst) & flag::SIGNAL_WAIT;
-    // A handler may leave the wait by siglongjmp: the signal the wait was woken for goes on now.
-    if signal_wait != 0 && !cfg!(feature = "break-no-second-look") {
-        route();
-    }
     // The signals the interrupted sigwait waits for are its to take, not
     // the handlers' (an unblocked signal in the set returns from the wait).
     let held = if signal_wait != 0 {
@@ -2947,6 +2945,12 @@ unsafe fn deliver_signal(
     } else {
         0
     };
+    // A handler may leave the wait by siglongjmp: before the first one the signals of the process
+    // go on to others. A delivery that runs none leaves them for the interrupted wait.
+    let mut leaving_wait = signal_wait != 0 && !cfg!(feature = "break-no-second-look");
+    if cfg!(feature = "break-route-every-delivery") && core::mem::take(&mut leaving_wait) {
+        route();
+    }
     // The takes the limit still allows, and what the delivery leaves pending.
     let mut budget = limit;
     let mut skip = held;
@@ -3038,6 +3042,10 @@ unsafe fn deliver_signal(
         block
             .mask
             .store(mask & !posix_signals::UNBLOCKABLE, Ordering::SeqCst);
+        // Under the handler's mask, which keeps the wait's signals from this thread.
+        if core::mem::take(&mut leaving_wait) {
+            route();
+        }
         let mut restore_mask = old_mask;
         if action.flags & SA_SIGINFO != 0 {
             // A signal of the process carries its sender's information
@@ -3099,7 +3107,6 @@ unsafe fn deliver_signal(
     // a delivery that stops at its limit passes it on to the next entry.
     let stopped_short = budget == 0;
     let deferred = stopped_short && preparation.as_ref().unwrap().local.take_deferred();
-    block.flags.fetch_or(signal_wait, Ordering::SeqCst);
     block.cancel_point.store(window, Ordering::SeqCst);
     unsafe { *errno = saved_errno };
     // Asynchronous cancellation (XSH 2.9.5.1): the entry that
@@ -3107,7 +3114,21 @@ unsafe fn deliver_signal(
     // once; the entries stay shut through the end of the thread.
     if entered && crate::relibc::async_cancel_due() {
         let _deferred = preparation.take().expect("a preparation").settle_for_exit();
+        // The wait's mark stays off: the dying thread takes no signal of the wait.
         crate::relibc::cancel_exit();
+    }
+    // The wait goes on. A signal of its set that came while its mark was off woke nobody: the
+    // thread's own channel says to look again.
+    if signal_wait != 0 {
+        block.flags.fetch_or(signal_wait, Ordering::SeqCst);
+        if !cfg!(feature = "break-sigwait-late-signal")
+            && (thread_pending(block) | process_pending()) & block.wait_set.load(Ordering::SeqCst)
+                != 0
+        {
+            let channel =
+                Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
+            let _ = sys::notify(&channel, posix_sync::bit::WAKE);
+        }
     }
     // After the cancellation: a thread that ends here runs its cleanup
     // handlers with its wait ended.

@@ -24,6 +24,8 @@ pub(crate) const NEXT_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-next-while-waiting"]);
 pub(crate) const SECOND_LOOK_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-no-second-look"]);
+pub(crate) const EVERY_DELIVERY_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-route-every-delivery"]);
 
 /// A break with its image and the rows that must fail with it.
 struct Break {
@@ -33,7 +35,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 2] = [
+const BREAKS: [Break; 3] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -45,6 +47,12 @@ const BREAKS: [Break; 2] = [
         image: "boot-sched-signal-look.img",
         programs: &SECOND_LOOK_PROGRAMS,
         caught: &["two-signals", "longjmp"],
+    },
+    Break {
+        name: "break-route-every-delivery",
+        image: "boot-sched-signal-every.img",
+        programs: &EVERY_DELIVERY_PROGRAMS,
+        caught: &["worker-term", "worker-chld"],
     },
 ];
 

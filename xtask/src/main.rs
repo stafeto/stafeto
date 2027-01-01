@@ -711,7 +711,7 @@ const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-realtime-turns", "rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
 /// blocked, and the case that must say so.
-const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
+const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 5] = [
     (
         posix_thread_break_programs(&["break-suspend-late-handled", "rounds-rest"]),
         "break-suspend-late-handled",
@@ -731,6 +731,11 @@ const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
         posix_thread_break_programs(&["break-signalfd-late-restart", "rounds-rest"]),
         "break-signalfd-late-restart",
         "a read of a signalfd",
+    ),
+    (
+        posix_thread_break_programs(&["break-sigwait-late-signal", "rounds-rest"]),
+        "break-sigwait-late-signal",
+        "a sigwait",
     ),
 ];
 /// The programs of the stats break with other features of the probe.
@@ -22882,7 +22887,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-sigwait-late-signal,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
         "--target",
         PROGRAM_TARGET,
         "--",

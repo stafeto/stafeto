@@ -12,6 +12,9 @@
  * longjmp:     a thread is woken for the signal and leaves its wait by
  *              siglongjmp from a handler of another one: the other waiter
  *              takes the signal.
+ * worker-term, worker-chld: the main thread waits in sigwait and another
+ *              thread lets the signal through, at its default action; another
+ *              program sends it, and the main thread takes it.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -154,16 +157,56 @@ static int longjmp_row(void) {
     return !(jumped && !woken && w[1].back && w[1].value == 1);
 }
 
+static void *open_to(void *arg) {
+    sigset_t set;
+    CHECK(sigemptyset(&set) == 0 && sigaddset(&set, (int)(long)arg) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &set, NULL) == 0);
+    for (;;) sleep_ms(1000);
+    return NULL;
+}
+
+/* The program that sends `signal` to `pid` after 100 ms, and stays a while:
+ * its end would send SIGCHLD too. */
+static int send_later(pid_t pid, int signal) {
+    sleep_ms(100);
+    CHECK(kill(pid, signal) == 0);
+    sleep_ms(1000);
+    return 0;
+}
+
+static int worker_row(int signal) {
+    sigset_t set;
+    CHECK(sigemptyset(&set) == 0 && sigaddset(&set, signal) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &set, NULL) == 0);
+    pthread_t worker;
+    CHECK(pthread_create(&worker, NULL, open_to, (void *)(long)signal) == 0);
+    sleep_ms(20);
+    char to[16], number[16];
+    snprintf(to, sizeof to, "%d", getpid());
+    snprintf(number, sizeof number, "%d", signal);
+    char *argv[] = {"procs-child", "send", to, number, NULL};
+    pid_t pid;
+    CHECK(posix_spawn(&pid, "/bin/procs-child", NULL, NULL, argv, environ) == 0);
+    struct timespec limit = {0, 600000000};
+    siginfo_t info;
+    int got = sigtimedwait(&set, &info, &limit);
+    printf("signal: worker: the main thread's wait for %d gave %d\n", signal, got);
+    return got != signal;
+}
+
 static int run(const char *row) {
     if (strcmp(row, "queued") == 0) return two_waiters(row, 1, SIGRTMIN, SIGRTMIN);
     if (strcmp(row, "two-signals") == 0) return two_waiters(row, 2, SIGRTMIN, SIGRTMIN + 1);
     if (strcmp(row, "longjmp") == 0) return longjmp_row();
+    if (strcmp(row, "worker-term") == 0) return worker_row(SIGTERM);
+    if (strcmp(row, "worker-chld") == 0) return worker_row(SIGCHLD);
     CHECK(0);
     return 2;
 }
 
 int signal_rows(int argc, char **argv) {
-    static char *const rows[] = {"queued", "two-signals", "longjmp"};
+    static char *const rows[] = {"queued", "two-signals", "longjmp", "worker-term", "worker-chld"};
+    if (argc > 3 && strcmp(argv[1], "send") == 0) return send_later(atoi(argv[2]), atoi(argv[3]));
     if (argc > 2 && strcmp(argv[1], "row") == 0) return run(argv[2]);
     int failed = 0;
     for (unsigned i = 0; i < sizeof rows / sizeof *rows; i++) {
