@@ -394,6 +394,8 @@ lane 0: layer-slow-disk
 lane 0: layer-slow-disk late
 lane 0: layer-slow-disk never
 lane 0: layer-slow-disk restart
+lane 0: layer-slow-disk limit
+lane 0: layer-slow-disk limit breaks
 lane 0: layer-slow-disk breaks
 lane 0: layer-slow-disk breaks restart
 lane 1: data-crash

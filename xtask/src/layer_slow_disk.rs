@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! `cargo xtask layer-slow-disk [late|never|restart|breaks|breaks restart]` (stafeto#1839): the full layered image of EC2
+//! `cargo xtask layer-slow-disk [late|never|restart|limit|limit breaks|breaks|breaks restart]` (stafeto#1839): the full layered image of EC2
 //! beside a data disk that takes long. Through the whole wait no service is taken for silent, the
 //! machine does not reset, and the shell comes up.
 //!
@@ -19,6 +19,11 @@
 //!   late volume, and the machine stays up for 40 s more.
 //! * `restart`: the data file service ends once during its start (`probe-end-once-in-start`):
 //!   the services that wait connect to the new instance and use the volume.
+//! * `limit`: the disk fails slowly until the machine has run 120 s and then comes up
+//!   (`probe-slow-then-well`), init's search has no bound and the data file service has a limit of
+//!   60 s on its start (`probe-short-start-limit`). The shell comes up, the programs that ask for
+//!   `/data` get an I/O error, and once the volume is mounted `/data` works.
+//! * `limit breaks`: the limit never passes (`break-datafs-no-start-limit`), and the run must say so.
 //! * `breaks`: the layer service, then the host key service, makes the call that the search holds
 //!   first (`break-layerd-call-first`, `break-datakey-call-first`) beside the failing disk: it is
 //!   silent, and the run must say so. The instance of the layer service that follows the one which
@@ -278,6 +283,56 @@ fn restart(dir: &Path, data: &Path, extra: &[Extra]) -> Result<(), String> {
     need(&lines, "changes and the SSH host key do not survive", 0)
 }
 
+/// The line of the data file service at the limit of its start.
+const PAST_LIMIT: &str = "datafs: the data volume is not mounted after 60 s";
+/// The programs that ask for `/data` while the start goes on: more than the jobs one process tree
+/// has (8), so that the rest wait in the queue of SESSION requests.
+const ASKERS: usize = 12;
+
+/// A disk that comes up after the limit of the data file service, with the extra features `extra`.
+fn limit(dir: &Path, data: &Path, extra: &[Extra]) -> Result<(), String> {
+    let mut all = vec![
+        ("nvme-blk", ["probe-slow-then-well"].as_slice()),
+        ("init", ["break-search-unbounded"].as_slice()),
+        ("datafsd", ["probe-short-start-limit"].as_slice()),
+        ("layerd", ["probe-short-search-cap"].as_slice()),
+        ("datakey", ["probe-short-search-cap"].as_slice()),
+    ];
+    all.extend_from_slice(extra);
+    let mut boot = Boot::start(dir, data, &all)?;
+    let result = boot
+        .wait(SHELL_UP, WITHIN)
+        .and_then(|()| boot.login())
+        .and_then(|()| {
+            boot.run.send(&format!(
+                "i=0; while [ $i -lt {ASKERS} ]; do ls /data & i=$((i+1)); done; wait; echo asked-$((1+1))"
+            ))?;
+            // Long enough for the mount too: with no limit the programs end only then.
+            boot.run.expect_seen("asked-2", Duration::from_secs(240))?;
+            boot.wait("datafs: ready after", WITHIN)?;
+            boot.run
+                .send("ls /data && echo kept >/data/later && cat /data/later; echo end-$((2+2))")?;
+            boot.run.expect_seen("end-4", Duration::from_secs(30))
+        });
+    let lines = boot.stop();
+    result?;
+    clean(&lines)?;
+    need(&lines, PAST_LIMIT, 1)?;
+    let refused = count(&lines, "I/O error");
+    if refused != ASKERS {
+        return Err(format!(
+            "{refused} lines with \"I/O error\", {ASKERS} wanted"
+        ));
+    }
+    if !lines.iter().any(|l| l == "kept") {
+        return Err("the mounted volume did not take a file".to_owned());
+    }
+    for line in lines.iter().filter(|l| l.contains("held requests refused")) {
+        println!("layer-slow-disk limit: {line}");
+    }
+    Ok(())
+}
+
 /// The key line of a boot.
 fn host_key(lines: &[String]) -> Result<String, String> {
     lines
@@ -345,6 +400,16 @@ fn with_disk(job: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<(),
     let result = qemu::store_file(&data, 64 << 20, true).and_then(|()| job(&dir, &data));
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+fn limit_breaks() -> Result<(), String> {
+    let feature = "break-datafs-no-start-limit";
+    let result =
+        with_disk(|dir, data| limit(dir, data, &[("datafsd", &["break-datafs-no-start-limit"])]));
+    let words = format!("0 lines with {PAST_LIMIT:?}, 1 wanted");
+    let e = crate::caught::probe(result, feature, &words)?;
+    println!("layer-slow-disk limit breaks: {feature} is caught ({e})");
+    Ok(())
 }
 
 fn breaks() -> Result<(), String> {
@@ -416,6 +481,11 @@ pub fn command(arg: Option<&str>) -> Result<(), String> {
             with_disk(|dir, data| restart(dir, data, &[])).map_err(named)?;
             "a data file service that ends in its start is waited for again"
         }
+        Some("limit") => {
+            with_disk(|dir, data| limit(dir, data, &[])).map_err(named)?;
+            "a start past its limit refuses the requests, and the volume works once mounted"
+        }
+        Some("limit breaks") => return limit_breaks(),
         Some("breaks") => return breaks(),
         Some("breaks restart") => return breaks_restart(),
         Some(other) => return Err(format!("layer-slow-disk: unknown argument {other:?}")),
