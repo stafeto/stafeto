@@ -1788,7 +1788,7 @@ static int flood_by_session(void) { return one_user_fills(DATA_BY_SESSION); }
 /* ---- the shares of the open descriptions (#1847): user 1000 opens all it may, the others open ---- */
 
 /* `admit::USER_FILES`, `admit::USER_DESCRIPTIONS` and `proto_data::HELD_MAX`. */
-enum { OPEN_FILES = 32, OPEN_DESCRIPTIONS = 64, OPEN_HELD = 32, OPEN_HOLDERS = 3 };
+enum { OPEN_FILES = 80, OPEN_DESCRIPTIONS = 128, OPEN_HELD = 64, OPEN_HOLDERS = 3 };
 /* The files of the check: each holder looks for files of its own, root and user 1001 for more. */
 enum { OPEN_MADE = OPEN_HOLDERS * OPEN_HELD + 2 };
 

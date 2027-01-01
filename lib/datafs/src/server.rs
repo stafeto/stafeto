@@ -697,6 +697,8 @@ pub fn changes_tree(request: &[u8]) -> bool {
 
 /// The files the walk beside the changes syncs in one step (a sync reads about what a part does).
 pub const PREP_FILES_PER_STEP: usize = 4;
+// `prep_mask` has one bit for each open file.
+const _: () = assert!(FILES <= u128::BITS as usize);
 
 /// Whether the request makes a file grow or a name: the writes, the truncations, the new
 /// directories and the files made or truncated at the open. A rename or a removal is none of them.

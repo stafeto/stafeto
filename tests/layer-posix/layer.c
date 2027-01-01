@@ -5441,7 +5441,9 @@ static int cs_by_session(void) {
 
 /* The files of `/shares` and the shares of the data file service (`datafs::admit::USER_FILES`):
  * what one user holds, what a second one takes beside it, and one more for the superuser. */
-enum { CS_USER_FILES = 32, CS_OTHER_FILES = 16, CS_FILES = CS_USER_FILES + CS_OTHER_FILES + 1 };
+enum { CS_USER_FILES = 80, CS_OTHER_FILES = 16, CS_FILES = CS_USER_FILES + CS_OTHER_FILES + 1 };
+/* The descriptions one session holds (`datafs::server::HELD_MAX`). */
+enum { CS_HELD = 64 };
 
 static void cs_name(int i, char *path, size_t size) {
     snprintf(path, size, "/shares/f%d", i);
@@ -5506,10 +5508,11 @@ static int cs_by_open(void) {
      * holds it. */
     int data = open("/data", O_RDONLY | O_DIRECTORY);
     LP_CHECK(data >= 0);
-    /* One session holds 32 descriptions at most, and the inherited one is among them: a second
-     * process of the user takes the rest of its share and asks for one more. */
-    LP_CHECK(cs_opener(1000, 0, CS_USER_FILES - 1, &first) == 0);
-    LP_CHECK(cs_opener(1000, CS_USER_FILES - 1, 2, &more) == 0);
+    /* One session holds CS_HELD descriptions at most, and the inherited one is among them: a
+     * second process of the user takes the rest of its share and asks for one more. */
+    int rest = CS_USER_FILES - (CS_HELD - 1);
+    LP_CHECK(cs_opener(1000, 0, CS_HELD - 1, &first) == 0);
+    LP_CHECK(cs_opener(1000, CS_HELD - 1, rest + 1, &more) == 0);
     LP_CHECK(cs_opener(1001, CS_USER_FILES, CS_OTHER_FILES, &second) == 0);
     LP_CHECK(cs_opener(0, CS_FILES - 1, 1, &superuser) == 0);
     printf("layer-posix: clone-share: opens: user 1000 %d and %d, errno %d, user 1001 %d, errno %d, the superuser errno %d\n",
@@ -5519,8 +5522,8 @@ static int cs_by_open(void) {
     LP_CHECK(cs_end(&more) == 0);
     LP_CHECK(cs_end(&first) == 0);
     LP_CHECK(close(data) == 0);
-    LP_CHECK(first.made[0] == CS_USER_FILES - 1);
-    LP_CHECK(more.made[0] == 1 && more.made[1] == ENFILE);
+    LP_CHECK(first.made[0] == CS_HELD - 1);
+    LP_CHECK(more.made[0] == rest && more.made[1] == ENFILE);
     LP_CHECK(second.made[0] == CS_OTHER_FILES);
     LP_CHECK(superuser.made[0] == 1);
     return 0;
