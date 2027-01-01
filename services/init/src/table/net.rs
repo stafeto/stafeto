@@ -137,9 +137,11 @@ pub const NETD: Record = Record {
     // still the stage's earlier worst case (the pages of `.bss` and the stack
     // and a reserve) until it is cut to the check's need.
     quota: 4897 * PAGE,
-    // 128 operations' handles of notification, the notary session, the page
-    // of generations, and a reserve.
-    handle_limit: 192,
+    // 128 operations' handles of notification, the notary sessions (the
+    // instances' and the one of the thread that asks for identities), the page
+    // of generations, the 16 identity sessions that wait in its queue and the
+    // one it asks about (#1837), and a reserve.
+    handle_limit: 192 + 17,
     restart: Restart::Always,
     console: true,
     log: false,

@@ -55,12 +55,13 @@ use layerd::identity::{Binding, Vouched, vouched_from};
 use layerd::index::Index;
 use layerd::names::{Begun, Client, Core, Done, OpenCont, Prewalk, StatCont, State};
 use layerd::scan::Scan;
-use layerd::sessions::{SESSIONS, admit};
+use layerd::sessions::{SESSIONS, admit, user_room};
 use layerd::volume::Volume as _;
 use proto_fs::names::{self as n, NameMethod};
 use proto_init::ServiceArgs;
 use proto_layer as l;
 use proto_wire::Status;
+use proto_wire::clones::UNNAMED;
 use rt::handle::{Channel, Process, Resource};
 use rt::service::{Answer, Config, Heartbeat, Notice, Request, Service, Session};
 use rt::{Handle, sys};
@@ -302,6 +303,20 @@ static WORKERS: Cell<layerd::reaper::Workers> =
 /// The change jobs, one for each place of the table of jobs and one more: the commit job that
 /// makes a finished copy visible (the place `JOBS`).
 type Change = ChangeJob<Vol, lower::Ram>;
+/// Whom a place of the table of sessions counts for.
+#[derive(Clone, Copy)]
+struct Owner {
+    /// The process (Vouch's pid) or the unbound session that made this clone (`payer_of_session`):
+    /// the share of sessions it may hold.
+    payer: u32,
+    /// The real user ID (`layerd::sessions`), 0 for user 0 or for nobody.
+    user: u32,
+}
+/// The owners by place, beside the records so that the frame of `main` does not hold them. A place
+/// with no record has nothing to read here.
+static OWNERS: Cell<[Owner; SESSIONS]> =
+    Cell(UnsafeCell::new([Owner { payer: 0, user: 0 }; SESSIONS]));
+
 static CHANGES: Cell<[Change; JOBS + 1]> =
     Cell(UnsafeCell::new([const { Change::new() }; JOBS + 1]));
 
@@ -737,6 +752,8 @@ fn main(_: u64) -> u64 {
         next_label: 1,
         next_birth: 1,
         sessions: [const { None }; SESSIONS],
+        // SAFETY: main's loop is the one user of the owners, and takes them here once.
+        owners: unsafe { &mut *OWNERS.0.get() },
         used: 0,
         ready: false,
         rebuilding: false,
@@ -895,8 +912,6 @@ struct Record {
     parent: u64,
     birth: u32,
     started: bool,
-    /// The process the session was made for (Vouch's pid): the share of sessions it may hold.
-    pid: u32,
     binding: Binding,
     identity: Option<Handle<Channel>>,
     /// The long operations of the session that wait (FREEZE).
@@ -1129,6 +1144,7 @@ struct Layerd {
     next_label: u64,
     next_birth: u32,
     sessions: [Option<Record>; SESSIONS],
+    owners: &'static mut [Owner; SESSIONS],
     /// How many places of `sessions` are in use (kept at each change of the table, so that the
     /// count of free places costs no walk).
     used: usize,
@@ -1228,6 +1244,12 @@ const METHODS: &[u16] = &[
     NameMethod::Wait as u16,
 ];
 
+/// The payer that stands for the session `label` in `Owner::payer`: the counter of its label
+/// with the top bit, which no pid has.
+fn payer_of_session(label: u64) -> u32 {
+    1 << 31 | label as u32
+}
+
 fn st(code: u32) -> Answer {
     Answer::Status(Status::Unknown(code))
 }
@@ -1239,17 +1261,23 @@ impl Layerd {
             .position(|r| r.as_ref().is_some_and(|r| r.label == label))
     }
 
-    /// The places the process `pid` holds, the places free (from the count kept), and the first
-    /// free one (a walk that ends at it).
-    fn census(&self, pid: u32) -> (usize, usize, Option<usize>) {
-        let held = self
-            .sessions
-            .iter()
-            .flatten()
-            .filter(|rec| rec.pid == pid)
-            .count();
-        let first = self.sessions.iter().position(Option::is_none);
-        (held, SESSIONS - self.used, first)
+    /// A place for a session that counts for `payer` and `user`: the first free one, None when a
+    /// share or the table refuses it. `root` is SESSION through the root.
+    fn place_of_new(&self, payer: u32, user: u32, root: bool) -> Option<usize> {
+        let (mut held, mut of_user) = (0, 0);
+        for (rec, owner) in self.sessions.iter().zip(self.owners.iter()) {
+            if rec.is_some() {
+                held += usize::from(owner.payer == payer);
+                of_user += usize::from(owner.user == user);
+            }
+        }
+        let free = SESSIONS - self.used;
+        admit(held, free, root).ok()?;
+        let shared = !cfg!(feature = "break-layerd-clone-share");
+        if shared && !user_room(user, of_user, free) {
+            return None;
+        }
+        self.sessions.iter().position(Option::is_none)
     }
 
     /// SESSION through the root: a new session of the service, bound to the process the copy of
@@ -1273,8 +1301,8 @@ impl Layerd {
         };
         // A process takes `PER_PROCESS` of the table and no more, so that none fills it; the last
         // places are the root's (`layerd::sessions`).
-        let (held, free, place) = self.census(who.pid);
-        let (Ok(()), Some(place)) = (admit(held, free, true), place) else {
+        let payer = who.pid;
+        let Some(place) = self.place_of_new(payer, who.ids.uid, true) else {
             return st(proto_fs::TOO_MANY_FILES_IN_SYSTEM);
         };
         let label = OWN | self.next_label;
@@ -1288,12 +1316,15 @@ impl Layerd {
         };
         self.next_label += 1;
         self.used += 1;
+        self.owners[place] = Owner {
+            payer,
+            user: who.ids.uid,
+        };
         self.sessions[place] = Some(Record {
             label,
             parent: 0,
             birth: 0,
             started: false,
-            pid: who.pid,
             binding: Binding::Bound(who),
             identity: Some(brought),
             long: rt::service::LongSession::default(),
@@ -1352,9 +1383,12 @@ impl Layerd {
             return st(proto_fs::ACCESS_DENIED);
         };
         if let Some(rec) = self.sessions[place].as_mut() {
-            // A clone is counted for the process that made it until the child binds it: from then
-            // on it is the child's.
-            rec.pid = who.pid;
+            // A clone is counted for the process and the user that made it until the child binds
+            // it: from then on it is the child's, whatever share that fills.
+            self.owners[place] = Owner {
+                payer: who.pid,
+                user: who.ids.uid,
+            };
             rec.binding = Binding::Bound(who);
             rec.identity = Some(brought);
         }
@@ -1362,7 +1396,9 @@ impl Layerd {
     }
 
     /// CLONE: a session for a child of the caller, unbound, that holds a share of each description
-    /// the request names. The caller's pid pays for the place until the child binds it.
+    /// the request names. The caller pays for the place until the child binds it: a bound caller
+    /// with its process and its real user ID, an unbound one with its own session's label and the
+    /// user its place counts for.
     fn clone_session(&mut self, place: usize, r: &mut Request<'_>) -> Answer {
         let mut handles = [0u32; n::CLONE_MAX];
         let Ok(count) = n::read_clone(r.body(), &mut handles) else {
@@ -1371,12 +1407,18 @@ impl Layerd {
         if !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
         }
+        // The caller's credentials as they are now: a `setuid` since its last request counts.
+        self.look(place);
         let Some(parent) = self.sessions[place].as_ref() else {
             return st(proto_fs::AUTHENTICATING);
         };
-        let (parent_label, pid) = (parent.label, parent.pid);
-        let (held, free_places, free) = self.census(pid);
-        let (Ok(()), Some(free)) = (admit(held, free_places, false), free) else {
+        let parent_label = parent.label;
+        let (payer, user) = match parent.binding.bound() {
+            Some(v) => (v.pid, v.ids.uid),
+            None if self.owners[place].user == 0 => (payer_of_session(parent_label), UNNAMED),
+            None => (payer_of_session(parent_label), self.owners[place].user),
+        };
+        let Some(free) = self.place_of_new(payer, user, false) else {
             return st(proto_fs::TOO_MANY_FILES_IN_SYSTEM);
         };
         let label = OWN | self.next_label;
@@ -1395,12 +1437,12 @@ impl Layerd {
         let birth = self.next_birth;
         self.next_birth = self.next_birth.wrapping_add(1).max(1);
         self.used += 1;
+        self.owners[free] = Owner { payer, user };
         self.sessions[free] = Some(Record {
             label,
             parent: parent_label,
             birth,
             started: false,
-            pid,
             binding: Binding::Unbound,
             identity: None,
             long: rt::service::LongSession::default(),
@@ -4263,6 +4305,11 @@ impl Layerd {
         );
         if looked == layerd::identity::Looked::Lapsed {
             rec.identity = None;
+        }
+        if looked == layerd::identity::Looked::Renewed
+            && let Some(v) = rec.binding.bound()
+        {
+            self.owners[place].user = v.ids.uid;
         }
     }
 

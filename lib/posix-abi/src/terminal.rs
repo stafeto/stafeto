@@ -112,12 +112,13 @@ pub(crate) static IDENTITY_SENT: AtomicBool = AtomicBool::new(false);
 
 /// Clone all descriptions, for diagnostic clients of the layer.
 pub(crate) fn clone(terminal: rt::abi::Handle) -> Result<Handle<Channel>, i32> {
-    clone_kept(terminal, None)
+    clone_kept(terminal, None, 0)
 }
 
 pub(crate) fn clone_kept(
     terminal: rt::abi::Handle,
     ids: Option<&[u32]>,
+    until: u64,
 ) -> Result<Handle<Channel>, i32> {
     let session = Handle::<Channel>::borrowed(terminal);
     let Some(ids) = ids else {
@@ -128,6 +129,7 @@ pub(crate) fn clone_kept(
         &session,
         &IDENTITY_SENT,
         proto_tty::NO_IDENTITY,
+        until,
         |asks, request| {
             Method::Clone.header().write(request).map_err(|_| EIO)?;
             request.u32(ids.len() as u32 | asks).map_err(|_| EIO)?;

@@ -389,6 +389,17 @@ pub const NETD_STACK0: Row = row(
     How::Fixed,
     NET_T,
 );
+/// The thread of the network service that registers its root and then asks the process service
+/// whom a CLONE is for (#1837): above the programs, below the loops of the instances.
+pub const NETD_ROOTS: Row = row(
+    "netd-roots",
+    SERVICE_LOW,
+    SERVICE_LOW,
+    0,
+    None,
+    How::Fixed,
+    "services/netd/src/roots.rs",
+);
 /// The stack thread of the network service on CPU 1.
 pub const NETD_STACK1: Row = row(
     "netd-stack1",
@@ -799,6 +810,7 @@ pub const TABLE: &[Row] = &[
     RNG,
     NETD_SWITCH,
     NETD_STACK0,
+    NETD_ROOTS,
     NETD_STACK1,
     NETD_SWITCH_FRAME,
     NETD_STACK0_FRAME,

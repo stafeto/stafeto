@@ -7,6 +7,7 @@
 //! field out of its range is BAD_SIZE.
 
 use crate::{Address, DATA_MAX, Method, SLOT};
+use proto_wire::clones::CLONE_ASKS;
 use proto_wire::{Reader, Status, Writer, watch};
 
 /// The most descriptions one CLONE carries.
@@ -279,6 +280,8 @@ pub const fn description(slot: usize, generation: u32) -> u32 {
 pub struct List {
     pub len: usize,
     pub items: [u32; CLONE_MAX],
+    /// The count word of CLONE has `proto_wire::clones::CLONE_ASKS`.
+    pub asks: bool,
 }
 
 impl List {
@@ -286,6 +289,7 @@ impl List {
         let mut list = List {
             len: items.len(),
             items: [0; CLONE_MAX],
+            asks: false,
         };
         list.items.get_mut(..items.len())?.copy_from_slice(items);
         Some(list)
@@ -587,7 +591,8 @@ impl<'a> Request<'a> {
             }
             Request::Abandon => Ok(()),
             Request::Clone(list) => {
-                w.u32(list.len as u32)?;
+                let asks = if list.asks { CLONE_ASKS } else { 0 };
+                w.u32(list.len as u32 | asks)?;
                 for &d in list.as_slice() {
                     w.u32(d)?;
                 }
@@ -776,13 +781,16 @@ impl<'a> Request<'a> {
             Method::Cancel => return Some(watch::key(body).map(Request::Cancel)),
             Method::Abandon => Ok(Request::Abandon),
             Method::Clone => (|| {
-                let count = b.u32()? as usize;
+                let count = b.u32()?;
+                let asks = count & CLONE_ASKS != 0;
+                let count = (count & !CLONE_ASKS) as usize;
                 if count > CLONE_MAX {
                     return Err(Status::BadSize);
                 }
                 let mut list = List {
                     len: count,
                     items: [0; CLONE_MAX],
+                    asks,
                 };
                 for item in &mut list.items[..count] {
                     *item = b.u32()?;
@@ -798,6 +806,7 @@ impl<'a> Request<'a> {
                 let mut list = List {
                     len: count,
                     items: [0; CLONE_MAX],
+                    asks: false,
                 };
                 for item in &mut list.items[..count] {
                     *item = b.u32()?;
@@ -1395,6 +1404,13 @@ mod tests {
         let list = List::new(&[1; CLONE_MAX]).unwrap();
         assert_eq!(written(&Request::Clone(list)).len(), 8 + 4 + 64 * 4);
         assert!(List::new(&[1; CLONE_MAX + 1]).is_none());
+        // The mark that the caller sends its identity travels in the count.
+        let mut asking = List::new(&[3, 4]).unwrap();
+        asking.asks = true;
+        assert_eq!(
+            parsed(&written(&Request::Clone(asking))),
+            Ok(Request::Clone(asking))
+        );
     }
 
     #[test]
@@ -1433,6 +1449,7 @@ mod tests {
             let list = List {
                 len: count,
                 items: [7; CLONE_MAX],
+                asks: false,
             };
             written(&Request::CloneMore { birth: 9, list })
         };

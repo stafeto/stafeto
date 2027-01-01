@@ -19,7 +19,8 @@
 //! answering from the generator meanwhile. The number of the device's
 //! reads does not depend on the clients. The seeds that waited for the
 //! first bytes hear of them TELLS a step. CLONE gives a child of a client
-//! a session of the service's own label.
+//! a session of the service's own label until the generator is seeded, and
+//! from then on a copy of one session that all such clones share (#1837).
 //!
 //! Two inputs. The device is the second. The first is the boot seed: init
 //! gives every instance a copy of the page of its own seed (`seed`,
@@ -52,7 +53,7 @@ use abi::{Access, Error, MESSAGE_MAX, ObjectKind, Rights, Source as From};
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use entropy::verify;
+use entropy::verify::{self, OWN, SHARED};
 use entropy::{FIRST_BYTES, Page, RESEED_NS, SEED_MAX, Source, Start};
 use proto_entropy::{Fill, Key, Method, NOT_READY, ROOT_CLONES, Seed, VERSION};
 use proto_init::ServiceArgs;
@@ -75,9 +76,6 @@ const SESSIONS: usize = 320 + ROOT_PLACES;
 /// The clones the service keeps alive at most, for all its clients.
 const CLONES: usize = 320 + ROOT_PLACES;
 const _: () = assert_room(SESSIONS, CLONES, ROOT_CLONES);
-/// The mark of the labels the service gives itself (CLONE): bit 63, which
-/// no label of init has.
-const OWN: u64 = 1 << 63;
 /// The seeds that wait for the device's first bytes, at most; the layer
 /// asks again after a pause when they are all taken.
 const WAITING: usize = 64;
@@ -235,6 +233,11 @@ fn main(_: u64) -> u64 {
             "entropy: no thread to register the root; set-ID starts are refused until it is registered"
         ),
     }
+    // The one handle every CLONE copies once seeded; the service holds it for its life.
+    let rights = Rights::SEND | Rights::TRANSFER | Rights::DUPLICATE;
+    let Ok(shared) = sys::handle_label(&channel, rights, SHARED, level) else {
+        return NOT_REGISTERED;
+    };
     let mut service = Entropy {
         source,
         page,
@@ -246,6 +249,7 @@ fn main(_: u64) -> u64 {
         to_tell: 0,
         notify: Handle::borrowed(rt::abi::Handle(NOTIFY.load(Ordering::Acquire))),
         channel: Handle::borrowed(channel.raw()),
+        shared,
         level,
         _feeder: feeder,
     };
@@ -330,6 +334,8 @@ struct Entropy {
     /// The loop's own copy of its channel with NOTIFY (TELL).
     notify: ManuallyDrop<Handle<Channel>>,
     channel: ManuallyDrop<Handle<Channel>>,
+    /// The session of the label `SHARED`: CLONE gives copies of it once the generator is seeded.
+    shared: Handle<Channel>,
     level: u8,
     _feeder: Handle<Thread>,
 }
@@ -395,12 +401,16 @@ impl Entropy {
         long_answer(r, long::Reply::Armed)
     }
 
-    /// CLONE: a new session for a child of the client, a copy of the
-    /// service's channel with SEND, TRANSFER and a label of the service's
-    /// own; LIMIT_REACHED past the clones of the client or of the service.
+    /// CLONE: a session for a child of the client, a copy of the service's
+    /// channel with SEND and TRANSFER. Once seeded, the label is `SHARED`,
+    /// which takes no place of the service; before, a label of the service's
+    /// own, and LIMIT_REACHED past the clones of the client or of the service.
     fn clone_session(&mut self, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() || !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
+        }
+        if self.shares() {
+            return self.shared_session(r);
         }
         // Charged to the root of the label's tree, as the pipe service does: a chain of clones
         // of one tree stops at `ROOT_CLONES`.
@@ -438,10 +448,32 @@ impl Entropy {
             return Answer::Reply([offered.erase()].into());
         }
         drop(offered);
+        if self.shares() {
+            return self.shared_session(r);
+        }
         let given = self
             .clones
             .give_verified(OWN, proto_entropy::ROOT, ROOT_CLONES);
         self.new_session(r, given)
+    }
+
+    /// Whether clones share one session now: once the generator is seeded, for good.
+    fn shares(&self) -> bool {
+        // Deliberate break (`cargo xtask entropy clones-break`): a place for each clone.
+        self.source.ready() && !cfg!(feature = "break-entropy-own-clones")
+    }
+
+    /// A copy of the session that the clones share.
+    fn shared_session(&mut self, r: &mut Request<'_>) -> Answer {
+        match sys::handle_duplicate(&self.shared, Rights::SEND | Rights::TRANSFER) {
+            Ok(session) => {
+                if r.reply().u32(Status::Ok.code()).is_err() {
+                    return Answer::Status(Status::BadSize);
+                }
+                Answer::Reply([session.erase()].into())
+            }
+            Err(error) => Answer::Status(Status::Kernel(error)),
+        }
     }
 
     /// The session for the clone `given` (a label, or Full): a copy of the

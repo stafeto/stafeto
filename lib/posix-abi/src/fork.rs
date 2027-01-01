@@ -445,9 +445,7 @@ fn parent(window: Option<fn()>, sessions: Sessions) -> Result<i32, i32> {
     let mut buffer = [0; rt::abi::MESSAGE_MAX];
     // The other threads stand while this one is here (`stop_others`), so a wait for a place
     // of the loaders is for a process with no other thread.
-    let mut live = 0;
-    crate::relibc::each_live(|_, _, _| live += 1);
-    let mut reply = match crate::process::send_start(w.as_bytes(), live == 1) {
+    let mut reply = match crate::process::send_start(w.as_bytes(), live_threads() == 1) {
         Ok(reply) => reply,
         Err(_) => {
             sessions.close();
@@ -747,7 +745,7 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
     let result = crate::signals::stop_others()
         .and_then(|()| {
             step(2);
-            sessions()
+            sessions(ask_until(live_threads() == 1))
         })
         .and_then(|sessions| {
             step(3);
@@ -845,7 +843,7 @@ pub(crate) fn clone_errno(status: Status) -> i32 {
 /// clock's, the console input's, the pipe service's with the ends of the
 /// descriptors without FD_CLOFORK, and the entropy service's, each the
 /// process has.
-fn sessions() -> Result<Sessions, i32> {
+fn sessions(until: u64) -> Result<Sessions, i32> {
     sub(1);
     crate::close_driver::settle_all()?;
     let mut out = Sessions::default();
@@ -899,7 +897,7 @@ fn sessions() -> Result<Sessions, i32> {
         let mut ends = [proto_pipe::Endpoint::anonymous(0); proto_pipe::HELD_MAX];
         let count = crate::shared::pipes_kept_by_fork(&mut ends)?;
         if let Some(pipes) = crate::shared::with_files(|fs| Ok(fs.pipes().map(Handle::raw)))? {
-            let clone = pipes_clone(pipes, &ends[..count])?;
+            let clone = pipes_clone(pipes, &ends[..count], until)?;
             out.pipes = clone.into_raw().0;
         }
         sub(7);
@@ -907,7 +905,7 @@ fn sessions() -> Result<Sessions, i32> {
         {
             let mut ends = [0; posix_fs::TTY_KEPT_MAX];
             let count = crate::shared::terminals_kept_by_fork(&mut ends)?;
-            out.terminal = crate::terminal::clone_kept(terminal, Some(&ends[..count]))?
+            out.terminal = crate::terminal::clone_kept(terminal, Some(&ends[..count]), until)?
                 .into_raw()
                 .0;
         }
@@ -922,7 +920,7 @@ fn sessions() -> Result<Sessions, i32> {
         sub(10);
         // The child's sockets: a refusal fails the fork, or the child would
         // hold none of the descriptors it has (the service's end excepted).
-        if let Some(clone) = crate::net::clone_kept(crate::net::kept_by_fork_portions())? {
+        if let Some(clone) = crate::net::clone_kept(crate::net::kept_by_fork_portions(), until)? {
             out.net = clone.into_raw().0;
         }
         sub(11);
@@ -989,12 +987,14 @@ pub(crate) fn entropy_clone() -> Option<Handle<Channel>> {
 pub(crate) fn pipes_clone(
     pipes: rt::abi::Handle,
     ends: &[proto_pipe::Endpoint],
+    until: u64,
 ) -> Result<Handle<Channel>, i32> {
     // The session lives as long as the process's files.
     clone_asking(
         &Handle::<Channel>::borrowed(pipes),
         &crate::ipc::IDENTITY_SENT,
         proto_pipe::ipc::NEED_ID,
+        until,
         |asks, w| {
             proto_pipe::Method::Clone
                 .header()
@@ -1016,19 +1016,62 @@ pub(crate) fn clone_asking(
     session: &Handle<Channel>,
     sent: &AtomicBool,
     need_id: u32,
+    until: u64,
     write: impl Fn(u32, &mut Writer) -> Result<(), i32>,
 ) -> Result<Handle<Channel>, i32> {
     let identity = crate::process::identity();
     let asks = identity.map_or(0, |_| proto_wire::clones::CLONE_ASKS);
     let mut request = Writer::new();
     write(asks, &mut request)?;
+    asking(sent, need_id, identity, until, |identity| match identity {
+        Some(identity) => clone_with(session, request.as_bytes(), identity),
+        None => rt::service::clone_session(session, request.as_bytes()),
+    })
+    .map_err(|status| {
+        if status.code() == need_id {
+            crate::constants::EAGAIN
+        } else {
+            clone_errno(status)
+        }
+    })
+}
+
+/// How long the services of one fork or spawn may go on asking for an identity they were sent, all
+/// of them together by the monotonic clock, and the longest pause between two requests. A service
+/// asks the process service, whose answer waits behind the calls of every other program: beside a
+/// flood of them on a slow machine it took longer than 31 ms (#1837). The other threads of a
+/// process stand while one forks (`stop_others`), so a fork beside them waits ASK_WAIT_THREADS.
+const ASK_WAIT: u64 = 1_000_000_000;
+const ASK_WAIT_THREADS: u64 = 50_000_000;
+const ASK_PAUSE_MOST: i64 = 16_000_000;
+
+/// The time until which the services of a fork or spawn that begins now may ask: `alone` when no
+/// other thread stands for it.
+pub(crate) fn ask_until(alone: bool) -> u64 {
+    let wait = if alone { ASK_WAIT } else { ASK_WAIT_THREADS };
+    rt::time::ticks_to_ns(rt::time::now()).saturating_add(wait)
+}
+
+/// The live threads of the process, the caller among them.
+fn live_threads() -> u32 {
+    let mut live = 0;
+    crate::relibc::each_live(|_, _, _| live += 1);
+    live
+}
+
+/// The exchange of `clone_asking` around one CLONE that `clone` sends, with the identity or
+/// without it. A service that still asks at the time `until` (`ask_until`) ends it with `need_id`.
+pub(crate) fn asking<T>(
+    sent: &AtomicBool,
+    need_id: u32,
+    identity: Option<&Handle<Channel>>,
+    until: u64,
+    clone: impl Fn(Option<&Handle<Channel>>) -> Result<T, Status>,
+) -> Result<T, Status> {
     let mut attach = !sent.load(Ordering::Acquire);
-    let mut pause_ms = 1;
+    let mut pause = 1_000_000;
     loop {
-        let result = match identity.filter(|_| attach) {
-            Some(identity) => clone_with(session, request.as_bytes(), identity),
-            None => rt::service::clone_session(session, request.as_bytes()),
-        };
+        let result = clone(identity.filter(|_| attach));
         match result {
             Err(status) if status.code() == need_id && !attach && identity.is_some() => {
                 sent.store(false, Ordering::Release);
@@ -1037,12 +1080,12 @@ pub(crate) fn clone_asking(
             // The identity went with the request and the service could not have it vouched
             // for now: the request goes again, with pauses of 1 to 16 ms, and then EAGAIN.
             Err(status) if status.code() == need_id && identity.is_some() => {
-                if pause_ms > 16 {
-                    return Err(crate::constants::EAGAIN);
+                if rt::time::ticks_to_ns(rt::time::now()) >= until {
+                    return Err(status);
                 }
                 // fork has no EINTR: a signal only makes the pause shorter.
-                let _ = crate::threads::sleep::pause(pause_ms * 1_000_000);
-                pause_ms *= 2;
+                let _ = crate::threads::sleep::pause(pause);
+                pause = (pause * 2).min(ASK_PAUSE_MOST);
             }
             Ok(clone) => {
                 if attach && identity.is_some() {
@@ -1050,7 +1093,7 @@ pub(crate) fn clone_asking(
                 }
                 return Ok(clone);
             }
-            Err(status) => return Err(clone_errno(status)),
+            Err(status) => return Err(status),
         }
     }
 }
@@ -1062,6 +1105,16 @@ pub(crate) fn clone_with(
     request: &[u8],
     identity: &Handle<Channel>,
 ) -> Result<Handle<Channel>, Status> {
+    clone_word_with(session, request, identity).map(|(clone, _)| clone)
+}
+
+/// `clone_with` for a service whose reply has a word after the status (the network
+/// service's birth, `rt::service::clone_session_word`), 0 when it has none.
+pub(crate) fn clone_word_with(
+    session: &Handle<Channel>,
+    request: &[u8],
+    identity: &Handle<Channel>,
+) -> Result<(Handle<Channel>, u32), Status> {
     let rights = rt::abi::Rights::NOTIFY | rt::abi::Rights::TRANSFER | rt::abi::Rights::DUPLICATE;
     let mut reply = loop {
         let copy = rt::sys::handle_duplicate(identity, rights).map_err(Status::Kernel)?;
@@ -1073,8 +1126,13 @@ pub(crate) fn clone_with(
         }
     };
     let mut buffer = [0; MESSAGE_MAX];
-    match Status::from_code(Reader::new(reply.bytes(&mut buffer)).u32()?) {
-        Status::Ok => reply.handles.take::<Channel>(0).map_err(Status::Kernel),
+    let mut body = Reader::new(reply.bytes(&mut buffer));
+    match Status::from_code(body.u32()?) {
+        Status::Ok => {
+            let word = body.u32().unwrap_or(0);
+            let clone = reply.handles.take::<Channel>(0).map_err(Status::Kernel)?;
+            Ok((clone, word))
+        }
         status => Err(status),
     }
 }

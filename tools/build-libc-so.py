@@ -130,7 +130,9 @@ ENTRY_NAMES = ["stafeto_start"]
 # The hooks of the probes in the layer. probe/libc.so exports them, libc.so keeps them local; both
 # are linked from the same two archives.
 PROBE_HOOKS = ["stafeto_fast_probe_crash", "stafeto_probe_heap", "stafeto_probe_image",
-               "stafeto_probe_native_thread", "stafeto_probe_watch_builds",
+               "stafeto_probe_clones_fill", "stafeto_probe_native_thread", "stafeto_probe_net_askers_make",
+               "stafeto_probe_net_askers_ask",
+               "stafeto_probe_watch_builds",
                "stafeto_window_hints_sent"]
 # No name of this shape leaves libc.so, whatever put it on the list.
 PROBE_NAME = re.compile(r"stafeto_(\w+_)?probe_")

@@ -139,6 +139,7 @@ fn main(_: u64) -> u64 {
         "fill" => measure_fill(&client, &start).and_then(|()| stop_clean(&client)),
         "first-write" => first_write(&client, &start),
         "lease" => lease::run(&client, &start),
+        "lost" => lost(&client, &start),
         _ => Err("unknown mode"),
     };
     match result {
@@ -387,6 +388,49 @@ impl Client {
         self.close(handle)?;
         Ok(Some(if n == 0 { u32::MAX } else { value }))
     }
+}
+
+/// What the first block of the file of `lost` begins with: the point the probes of the disk
+/// service strike at (services/nvme, `probe-cache-*`).
+const MARKER: &[u8] = b"STAFETO-PROBE-CACHE";
+/// The tries of a write after the FSYNC: the data service may be mounting the volume again.
+const AGAIN: u32 = 200;
+
+/// The writer of the cache rows of `cargo xtask data-probe reconnect` (stafeto#1768): a file
+/// written and synced while the disk service loses its cache or its controller. It says what
+/// FSYNC answered, then writes the file anew, which has to succeed.
+fn lost(c: &Client, start: &rt::startup::Startup) -> Result<(), Fail> {
+    let path = b"/lost";
+    let handle = wire(
+        c.open(path, p::WRITE | p::CREATE | p::TRUNCATE),
+        "lost: open",
+    )?;
+    let mut chunk = [0u8; 900];
+    chunk[..MARKER.len()].copy_from_slice(MARKER);
+    for _ in 0..20 {
+        wire(c.call(|w| p::write(handle, &chunk, w)), "lost: write")?;
+        chunk = [1; 900];
+    }
+    match c.call(|w| p::handle_call(Method::Fsync, handle, w)) {
+        Ok(_) => rt::println!("data-probe: lost: fsync answers success"),
+        Err(Status::Unknown(p::IO)) => rt::println!("data-probe: lost: fsync answers EIO"),
+        Err(status) => rt::println!("data-probe: lost: fsync answers {}", status.code()),
+    }
+    // The data service that met the failed FLUSH ends and mounts the volume again: the program
+    // goes on with a new session and opens again.
+    let _ = c.close(handle);
+    let level = sys::thread_info(&start.thread).map_or(1, |info| info.base);
+    for _ in 0..AGAIN {
+        sleep(level, 50_000_000);
+        let Ok(session) = rt::service::connect(&start.parent, "datafs") else {
+            continue;
+        };
+        if (Client { session }).put(path, 16 * 1024, 5).is_ok() {
+            rt::println!("data-probe: lost: a write after it is synced");
+            return Ok(());
+        }
+    }
+    Err("lost: no write succeeds after the FSYNC")
 }
 
 /// The bytes of a file of the series: from the offset and the step's salt.

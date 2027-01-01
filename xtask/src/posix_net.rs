@@ -26,7 +26,7 @@ use crate::{
 
 /// The checks of `posix-net` for stages P4a-1, P4a-2, P4a-3 and P4b-1, in the order the
 /// program runs them.
-pub const CHECKS: [&str; 74] = [
+pub const CHECKS: [&str; 77] = [
     "limits",
     "nofile-low",
     "rcvbuf-tiers",
@@ -101,6 +101,9 @@ pub const CHECKS: [&str; 74] = [
     "wait-churn",
     "home-fork",
     "reap-queue",
+    "clone-share",
+    "stale-asks",
+    "moved-asks",
 ];
 
 /// The check of the stack instances (`cargo xtask posix-net instances`): one worker on each CPU
@@ -108,6 +111,10 @@ pub const CHECKS: [&str; 74] = [
 /// answers it, and each says the instance that holds its session (the one on its CPU) and how many
 /// of its calls came from another CPU (none).
 pub const SOLO: &str = "instances";
+
+/// The other check that runs alone: a second user's fork beside a flood of the process
+/// service (#1837), `cargo xtask posix-net flood-fork`.
+const FLOOD_FORK: &str = "flood-fork";
 
 /// The image of the run with the counted steps of the network service and
 /// the pipe service (the passes of SCM_RIGHTS wait there).
@@ -177,6 +184,8 @@ fn checks(
     // of the list of the full run).
     let wanted: Vec<&str> = if only.as_deref() == Some(SOLO) {
         vec![SOLO]
+    } else if only.as_deref() == Some(FLOOD_FORK) {
+        vec![FLOOD_FORK]
     } else {
         CHECKS
             .iter()
@@ -225,6 +234,24 @@ fn checks(
 
 /// `cargo xtask posix-net [steps] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["clone-share-smp"] {
+        return clone_share_smp();
+    }
+    if args == ["clone-share-break"] {
+        return clone_share_break();
+    }
+    if args == [FLOOD_FORK] {
+        return flood_fork_smp();
+    }
+    if args == ["stale-asks-break"] {
+        return stale_asks_break();
+    }
+    if args == ["moved-asks"] {
+        return probe_only(&qemu::VIRT, false, Some("moved-asks".to_owned()));
+    }
+    if args == ["moved-asks-break"] {
+        return moved_asks_break();
+    }
     if args == ["boundaries"] {
         crate::limits::host()?;
         return probe_only(&qemu::VIRT, false, Some("boundaries".into()));
@@ -252,6 +279,124 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
     probe_only(machine, steps, std::env::var("POSIX_NET_ONLY").ok())
 }
 
+/// The check of the users' shares of the network service's clones (#1837).
+const CLONE_SHARE: &str = "clone-share";
+
+/// The programs of the break of `clone-share`: netd counts a clone for no user. The image keeps
+/// the name of the network image, which says what goes into it beside the programs.
+fn clone_break_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        for program in &mut programs {
+            if program.0 == "netd" {
+                program.3 = &["instances-2", "break-net-clone-share"];
+            }
+        }
+        programs
+    })
+}
+
+/// `clone-share` on two CPUs: the flood and the forks on the instance of the second one, away
+/// from the home of the sessions the children start with.
+pub fn clone_share_smp() -> Result<(), String> {
+    qemu::on_cpus(2, || {
+        probe_run(&qemu::VIRT, false, Some(CLONE_SHARE.to_owned()))
+    })
+}
+
+/// The deliberate break `break-net-clone-share`: with no share of a user, the flood takes the
+/// tree and the fork of the superuser beside it fails.
+pub fn clone_share_break() -> Result<(), String> {
+    let run = probe_image(
+        &qemu::VIRT,
+        false,
+        Some(CLONE_SHARE.to_owned()),
+        (net::IMAGE, clone_break_programs()),
+    );
+    match run {
+        Err(why) if why.contains("clone-share failed: error == 0") => {
+            println!("posix-net clone-share break: {why}");
+            Ok(())
+        }
+        Err(why) => Err(format!(
+            "the break of clone-share failed in another way: {why}"
+        )),
+        Ok(()) => Err("clone-share passed with break-net-clone-share".into()),
+    }
+}
+
+/// The programs of the break of `stale-asks`: netd keeps an answer until its session takes it.
+fn stale_break_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        for program in &mut programs {
+            if program.0 == "netd" {
+                program.3 = &["instances-2", "break-net-stale-asks"];
+            }
+        }
+        programs
+    })
+}
+
+/// The deliberate break `break-net-stale-asks`: the sessions that asked and went silent keep
+/// every place of the queue, and the fork of the superuser fails.
+pub fn stale_asks_break() -> Result<(), String> {
+    let run = probe_image(
+        &qemu::VIRT,
+        false,
+        Some("stale-asks".to_owned()),
+        (net::IMAGE, stale_break_programs()),
+    );
+    match run {
+        Err(why) if why.contains("stale-asks failed: socket_and_fork(0") => {
+            println!("posix-net stale-asks break: {why}");
+            Ok(())
+        }
+        Err(why) => Err(format!(
+            "the break of stale-asks failed in another way: {why}"
+        )),
+        Ok(()) => Err("stale-asks passed with break-net-stale-asks".into()),
+    }
+}
+
+/// The programs of the break of `moved-asks`: netd charges a session whose credentials moved
+/// as one that no answer ever came for.
+fn moved_break_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        for program in &mut programs {
+            if program.0 == "netd" {
+                program.3 = &["instances-2", "break-net-moved-asks"];
+            }
+        }
+        programs
+    })
+}
+
+/// The deliberate break `break-net-moved-asks`: the sessions that keep asking with moved
+/// credentials hold every place of the queue, and the fork of the superuser fails.
+pub fn moved_asks_break() -> Result<(), String> {
+    let run = probe_image(
+        &qemu::VIRT,
+        false,
+        Some("moved-asks".to_owned()),
+        (net::IMAGE, moved_break_programs()),
+    );
+    match run {
+        Err(why) if why.contains("moved-asks failed: socket_and_fork(0") => {
+            println!("posix-net moved-asks break: {why}");
+            Ok(())
+        }
+        Err(why) => Err(format!(
+            "the break of moved-asks failed in another way: {why}"
+        )),
+        Ok(()) => Err("moved-asks passed with break-net-moved-asks".into()),
+    }
+}
+
 /// The check `wait-churn` on two CPUs, where the answers to a wait come late
 /// from the other CPU (stafeto-design#569).
 pub fn wait_churn_smp() -> Result<(), String> {
@@ -264,6 +409,13 @@ pub fn wait_churn_smp() -> Result<(), String> {
 /// worker stands on each.
 pub fn instances_smp() -> Result<(), String> {
     qemu::on_cpus(2, || probe_only(&qemu::VIRT, false, Some(SOLO.to_owned())))
+}
+
+/// `flood-fork` on four CPUs.
+pub fn flood_fork_smp() -> Result<(), String> {
+    qemu::on_cpus(4, || {
+        probe_only(&qemu::VIRT, false, Some(FLOOD_FORK.to_owned()))
+    })
 }
 
 fn probe_only(
@@ -479,6 +631,33 @@ fn probe_run(
     steps: bool,
     only: Option<String>,
 ) -> Result<(), String> {
+    let image = if steps {
+        (STEPS_IMAGE, steps_programs())
+    } else {
+        (net::IMAGE, net::programs())
+    };
+    probe_image(machine, steps, only, image)
+}
+
+/// The thread of netd that asks the process service says the level the kernel holds it at.
+fn require_root_level(lines: &[String]) -> Result<(), String> {
+    let want = format!(
+        "net: the thread of the root runs at level {}",
+        levels::NETD_ROOTS.level
+    );
+    if lines.iter().any(|l| l.ends_with(&want)) {
+        Ok(())
+    } else {
+        Err(format!("no line {want:?}"))
+    }
+}
+
+fn probe_image(
+    machine: &'static qemu::Machine,
+    steps: bool,
+    only: Option<String>,
+    (name, programs): (&'static str, &'static [crate::ImageProgram]),
+) -> Result<(), String> {
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
     }
@@ -486,11 +665,6 @@ fn probe_run(
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let (name, programs) = if steps {
-        (STEPS_IMAGE, steps_programs())
-    } else {
-        (net::IMAGE, net::programs())
-    };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
@@ -508,6 +682,7 @@ fn probe_run(
         let address = net_curl::lease_address(&lease).ok_or(format!("the lease line {lease:?}"))?;
         run.expect("# ", DIALOG_STEP)?;
         net_probe::require_budget_lines(run.lines())?;
+        require_root_level(run.lines())?;
         checks(
             &mut run,
             &address,

@@ -255,6 +255,22 @@ mod tests {
                     datafs::server::SESSIONS as u64,
                 ),
                 (
+                    "Sessions of one user other than 0 in the data file service",
+                    datafs::admit::USER_MOST as u64,
+                ),
+                (
+                    "Sessions of the data file service cloned before a BIND, for user 0 or for nobody",
+                    datafs::admit::UNNAMED_MOST as u64,
+                ),
+                (
+                    "Sessions of one user other than 0 in the layer service",
+                    source_const("services/layerd/src/sessions.rs", "USER_MOST"),
+                ),
+                (
+                    "Sessions cloned before a BIND, for user 0 or for nobody",
+                    source_const("services/layerd/src/sessions.rs", "UNNAMED_MOST"),
+                ),
+                (
                     "Descriptions open in the data file service",
                     datafs::server::DESCRIPTIONS as u64,
                 ),
@@ -268,7 +284,7 @@ mod tests {
                     datafs::DIRS as u64,
                 ),
                 (
-                    "Clones of one process tree in the data file service",
+                    "Clones of one client of init in the data file service",
                     datafs::server::ROOT_CLONES as u64,
                 ),
                 (

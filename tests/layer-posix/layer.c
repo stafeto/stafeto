@@ -5273,6 +5273,189 @@ static int launcher(void) {
     return status == 0 ? 0 : 20;
 }
 
+/* ---- the shares of the users in the layer service's sessions (the role "cloneshare", `cargo
+ * xtask layer-posix clone-share`, #1837) ----
+ *
+ * User 1000 takes every session the service gives it, first by CLONE and then by SESSION through
+ * the root. Beside it the superuser still forks with a directory of the layered root open, and so
+ * does user 1001. */
+extern int lp_fill(unsigned kind, int *refusal);
+
+enum { CS_CHAIN, CS_BOUND_CHAIN, CS_SESSION, CS_OWN };
+/* `layerd::sessions`: PER_PROCESS, UNNAMED_MOST and USER_MOST. */
+enum { CS_PER_PROCESS = 16, CS_UNNAMED = 32, CS_USER = 112, CS_HOLDERS = 3 };
+
+struct cs_held {
+    pid_t pid;
+    int release;
+    int made[3];
+};
+
+/* A child of user 1000 that takes what `kinds` name (-1 ends them), says how many of each and
+ * keeps them until its pipe closes. It is forked while the parent has a directory of the layered
+ * root open, so it starts with a clone of the parent's session that nobody bound. */
+static int cs_holder(const int *kinds, struct cs_held *held) {
+    int up[2], down[2];
+    held->pid = -1;
+    held->release = -1;
+    memset(held->made, 0, sizeof held->made);
+    if (pipe(up) != 0 || pipe(down) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        int error = errno;
+        close(up[0]);
+        close(up[1]);
+        close(down[0]);
+        close(down[1]);
+        errno = error;
+        return -1;
+    }
+    if (pid == 0) {
+        close(up[0]);
+        close(down[1]);
+        int made[3] = {-2, -2, -2};
+        if (setgid(1000) == 0 && setuid(1000) == 0) {
+            for (int i = 0; i < 3 && kinds[i] >= 0; i++) {
+                int refusal = 0;
+                made[i] = lp_fill(kinds[i], &refusal);
+                printf("layer-posix: clone-share: user 1000 took %d by fill %d (errno %d)\n",
+                       made[i], kinds[i], refusal);
+            }
+        }
+        fflush(stdout);
+        if (write(up[1], made, sizeof made) != sizeof made) _exit(2);
+        char go;
+        _exit(read(down[0], &go, 1) == 0 ? 0 : 3);
+    }
+    close(up[1]);
+    close(down[0]);
+    if (read(up[0], held->made, sizeof held->made) != sizeof held->made) return -1;
+    close(up[0]);
+    held->pid = pid;
+    held->release = down[1];
+    return 0;
+}
+
+static int cs_end(const struct cs_held *held) {
+    int status = 0;
+    close(held->release);
+    return waitpid(held->pid, &status, 0) == held->pid && WIFEXITED(status)
+                   && WEXITSTATUS(status) == 0 ? 0 : -1;
+}
+
+/* A child of `uid` that opens a directory of the layered root, forks and waits: 0, or the errno
+ * of the step that failed. */
+static int cs_fork(uid_t uid) {
+    pid_t pid = fork();
+    if (pid < 0) return errno;
+    if (pid == 0) {
+        if (uid != 0 && (setgid(uid) != 0 || setuid(uid) != 0)) _exit(100);
+        int dir = open("/etc", O_RDONLY | O_DIRECTORY);
+        if (dir < 0) _exit(errno);
+        pid_t kid = fork();
+        if (kid < 0) _exit(errno);
+        if (kid == 0) _exit(0);
+        int status = 0;
+        _exit(waitpid(kid, &status, 0) == kid && status == 0 ? 0 : ECHILD);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return ECHILD;
+    return WEXITSTATUS(status);
+}
+
+static int cs_forks_beside(const char *flood) {
+    int root = cs_fork(0), other = cs_fork(1001);
+    printf("layer-posix: clone-share: beside the %s a fork of the superuser: errno %d, of user 1001: errno %d\n",
+           flood, root, other);
+    return root == 0 && other == 0 ? 0 : 1;
+}
+
+static int cs_by_clone(void) {
+    static const int kinds[3] = {CS_OWN, CS_CHAIN, CS_BOUND_CHAIN};
+    struct cs_held held;
+    LP_CHECK(cs_holder(kinds, &held) == 0);
+    /* The clones of an unbound session count against that session: the superuser, who made it,
+     * still forks, whatever the child takes. */
+    int forks = cs_forks_beside("clones");
+    LP_CHECK(cs_end(&held) == 0);
+    LP_CHECK(forks == 0);
+    LP_CHECK(held.made[0] == CS_PER_PROCESS);
+    LP_CHECK(held.made[1] == CS_UNNAMED - CS_PER_PROCESS);
+    /* The user's share holds the session BIND moved to it beside the chain's. */
+    LP_CHECK(held.made[2] == CS_USER - 1);
+    return 0;
+}
+
+/* What one attempt of cs_by_session saw. */
+struct cs_sessions {
+    int forks, sessions, rest, last, started;
+};
+
+/* Three processes take their 16 by SESSION, a chain of CLONE takes what is left of the user's
+ * share, and a fourth process is refused at its first SESSION: SESSION is counted for the user.
+ * The pool of this image has room for eight processes, so five stand beside the forks. */
+static int cs_sessions_once(struct cs_sessions *saw) {
+    static const int by_session[3] = {CS_SESSION, -1, -1};
+    static const int by_clone[3] = {CS_BOUND_CHAIN, -1, -1};
+    struct cs_held held[CS_HOLDERS + 2];
+    const int holders = CS_HOLDERS + 2;
+    memset(saw, 0, sizeof *saw);
+    /* A holder that does not start, as under the break, leaves the forks beside the others. */
+    int started = 0;
+    while (started < holders
+           && cs_holder(started == CS_HOLDERS ? by_clone : by_session, &held[started]) == 0)
+        started++;
+    saw->started = started == holders;
+    for (int i = 0; i < started && i < CS_HOLDERS; i++) saw->sessions += held[i].made[0];
+    if (started > CS_HOLDERS) saw->rest = held[CS_HOLDERS].made[0];
+    if (saw->started) saw->last = held[CS_HOLDERS + 1].made[0];
+    printf("layer-posix: clone-share: user 1000 holds %d by SESSION, %d by CLONE and %d more by SESSION\n",
+           saw->sessions, saw->rest, saw->last);
+    saw->forks = cs_forks_beside("sessions");
+    /* A holder has the pipe ends of those forked before it: the last one goes first. */
+    for (int i = started - 1; i >= 0; i--) LP_CHECK(cs_end(&held[i]) == 0);
+    return 0;
+}
+
+/* The session BIND moved to the user is the one more of its share. */
+static int cs_counts_right(const struct cs_sessions *saw) {
+    return saw->sessions == CS_HOLDERS * CS_PER_PROCESS
+           && saw->rest == CS_USER - saw->sessions - 1 && saw->last == 0;
+}
+
+static int cs_by_session(void) {
+    struct cs_sessions saw;
+    /* The sessions of the check before may still be closing, and count for the user until the
+     * service has heard of each: the attempt repeats for 5 s at the most. */
+    for (int attempt = 0;; attempt++) {
+        LP_CHECK(cs_sessions_once(&saw) == 0);
+        if (saw.forks != 0 || !saw.started || cs_counts_right(&saw) || attempt == 50) break;
+        struct timespec pause = {0, 100 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    LP_CHECK(saw.forks == 0);
+    LP_CHECK(saw.started);
+    LP_CHECK(cs_counts_right(&saw));
+    return 0;
+}
+
+static int cloneshare_first(void) {
+    int dir = open("/etc", O_RDONLY | O_DIRECTORY);
+    if (dir < 0) {
+        printf("layer-posix: clone-share: no directory of the root, errno %d\n", errno);
+        return 21;
+    }
+    run_check("a user that clones leaves the others their forks", cs_by_clone);
+    run_check("a user that takes sessions leaves the others their forks", cs_by_session);
+    close(dir);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: clone share checks passed\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 2 && strcmp(argv[1], "child-list") == 0) return child_list(argv);
     if (argc > 1 && strcmp(argv[1], "exit0") == 0) return 0;
@@ -5295,6 +5478,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "lend-walk") == 0) return lend_walk_first();
     if (argc > 1 && strcmp(argv[1], "lend-kill") == 0) return lend_kill_first();
     if (argc > 1 && strcmp(argv[1], "bare") == 0) return bare_first();
+    if (argc > 1 && strcmp(argv[1], "cloneshare") == 0) return cloneshare_first();
     if (argc > 1 && strcmp(argv[1], "growth") == 0) return growth_first();
     if (argc > 1 && strcmp(argv[1], "write") == 0) return write_first();
     if (argc > 1 && strcmp(argv[1], "reread") == 0) return reread_first();

@@ -5,6 +5,11 @@
 
 #![no_std]
 
+use proto_init::cache_debt;
+
+#[cfg(test)]
+mod model_tests;
+
 /// Whether the service keeps its timer armed: while a command is out, and while the controller
 /// is not up (a reset in place runs the bring-up again, one register access a step, and the
 /// steps need the timer when no interrupt and no request comes).
@@ -17,6 +22,116 @@ pub const fn timer_wanted(inflight: u32, up: bool) -> bool {
 /// controller, and a new instance would answer a FLUSH with success over that loss.
 pub const fn exits_on_failure(vwc: bool) -> bool {
     !vwc || cfg!(feature = "break-nvme-exit-with-cache")
+}
+
+/// What a volatile write cache may owe the client (proto_blk, "a cache that may have been lost").
+/// A reset of the controller that no confirmed shutdown came before may drop writes the device
+/// had answered; the client is told by one FLUSH that answers IO. Writes to a disk with no
+/// volatile cache owe nothing. A debt once made or carried stands whatever the controller says of
+/// its cache later.
+#[derive(Clone, Copy, Debug)]
+pub struct Debt {
+    vwc: bool,
+    /// A write ended well since the last FLUSH that did.
+    unflushed: bool,
+    /// The next FLUSH answers IO.
+    owed: bool,
+    /// A FLUSH was answered IO for the debt and the client has sent nothing since: the answer
+    /// may not have reached it, so the word still says the debt is owed.
+    telling: bool,
+    /// The losses so far, and their count when the last FLUSH went to the controller.
+    losses: u32,
+    sent: u32,
+}
+
+impl Debt {
+    /// `left` is the word init seeded (`proto_init::cache_debt`): an earlier instance owed the
+    /// error, or its cache was never committed.
+    pub const fn new(vwc: bool, left: u32) -> Debt {
+        Debt {
+            vwc,
+            unflushed: false,
+            owed: left & cache_debt::OWED != 0
+                && (vwc || !cfg!(feature = "break-nvme-carried-needs-cache")),
+            telling: false,
+            losses: 0,
+            sent: 0,
+        }
+    }
+
+    /// The controller says whether its cache is volatile, at each bring-up.
+    pub fn cache(&mut self, vwc: bool) {
+        if !cfg!(feature = "break-nvme-vwc-kept") {
+            self.vwc = vwc;
+        }
+    }
+
+    /// A WRITE ended well.
+    pub fn written(&mut self) {
+        self.unflushed |= self.vwc;
+    }
+
+    /// A FLUSH ended well.
+    pub fn flushed(&mut self) {
+        self.unflushed = false;
+    }
+
+    /// The controller is reset, or given up: what was not flushed may be gone.
+    pub fn lost(&mut self) {
+        if self.unflushed && !cfg!(feature = "break-nvme-reset-forgets") {
+            self.unflushed = false;
+            self.owed = true;
+            self.losses = self.losses.wrapping_add(1);
+        }
+    }
+
+    /// Whether this FLUSH answers IO, without going to the controller; true once at most for a
+    /// loss.
+    pub fn take(&mut self) -> bool {
+        let owed = core::mem::replace(&mut self.owed, false);
+        self.telling(owed);
+        owed
+    }
+
+    /// A FLUSH went to the controller.
+    pub fn sent(&mut self) {
+        self.sent = self.losses;
+    }
+
+    /// The client was told IO for the FLUSH that went: a reset that interrupted it is settled.
+    /// A loss after that reset, of writes the FLUSH never covered, stays owed.
+    pub fn told(&mut self) {
+        if self.losses == self.sent.wrapping_add(1) && !cfg!(feature = "break-nvme-told-still-owed")
+        {
+            let owed = core::mem::replace(&mut self.owed, false);
+            self.telling(owed);
+        }
+    }
+
+    fn telling(&mut self, owed: bool) {
+        self.telling |= owed && !cfg!(feature = "break-nvme-told-before-heard");
+    }
+
+    /// The client of the disk sent a request: it has the answer that told it. True when the word
+    /// changed. A crash between the answer and this request tells the loss a second time.
+    pub fn heard(&mut self) -> bool {
+        core::mem::replace(&mut self.telling, false)
+    }
+
+    /// The word init reads once the instance ended (`proto_init::cache_debt`).
+    pub const fn word(&self) -> u32 {
+        let unflushed = if self.unflushed {
+            cache_debt::UNFLUSHED
+        } else {
+            0
+        };
+        let owed = if self.owed || self.telling {
+            cache_debt::OWED
+        } else {
+            0
+        };
+        unflushed | owed
+    }
 }
 
 /// Where the physical addresses of the DMA objects end in the own arguments (two words); the
@@ -285,5 +400,158 @@ mod exit_rule {
     fn a_service_with_a_volatile_cache_stays_when_its_controller_fails() {
         assert!(super::exits_on_failure(false));
         assert!(!super::exits_on_failure(true));
+    }
+}
+
+#[cfg(test)]
+mod debt {
+    use super::*;
+    use proto_init::cache_debt::{OWED, UNFLUSHED, carried};
+
+    fn cached() -> Debt {
+        Debt::new(true, 0)
+    }
+
+    #[test]
+    fn a_reset_after_a_write_owes_one_flush_the_error() {
+        let mut debt = cached();
+        debt.written();
+        assert_eq!(debt.word(), UNFLUSHED);
+        debt.lost();
+        assert_eq!(debt.word(), OWED);
+        assert!(debt.take(), "the loss is not told");
+        assert!(!debt.take(), "the loss is told twice");
+        assert!(debt.heard());
+        assert_eq!(debt.word(), 0);
+    }
+
+    #[test]
+    fn a_reset_with_nothing_unflushed_owes_nothing() {
+        let mut debt = cached();
+        debt.lost();
+        assert!(!debt.take());
+        debt.written();
+        debt.flushed();
+        debt.lost();
+        assert!(!debt.take());
+        assert_eq!(debt.word(), 0);
+    }
+
+    #[test]
+    fn writes_of_a_disk_with_no_volatile_cache_owe_nothing() {
+        let mut debt = Debt::new(false, UNFLUSHED);
+        assert!(!debt.take());
+        debt.written();
+        assert_eq!(debt.word(), 0);
+        debt.lost();
+        assert!(!debt.take());
+        assert!(!carried(debt.word(), true));
+        assert!(!carried(debt.word(), false));
+    }
+
+    #[test]
+    fn a_carried_debt_stands_whatever_the_controller_says_of_its_cache() {
+        let mut debt = Debt::new(false, OWED);
+        assert!(debt.take(), "the carried debt is dropped");
+    }
+
+    #[test]
+    fn a_reset_that_finds_a_cache_turned_on_owes_for_the_writes_after_it() {
+        let mut debt = Debt::new(false, 0);
+        debt.cache(true);
+        debt.written();
+        debt.lost();
+        assert!(
+            debt.take(),
+            "the cache the controller reports now is not seen"
+        );
+    }
+
+    #[test]
+    fn the_word_owes_until_the_client_has_heard() {
+        let mut debt = cached();
+        debt.written();
+        debt.lost();
+        assert!(!debt.heard(), "nothing was told yet");
+        assert!(debt.take());
+        assert_eq!(
+            debt.word(),
+            OWED,
+            "a crash before the client hears drops the debt"
+        );
+        assert!(debt.heard());
+        assert_eq!(debt.word(), 0);
+        debt.written();
+        debt.sent();
+        debt.lost();
+        debt.told();
+        assert_eq!(
+            debt.word(),
+            OWED,
+            "a crash before the client hears drops the debt"
+        );
+        assert!(debt.heard());
+        assert_eq!(debt.word(), 0);
+    }
+
+    #[test]
+    fn a_flush_the_reset_interrupted_and_told_settles_it() {
+        let mut debt = cached();
+        debt.written();
+        debt.sent();
+        debt.lost();
+        debt.told();
+        assert!(!debt.take(), "the client was told already");
+    }
+
+    #[test]
+    fn a_flush_the_reset_interrupted_and_not_told_stays_owed() {
+        let mut debt = cached();
+        debt.written();
+        debt.sent();
+        debt.lost();
+        assert_eq!(debt.word(), OWED);
+        assert!(debt.take());
+    }
+
+    #[test]
+    fn a_flush_that_failed_by_itself_settles_no_later_loss() {
+        let mut debt = cached();
+        debt.written();
+        debt.sent();
+        debt.told();
+        debt.lost();
+        assert!(debt.take());
+    }
+
+    #[test]
+    fn an_old_answer_settles_no_second_loss() {
+        let mut debt = cached();
+        debt.written();
+        debt.sent();
+        debt.lost();
+        debt.written();
+        debt.lost();
+        debt.told();
+        assert!(
+            debt.take(),
+            "the second loss is not covered by the first answer"
+        );
+    }
+
+    #[test]
+    fn the_word_carries_the_error_to_the_next_instance() {
+        // A crash after a confirmed shutdown: the cache was committed.
+        let mut debt = cached();
+        debt.written();
+        assert!(!carried(debt.word(), false));
+        // With the shutdown left out it was not.
+        assert!(carried(debt.word(), true));
+        let mut next = Debt::new(true, OWED);
+        assert_eq!(next.word(), OWED, "an end before the FLUSH keeps the debt");
+        assert!(carried(next.word(), false));
+        assert!(next.take());
+        assert!(next.heard());
+        assert!(!carried(next.word(), false));
     }
 }

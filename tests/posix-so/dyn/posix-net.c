@@ -4018,6 +4018,192 @@ static int readfile(const char *path, int rounds)
 	return 0;
 }
 
+/* ---------------------------------------------------------------- the shares of the users
+ * (#1837): user 1000 takes every clone the network service gives it, by a chain that no fork
+ * bounds. Beside it the superuser still makes a socket and forks, and so does user 1001. On two
+ * CPUs all of them stand on the second one, whose instance is away from the home of the sessions
+ * they start with: this process makes no socket, so each child asks for its home itself. */
+extern int stafeto_probe_clones_fill(unsigned service, int identified, int *refusal);
+
+enum { NET_CLONES = 3, USER_SHARE = 192, UNNAMED_SHARE = 48 };
+
+struct filled {
+	int home, named, named_refusal, unnamed, unnamed_refusal;
+};
+
+static void on_last_cpu(void)
+{
+	cpu_set_t all, one;
+	REQUIRE(sched_getaffinity(0, sizeof all, &all) == 0);
+	int last = -1;
+	for (int cpu = 0; cpu < CPU_SETSIZE; cpu++)
+		if (CPU_ISSET(cpu, &all))
+			last = cpu;
+	REQUIRE(last >= 0);
+	CPU_ZERO(&one);
+	CPU_SET(last, &one);
+	REQUIRE(sched_setaffinity(0, sizeof one, &one) == 0);
+}
+
+/* A child of `uid` that makes a socket, forks and waits for its child: 0, or the errno of the
+ * step that failed. */
+static int socket_and_fork(uid_t uid, const char *who)
+{
+	pid_t pid = fork();
+	if (pid < 0) {
+		int error = errno;
+		printf("posix-net: clone-share note: a fork for %s beside the flood: errno %d\n", who,
+		       error);
+		return error;
+	}
+	if (pid == 0) {
+		if (uid != 0 && setuid(uid) != 0)
+			_exit(100);
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (fd < 0)
+			_exit(errno);
+		printf("posix-net: clone-share note: %s has its home on instance %u\n", who,
+		       stafeto_opt(fd, SO_STAFETO_HOME));
+		fflush(stdout);
+		pid_t kid = fork();
+		if (kid < 0)
+			_exit(errno);
+		if (kid == 0)
+			_exit(0);
+		int status = 0;
+		if (waitpid(kid, &status, 0) != kid || status != 0)
+			_exit(ECHILD);
+		_exit(0);
+	}
+	int status = 0;
+	REQUIRE(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
+	printf("posix-net: clone-share note: a fork of %s beside the flood: errno %d\n", who,
+	       WEXITSTATUS(status));
+	return WEXITSTATUS(status);
+}
+
+static void clone_share(void)
+{
+	cpu_set_t all;
+	REQUIRE(sched_getaffinity(0, sizeof all, &all) == 0);
+	on_last_cpu();
+	int up[2], down[2];
+	REQUIRE(pipe(up) == 0 && pipe(down) == 0);
+	pid_t hog = fork();
+	REQUIRE(hog >= 0);
+	if (hog == 0) {
+		close(up[0]);
+		close(down[1]);
+		struct filled took = { -2, -2, 0, 0, 0 };
+		int own = socket(AF_INET, SOCK_STREAM, 0);
+		if (own >= 0 && setuid(1000) == 0) {
+			took.home = (int)stafeto_opt(own, SO_STAFETO_HOME);
+			/* The requests with no identity first: a session that has shown one
+			 * counts for its user whatever the next request brings. */
+			took.unnamed = stafeto_probe_clones_fill(NET_CLONES, 0, &took.unnamed_refusal);
+			took.named = stafeto_probe_clones_fill(NET_CLONES, 1, &took.named_refusal);
+		}
+		if (write(up[1], &took, sizeof took) != sizeof took)
+			_exit(2);
+		char go;
+		_exit(read(down[0], &go, 1) == 0 ? 0 : 3);
+	}
+	close(up[1]);
+	close(down[0]);
+	struct filled took = { -3, -3, 0, 0, 0 };
+	REQUIRE(read(up[0], &took, sizeof took) == sizeof took);
+	close(up[0]);
+	printf("posix-net: clone-share note: user 1000 on instance %d holds %d (errno %d) and %d unnamed (errno %d)\n",
+	       took.home, took.named, took.named_refusal, took.unnamed, took.unnamed_refusal);
+	fflush(stdout);
+	int error = socket_and_fork(0, "the superuser");
+	REQUIRE(error == 0);
+	error = socket_and_fork(1001, "user 1001");
+	REQUIRE(error == 0);
+	REQUIRE(took.named == USER_SHARE && took.named_refusal == EAGAIN);
+	REQUIRE(took.unnamed == UNNAMED_SHARE && took.unnamed_refusal == EAGAIN);
+	close(down[1]);
+	REQUIRE(wait_exit(hog) == 0);
+	REQUIRE(sched_setaffinity(0, sizeof all, &all) == 0);
+}
+
+extern int stafeto_probe_net_askers_make(unsigned sessions);
+extern int stafeto_probe_net_askers_ask(void);
+
+/* The queue of identities of the network service has 16 places. As many sessions of the
+ * superuser ask whom they are for and never repeat their request; the superuser still forks
+ * once the answers are old. */
+static void stale_asks(void)
+{
+	int up[2], down[2];
+	REQUIRE(pipe(up) == 0 && pipe(down) == 0);
+	pid_t silent = fork();
+	REQUIRE(silent >= 0);
+	if (silent == 0) {
+		close(up[0]);
+		close(down[1]);
+		int own = socket(AF_INET, SOCK_STREAM, 0);
+		int asked = own >= 0 && stafeto_probe_net_askers_make(16) == 16
+				    ? stafeto_probe_net_askers_ask()
+				    : -2;
+		if (write(up[1], &asked, sizeof asked) != sizeof asked)
+			_exit(2);
+		char go;
+		_exit(read(down[0], &go, 1) == 0 ? 0 : 3);
+	}
+	close(up[1]);
+	close(down[0]);
+	int asked = -3;
+	REQUIRE(read(up[0], &asked, sizeof asked) == sizeof asked);
+	close(up[0]);
+	printf("posix-net: stale-asks note: %d sessions asked and went silent\n", asked);
+	fflush(stdout);
+	REQUIRE(asked == 16);
+	struct timespec old = { 0, 200000000 };
+	REQUIRE(nanosleep(&old, NULL) == 0);
+	REQUIRE(socket_and_fork(0, "the superuser") == 0);
+	close(down[1]);
+	REQUIRE(wait_exit(silent) == 0);
+}
+
+/* The same places against a client that does not go silent: the superuser makes 16 sessions,
+ * becomes user 1000, and asks through each every 20 ms with its credentials moved each time, so
+ * that no answer is ever the current one. The superuser and user 1001 still fork. */
+enum { MOVED_FORKS = 5 };
+
+static void moved_asks(void)
+{
+	int up[2];
+	REQUIRE(pipe(up) == 0);
+	pid_t asker = fork();
+	REQUIRE(asker >= 0);
+	if (asker == 0) {
+		close(up[0]);
+		int own = socket(AF_INET, SOCK_STREAM, 0);
+		if (own < 0 || stafeto_probe_net_askers_make(16) != 16 || setuid(1000) != 0)
+			_exit(2);
+		struct timespec pause = { 0, 20000000 };
+		for (int round = 0;; round++) {
+			if (setuid(1000) != 0 || stafeto_probe_net_askers_ask() < 0)
+				_exit(3);
+			if (round == 10 && write(up[1], "a", 1) != 1)
+				_exit(4);
+			nanosleep(&pause, NULL);
+		}
+	}
+	close(up[1]);
+	char byte;
+	REQUIRE(read(up[0], &byte, 1) == 1);
+	close(up[0]);
+	for (int i = 0; i < MOVED_FORKS; i++) {
+		REQUIRE(socket_and_fork(0, "the superuser") == 0);
+		REQUIRE(socket_and_fork(1001, "user 1001") == 0);
+	}
+	REQUIRE(kill(asker, SIGKILL) == 0);
+	int status = 0;
+	REQUIRE(waitpid(asker, &status, 0) == asker && WIFSIGNALED(status));
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -4096,7 +4282,58 @@ static const struct {
 	{ "wait-churn", wait_churn },
 	{ "home-fork", home_fork },
 	{ "reap-queue", reap_queue },
+	{ "clone-share", clone_share },
+	{ "stale-asks", stale_asks },
+	{ "moved-asks", moved_asks },
 };
+
+/* ---------------------------------------------------------------- a fork beside a flood
+ * (#1837, #1825): user 1000 calls the process service from four threads without a pause. The
+ * first fork of a process with a socket waits for a thread of netd to ask that service whom the
+ * clone is for, and must not run out of pauses. */
+enum { FLOODERS = 4, FLOOD_FORKS = 10 };
+
+static void *flooder(void *unused)
+{
+	(void)unused;
+	for (;;)
+		if (kill(getpid(), 0) != 0)
+			_exit(2);
+	return NULL;
+}
+
+static void flood_fork(void)
+{
+	int up[2];
+	REQUIRE(pipe(up) == 0);
+	pid_t flood = fork();
+	REQUIRE(flood >= 0);
+	if (flood == 0) {
+		close(up[0]);
+		if (setuid(1000) != 0)
+			_exit(3);
+		pthread_t t[FLOODERS];
+		for (int i = 0; i < FLOODERS; i++)
+			if (pthread_create(&t[i], NULL, flooder, NULL) != 0)
+				_exit(4);
+		if (write(up[1], "f", 1) != 1)
+			_exit(5);
+		for (;;)
+			pause();
+	}
+	close(up[1]);
+	char byte;
+	REQUIRE(read(up[0], &byte, 1) == 1);
+	close(up[0]);
+	int failed = 0;
+	for (int i = 0; i < FLOOD_FORKS; i++)
+		failed += socket_and_fork(1001, "user 1001") != 0;
+	REQUIRE(kill(flood, SIGKILL) == 0);
+	int status = 0;
+	REQUIRE(waitpid(flood, &status, 0) == flood && WIFSIGNALED(status));
+	printf("posix-net: flood-fork note: errors in %d of %d forks\n", failed, FLOOD_FORKS);
+	REQUIRE(failed == 0);
+}
 
 /* Checks that run alone, in a process that has made no socket yet (named on the line). */
 static const struct {
@@ -4104,6 +4341,7 @@ static const struct {
 	void (*run)(void);
 } SOLO[] = {
 	{ "instances", instances },
+	{ "flood-fork", flood_fork },
 };
 
 /* xtask takes each limit from the ABI or the service that owns it. */

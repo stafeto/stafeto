@@ -106,13 +106,31 @@ pub fn keep_flagged(
     who: &str,
     registered: &AtomicBool,
 ) -> ! {
+    if keep_until(parent, channel, label, level, level, who) {
+        registered.store(true, Ordering::Release);
+    }
+    sys::thread_exit()
+}
+
+/// The attempts of `keep`, for a thread that goes on with its own work afterwards: true once the
+/// root is registered, false when the image has no process service (or no timer to wait with).
+/// The attempts wait at `level`, the caller's; the handle of the root has `root_level`, the
+/// level its calls are served at.
+pub fn keep_until(
+    parent: &Handle<Channel>,
+    channel: &Handle<Channel>,
+    label: u64,
+    level: u8,
+    root_level: u8,
+    who: &str,
+) -> bool {
     let waits = sys::channel_create(level)
         .and_then(|own| Waiter::new(&own, 0, level).map(|timer| (own, timer)));
     let mut retry = Retry::new();
     let mut why = proto_wire::Status::Ok;
     loop {
         let ok = match notary(parent) {
-            Notary::Session(notary) => match register_status(&notary, channel, label, level) {
+            Notary::Session(notary) => match register_status(&notary, channel, label, root_level) {
                 Ok(()) => true,
                 Err(status) => {
                     why = status;
@@ -124,7 +142,7 @@ pub fn keep_flagged(
                 crate::println!(
                     "{who}: no notary session with the process service (ACCESS_DENIED): the root is not registered"
                 );
-                sys::thread_exit()
+                return false;
             }
             Notary::Failed => {
                 why = proto_wire::Status::Kernel(Error::BadState);
@@ -138,8 +156,7 @@ pub fn keep_flagged(
                 } else {
                     crate::println!("{who}: root registered with the process service");
                 }
-                registered.store(true, Ordering::Release);
-                sys::thread_exit()
+                return true;
             }
             Attempt::Failed {
                 count,
@@ -155,7 +172,7 @@ pub fn keep_flagged(
                 }
                 let Ok((own, timer)) = waits.as_ref() else {
                     // No timer to wait with: the service runs on without a root.
-                    sys::thread_exit()
+                    return false;
                 };
                 let deadline = time::ticks_to_ns(time::now()).saturating_add(wait_ns);
                 while let Ok(Waited::Got(_)) = timer.receive_until(own, deadline) {}

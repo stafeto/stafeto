@@ -844,6 +844,8 @@ mod tests {
                 "serve.rs: let _ = sys::receive(&hole);",
                 // The probe of a silent init (`break-heartbeat-hang`).
                 "serve.rs: let _ = sys::receive(hole);",
+                // The planted hang in a stop (`pi5-hang-stop`).
+                "serve.rs: let _ = sys::receive(hole);",
                 // The worker's thread.
                 "worker.rs: sys::receive(&wake).expect(\"the worker's channel lives as long as init\");",
                 "worker.rs: sys::send_handles(&channel, w.as_bytes(), [copy.erase()]).map_err(|r| r.error)",

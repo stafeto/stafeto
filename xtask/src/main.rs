@@ -4417,6 +4417,12 @@ commands:
   rust-overflow        check std stack overflow diagnostics on main and worker threads
   start-stack          check the direct call paths of spawn, exec and fork
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
+  posix-net clone-share-smp   the users' shares of netd's clones on two CPUs
+  posix-net clone-share-break netd with no share of a user: `clone-share` must fail
+  posix-net stale-asks-break  netd keeps unread answers: `stale-asks` must fail
+  posix-net moved-asks        sessions that keep asking with moved credentials do not stop a fork
+  posix-net moved-asks-break  netd charges them as never vouched for: `moved-asks` must fail
+  posix-net flood-fork        a second user forks beside a flood of the process service
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
             descriptors, 1 000 sockets, a fork and an exec with many
@@ -5211,6 +5217,7 @@ fn main() {
         Some("tty-vz") => tty_probe(true),
         Some("entropy") => match args.get(1).map(String::as_str) {
             None => entropy::probe(&qemu::VIRT),
+            Some("clones-break") => entropy::clones_break(&qemu::VIRT),
             Some("--hvf") => hvf_host().and_then(|()| {
                 entropy::probe(&qemu::HVF_V3)?;
                 entropy::probe(&qemu::HVF_V2)
@@ -17380,6 +17387,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         // The entropy device's driver under -icount, its steps measured.
         job("entropy", || entropy::probe(&qemu::VIRT)),
+        job("entropy clones-break", || {
+            entropy::clones_break(&qemu::VIRT)
+        }),
         // The bus walk of QEMU's `virt` with the disk: the numbers of
         // virtio_pci::qemu against the machine.
         job("pci-walk", || pci_walk::command_qemu(&[])),
@@ -17555,6 +17565,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("data-posix", || {
             data_posix::probe(data_posix::Mode::Read, &qemu::VIRT)
+        }),
+        job("data-posix clone-share", || {
+            data_posix::probe(data_posix::Mode::CloneShare, &qemu::VIRT)
+        }),
+        job("data-posix clone-share break", || {
+            data_posix::command(&["clone-share".into(), "break".into()], &qemu::VIRT)
         }),
         job("data-posix write", || {
             data_posix::probe(data_posix::Mode::Write, &qemu::VIRT)
@@ -17747,6 +17763,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         // A request that ends the service every time: four instances end, then EIO, and init marks
         // nothing broken (#916); and the break with no limit.
+        // The shares of the users in the layer service's sessions (#1837), and the break that
+        // takes them away.
+        job("layer-posix clone-share", || {
+            layer_posix::clone_share(&qemu::VIRT)
+        }),
+        job("layer-posix clone-share break", || {
+            layer_posix::clone_share_break(&qemu::VIRT)
+        }),
         job("layer-posix poison", || layer_posix::poison(&qemu::VIRT)),
         job("layer-posix poison breaks", || {
             layer_posix::poison_breaks(&qemu::VIRT)
@@ -18118,6 +18142,20 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_net::command(&["boundaries".to_owned()])
         }),
         job("posix-net instances smp 2", posix_net::instances_smp),
+        // The shares of the users in the network service's clones (#1837): with the flood on the
+        // instance of the second CPU, and the break that takes the shares away. The check is
+        // also one of `posix-net`, on one instance.
+        job("posix-net clone-share smp 2", posix_net::clone_share_smp),
+        job("posix-net clone-share break", posix_net::clone_share_break),
+        // The places of netd's queue of identities that no session comes back for (#1837): the
+        // check `stale-asks` is one of `posix-net`, and this is its break.
+        job("posix-net stale-asks break", posix_net::stale_asks_break),
+        // The same places against sessions that keep asking with their credentials moved: the
+        // check `moved-asks` is one of `posix-net`, and this is its break.
+        job("posix-net moved-asks break", posix_net::moved_asks_break),
+        // A second user forks beside a flood of the process service, whose budget (#1825) netd's
+        // question about the user goes through.
+        job("posix-net flood-fork smp 4", posix_net::flood_fork_smp),
         // The TCP/IP stack of FreeBSD 15 (F-Stack) in a process, on its own
         // loopback: 16 MiB, 1 000 connections, its clock. Also in the group
         // `net`.

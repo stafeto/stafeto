@@ -68,11 +68,15 @@ pub const IDENT_AT: usize = 0x4000;
 /// The page of the PRP lists, one of `LIST_STRIDE` bytes for each cell.
 pub const LISTS_AT: usize = 0x5000;
 pub const LIST_STRIDE: usize = 32;
+/// The pages from here to the end of the region are the owner's: the driver neither zeroes them
+/// nor gives their addresses to the controller.
+pub const OWNER_AT: usize = 0x6000;
 pub const MEM_BYTES: usize = 0x8000;
 const _: () = assert!(ADMIN_DEPTH as usize * cmd::SQE_BYTES <= cmd::PAGE);
 const _: () = assert!(IO_DEPTH as usize * cmd::SQE_BYTES <= cmd::PAGE);
 const _: () = assert!(CELLS * LIST_STRIDE <= cmd::PAGE);
 const _: () = assert!((CELL / cmd::PAGE - 1) * 8 <= LIST_STRIDE);
+const _: () = assert!(LISTS_AT + cmd::PAGE <= OWNER_AT);
 
 /// The register accesses a step or a call of the submission makes at most.
 pub const REG_ACCESSES_PER_STEP: u32 = 1;
@@ -739,6 +743,13 @@ impl<P: Platform> Nvme<P> {
             }
             Stage::Stopped | Stage::Failed => Event::Idle,
         }
+    }
+
+    /// A reset in place as after a fatal status, for the probe of a service that owns the
+    /// controller.
+    #[cfg(feature = "probe")]
+    pub fn probe_reset(&mut self) {
+        self.reset(Cause::Fatal);
     }
 
     /// Begins a normal shutdown (CC.SHN = 1, wait for CSTS.SHST = 2, then

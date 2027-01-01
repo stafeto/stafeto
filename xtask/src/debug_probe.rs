@@ -320,7 +320,9 @@ fn session_part(
         &text,
         &[
             "matched.",
-            "ash_main",
+            // The attach stops the shell anywhere, in the middle of a request to a service too,
+            // where gdb reads no stack past the first frame. The breakpoint shows the whole one.
+            "#0 ",
             "Breakpoint 1, ",
             " in evalcommand ()",
             "ash_main",

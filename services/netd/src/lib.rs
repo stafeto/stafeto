@@ -29,6 +29,7 @@ pub mod gemwatch;
 pub mod gemwire;
 pub mod groups;
 pub mod home;
+pub mod identify;
 #[cfg(feature = "boot-peers")]
 pub mod imds;
 pub mod interest;

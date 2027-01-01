@@ -2295,6 +2295,17 @@ pub unsafe extern "C" fn stafeto_probe_clones_fill(
     made
 }
 
+/// Sessions of the network service that ask whom they are for (#1837).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_net_askers_make(sessions: u32) -> c_int {
+    posix_abi::loader_probe::net_askers_make(sessions)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_net_askers_ask() -> c_int {
+    posix_abi::loader_probe::net_askers_ask()
+}
+
 /// SET of the clock with no identity in the request (#1835).
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_clock_set_unsigned() -> c_int {

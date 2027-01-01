@@ -63,6 +63,7 @@ fn main() {
         ("CARGO_FEATURE_PHASE_GROWTH", "growth"),
         ("CARGO_FEATURE_PHASE_SCRIPT", "script"),
         ("CARGO_FEATURE_PHASE_BARE", "bare"),
+        ("CARGO_FEATURE_PHASE_CLONESHARE", "cloneshare"),
         ("CARGO_FEATURE_PHASE_RESTART", "restart"),
         ("CARGO_FEATURE_PHASE_BUILDING", "building"),
         ("CARGO_FEATURE_PHASE_STARVED", "starved"),

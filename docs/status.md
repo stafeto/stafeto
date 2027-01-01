@@ -199,7 +199,9 @@ gives each POSIX process a key of 32 bytes; the layer of the process runs a
 ChaCha20 generator with fast key erasure on it, so `getentropy`, `getrandom`,
 `arc4random`, the reads of `/dev/random` and `/dev/urandom` (character
 devices of the RAM service) and the names of `mkstemp` need no request once
-the key is there, and a child of `fork` takes a key of its own. On HVF and
+the key is there, and a child of `fork` takes a key of its own. Once the
+generator is seeded the clones of the service's session share one session, so
+no process takes a place another needs for its `fork` (#1837). On HVF and
 Apple VZ (10 minutes, p50, recorded in the note of 3 October 2026, Mac model
 not recorded) `getentropy` of 32 and of 256 bytes takes 0.21 and
 0.93 us with two kernel calls (S23, S24), and a read of 4 KiB of
@@ -487,7 +489,17 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
 - 255 POSIX processes at once: the process service holds 256 records,
   the RAM file service keeps 320 sessions, and the clones of the clock
   service share one session, so no process can use up what another needs of
-  the clock for its `fork` (stafeto#1835).
+  the clock for its `fork` (stafeto#1835). The network service holds the
+  clones of one user to 192 of the 324 places of a stack instance
+  (stafeto#1837); the first `fork` of a process with a socket waits for the
+  answer of a thread that asks who it is, at least 1 ms. In the layer service
+  one user other than 0 holds 112 of the 192 sessions, so a user can have 112
+  processes with files of the layered root open. Two hostile users can fill
+  the table down to the 32 places kept for user 0. In the data file service
+  one user other than 0 holds 64 of the 128 sessions, and two hostile users
+  can fill that table down to the 24 places kept for user 0. Sessions that were cloned
+  before they were bound share 32 places, which every program of the 0.11
+  series that forks before its first name takes from.
   In the RAM file service a session and the image of a program each take a
   place. A place counts for the real user ID that the process service
   vouched for: a clone counts for its creator until a process binds it, and

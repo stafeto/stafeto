@@ -356,8 +356,10 @@ fn flooded() -> Result<u64, String> {
         .ok_or_else(|| "screen-probe: the service told no CPU time".into())
 }
 
-/// The share the flood may reach, per mille: a tenth and what the last step of a span adds.
-const SHARE_MAX: u64 = 120;
+/// The share the flood may reach, per mille: the fifth of a CPU that the two rests of the
+/// service allow (`screen::PAUSE`) and what the last step of a span adds. Its budget, a tenth,
+/// bounds the time at its own level; the rest runs at level 1, on a CPU nobody else wants.
+const SHARE_MAX: u64 = 220;
 
 /// The shell image of the board with the console on the screen (`cargo xtask pi5 --hdmi`), on
 /// QEMU's double of the board: the shell comes up beside the service and the picture holds

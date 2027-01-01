@@ -171,7 +171,7 @@ impl Server {
         let mut pos = at;
         self.nodes[ni].at = None;
         if !cfg!(feature = "break-grow-walk-blind") {
-            self.mark_unsynced(fs, ni);
+            self.mark_unsynced(ni);
         }
         while left > 0 {
             let n = volume(fs.write(file, &ZEROS[..left.min(ZEROS.len())]))?;
@@ -191,7 +191,7 @@ impl Server {
             return;
         };
         self.nodes[ni].at = None;
-        self.mark_unsynced(fs, ni);
+        self.mark_unsynced(ni);
         if fs.truncate(File(self.nodes[ni].slot), grow.from).is_err() {
             // The old size cannot be had back.
             self.give_up(fs, ni, grow);

@@ -353,6 +353,7 @@ lane 0: pc-identity break
 lane 0: pc-identity
 lane 0: kernel tests 512M stamps-pc
 lane 0: entropy
+lane 0: entropy clones-break
 lane 0: pci-walk
 lane 0: blk-probe
 lane 0: blk-probe GICv3
@@ -409,6 +410,8 @@ lane 0: posix-random-net-two-steps
 lane 0: posix-display
 lane 0: data-posix cache-breaks
 lane 0: data-posix
+lane 0: data-posix clone-share
+lane 0: data-posix clone-share break
 lane 0: data-posix write
 lane 0: data-fast
 lane 0: data-fast breaks
@@ -465,6 +468,8 @@ lane 0: layer-posix restartloop
 lane 0: layer-posix restartloop breaks
 lane 0: layer-posix diechain
 lane 0: layer-posix diechain breaks
+lane 0: layer-posix clone-share
+lane 0: layer-posix clone-share break
 lane 0: layer-posix poison
 lane 0: layer-posix poison breaks
 lane 0: layer-posix freeze
@@ -578,6 +583,11 @@ lane 0: posix-net steps
 lane 0: posix-net wait-churn smp 2
 lane 0: posix-net boundaries
 lane 0: posix-net instances smp 2
+lane 0: posix-net clone-share smp 2
+lane 0: posix-net clone-share break
+lane 0: posix-net stale-asks break
+lane 0: posix-net moved-asks break
+lane 0: posix-net flood-fork smp 4
 lane 0: fstack-probe
 lane 0: fast-probe
 lane 0: fast-probe break-look
