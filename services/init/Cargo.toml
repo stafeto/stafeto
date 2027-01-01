@@ -117,6 +117,15 @@ break-keep-master = []
 # The cache debt of an NVMe disk (`data-probe reconnect`): a shutdown left out is not counted,
 # and the word of the instance that follows is left unseeded.
 break-init-skip-silent = []
+# Deliberate breaks of the wait for a named shutdown (#1851), each caught by a host test of
+# `device` (xtask `host_breaks`).
+break-init-shutdown-fixed = []
+break-init-shutdown-unbounded = []
+# The end of a controller: one that is gone is waited for, one that has failed gets the time it
+# names, and a shutdown outside a stop gets no more than every confirmation.
+break-init-gone-waits = []
+break-init-cfs-named = []
+break-init-shutdown-short = []
 break-init-debt-dropped = []
 break-master-left = []
 table-test = []

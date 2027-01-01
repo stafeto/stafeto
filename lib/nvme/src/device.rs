@@ -95,8 +95,13 @@ pub const CQES_PER_STEP: u32 = 1;
 pub const SLOW_IO_NS: u64 = 30_000_000_000;
 /// The step of the watchdog: one read of CSTS.
 const WATCH_NS: u64 = 100_000_000;
-/// How long the controller has to finish a normal shutdown.
+/// The least the controller has to finish a normal shutdown, and what one that names no time
+/// (RTD3E 0) gets: the default of Linux. A controller that names more gets it, up to
+/// `SHUTDOWN_MOST_NS`, with `SHUTDOWN_SLACK_NS` on top so that one that takes just that long is
+/// not cut off.
 const SHUTDOWN_NS: u64 = 5_000_000_000;
+const SHUTDOWN_MOST_NS: u64 = 30_000_000_000;
+const SHUTDOWN_SLACK_NS: u64 = 500_000_000;
 /// Three resets inside this window (or three times CAP.TO, if longer) end the recovery in place.
 const RESETS: usize = 3;
 const RESET_WINDOW_NS: u64 = 60_000_000_000;
@@ -136,6 +141,8 @@ pub struct Info {
     pub vendor_name: [u8; 32],
     /// The namespaces the controller reports.
     pub nn: u32,
+    /// The time the controller names for its shutdown, in microseconds (RTD3E); 0: none.
+    pub rtd3e_us: u32,
     /// Whether the controller has a volatile write cache (Identify
     /// controller VWC bit 0): then only Flush makes completed writes durable.
     pub vwc: bool,
@@ -383,6 +390,8 @@ pub struct Nvme<P: Platform> {
     stage: Stage,
     cap: Cap,
     deadline: u64,
+    /// When the shutdown was asked for.
+    shut_began: u64,
     next_watch: u64,
     info: Option<Info>,
     admin: Ring,
@@ -434,6 +443,7 @@ impl<P: Platform> Nvme<P> {
             stage: Stage::CapLo,
             cap: Cap::decode(0, 0),
             deadline: 0,
+            shut_began: 0,
             next_watch: 0,
             info: None,
             admin: Ring::new(cfg.admin_depth),
@@ -708,17 +718,29 @@ impl<P: Platform> Nvme<P> {
             Stage::ShutWrite => {
                 self.p
                     .write32(regs::CC, regs::cc_enable() | regs::CC_SHN_NORMAL);
-                self.deadline = self.p.now_ns() + SHUTDOWN_NS;
+                self.shut_began = self.p.now_ns();
+                self.deadline = self.shut_began + self.shutdown_ns();
                 self.stage = Stage::ShutWait;
                 Event::Working
             }
             Stage::ShutWait => {
                 let sts = self.p.read32(regs::CSTS);
-                if (sts & regs::CSTS_SHST_MASK) >> regs::CSTS_SHST_SHIFT == regs::CSTS_SHST_COMPLETE
+                // A controller that has failed gets what one that names no time gets.
+                let failed = sts & regs::CSTS_CFS != 0 && !cfg!(feature = "break-nvme-cfs-named");
+                let ends = if failed {
+                    self.deadline.min(self.shut_began + SHUTDOWN_NS)
+                } else {
+                    self.deadline
+                };
+                if sts == regs::GONE && !cfg!(feature = "break-nvme-gone-waits") {
+                    self.fail(Failure::Shutdown)
+                } else if (sts & regs::CSTS_SHST_MASK) >> regs::CSTS_SHST_SHIFT
+                    == regs::CSTS_SHST_COMPLETE
+                    && sts != regs::GONE
                 {
                     self.stage = Stage::ShutOff;
                     Event::Working
-                } else if self.p.now_ns() > self.deadline {
+                } else if self.p.now_ns() > ends {
                     self.fail(Failure::Shutdown)
                 } else {
                     Event::Idle
@@ -732,7 +754,9 @@ impl<P: Platform> Nvme<P> {
             }
             Stage::ShutWaitOff => {
                 let sts = self.p.read32(regs::CSTS);
-                if sts & regs::CSTS_RDY == 0 {
+                if sts == regs::GONE && !cfg!(feature = "break-nvme-gone-waits") {
+                    self.fail(Failure::Shutdown)
+                } else if sts & regs::CSTS_RDY == 0 {
                     self.stage = Stage::Drain(Next::Stop);
                     Event::Working
                 } else if self.p.now_ns() > self.deadline {
@@ -795,6 +819,15 @@ impl<P: Platform> Nvme<P> {
             Next::Fail(f) => Next::Fail(f),
             _ => Next::Stop,
         }
+    }
+
+    /// How long the shutdown of this controller may take (`SHUTDOWN_NS`).
+    fn shutdown_ns(&self) -> u64 {
+        let named_us = self.info.map_or(0, |i| i.rtd3e_us);
+        if named_us == 0 || cfg!(feature = "break-nvme-shutdown-fixed") {
+            return SHUTDOWN_NS;
+        }
+        (u64::from(named_us) * 1_000 + SHUTDOWN_SLACK_NS).clamp(SHUTDOWN_NS, SHUTDOWN_MOST_NS)
     }
 
     fn fail(&mut self, f: Failure) -> Event {
@@ -1021,6 +1054,7 @@ impl<P: Platform> Nvme<P> {
             firmware: self.bytes(cmd::IDC_FR),
             vendor_name: self.bytes(cmd::IDC_VENDOR_NAME),
             nn: self.get32(IDENT_AT + cmd::IDC_NN),
+            rtd3e_us: self.get32(IDENT_AT + cmd::IDC_RTD3E),
             vwc: self.get8(IDENT_AT + cmd::IDC_VWC) & 1 != 0,
             mdts,
             max_transfer,

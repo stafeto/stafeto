@@ -85,6 +85,8 @@ static ENA_STOP: [Write; 2] = [
             offset: DEV_STS,
             mask: IN_PROGRESS,
             value: IN_PROGRESS,
+            named: false,
+            csts: false,
         }),
     },
     Write {
@@ -99,6 +101,8 @@ static ENA_STOP: [Write; 2] = [
             offset: DEV_STS,
             mask: IN_PROGRESS,
             value: 0,
+            named: false,
+            csts: false,
         }),
     },
 ];
