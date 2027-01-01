@@ -69,6 +69,7 @@ const BURNER: u8 = b'b';
 const QUIET: u8 = b'q';
 const POWER: u8 = b'p';
 const POWER_DATA: u8 = b'w';
+const POWER_ALONE: u8 = b'y';
 const WRITER: u8 = b'W';
 const LATE: u8 = b'L';
 const EARLY_CONNECT: u8 = b'E';
@@ -139,6 +140,7 @@ fn main(_: u64) -> u64 {
         Some(&QUIET) => stopper::quiet(s),
         Some(&POWER) => stopper::power(s),
         Some(&POWER_DATA) => stopper::power_data(s),
+        Some(&POWER_ALONE) => stopper::power_alone(s),
         Some(&WRITER) => stopper::writer(s),
         Some(&LATE) => late::late(s),
         Some(&EARLY_CONNECT) => late::early_connect(s),

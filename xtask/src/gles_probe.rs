@@ -561,7 +561,8 @@ const SPENT_GAP_MAX: u64 = 2 * (levels::POSIX.budget().t_ns * 625 / 10_000) + gp
 /// The process service's gaps and the reaper (the steps image): every gap of a step of the
 /// service (`service gap: 1 kind K G ticks of A`, the time the step's own thread did not run
 /// and did not wait) is at most 0.9 of term B, or SPENT_GAP_MAX where its budget ran out, every
-/// close of the reaper (`posix-process: reaper level L N ticks`) ran at a level of at most 31,
+/// close of the reaper that is told (`posix-process: reaper level L base B N ticks`: each new
+/// longest and each change of the levels) ran at 32, in force and base, and one at least is told,
 /// and the report names both widest gaps, the longest close and the longest notice step of each
 /// detail (0x1000 the first part of an exit, 0x8000 its second part, 0x2000 and up the portions
 /// of a load).
@@ -590,14 +591,6 @@ pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
                 _,
             ] => {
                 spent_gap = spent_gap.max(g.parse::<u64>().unwrap_or(0));
-            }
-            ["posix-process:", "reaper", "highest", "level", level] => {
-                let level = level.parse::<u64>().map_err(|e| format!("{line:?}: {e}"))?;
-                if level > 31 {
-                    return Err(format!(
-                        "the reaper closed an image object at level {level}, 31 at most"
-                    ));
-                }
             }
             [
                 "posix-process:",
@@ -629,17 +622,26 @@ pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
                 }
                 waited = waited.max((pauses, ns));
             }
-            ["posix-process:", "reaper", "level", level, ticks, "ticks"] => {
-                let (level, ticks) = (
-                    level.parse::<u64>().map_err(|e| format!("{line:?}: {e}"))?,
-                    ticks.parse::<u64>().map_err(|e| format!("{line:?}: {e}"))?,
-                );
-                if level > 31 {
+            [
+                "posix-process:",
+                "reaper",
+                "level",
+                level,
+                "base",
+                base,
+                ticks,
+                "ticks",
+            ] => {
+                let number = |w: &str| w.parse::<u64>().map_err(|e| format!("{line:?}: {e}"));
+                let (level, base, ticks) = (number(level)?, number(base)?, number(ticks)?);
+                let floor = u64::from(levels::POSIX_REAPER.level);
+                if level != floor || base != floor {
                     return Err(format!(
-                        "the reaper closed an image object at level {level}, 31 at most"
+                        "the reaper closed an image object at level {level} with the base {base}, \
+                         {floor} for both"
                     ));
                 }
-                if ticks > closed.1 {
+                if ticks >= closed.1 {
                     closed = (level, ticks);
                 }
             }
@@ -664,6 +666,9 @@ pub fn process_service_verdict(lines: &[String]) -> Result<String, String> {
             }
             _ => {}
         }
+    }
+    if closed.0 == 0 {
+        return Err("the reaper told of no close".to_owned());
     }
     if gap > gpu_probe::STEP_MAX {
         return Err(format!(
@@ -782,6 +787,32 @@ pub fn teardown_trace(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 const POOL_LINE: &str = "wfc-demo: load pool ";
+
+/// `gles-probe reaper-break`: the image of the steps on a process service whose reaper closes an
+/// image object at the level of the process that freed it (stafeto#1860). The verdict of
+/// `process_service_verdict` must refuse the run by the levels it prints.
+pub fn reaper_break(machine: &qemu::Machine) -> Result<(), String> {
+    let mut programs = STEPS_PROGRAMS;
+    assert_eq!(programs[2].0, "posix-process-service");
+    programs[2].3 = &["steps", "break-reaper-level-by-process"];
+    let kernel = build(Variant::KeepPieces)?;
+    let output = run_image(
+        machine,
+        &kernel,
+        // The files of the image go by its name.
+        "boot-gles-steps.img",
+        Box::leak(Box::new(programs)),
+    )?;
+    match process_service_verdict(&output.lines) {
+        Err(e) if e.contains("the reaper closed an image object at level") => {
+            println!("gles-probe reaper-break: caught: {e}");
+            Ok(())
+        }
+        other => Err(format!(
+            "gles-probe reaper-break: the level of the process was not caught: {other:?}"
+        )),
+    }
+}
 
 fn run_image(
     machine: &qemu::Machine,
@@ -1108,8 +1139,9 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("load") if args.get(1).map(String::as_str) == Some("--hvf") => load(&qemu::HVF_V2_1G),
         Some("load") => load(machine),
         Some("teardown-trace") => teardown_trace(machine),
+        Some("reaper-break") => reaper_break(machine),
         Some(other) => Err(format!(
-            "gles-probe: unknown argument {other:?}; pbuffer, scene, steps, load, teardown-trace or none"
+            "gles-probe: unknown argument {other:?}; pbuffer, scene, steps, load, teardown-trace, reaper-break or none"
         )),
     }
 }
@@ -1371,8 +1403,7 @@ mod tests {
         let ok = vec![
             "service gap: 1 kind 64 2113 ticks of 9641".to_owned(),
             "service gap: 2 kind 64 900000 ticks of 900100".to_owned(),
-            "posix-process: reaper level 28 1200000 ticks".to_owned(),
-            "posix-process: reaper highest level 28".to_owned(),
+            "posix-process: reaper level 32 base 32 1200000 ticks".to_owned(),
             "posix-process: reaper waited 29 pauses, 1886650 ns, the child uses 28672 ended by drained".to_owned(),
             "service step: 1 kind 64 6500 ticks detail 4096".to_owned(),
             "service step: 1 kind 64 9900 ticks detail 32768".to_owned(),
@@ -1380,7 +1411,7 @@ mod tests {
         let said = process_service_verdict(&ok).unwrap();
         assert!(
             said.contains("gap 2113")
-                && said.contains("1200000 ticks at level 28")
+                && said.contains("1200000 ticks at level 32")
                 && said.contains("longest wait 29 pauses (1886650 ns)"),
             "{said}"
         );
@@ -1397,22 +1428,27 @@ mod tests {
         let mut wide = ok.clone();
         wide.push("service gap: 1 kind 64 1218768 ticks of 1230164".to_owned());
         assert!(process_service_verdict(&wide).is_err());
-        let mut high = ok.clone();
-        high.push("posix-process: reaper level 52 10 ticks".to_owned());
-        assert!(process_service_verdict(&high).is_err());
-        let mut highest = ok.clone();
-        highest.push("posix-process: reaper highest level 52".to_owned());
-        assert!(process_service_verdict(&highest).is_err());
+        // A higher level, a lower one, and a base the boost of a notice hides.
+        for (level, base) in [(52, 52), (28, 28), (32, 28)] {
+            let mut wrong = ok.clone();
+            wrong.push(format!(
+                "posix-process: reaper level {level} base {base} 10 ticks"
+            ));
+            assert!(process_service_verdict(&wrong).is_err(), "{level} {base}");
+        }
+        let mut silent = ok.clone();
+        silent.retain(|line| !line.contains("reaper level"));
+        assert!(process_service_verdict(&silent).is_err());
         let mut gave_up = ok.clone();
         gave_up.push(
             "posix-process: reaper waited 100 pauses, 100000000 ns, the child uses 9932800 ended by deadline"
                 .to_owned(),
         );
         assert!(process_service_verdict(&gave_up).is_err());
-        // A wait that a higher place ended leaves the pages to the queue: not judged.
+        // A wait that another object of the process ended leaves the pages to the queue: not judged.
         let mut yielded = ok;
         yielded.push(
-            "posix-process: reaper waited 3 pauses, 3000000 ns, the child uses 9932800 ended by higher"
+            "posix-process: reaper waited 3 pauses, 3000000 ns, the child uses 9932800 ended by another"
                 .to_owned(),
         );
         assert!(process_service_verdict(&yielded).is_ok());

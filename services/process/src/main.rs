@@ -739,8 +739,8 @@ fn main(_: u64) -> u64 {
         Err(e) => rt::println!("posix-process: no thread for EntropyRejoin ({e:?})"),
     }
     // The thread that closes the objects of images at the level of the
-    // process that freed them, and the notices through which it tells the
-    // loop.
+    // services (`levels::POSIX_REAPER`), and the notices through which it
+    // tells the loop.
     let reaping = sys::handle_label(&channel, Rights::NOTIFY, REAPED, level).and_then(|tells| {
         let exit = sys::handle_label(&channel, Rights::NOTIFY, REAPER_EXIT, level)?;
         reaper::start(&start.process, tells, exit, level)
@@ -1979,7 +1979,7 @@ impl Processes {
             }
             proto_process::IMAGE_DETACH if r.handles.is_empty() => {
                 self.images.detach(&key, child);
-                self.reap_images(child, false);
+                self.reap_images(child, self.releaser(child), false);
                 self.wake_loaders();
                 Answer::Status(Status::Ok)
             }
@@ -2240,8 +2240,9 @@ impl Processes {
     /// (process_kill_at). The kernel's teardown level R is the higher of that
     /// level and the priority of the exit notification, which `exit_place`
     /// puts at the ceiling, so every stage runs at the ceiling; the base
-    /// level changes when the call returns and the level the reaper closes
-    /// the image objects at. Any other signal is posted on the target's page
+    /// level changes when the call returns; the reaper closes the image
+    /// objects at its own level, whatever the target's. Any other signal is
+    /// posted on the target's page
     /// (`signal`). O(1).
     fn deliver(&mut self, sender: usize, target: usize, signal: u8) -> Delivery {
         self.deliver_with(sender, target, signal, SI_USER, 0)
@@ -2622,9 +2623,11 @@ impl Processes {
     /// Sends `signal` from init (pid 1) to every process that is not ended, by the paths of kill:
     /// a post on the page, or the kill of the process for SIGKILL. Returns the number of the
     /// processes the signal was posted to (an ignored signal is not counted), and the number of
-    /// the processes that were alive.
-    fn sweep(&mut self, signal: u8) -> (u32, u32) {
-        let (mut posted, mut alive) = (0, 0);
+    /// the processes that were alive by the records, and of those the kernel,
+    /// asked just before the signal of each, says have ended: their notices are
+    /// not handled yet, or their pages are not back.
+    fn sweep(&mut self, signal: u8) -> (u32, u32, u32) {
+        let (mut posted, mut alive, mut ended) = (0, 0, 0);
         for i in 0..RECORDS {
             if !self
                 .records
@@ -2641,11 +2644,22 @@ impl Processes {
                 value: 0,
             };
             alive += 1;
+            ended += u32::from(self.has_ended(i));
             if self.timer_signal(i, signal, info) != Posted::Ignored {
                 posted += 1;
             }
         }
-        (posted, alive)
+        (posted, alive, ended)
+    }
+
+    /// Whether the kernel says the process of the record in `index` has ended.
+    fn has_ended(&self, index: usize) -> bool {
+        // Deliberate breakage `break-stop-count-records`: the records alone are
+        // asked.
+        !cfg!(feature = "break-stop-count-records")
+            && self.records.get(index).is_some_and(|r| {
+                sys::process_state(&r.process).is_ok_and(|state| state != abi::ProcessState::Alive)
+            })
     }
 
     /// The next step of the stop, if one is on: on after the ends and the timer.
@@ -2669,8 +2683,8 @@ impl Processes {
     }
 
     fn stop_kill(&mut self) {
-        let (_, alive) = self.sweep(SIGKILL);
-        self.stop.killed(alive);
+        let (_, alive, ended) = self.sweep(SIGKILL);
+        self.stop.killed(alive.saturating_sub(ended));
         self.stop_exit();
     }
 
@@ -4641,6 +4655,7 @@ impl Processes {
         record.base_ticks = 0;
         record.base_kernel = 0;
         let level = record.level;
+        let replaced = record.label.raw_at(record.image);
         record.image = image;
         record.image_pages = image_pages;
         record.process_quota = record.quota;
@@ -4661,7 +4676,7 @@ impl Processes {
         // The entries of the image it replaced it uses no more; those of
         // the new image it joined are its own now.
         self.images.commit(index);
-        self.reap_images(index, false);
+        self.reap_images(index, replaced, false);
         self.wake_sharers();
         self.timers.clear(index as u8, false);
         if let Some(page) = self.pages.page(index) {
@@ -4807,8 +4822,10 @@ impl Processes {
     fn abort_load(&mut self, child: usize, status: Status) {
         // What the load joined in the table of images, and the object it
         // made, go with it.
+        // Their pages are charged to the new process of an exec, and to the
+        // record's process of any other load.
         self.images.abort(child);
-        self.reap_images(child, false);
+        self.reap_images(child, self.releaser(child), false);
         self.wake_loaders();
         #[cfg(feature = "image-probe")]
         let place = self.free_observed_loader(child, Terminal::Aborted);
@@ -4822,7 +4839,15 @@ impl Processes {
             // An exec's new process goes, at the service's level of cleanup: its quota comes
             // from the same pool as a child's, and the record keeps its old one.
             if let Some(incoming) = place.held.incoming {
-                let _ = sys::process_kill(&incoming);
+                // Deliberate breakages (`cargo xtask user-flood abort-breaks`,
+                // stafeto#1855): the new process is left as it is, or its teardown
+                // runs at the level of the process and starves under a flood.
+                if cfg!(feature = "break-abort-kill-at-level") {
+                    let level = self.records.get(child).map_or(1, |r| r.level);
+                    let _ = sys::process_kill_at(&incoming, level);
+                } else if !cfg!(feature = "break-abort-no-kill") {
+                    let _ = sys::process_kill(&incoming);
+                }
                 return;
             }
         }
@@ -5136,7 +5161,7 @@ impl Processes {
             .map_or(0, |place| place.image_pages);
         if !fork {
             self.images.commit(child);
-            self.reap_images(child, false);
+            self.reap_images(child, self.releaser(child), false);
             self.wake_loaders();
         }
         if !fork {
@@ -5657,7 +5682,7 @@ impl Service<0> for Processes {
         }
         match self.stop.begin(self.live_count()) {
             Act::Term => {
-                let (posted, alive) = self.sweep(SIGTERM);
+                let (posted, alive, _) = self.sweep(SIGTERM);
                 // A process stopped by SIGSTOP takes the SIGTERM once it continues.
                 self.sweep(SIGCONT);
                 self.stop.termed(Self::timer_now(), posted, alive);
@@ -5747,6 +5772,12 @@ impl Service<0> for Processes {
             }
             return;
         }
+        // The probe `probe-stop-unheard` (xtask user-flood stop): during a
+        // stop the end of a process stays unheard, as one whose notice is
+        // still queued when the wait is over.
+        if cfg!(feature = "probe-stop-unheard") && self.stop.running() {
+            return;
+        }
         // A loader that ended: its place and SetId go, and a SpawnStart
         // that waited for its Boot gets AGAIN. An old image that ended
         // before its ExecCommit, by itself or by SIGKILL, takes the new
@@ -5762,9 +5793,8 @@ impl Service<0> for Processes {
         // reaper, and its end waits for them (`reaped`); with none to close
         // the end goes on at once.
         self.images.drop_user(index);
-        let handed = self.reap_images(index, true);
+        let handed = self.reap_images(index, self.releaser(index), true);
         if handed > 0 {
-            self.reaping[index] = handed as u8;
             self.reaping_image[index] = image;
             return;
         }
@@ -5788,25 +5818,47 @@ impl Processes {
         }
     }
 
+    /// The number, never used again, of the process that lets go of the objects
+    /// of the load or the image of the record in `index`: the new process of an
+    /// exec in flight, or else the record's own.
+    fn releaser(&self, index: usize) -> u64 {
+        let Some(record) = self.records.get(index) else {
+            return 0;
+        };
+        let image = self
+            .loaders
+            .of(index)
+            .and_then(|slot| self.loaders.get(slot))
+            .filter(|place| place.held.incoming.is_some())
+            .map_or(record.image, |place| place.image);
+        record.label.raw_at(image)
+    }
+
     /// The objects of the images that went out of the table (`Images::
-    /// take_freed`) go to the reaper at the base level of the record in
-    /// `index`; the loop closes one itself when the thread has no place or
-    /// did not start. Gives the count handed over, which is `exit` when the
-    /// record's end waits for them.
-    fn reap_images(&mut self, index: usize, exit: bool) -> usize {
+    /// take_freed`) go to the reaper, named by the number `releaser` of the
+    /// process that lets go of them; the loop closes one itself when the thread
+    /// has no place or did not start. With `exit` the end of the record waits
+    /// for every object of that process, also one given before. Gives the count
+    /// of the objects the end waits for.
+    fn reap_images(&mut self, index: usize, releaser: u64, exit: bool) -> usize {
         let (level, child) = self.records.get(index).map_or((1, 0), |r| {
             (r.level, if exit { r.process.raw().0 } else { 0 })
         });
-        let mut handed = 0;
         while let Some(memory) = self.images.take_freed() {
             let Some(wake) = self.reaper_wake.as_ref() else {
                 continue;
             };
-            if reaper::give(wake, memory, child, level, index, exit).is_ok() {
-                handed += 1;
-            }
+            // A refused object is closed here, by its drop.
+            let _ = reaper::give(wake, memory, releaser, child, level, index, exit);
         }
-        handed
+        if exit {
+            reaper::end(releaser, child, index);
+        }
+        // An object of the same process given before counts for the end.
+        if exit || self.reaping[index] > 0 {
+            self.reaping[index] = reaper::exits(index) as u8;
+        }
+        usize::from(self.reaping[index])
     }
 
     /// The thread of the reaper ended: no more objects go to it, the loop closes

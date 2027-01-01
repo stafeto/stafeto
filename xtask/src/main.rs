@@ -4065,7 +4065,7 @@ commands:
             platform of EGL (the format, the handles, a second surface, a swap in a forked child,
             two threads), six frames swapped into a window of 160 by 160, QEMU's screenshot
             compared with the CRC the program prints at two of them
-  gles-probe [pbuffer|scene|steps|load [--hvf]|teardown-trace] the probe of the graphics of Mesa (ci runs it): the cube into a
+  gles-probe [pbuffer|scene|steps|load [--hvf]|teardown-trace|reaper-break] the probe of the graphics of Mesa (ci runs it): the cube into a
             pbuffer; then the scene (apps/wfc-demo --gles) that shows the cube of EGL and the field
             of 64 instanced cubes of OpenGL ES 3 in windows, with QEMU's screenshots compared with the
             CRCs the programs print and with the host's frame of the scene that turns the cube's
@@ -4940,6 +4940,10 @@ fn main() {
             None => user_flood::run(&args[1..]),
             Some("breaks") => user_flood::breaks(),
             Some("timer") => user_flood::timer(),
+            Some("abort") => user_flood::abort_row(),
+            Some("abort-breaks") => user_flood::abort_breaks(),
+            Some("stop") => user_flood::stop_row(),
+            Some("stop-breaks") => user_flood::stop_breaks(),
             Some(other) => Err(format!("user-flood: unknown argument {other:?}")),
         },
         Some("watch-slow") => match args.get(1).map(String::as_str) {
@@ -16903,6 +16907,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
+        job("gles-probe reaper-break", || {
+            gles_probe::reaper_break(&qemu::VIRT_1G)
+        }),
         job("gles-probe teardown-trace", || {
             gles_probe::teardown_trace(&qemu::VIRT_1G)
         }),
