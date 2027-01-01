@@ -1727,6 +1727,10 @@ const WINDOW_LOOP_TURNS: u64 = 1 << 22;
 const WINDOW_ASKS: u64 = 1000;
 /// The runs of the loop the test makes while a run measures nothing.
 const WINDOW_RUNS: u64 = 4;
+/// Set once a loop ended without turns: the thread then waits for the entry it asked for.
+static WINDOW_WAITING: AtomicU64 = AtomicU64::new(0);
+/// Set by the entry that came during that wait.
+static WINDOW_LATE: AtomicU64 = AtomicU64::new(0);
 
 fn ask_own_entry() {
     let t = Handle::<Thread>::borrowed(abi::Handle(WINDOW_THREAD.load(SeqCst)));
@@ -1738,6 +1742,10 @@ fn ask_own_entry() {
 unsafe fn window_entry(context: *mut rt::upcall::Context) {
     // SAFETY: the live frame of this entry.
     let context = unsafe { &mut *context };
+    if WINDOW_WAITING.load(SeqCst) != 0 {
+        WINDOW_LATE.store(1, SeqCst);
+        return;
+    }
     let entries = WINDOW_ENTRIES.load(SeqCst);
     if context.registers[1] == IN_WINDOW_LOOP {
         let left = context.registers[0];
@@ -1780,7 +1788,21 @@ extern "C" fn window_thread(_: u64) -> ! {
             options(nomem, nostack),
         );
     }
+    if WINDOW_TURNS.load(SeqCst) == 0 && WINDOW_ALL.load(SeqCst) <= WINDOW_ASKS {
+        wait_for_the_entry_asked_for();
+    }
     sys::thread_exit()
+}
+
+/// The handler asked for an entry each time it returned, so one is pending
+/// here. Waits for it a second of the counter at the most, with no system
+/// call: a kernel entry of this thread's own would deliver the request.
+fn wait_for_the_entry_asked_for() {
+    let end = rt::time::now() + rt::time::frequency();
+    WINDOW_WAITING.store(1, SeqCst);
+    while WINDOW_LATE.load(SeqCst) == 0 && rt::time::now() < end {
+        core::hint::spin_loop();
+    }
 }
 
 /// One run of the loop, on a thread of its own, with the handler's counts from zero.
@@ -1791,6 +1813,8 @@ fn window_run() -> Outcome {
         &WINDOW_LAST,
         &WINDOW_MOST,
         &WINDOW_TURNS,
+        &WINDOW_WAITING,
+        &WINDOW_LATE,
     ] {
         count.store(0, SeqCst);
     }
@@ -1807,18 +1831,21 @@ fn window_run() -> Outcome {
 /// the run under -icount bounds; on any machine the code goes on.
 ///
 /// A timer that comes after the loop has ended leaves nothing to measure
-/// (stafeto#1858): the loop then starts again, `WINDOW_RUNS` runs at the
-/// most. A run in which the handler made all its requests and the code never
-/// ran is the kernel's fault, and ends the test at once.
+/// (stafeto#1858): the pending entry then arrives while the thread waits for
+/// it, and the loop starts again, `WINDOW_RUNS` runs at the most. A run in
+/// which the handler made all its requests and the code never ran, or in
+/// which the pending entry never came, is the kernel's fault, and ends the
+/// test at once.
 fn code_an_entry_interrupted_has_its_time_before_the_next() -> Outcome {
     let mut runs = 0;
-    let (turns, asked_all) = loop {
+    let (turns, fault) = loop {
         window_run()?;
         runs += 1;
         let turns = WINDOW_TURNS.load(SeqCst);
-        let asked_all = WINDOW_ALL.load(SeqCst) > WINDOW_ASKS;
-        if turns != 0 || asked_all || runs == WINDOW_RUNS {
-            break (turns, asked_all);
+        let lost = WINDOW_WAITING.load(SeqCst) != 0 && WINDOW_LATE.load(SeqCst) == 0;
+        let fault = turns == 0 && (lost || WINDOW_ALL.load(SeqCst) > WINDOW_ASKS);
+        if turns != 0 || fault || runs == WINDOW_RUNS {
+            break (turns, fault);
         }
     };
     println!(
@@ -1828,7 +1855,7 @@ fn code_an_entry_interrupted_has_its_time_before_the_next() -> Outcome {
         WINDOW_MOST.load(SeqCst)
     );
     check(
-        turns != 0 || !asked_all,
+        !fault,
         "the interrupted code did not run between two entries",
     )?;
     check(
