@@ -3253,6 +3253,12 @@ fn the_files_of_spleen_have_the_digests_of_their_pin() {
         ["LICENSE", "spleen-12x24.bdf", "spleen-8x16.bdf"],
         "third-party/spleen/PIN names each file of the font"
     );
+    // The images and the release archives take the notice from docs/licenses.
+    assert_eq!(
+        std::fs::read(root().join("docs/licenses/spleen-2.3.0/LICENSE")).unwrap(),
+        std::fs::read(dir.join("LICENSE")).unwrap(),
+        "docs/licenses holds the notice of the font"
+    );
 }
 
 /// The shell on the screen asks for no password. Its code is behind a feature of the service that
