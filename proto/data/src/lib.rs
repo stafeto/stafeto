@@ -660,7 +660,8 @@ pub const TOO_MANY_OPEN: u32 = 1211;
 pub const NAME_TOO_LONG: u32 = 1212;
 /// A file or a directory in use cannot be removed or renamed.
 pub const BUSY: u32 = 1213;
-/// The volume is not mounted (no data volume, or it failed).
+/// The volume is not mounted: there is no data volume, it failed, or the start of the service has
+/// passed its limit of 200 s and the volume may be mounted later (`datafs::start`).
 pub const NOT_READY: u32 = 1214;
 pub const CORRUPT: u32 = 1215;
 /// The handle is of an earlier instance of the service (a restart since it was given).

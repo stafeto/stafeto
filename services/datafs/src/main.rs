@@ -196,6 +196,7 @@ fn main(_: u64) -> u64 {
         forgotten: Forgotten::new(),
         waiting: Fifo::new(),
         walkers: datafs::walkwait::Waiters::new(),
+        shed_count: (0, 0, 0),
         lends: datafs::lends::Lends::new(),
         made: 0,
         ready: false,
@@ -349,6 +350,9 @@ struct Datafs {
     waiting: Fifo<Waiting, { admit::WAITING_MAX }>,
     /// The notifications of the clients that wait for the end of a walk (`datafs::walkwait`).
     walkers: datafs::walkwait::Waiters<(u8, Handle<Channel>), { datafs::walkwait::WAITERS }>,
+    /// The shed of a start past its limit: the requests refused, the steps and the longest of them
+    /// in nanoseconds.
+    shed_count: (u32, u32, u64),
     /// The levels the service clients lend with LEND (`datafs::lends`).
     lends: datafs::lends::Lends<{ admit::SERVICE_SESSIONS }>,
     /// The sessions and clones of process trees made and not yet closed: the last places of the
@@ -920,8 +924,70 @@ impl Datafs {
         Answer::Deferred
     }
 
+    /// A step of the shed of a start past its limit (`datafs::start`): a few held requests get
+    /// NOT_READY, the jobs of clients first and then the SESSION requests that wait for a job. The
+    /// jobs the service made itself (a close, an unbind) stay for the worker.
+    fn shed(&mut self) {
+        let from = now_ns();
+        let mut answered = 0;
+        let code = proto_data::code(proto_data::NOT_READY).code().to_le_bytes();
+        let more = START.shed(SETTLE_AT_ONCE, || {
+            let held = (0..JOBS).find(|&i| {
+                state(i).load(Acquire) == QUEUED
+                    // SAFETY: the kind is written before the job is QUEUED.
+                    && unsafe { (*job(i)).kind } == REQUEST
+            });
+            if let Some(i) = held {
+                // SAFETY: a QUEUED job is not the worker's while the gate is shut.
+                let owner = unsafe { (*job(i)).owner };
+                state(i).store(FREE, Release);
+                self.outgoing[i] = None;
+                self.carried[i] = None;
+                self.outside[i] = 0;
+                if let Some(pending) = self.pending[i].take() {
+                    let _ = pending.answer(&code, Outgoing::new());
+                    answered += 1;
+                }
+                self.lends.job_ended(
+                    owner,
+                    session_has_job(owner),
+                    WALK_PENDING.load(core::sync::atomic::Ordering::SeqCst),
+                );
+                return true;
+            }
+            match self.waiting.pop() {
+                Some(waiting) => {
+                    let _ = waiting.pending.answer(&code, Outgoing::new());
+                    answered += 1;
+                    true
+                }
+                None => false,
+            }
+        });
+        self.relend();
+        let (refused, steps, longest) = self.shed_count;
+        self.shed_count = (
+            refused + answered,
+            steps + 1,
+            longest.max(now_ns().saturating_sub(from)),
+        );
+        if more {
+            let _ = sys::notify(&self.again, 1);
+        } else {
+            let _ = sys::notify(&self.kick, 1);
+            let (refused, steps, longest) = self.shed_count;
+            rt::println!(
+                "datafs: {refused} held requests refused in {steps} steps, the longest {} us",
+                longest / 1000
+            );
+        }
+    }
+
     /// The waiting requests go to the worker in the order they came, while jobs are admitted.
     fn release_waiting(&mut self) {
+        if START.refuses() {
+            return;
+        }
         while let Some(front) = self.waiting.front() {
             let Some(i) = self.job_for(front.owner, false) else {
                 break;
@@ -974,6 +1040,10 @@ impl Service<0> for Datafs {
         }
         // The method is looked up once: the list of methods is searched in order.
         let method = Method::from_number(r.method());
+        // A start past its limit holds no request (`datafs::start`).
+        if START.refuses() && !method.is_some_and(admit::answers_at_once) {
+            return Answer::Status(proto_data::code(proto_data::NOT_READY));
+        }
         // ADOPT first: a refusal for want of a job gives the pass back.
         if method == Some(Method::Adopt) {
             return self.adopt(r);
@@ -1112,6 +1182,13 @@ impl Service<0> for Datafs {
     fn maintenance(&mut self, _: &mut [Option<Session<(), 0>>], notice: Notice) {
         if notice.source == Source::Timer && notice.label == 0 {
             self.watch_worker();
+            if START.expire(now_ns().saturating_sub(self.started_ns)) {
+                rt::println!(
+                    "datafs: the data volume is not mounted after {} s, requests are refused until it is",
+                    datafs::start::LIMIT_NS / 1_000_000_000
+                );
+                self.shed();
+            }
             // A job that waits for a lease is looked at again each beat, whatever the worker's own
             // timer did: no wake is lost for good.
             if (0..JOBS).any(|i| state(i).load(Acquire) == PARKED) {
@@ -1140,6 +1217,9 @@ impl Service<0> for Datafs {
                 if let Err(why) = rt::service::ready(&self.parent) {
                     rt::println!("datafs: READY refused: {why:?}");
                 }
+            }
+            if START.shedding() {
+                self.shed();
             }
             self.settle();
             self.tell_walkers();

@@ -1184,7 +1184,7 @@ extern "C" fn work(_: u64) -> ! {
         volume = open_volume(found, &mut tries);
         mount_work(&mut volume, &mut clock, began);
     }
-    TALLY.started(disk, volume.as_ref().map(|fs| fs.blocks()));
+    let blocks = volume.as_ref().map(|fs| fs.blocks());
     tell_pairs();
     if let Some(fs) = volume.as_mut() {
         // The time from the connection to the disk service to READY: the mount of littlefs and the
@@ -1195,6 +1195,15 @@ extern "C" fn work(_: u64) -> ! {
             fs.device().device.reads
         );
     }
+    // A start past its limit sheds the held requests: the worker takes no job until that is done
+    // (the request thread kicks then).
+    let kicks = Handle::<Channel>::borrowed(abi::Handle(JOBS_CHANNEL.load(Acquire)));
+    while !START.open() {
+        let _ = sys::receive(&kicks);
+    }
+    // STATS says `starting` until the gate is open, so that a client that waits for that word never
+    // meets the refusal of a start past its limit.
+    TALLY.started(disk, blocks);
     // A volume of a later format is refused: every request answers NOT_READY.
     READY.store(volume.is_some(), Release);
     STARTING.store(false, Release);

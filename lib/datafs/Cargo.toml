@@ -13,6 +13,10 @@ build = "build.rs"
 bench = false
 
 [features]
+# The limit on the start is 60 s (`cargo xtask layer-slow-disk limit`), or never passes
+# (`layer-slow-disk limit breaks`).
+probe-short-start-limit = []
+break-datafs-no-start-limit = []
 # Deliberate break (`cargo xtask data-posix clone-share break`): the table of sessions holds no
 # user to a share (#1837).
 break-datafs-clone-share = []
