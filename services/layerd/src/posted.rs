@@ -400,6 +400,25 @@ impl<V: Volume> Volume for Posted<'_, V> {
         self.read(&bytes[..len], |answer, _, _| p::reply(answer)?.u32())
     }
 
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8]) -> R<()> {
+        if self.owner.is_none() {
+            return self.inner.open_into(place, pid, flags, path);
+        }
+        let (bytes, len) = request(|w| {
+            p::open_into(
+                &p::OpenInto {
+                    handle: place,
+                    pid,
+                    flags,
+                    mode: 0,
+                    path,
+                },
+                w,
+            )
+        })?;
+        self.read(&bytes[..len], |answer, _, _| p::reply(answer).map(drop))
+    }
+
     fn stat(&mut self, path: &[u8]) -> R<p::Stat> {
         if self.owner.is_none() {
             return self.inner.stat(path);

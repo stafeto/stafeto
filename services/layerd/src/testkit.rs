@@ -33,6 +33,10 @@ pub struct FakeVolume {
     pub nodes: BTreeMap<Vec<u8>, Node>,
     next_ino: u64,
     handles: BTreeMap<u32, (Vec<u8>, usize)>,
+    /// The empty places of the clients (`place`), and what `open_into` filled them with.
+    places: std::collections::BTreeSet<u32>,
+    pub filled: BTreeMap<u32, u32>,
+    next_place: u32,
     next_handle: u32,
     /// The entries one batch of a listing holds.
     pub batch: usize,
@@ -197,6 +201,13 @@ impl FakeVolume {
         } else {
             Ok(())
         }
+    }
+
+    /// An empty place of a client, as EMPTY of the data file service gives it.
+    pub fn place(&mut self) -> u32 {
+        self.next_place += 1;
+        self.places.insert(self.next_place);
+        self.next_place
     }
 
     fn open_at(&mut self, path: &[u8], flags: u32, mode: u32, ino: Option<u64>) -> R<u32> {
@@ -412,6 +423,23 @@ impl Volume for FakeVolume {
         }
         self.check("open")?;
         self.open_at(path, flags, mode, None)
+    }
+
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8]) -> R<()> {
+        self.gate(std::format!("open_into {place} {pid} {path:?} {flags}"))?;
+        if flags & d::TRUNCATE != 0 && self.walking_for > 0 && self.no_wait {
+            self.calls.push("open_into".into());
+            self.walking_for -= 1;
+            return Err(st(d::WALKING));
+        }
+        self.check("open_into")?;
+        if !self.places.contains(&place) {
+            return Err(st(d::BAD_HANDLE));
+        }
+        let handle = self.open_at(path, flags, 0, None)?;
+        self.places.remove(&place);
+        self.filled.insert(place, handle);
+        Ok(())
     }
 
     fn open_numbered(&mut self, path: &[u8], flags: u32, mode: u32, ino: u64) -> R<u32> {

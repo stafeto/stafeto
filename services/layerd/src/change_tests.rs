@@ -201,7 +201,7 @@ fn open(
     };
     let mut w = Writer::new();
     let done = loop {
-        match core.open(&c, flags, path.as_bytes(), &mut w) {
+        match crate::tests::as_client(core, &c, flags, path.as_bytes(), &mut w) {
             Err(Status::Unknown(crate::starting::STARTING_CODE)) if ino_settle(core) => {
                 w = Writer::new();
             }
@@ -631,7 +631,8 @@ fn an_upper_file_is_opened_for_writing_by_who_may_write_it() {
     assert_eq!(OpenAnswer::read(&reply), Ok(OpenAnswer::Pass));
     assert!(pass.is_some());
     let last = core.volume.opens.last().unwrap().clone();
-    assert_eq!(last.1, d::READ | d::WRITE | d::APPEND | d::FOR_PROGRAM);
+    // The description is the client's own: no place of the programs.
+    assert_eq!(last.1, d::READ | d::WRITE | d::APPEND);
     assert_eq!(
         open(&mut core, 1001, f::WRITE_ONLY, "/etc/own.conf").err(),
         Some(st(f::ACCESS_DENIED))
@@ -642,10 +643,7 @@ fn an_upper_file_is_opened_for_writing_by_who_may_write_it() {
             .1
             .is_some()
     );
-    assert_eq!(
-        core.volume.opens.last().unwrap().1,
-        d::WRITE | d::TRUNCATE | d::FOR_PROGRAM
-    );
+    assert_eq!(core.volume.opens.last().unwrap().1, d::WRITE | d::TRUNCATE);
     // O_TRUNC with read access writes: it needs the right to write.
     assert_eq!(
         open(&mut core, 1001, f::READ_ONLY | f::TRUNCATE, "/etc/passwd").err(),
@@ -7210,12 +7208,14 @@ mod walk_hold_tests {
         let c = Client { owner: 40, who: &v };
         let mut tries = 0;
         let mut answers = Vec::new();
+        let place = core.volume.place();
         loop {
             core.volume.walking_for = u32::from(tries == 0);
             let walked = core.walk(&c, b"/etc/own.conf", false, true);
             let mut w = Writer::new();
             let mut done = core.open_walked(
                 &c,
+                crate::names::Asks::Place(Some(place)),
                 f::WRITE_ONLY | f::TRUNCATE,
                 Some(walked),
                 true,

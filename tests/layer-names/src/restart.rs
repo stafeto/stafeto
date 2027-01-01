@@ -242,11 +242,12 @@ pub fn run() -> i32 {
             Err(format_args!("the service answered"))
         },
     );
-    // A call that needs the data file service: the layer service ends (no reply).
-    let met = open(&names2, proto_fs::READ_ONLY, "/etc/layer-own");
+    // A call that needs the data file service: the layer service ends (no reply). STAT of a name of
+    // the layer asks it; an OPEN_PLACE with no place does not.
+    let met = stat(&names2, "/etc/layer-own");
     t.check(
         "the layer service ends when the data file service has ended",
-        if status_is(&met, u32::MAX) {
+        if met == Err(u32::MAX) {
             Ok(())
         } else {
             Err(format_args!("the service answered"))

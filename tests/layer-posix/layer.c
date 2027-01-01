@@ -39,6 +39,7 @@
 #include <netdb.h>
 #include <pthread.h>
 #include <sched.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -1788,6 +1789,273 @@ static int first(void) {
     return 0;
 }
 
+/* ---- the opens of files of the layer into places of the data file service ---- */
+
+#define LIMIT_PATH "/etc/w-limit"
+#define HELD_CAP 128
+
+/* Opens LIMIT_PATH for reading until an open is refused: how many, and errno says why. */
+static int hold_all(int *fds) {
+    int n = 0;
+    while (n < HELD_CAP && (fds[n] = open(LIMIT_PATH, O_RDONLY | O_CLOEXEC)) >= 0) n++;
+    return n;
+}
+
+static void drop_all(int *fds, int n) {
+    while (n > 0) close(fds[--n]);
+}
+
+static int count_opens(void) {
+    int fds[HELD_CAP];
+    int n = hold_all(fds);
+    drop_all(fds, n);
+    return n;
+}
+
+static int file_is_whole(void) {
+    struct stat st;
+    return stat(LIMIT_PATH, &st) == 0 && st.st_size == 5;
+}
+
+/* One user at its limit: a refused open leaves the file whole, and a place given back is taken
+ * again, over and over. The limit is held until the parent says to go on. */
+static int at_the_limit(uid_t user, int up, int go) {
+    int fds[HELD_CAP];
+    char byte = 0;
+    if (setgid(user) != 0 || setuid(user) != 0) return 2;
+    int n = hold_all(fds);
+    int refused = errno;
+    if (n < 16 || n == HELD_CAP || (refused != EMFILE && refused != ENFILE)) return 3;
+    if (!FAILS(open(LIMIT_PATH, O_WRONLY | O_TRUNC), refused) || !file_is_whole()) return 4;
+    for (int i = 0; i < 100; i++) {
+        close(fds[n - 1]);
+        if ((fds[n - 1] = open(LIMIT_PATH, O_RDONLY | O_CLOEXEC)) < 0) return 5;
+        if (!FAILS(open(LIMIT_PATH, O_RDONLY), refused)) return 6;
+    }
+    for (int i = 0; i < n; i++)
+        if (!fd_has_bytes(fds[i], "whole")) return 7;
+    printf("layer-posix: user %d holds %d files of the layer, errno %d at the next\n", (int)user, n, refused);
+    if (write(up, &byte, 1) != 1 || read(go, &byte, 1) != 1) return 8;
+    drop_all(fds, n);
+    return 0;
+}
+
+static int two_users_at_their_limits(void) {
+    LP_CHECK(put_file(LIMIT_PATH, "whole", 0666) == 0 && chmod(LIMIT_PATH, 0666) == 0);
+    int all = count_opens();
+    int up[2], go[2];
+    pid_t pid[2];
+    char byte = 0;
+    LP_CHECK(pipe(up) == 0 && pipe(go) == 0);
+    for (int i = 0; i < 2; i++) {
+        pid[i] = fork();
+        LP_CHECK(pid[i] >= 0);
+        if (pid[i] == 0) _exit(at_the_limit(1000 + (uid_t)i, up[1], go[0]));
+        /* The next user starts once this one holds its limit. */
+        LP_CHECK(read(up[0], &byte, 1) == 1);
+    }
+    LP_CHECK(write(go[1], "gg", 2) == 2);
+    LP_CHECK(wait_ok(pid[0]) == 0 && wait_ok(pid[1]) == 0);
+    LP_CHECK(close(up[0]) == 0 && close(up[1]) == 0 && close(go[0]) == 0 && close(go[1]) == 0);
+    LP_CHECK(count_opens() == all && file_is_whole());
+    /* A full table of descriptors is found out before a file is cut. */
+    struct rlimit whole, few;
+    int fds[HELD_CAP], n = 0;
+    LP_CHECK(getrlimit(RLIMIT_NOFILE, &whole) == 0);
+    few = whole;
+    few.rlim_cur = 12;
+    LP_CHECK(setrlimit(RLIMIT_NOFILE, &few) == 0);
+    while (n < 12 && (fds[n] = dup(0)) >= 0) n++;
+    LP_CHECK(FAILS(open(LIMIT_PATH, O_WRONLY | O_TRUNC), EMFILE));
+    LP_CHECK(FAILS(open(LIMIT_PATH, O_RDONLY | O_TRUNC), EMFILE));
+    drop_all(fds, n);
+    LP_CHECK(setrlimit(RLIMIT_NOFILE, &whole) == 0 && file_is_whole());
+    return 0;
+}
+
+static sigjmp_buf out_of_open;
+static volatile sig_atomic_t jumps, forked, in_child, forks;
+
+static void jump_out(int sig) {
+    (void)sig;
+    jumps++;
+    siglongjmp(out_of_open, 1);
+}
+
+static void fork_inside(int sig) {
+    (void)sig;
+    if (forks >= 20) return;
+    forks++;
+    pid_t pid = fork();
+    if (pid == 0) in_child = 1;
+    else if (pid > 0) forked++;
+}
+
+/* A process that sends SIGUSR1 to its parent until it is killed, with pauses of every length up
+ * to 2 ms, so that the signals come at every place of an open. */
+static pid_t signal_me(void) {
+    pid_t parent = getpid(), pid = fork();
+    if (pid != 0) return pid;
+    for (unsigned i = 0;; i++) {
+        struct timespec pause = {0, 100000 + (long)(i * 137 % 1900) * 1000};
+        nanosleep(&pause, NULL);
+        if (kill(parent, SIGUSR1) != 0) _exit(0);
+    }
+}
+
+static int stop_signals(pid_t sender) {
+    return kill(sender, SIGKILL) == 0 && waitpid(sender, NULL, 0) == sender;
+}
+
+/* A jump out of a handler leaves an open at any place: no number and no place of it stays. */
+static int jumps_out_of_opens(void) {
+    /* A descriptor an earlier check left open goes first. */
+    for (int fd = 3; fd < 16; fd++) close(fd);
+    int all = count_opens();
+    struct sigaction on = {.sa_handler = jump_out}, off = {.sa_handler = SIG_IGN};
+    sigset_t one;
+    sigemptyset(&one);
+    sigaddset(&one, SIGUSR1);
+    LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    LP_CHECK(sigprocmask(SIG_BLOCK, &one, NULL) == 0);
+    pid_t sender = signal_me();
+    LP_CHECK(sender > 0);
+    jumps = 0;
+    (void)sigsetjmp(out_of_open, 1);
+    /* The descriptor a jump left with the program goes with the signal blocked. */
+    for (int fd = 3; fd < 16; fd++) close(fd);
+    while (jumps < 100) {
+        sigprocmask(SIG_UNBLOCK, &one, NULL);
+        int fd = open(LIMIT_PATH, O_RDONLY);
+        sigprocmask(SIG_BLOCK, &one, NULL);
+        LP_CHECK(fd >= 0 && close(fd) == 0);
+    }
+    LP_CHECK(stop_signals(sender));
+    LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0 && sigprocmask(SIG_UNBLOCK, &one, NULL) == 0);
+    int now = count_opens();
+    if (now != all) printf("layer-posix: %d opens before the jumps, %d after\n", all, now);
+    LP_CHECK(now == all);
+    return 0;
+}
+
+/* A handler forks inside an open: the parent's open and the child's both end with a descriptor of
+ * the file. */
+static int fork_inside_opens(void) {
+    struct sigaction on = {.sa_handler = fork_inside, .sa_flags = SA_RESTART}, off = {.sa_handler = SIG_IGN};
+    LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    forks = forked = in_child = 0;
+    pid_t sender = signal_me();
+    LP_CHECK(sender > 0);
+    while (forks < 20) {
+        char got[5];
+        int fd = open(LIMIT_PATH, O_RDONLY);
+        /* The two processes may share the description: the read is at a position of its own. */
+        int ok = fd >= 0 && pread(fd, got, 5, 0) == 5 && memcmp(got, "whole", 5) == 0;
+        ok = ok && close(fd) == 0;
+        if (in_child) _exit(ok ? 0 : 1);
+        LP_CHECK(ok);
+    }
+    LP_CHECK(stop_signals(sender));
+    LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
+    for (int i = 0; i < forked; i++) {
+        int status = 0;
+        LP_CHECK(waitpid(-1, &status, 0) > 0);
+        LP_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    return 0;
+}
+
+static volatile int opening;
+
+static void *open_for_ever(void *arg) {
+    (void)arg;
+    for (;;) {
+        int fd = open(LIMIT_PATH, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) close(fd);
+        opening++;
+    }
+}
+
+/* The role "places": the image an exec starts holds as many files as the role was told. */
+static int places_role(char **argv) {
+    int all = count_opens();
+    if (all != atoi(argv[2])) {
+        printf("layer-posix: %d opens after the exec, %s before\n", all, argv[2]);
+        return 1;
+    }
+    return 0;
+}
+
+/* An exec while another thread opens gives the new image no place of it, and a spawn meanwhile
+ * gives the child neither a number nor a place. */
+static int exec_and_spawn_during_opens(void) {
+    char want[16];
+    int all = count_opens();
+    snprintf(want, sizeof want, "%d", all);
+    char *argv[] = {"layer-posix", "places", want, NULL};
+    for (int i = 0; i < 40; i++) {
+        pid_t pid = fork();
+        LP_CHECK(pid >= 0);
+        if (pid == 0) {
+            pthread_t thread;
+            struct timespec pause = {0, 1000000 + i * 97000};
+            if (pthread_create(&thread, NULL, open_for_ever, NULL) != 0) _exit(2);
+            nanosleep(&pause, NULL);
+            execve("/bin/layer-posix", argv, environ);
+            _exit(3);
+        }
+        LP_CHECK(wait_ok(pid) == 0);
+    }
+    pid_t opener = fork();
+    LP_CHECK(opener >= 0);
+    if (opener == 0) {
+        pthread_t thread;
+        char *spawned[] = {"layer-posix", "places", want, NULL};
+        if (pthread_create(&thread, NULL, open_for_ever, NULL) != 0) _exit(2);
+        for (int i = 0; i < 10; i++) {
+            pid_t child;
+            if (posix_spawn(&child, "/bin/layer-posix", NULL, NULL, spawned, environ) != 0) _exit(3);
+            if (wait_ok(child) != 0) _exit(4);
+        }
+        _exit(opening > 0 ? 0 : 5);
+    }
+    LP_CHECK(wait_ok(opener) == 0);
+    LP_CHECK(count_opens() == all);
+    return 0;
+}
+
+static void *change_user(void *arg) {
+    volatile int *stop = arg;
+    while (!*stop)
+        if (seteuid(1000) != 0 || seteuid(0) != 0) return (void *)1;
+    return NULL;
+}
+
+/* A change of the user between the place and the file: the session's identity is asked again, and
+ * the open goes on. */
+static int seteuid_during_opens(void) {
+    pid_t pid = fork();
+    LP_CHECK(pid >= 0);
+    if (pid == 0) {
+        static volatile int stop;
+        pthread_t thread;
+        void *bad = NULL;
+        if (pthread_create(&thread, NULL, change_user, (void *)&stop) != 0) _exit(2);
+        for (int i = 0; i < 300; i++) {
+            int fd = open(LIMIT_PATH, O_RDONLY);
+            if (fd < 0) {
+                printf("layer-posix: open %d beside seteuid failed, errno %d\n", i, errno);
+                _exit(3);
+            }
+            if (!fd_has_bytes(fd, "whole") || close(fd) != 0) _exit(4);
+        }
+        stop = 1;
+        _exit(pthread_join(thread, &bad) == 0 && bad == NULL ? 0 : 5);
+    }
+    LP_CHECK(wait_ok(pid) == 0);
+    return 0;
+}
+
 static int write_first(void) {
     if (lp_session() != 0) {
         printf("layer-posix: the program started with a session\n");
@@ -1807,6 +2075,11 @@ static int write_first(void) {
     run_check("a program of the lower set is not written", the_lower_set_is_not_written);
     run_check("changes against descriptions", changes_against_descriptions);
     run_check("the mode of a directory of the layer by its description", mode_by_description_of_a_directory_of_the_layer);
+    run_check("two users hold files of the layer up to their limits", two_users_at_their_limits);
+    run_check("a jump out of an open loses no number and no place", jumps_out_of_opens);
+    run_check("a fork inside an open opens in both processes", fork_inside_opens);
+    run_check("an exec or a spawn during an open takes no place of it", exec_and_spawn_during_opens);
+    run_check("an open goes on through a change of the user", seteuid_during_opens);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;
@@ -5635,6 +5908,7 @@ int main(int argc, char **argv) {
     if (argc > 5 && strcmp(argv[1], "desc-child") == 0) return desc_child(argv);
     if (argc > 3 && strcmp(argv[1], "dev-child") == 0) return dev_child(argv);
     if (argc > 2 && strcmp(argv[1], "nopath-child") == 0) return nopath_child(argv);
+    if (argc > 2 && strcmp(argv[1], "places") == 0) return places_role(argv);
     if (argc > 1 && strcmp(argv[1], "forged") == 0) return forged_role();
     if (argc > 1 && strcmp(argv[1], "setid") == 0) return setid_role();
     if (argc > 2 && strcmp(argv[1], "genuine") == 0) return genuine_role(argv);

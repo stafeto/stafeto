@@ -2041,8 +2041,31 @@ impl PosixFs {
             .map_err(FsError::from)
     }
 
-    pub fn drop_number(&mut self, taken: open::TakenNumber) {
-        self.descriptors.drop_number(taken);
+    pub fn drop_number(&mut self, taken: open::TakenNumber) -> Option<u32> {
+        self.descriptors.drop_number(taken)
+    }
+
+    pub fn holds_number(&self, taken: open::TakenNumber) -> bool {
+        self.descriptors.holds(taken)
+    }
+
+    pub fn place_of(&self, taken: open::TakenNumber) -> Option<u32> {
+        self.descriptors.held_place(taken)
+    }
+
+    /// `posix_fd::Table::set_place`.
+    pub fn set_place(
+        &mut self,
+        taken: open::TakenNumber,
+        place: Option<u32>,
+    ) -> Result<Option<u32>, FsError> {
+        self.descriptors
+            .set_place(taken, place)
+            .map_err(FsError::from)
+    }
+
+    pub fn take_held_place(&mut self) -> Option<u32> {
+        self.descriptors.take_held_place()
     }
 
     /// `posix_fd::Table::drop_numbers_left`.
@@ -2050,8 +2073,9 @@ impl PosixFs {
         &mut self,
         owner: open::OwnerToken,
         left: impl Fn(u64) -> bool,
+        lost: impl FnMut(u32),
     ) -> usize {
-        self.descriptors.drop_numbers_left(owner, left)
+        self.descriptors.drop_numbers_left(owner, left, lost)
     }
 
     /// The lowest free descriptor for terminal `terminal` of the terminal

@@ -140,7 +140,7 @@ const PASSED_REREAD: &str = "layer-posix: reread checks passed";
 
 /// The checks of the write phase (`cargo xtask layer-posix write`): the changes of names on the
 /// layer, in the order the probe runs them.
-pub const WRITE_CHECKS: [&str; 14] = [
+pub const WRITE_CHECKS: [&str; 19] = [
     "a file is created and written",
     "a file of the layer is rewritten",
     "directories are made and removed",
@@ -155,6 +155,11 @@ pub const WRITE_CHECKS: [&str; 14] = [
     "a program of the lower set is not written",
     "changes against descriptions",
     "the mode of a directory of the layer by its description",
+    "two users hold files of the layer up to their limits",
+    "a jump out of an open loses no number and no place",
+    "a fork inside an open opens in both processes",
+    "an exec or a spawn during an open takes no place of it",
+    "an open goes on through a change of the user",
 ];
 
 /// The checks of the second boot of the write probe, on the disk the first one left.
@@ -166,10 +171,10 @@ pub const REREAD_CHECKS: [&str; 5] = [
     "the numbers go on and the owners are kept",
 ];
 
-/// The breaks of the layer service the write probe must catch: the feature, the phase whose probe
+/// The breaks of the layer service and of the C library (`break-posix-`) the write probe must catch: the feature, the phase whose probe
 /// must fail (the second boot reads what the first left) and the check that must be one of the
 /// failures.
-pub const WRITE_BREAKS: [(&str, bool, &str); 2] = [
+pub const WRITE_BREAKS: [(&str, bool, &str); 5] = [
     // The sticky bit of a directory is not looked at by a removal or a rename.
     ("break-layerd-sticky", false, "a sticky directory is kept"),
     // The mark of the deletion of a lower name is not written to the volume: the index hides the
@@ -178,6 +183,21 @@ pub const WRITE_BREAKS: [(&str, bool, &str); 2] = [
         "break-layerd-no-mark",
         true,
         "the names deleted stay deleted",
+    ),
+    (
+        "break-posix-place-unowed",
+        false,
+        "a jump out of an open loses no number and no place",
+    ),
+    (
+        "break-posix-open-forked",
+        false,
+        "a fork inside an open opens in both processes",
+    ),
+    (
+        "break-posix-exec-places",
+        false,
+        "an exec or a spawn during an open takes no place of it",
     ),
 ];
 
@@ -1163,16 +1183,22 @@ pub fn write(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The builds of the first boot (the changes) and of the second (the names they left) with the
-/// break `feature` of the layer service.
+/// break `feature` of the layer service, or of the probe's C library.
 fn write_break_builds(feature: &'static str) -> (Build, Build) {
-    let layerd: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+    let one: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+    let library = feature.starts_with("break-posix-");
+    let write: &'static [&'static str] = if library {
+        Box::leak(vec![WRITE_PROBE[0], feature].into_boxed_slice())
+    } else {
+        WRITE_PROBE
+    };
     let build = |probe| Build {
         probe,
-        layerd,
+        layerd: if library { &[] } else { one },
         light: true,
         ..Build::default()
     };
-    (build(WRITE_PROBE), build(REREAD_PROBE))
+    (build(write), build(REREAD_PROBE))
 }
 
 /// The image programs of every build of the breaks that build light, in the order of the
@@ -5121,7 +5147,10 @@ mod tests {
                 &WRITE_CHECKS
             };
             assert!(checks.contains(&check), "{feature}");
-            assert!(feature.starts_with("break-layerd-"));
+            assert!(
+                feature.starts_with("break-layerd-") || feature.starts_with("break-posix-"),
+                "{feature}"
+            );
         }
     }
 

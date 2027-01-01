@@ -1915,12 +1915,107 @@ pub fn attributes(
 
 // ---------------------------------------------------------------- descriptions
 
-/// What an attempt to open a path came to: a descriptor of another service (the RAM file service,
-/// the data file service), or the reply of the layer service and the path it was given.
+/// What an OPEN_PLACE of one path came to.
 #[allow(clippy::large_enum_variant)]
 enum Opened {
     Fd(c_int),
-    Reply(Got, Abs),
+    /// The name is another service's, and the number taken for it is given back.
+    Redirect {
+        target: u32,
+        path: Abs,
+    },
+}
+
+/// The open of one path of the root, `wire` as the service reads the flags and `flags` as the
+/// caller gave them. The descriptor's number is taken before the service is asked (#1873), and a
+/// file of the upper layer opens into an empty place at the data file service, which the service
+/// asks for (`OpenAnswer::NeedPlace`). A frame of its own: a redirect to the RAM file service
+/// stays within the stack of `posix_spawn` (`cargo xtask start-stack`).
+#[inline(never)]
+fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
+    // A `fork` inside a handler leaves the child's open with no number: it starts once more.
+    'anew: for _ in 0..if cfg!(feature = "break-posix-open-forked") {
+        1
+    } else {
+        2
+    } {
+        let number = crate::data::Number::take()?;
+        let (mut gone, mut lapsed) = (false, false);
+        loop {
+            let place = number.place();
+            let got = match ask(at, |a, w| {
+                n::write_open_place(place, wire, a.bytes(), w).map_err(write_failed)
+            })? {
+                Answered::Done(got) => got,
+                Answered::Redirect { target, path } => {
+                    return Ok(Opened::Redirect { target, path });
+                }
+            };
+            match n::OpenAnswer::read(got.raw.bytes()).map_err(|_| EIO)? {
+                n::OpenAnswer::NeedPlace if place.is_none() => crate::data::empty_place(&number)?,
+                n::OpenAnswer::Placed => {
+                    let Some(fd) = number.opened(flags) else {
+                        continue 'anew;
+                    };
+                    // The file is of the root's device (`fstat` of it says so, as `stat` of its
+                    // path).
+                    crate::data::mark_opened(fd);
+                    return Ok(Opened::Fd(fd));
+                }
+                n::OpenAnswer::Lapsed if !lapsed => {
+                    lapsed = true;
+                    crate::data::bind_again()?;
+                }
+                n::OpenAnswer::Gone => {
+                    if !number.held() {
+                        continue 'anew;
+                    }
+                    if core::mem::replace(&mut gone, true) {
+                        return Err(EIO.into());
+                    }
+                    number.drop_place();
+                    crate::data::empty_place(&number)?;
+                }
+                n::OpenAnswer::Directory { handle } => {
+                    number.drop_place();
+                    if !DIRS.insert(handle, pure::DirPath::new(at.bytes())) {
+                        close_description(handle);
+                        return Err(EMFILE.into());
+                    }
+                    let target = Target::Layer(LayerTarget { handle });
+                    return match number.publish(target, flags) {
+                        Ok(fd) => Ok(Opened::Fd(fd)),
+                        Err(errno) => {
+                            close_description(handle);
+                            Err(errno.into())
+                        }
+                    };
+                }
+                // A file the service made or copied up comes as a pass, which ADOPT puts at a
+                // number of its own.
+                n::OpenAnswer::Pass => {
+                    drop(number);
+                    let pass = got.handle.ok_or(EIO)?;
+                    let fd = crate::data::adopt(
+                        pass,
+                        flags & O_CLOEXEC != 0,
+                        flags & O_CLOFORK != 0,
+                        Some(crate::data::Opened {
+                            synchronous: flags & O_SYNC != 0,
+                            truncated: flags & O_TRUNC != 0,
+                        }),
+                    )?;
+                    crate::data::mark_opened(fd);
+                    return Ok(Opened::Fd(fd));
+                }
+                _ => return Err(EIO.into()),
+            }
+            if !number.held() {
+                continue 'anew;
+            }
+        }
+    }
+    Err(EIO.into())
 }
 
 /// open of a path of the root: `flags` are the layer's, the mode and the creation mask are the
@@ -1953,66 +2048,26 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
         wire |= proto_fs::SYNC;
     }
     let follow = flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != O_CREAT | O_EXCL;
-    let opened = run(abs, follow, |at| {
-        match ask(at, |a, w| {
-            n::write_open(wire, a.bytes(), w).map_err(write_failed)
-        })? {
-            Answered::Done(got) => Ok(Opened::Reply(got, at.clone())),
-            Answered::Redirect { target, path } => match target {
-                #[cfg(feature = "procfs")]
-                _ if in_proc(&path) => Ok(Opened::Fd(crate::procfs::open(path.bytes(), flags)?)),
-                proto_fs::REDIRECT_RAM => {
-                    let fd =
-                        crate::open_image(path.bytes(), flags & !(O_SYNC | O_SEARCH), mode, umask)
-                            .map_err(ram)?;
-                    if pure::belongs(path.bytes()) {
-                        mark(fd);
-                    }
-                    Ok(Opened::Fd(fd))
+    run(abs, follow, |at| match open_here(at, wire, flags)? {
+        Opened::Fd(fd) => Ok(fd),
+        Opened::Redirect { target, path } => match target {
+            #[cfg(feature = "procfs")]
+            _ if in_proc(&path) => Ok(crate::procfs::open(path.bytes(), flags)?),
+            proto_fs::REDIRECT_RAM => {
+                let fd = crate::open_image(path.bytes(), flags & !(O_SYNC | O_SEARCH), mode, umask)
+                    .map_err(ram)?;
+                if pure::belongs(path.bytes()) {
+                    mark(fd);
                 }
-                // A name the layered root passes through to the data file service.
-                proto_fs::REDIRECT_DATA => Ok(Opened::Fd(crate::data::open(
-                    &volume_of(&path)?,
-                    flags,
-                    mode,
-                    umask,
-                )?)),
-                _ => Err(EIO.into()),
-            },
-        }
-    })?;
-    let (got, abs) = match opened {
-        Opened::Fd(fd) => return Ok(fd),
-        Opened::Reply(got, abs) => (got, abs),
-    };
-    match n::OpenAnswer::read(got.raw.bytes()).map_err(|_| EIO)? {
-        n::OpenAnswer::Pass => {
-            let pass = got.handle.ok_or(EIO)?;
-            let fd = crate::data::adopt(
-                pass,
-                flags & O_CLOEXEC != 0,
-                flags & O_CLOFORK != 0,
-                Some(crate::data::Opened {
-                    synchronous: flags & O_SYNC != 0,
-                    truncated: flags & O_TRUNC != 0,
-                }),
-            )?;
-            // The file is of the root's device (`fstat` of it says so, as `stat` of its path).
-            if let Some(data) = crate::data::data_target(fd) {
-                pure::mark_data(data.handle);
+                Ok(fd)
             }
-            Ok(fd)
-        }
-        n::OpenAnswer::Directory { handle } => {
-            let target = LayerTarget { handle };
-            if !DIRS.insert(handle, pure::DirPath::new(abs.bytes())) {
-                close_description(handle);
-                return Err(EMFILE);
+            // A name the layered root passes through to the data file service.
+            proto_fs::REDIRECT_DATA => {
+                Ok(crate::data::open(&volume_of(&path)?, flags, mode, umask)?)
             }
-            insert_description(target, flags)
-        }
-        n::OpenAnswer::Redirect(_) => Err(EIO),
-    }
+            _ => Err(EIO.into()),
+        },
+    })
 }
 
 /// The description of the file service that `fd` names is the layered root's: its `fstat` reports
@@ -2033,24 +2088,6 @@ fn mark(fd: c_int) {
 pub fn mark_inherited(fds: &[u32]) {
     for &fd in fds {
         mark(fd as c_int);
-    }
-}
-
-/// The lowest free descriptor for the description `target`, with the close-on-exec and
-/// close-on-fork bits of `flags`; the description closes when no descriptor can be made.
-fn insert_description(target: LayerTarget, flags: c_int) -> Result<c_int, i32> {
-    let flags_of = crate::descriptor_flags(flags);
-    let inserted = crate::shared::growing(|files| {
-        files
-            .insert(Target::Layer(target), flags_of)
-            .map_err(crate::shared::page_error)
-    });
-    match inserted {
-        Ok(fd) => Ok(fd as c_int),
-        Err(errno) => {
-            close_description(target.handle);
-            Err(errno)
-        }
     }
 }
 

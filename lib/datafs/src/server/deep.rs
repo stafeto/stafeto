@@ -113,6 +113,11 @@ impl Server {
                     jp.push(raw);
                 }
             }
+            Method::OpenInto => {
+                if let Ok(into) = p::read_open_into(r) {
+                    jp.push(into.path);
+                }
+            }
             Method::OpenNumbered => {
                 if let Ok((_, _, _, raw)) = p::read_open_numbered(r) {
                     jp.push(raw);

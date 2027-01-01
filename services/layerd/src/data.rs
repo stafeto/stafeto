@@ -434,6 +434,22 @@ impl Volume for Data {
         r.u32()
     }
 
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8]) -> R<()> {
+        self.call(|w| {
+            p::open_into(
+                &p::OpenInto {
+                    handle: place,
+                    pid,
+                    flags,
+                    mode: 0,
+                    path,
+                },
+                w,
+            )
+        })
+        .map(drop)
+    }
+
     fn open_numbered(&mut self, path: &[u8], flags: u32, mode: u32, ino: u64) -> R<u32> {
         let buf = self.call(|w| p::open_numbered(path, flags, mode, ino, w))?;
         let mut r = p::reply(&buf.bytes[..buf.len])?;

@@ -63,6 +63,9 @@ impl Volume for Direct<'_, '_> {
         let bytes = self.call(|w| p::open(path, flags, mode, w))?;
         Ok(u32::from_le_bytes(bytes[..4].try_into().unwrap()))
     }
+    fn open_into(&mut self, _: u32, _: u32, _: u32, _: &[u8]) -> R<()> {
+        unused()
+    }
     fn open_numbered(&mut self, _: &[u8], _: u32, _: u32, _: u64) -> R<u32> {
         unused()
     }

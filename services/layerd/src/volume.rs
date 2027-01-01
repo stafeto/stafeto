@@ -71,6 +71,9 @@ pub trait Volume {
     }
 
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32>;
+    /// OPEN_INTO: the file at `path` is opened into the empty place `place` of a client's session
+    /// of the data file service, whose process is `pid`.
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8]) -> R<()>;
     /// OPEN with CREATE and EXCLUSIVE that gives the new file the number `ino` (a native client's
     /// request).
     fn open_numbered(&mut self, path: &[u8], flags: u32, mode: u32, ino: u64) -> R<u32>;
