@@ -725,8 +725,10 @@ fn call_held(
                 **entry = Some(rt::upcall::defer_entries().map_err(|_| EIO)?);
             }
             // A handler that ran before this pass forked: the number is the parent's, and the
-            // child's open begins again.
+            // child's open begins again. Nothing of it was sent: the hold goes here, and its absence
+            // tells the caller that the open may start once more.
             if !number.held() {
+                **entry = None;
                 return Err(EIO);
             }
         }
@@ -2005,7 +2007,9 @@ fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
                 Some((&mut entry, &number)),
             );
             let got = match answered {
-                Err(_) if !number.held() => continue 'anew,
+                // A hold that stands says the request may have been carried out: a file that was
+                // made or cut is not made or cut again.
+                Err(_) if entry.is_none() && !number.held() => continue 'anew,
                 Err(next) => return Err(next),
                 Ok(Answered::Done(got)) => got,
                 Ok(Answered::Redirect { target, path }) => {

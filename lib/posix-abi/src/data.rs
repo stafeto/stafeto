@@ -1261,7 +1261,10 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
         let mut entry = None;
         let target = match open_description(vol, flags, mode, umask, &mut entry, number.as_ref()) {
             Ok(target) => target,
-            Err(_) if number.as_ref().is_some_and(|number| !number.held()) => continue,
+            // A hold that stands says the request may have been carried out (`layer::call_held`).
+            Err(_) if entry.is_none() && number.as_ref().is_some_and(|number| !number.held()) => {
+                continue;
+            }
             Err(errno) => return Err(errno),
         };
         match &number {
@@ -1270,9 +1273,13 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
                 if let Ok(fd) = publish(number, target, flags) {
                     return Ok(fd);
                 }
-                // The number went: the description closes with no handler held off.
+                // The number went: the description closes with no handler held off. What the open
+                // made or cut stays, and is not made or cut again.
                 drop(entry.take());
                 let _ = close_description(target.handle);
+                if flags & (O_CREAT | O_TRUNC) != 0 {
+                    return Err(EIO);
+                }
             }
         }
     }
