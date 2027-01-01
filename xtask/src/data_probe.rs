@@ -1693,10 +1693,17 @@ fn nvme_boot_mode(
     ends: &str,
     limit: std::time::Duration,
 ) -> Result<Vec<String>, String> {
+    // The probe of a loss waits for the data service to convert the fresh volume: the cache
+    // probes strike at a FLUSH, and one of the conversion would end it with its disk gone.
+    let wait = if mode == "lost" {
+        VERIFY_WAIT_S.to_string()
+    } else {
+        "0".to_owned()
+    };
     let env = [
         ("STAFETO_DATA_PROBE_MODE", mode),
         ("STAFETO_DATA_PROBE_MIN", "0"),
-        ("STAFETO_DATA_PROBE_WAIT_S", "0"),
+        ("STAFETO_DATA_PROBE_WAIT_S", wait.as_str()),
         ("STAFETO_DATA_PROBE_V3", "1"),
     ];
     let name: &'static str = Box::leak(format!("boot-data-probe-{tag}.img").into_boxed_str());
