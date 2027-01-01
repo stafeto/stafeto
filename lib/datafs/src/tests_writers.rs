@@ -3,7 +3,7 @@
 
 //! WRITERS (45): the descriptions open for writing under a path.
 
-use crate::tests_perm::{GROUP, OTHER, OWNER, ROOT, Rig};
+use crate::tests_perm::{OTHER, OWNER, ROOT, Rig, user};
 use proto_data as p;
 use proto_wire::Status;
 
@@ -202,9 +202,16 @@ fn programs_leave_the_last_files_to_a_native_client() {
         rig.put(ROOT, format!("/m/f{i}").as_bytes(), 0o666, b"x");
     }
     let keep = crate::server::NATIVE_FILES;
-    // Two sessions of programs open the files that are open at once (a session holds 32).
+    // Two sessions of programs of the superuser, whom no share of a user holds, open the files
+    // that are open at once (two sessions: one holds `HELD_MAX`).
+    rig.bind(201, user(0, 0, &[]));
+    rig.bind(202, user(0, 0, &[]));
     for i in 0..crate::FILES - keep {
-        let who = if i < 32 { OWNER } else { GROUP };
+        let who = if i < crate::server::HELD_MAX {
+            201
+        } else {
+            202
+        };
         rig.open(who, format!("/m/f{i}").as_bytes(), p::READ, 0)
             .unwrap();
     }
@@ -230,8 +237,14 @@ fn an_open_a_native_client_makes_for_a_program_takes_from_the_places_of_programs
         rig.put(ROOT, format!("/m/f{i}").as_bytes(), 0o666, b"x");
     }
     let keep = crate::server::NATIVE_FILES;
+    rig.bind(201, user(0, 0, &[]));
+    rig.bind(202, user(0, 0, &[]));
     for i in 0..crate::FILES - keep {
-        let who = if i < 32 { OWNER } else { GROUP };
+        let who = if i < crate::server::HELD_MAX {
+            201
+        } else {
+            202
+        };
         rig.open(who, format!("/m/f{i}").as_bytes(), p::READ, 0)
             .unwrap();
     }

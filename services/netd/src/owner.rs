@@ -19,13 +19,14 @@
 //! live on under the service's own handles, and the device comes back to
 //! the service in steps (RETURN).
 
+use crate::asked::Asked;
 use crate::net::Client;
 use crate::second::Mode;
 use crate::{Driver, RETURN, dma};
 use abi::{Access, Error, Rights};
 use proto_net::fast::{self, Claimed, Object, RING_PAGES};
 use proto_net::{Config, code};
-use proto_wire::Status;
+use proto_wire::{Status, Writer};
 use rt::handle::{Channel, Handle, Memory, Outgoing};
 use rt::service::{Answer, Request, Session};
 use rt::sys;
@@ -98,9 +99,40 @@ impl Driver<'_> {
         let Ok(identity) = r.handles.take::<Channel>(0) else {
             return refuse(proto_net::NOT_ALLOWED);
         };
+        let rights = [1, 2].map(|i| r.handles.info(i).map_or(Rights::NONE, |(_, rights)| rights));
+        let (Ok(notify), Ok(ring)) = (r.handles.take::<Channel>(1), r.handles.take::<Memory>(2))
+        else {
+            return refuse(proto_net::INVALID);
+        };
+        if !cfg!(feature = "break-net-bind-vouch") {
+            let asked = Asked::Claim {
+                device,
+                pages,
+                rights,
+                notify,
+                ring,
+            };
+            return self
+                .inst
+                .net
+                .ask_for_right(s, r, identity, asked, proto_net::BUSY);
+        }
         if self.inst.net.vouch(identity) != Some(0) {
             return refuse(proto_net::NOT_ALLOWED);
         }
+        self.claim_as(s, (device, pages), rights, notify, ring, r.reply())
+    }
+
+    /// CLAIM of the superuser.
+    pub(crate) fn claim_as(
+        &mut self,
+        s: &mut Sess,
+        (device, pages): (u32, u32),
+        rights: [Rights; 2],
+        notify: Handle<Channel>,
+        ring: Handle<Memory>,
+        reply: &mut Writer,
+    ) -> Answer {
         if device != 1 || pages != RING_PAGES {
             return refuse(proto_net::INVALID);
         }
@@ -117,14 +149,9 @@ impl Driver<'_> {
             return refuse(proto_net::NET_DOWN);
         };
         let mac = second.device.mac;
-        let rights = |i: usize| r.handles.info(i).map_or(Rights::NONE, |(_, rights)| rights);
-        if rights(1).0 & Rights::NOTIFY.0 == 0 || rights(2).0 & RING_NEEDS.0 != RING_NEEDS.0 {
+        if rights[0].0 & Rights::NOTIFY.0 == 0 || rights[1].0 & RING_NEEDS.0 != RING_NEEDS.0 {
             return refuse(proto_net::INVALID);
         }
-        let (Ok(notify), Ok(ring)) = (r.handles.take::<Channel>(1), r.handles.take::<Memory>(2))
-        else {
-            return refuse(proto_net::INVALID);
-        };
         // An object of `mem_create` with every page its own.
         let size = RING_PAGES as u64 * PAGE as u64;
         match sys::memory_info(&ring) {
@@ -178,7 +205,7 @@ impl Driver<'_> {
                 [0; fast::SNAPSHOT_WORDS]
             },
         };
-        if claimed.write(r.reply()).is_err() {
+        if claimed.write(reply).is_err() {
             return Answer::Status(Status::BadSize);
         }
         // From here on the service touches neither the queues nor the

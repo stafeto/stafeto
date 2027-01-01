@@ -214,6 +214,13 @@ probe-signal-in-route = []
 break-posix-one-resend = ["posix-fs/break-posix-one-resend"]
 break-posix-poison-resend = ["posix-fs/break-posix-poison-resend"]
 break-session-description-look = ["posix-fs/break-session-description-look"]
+# Deliberate breakage (`cargo xtask layer-posix clone-share break`): `data::adopt` sends no BIND.
+break-adopt-unbound = []
+# Deliberate breakage (`cargo xtask posix-net bind-flood break`): `bind` does not repeat on ENOBUFS.
+break-bind-no-repeat = []
+# Deliberate breakage (`cargo xtask posix-net bind-flood break`): a fork beside other threads asks
+# for an identity as long as one with none.
+break-fork-threads-full-wait = []
 # Deliberate breakage (cargo xtask layer-posix building breaks): the answer BUILDING is taken for a paced
 # retry inside the window of 6.2 s, as STARTING is, and the wait for the event READY is not made.
 break-posix-build-window = ["layer"]

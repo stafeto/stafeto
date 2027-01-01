@@ -1788,7 +1788,16 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     job.reply_len = 0;
                 }
                 (Some(fs), _) => {
-                    server.gone(fs, job.owner);
+                    // A session with many files goes a few at a step, and the jobs of other
+                    // sessions run between the steps.
+                    if !server.gone_step(fs, job.owner) {
+                        #[cfg(feature = "steps")]
+                        stretch::end();
+                        job.ticket.store(next_ticket(), Release);
+                        stats::job_end();
+                        end_raise(wake, |raise| raise.end_of_unit(ticket, ready_ticket));
+                        continue;
+                    }
                     // The session's identity copy and its window close with it.
                     identities.remove(job.owner);
                     windows.remove(job.owner);

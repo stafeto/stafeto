@@ -5459,6 +5459,96 @@ static int cs_by_session(void) {
     return 0;
 }
 
+/* The files of `/shares` and the shares of the data file service (`datafs::admit::USER_FILES`):
+ * what one user holds, what a second one takes beside it, and one more for the superuser. */
+enum { CS_USER_FILES = 80, CS_OTHER_FILES = 16, CS_FILES = CS_USER_FILES + CS_OTHER_FILES + 1 };
+/* The descriptions one session holds (`datafs::server::HELD_MAX`). */
+enum { CS_HELD = 64 };
+
+static void cs_name(int i, char *path, size_t size) {
+    snprintf(path, size, "/shares/f%d", i);
+}
+
+static int cs_make_files(void) {
+    LP_CHECK(mkdir("/shares", 0755) == 0);
+    for (int i = 0; i < CS_FILES; i++) {
+        char path[32];
+        cs_name(i, path, sizeof path);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        LP_CHECK(fd >= 0);
+        LP_CHECK(close(fd) == 0);
+    }
+    return 0;
+}
+
+/* A forked child of `uid` that opens the files `first` to `first + count - 1` until one is
+ * refused, says how many it took and the errno, and keeps them until its pipe closes. */
+static int cs_opener(uid_t uid, int first, int count, struct cs_held *held) {
+    int up[2], down[2];
+    memset(held, 0, sizeof *held);
+    held->pid = -1;
+    held->release = -1;
+    if (pipe(up) != 0 || pipe(down) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        close(up[0]);
+        close(down[1]);
+        int made[3] = {0, 0, 0};
+        if (uid != 0 && (setgid(uid) != 0 || setuid(uid) != 0)) _exit(100);
+        for (int i = 0; i < count; i++) {
+            char path[32];
+            cs_name(first + i, path, sizeof path);
+            if (open(path, O_RDONLY) < 0) {
+                made[1] = errno;
+                break;
+            }
+            made[0]++;
+        }
+        if (write(up[1], made, sizeof made) != sizeof made) _exit(2);
+        char go;
+        _exit(read(down[0], &go, 1) == 0 ? 0 : 3);
+    }
+    close(up[1]);
+    close(down[0]);
+    if (read(up[0], held->made, sizeof held->made) != sizeof held->made) return -1;
+    close(up[0]);
+    held->pid = pid;
+    held->release = down[1];
+    return 0;
+}
+
+/* Every child inherits the parent's descriptor of `/data`, so its session with the data file
+ * service is a clone nobody bound: the first ADOPT binds it, and each user pays for its own
+ * files (#1847). */
+static int cs_by_open(void) {
+    struct cs_held first, more, second, superuser;
+    LP_CHECK(cs_make_files() == 0);
+    /* A descriptor of the data file service: a child of this process starts with a session that
+     * holds it. */
+    int data = open("/data", O_RDONLY | O_DIRECTORY);
+    LP_CHECK(data >= 0);
+    /* One session holds CS_HELD descriptions at most, and the inherited one is among them: a
+     * second process of the user takes the rest of its share and asks for one more. */
+    int rest = CS_USER_FILES - (CS_HELD - 1);
+    LP_CHECK(cs_opener(1000, 0, CS_HELD - 1, &first) == 0);
+    LP_CHECK(cs_opener(1000, CS_HELD - 1, rest + 1, &more) == 0);
+    LP_CHECK(cs_opener(1001, CS_USER_FILES, CS_OTHER_FILES, &second) == 0);
+    LP_CHECK(cs_opener(0, CS_FILES - 1, 1, &superuser) == 0);
+    printf("layer-posix: clone-share: opens: user 1000 %d and %d, errno %d, user 1001 %d, errno %d, the superuser errno %d\n",
+           first.made[0], more.made[0], more.made[1], second.made[0], second.made[1], superuser.made[1]);
+    LP_CHECK(cs_end(&superuser) == 0);
+    LP_CHECK(cs_end(&second) == 0);
+    LP_CHECK(cs_end(&more) == 0);
+    LP_CHECK(cs_end(&first) == 0);
+    LP_CHECK(close(data) == 0);
+    LP_CHECK(first.made[0] == CS_HELD - 1);
+    LP_CHECK(more.made[0] == rest && more.made[1] == ENFILE);
+    LP_CHECK(second.made[0] == CS_OTHER_FILES);
+    LP_CHECK(superuser.made[0] == 1);
+    return 0;
+}
+
 static int cloneshare_first(void) {
     int dir = open("/etc", O_RDONLY | O_DIRECTORY);
     if (dir < 0) {
@@ -5467,6 +5557,7 @@ static int cloneshare_first(void) {
     }
     run_check("a user that clones leaves the others their forks", cs_by_clone);
     run_check("a user that takes sessions leaves the others their forks", cs_by_session);
+    run_check("a user that fills its share leaves the others their opens", cs_by_open);
     close(dir);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
