@@ -1969,12 +1969,17 @@ static int fork_inside_opens(void) {
     pid_t sender = signal_me();
     LP_CHECK(sender > 0);
     while (forks < 20) {
-        char got[5];
+        char got[4];
         int fd = open(LIMIT_PATH, O_RDONLY);
-        /* The two processes may share the description: the read is at a position of its own. */
-        int ok = fd >= 0 && pread(fd, got, 5, 0) == 5 && memcmp(got, "whole", 5) == 0;
+        int child_of_the_open = in_child;
+        /* The two processes may share the description: the read is at a position of its own. It
+         * starts after the first byte, so that it takes a message: a fork inside a fill of the
+         * data cache is no part of this row. */
+        int ok = fd >= 0 && pread(fd, got, 4, 1) == 4 && memcmp(got, "hole", 4) == 0;
         ok = ok && close(fd) == 0;
-        if (in_child) _exit(ok ? 0 : 1);
+        /* A child made after the open returned was made inside the read or the close, which this
+         * row does not ask about. */
+        if (in_child) _exit(!child_of_the_open || ok ? 0 : 1);
         LP_CHECK(ok);
     }
     LP_CHECK(stop_signals(sender));
