@@ -480,7 +480,7 @@ fn main(_: u64) -> u64 {
     };
     // The search did not end in time: the volume may come yet.
     let mut late = false;
-    let data = rt::service::connect(&s.parent, "datafs")
+    let mut data = rt::service::connect(&s.parent, "datafs")
         .ok()
         .map(|session| Data {
             session,
@@ -493,8 +493,33 @@ fn main(_: u64) -> u64 {
             (!late).then_some(data)
         });
     let mut key = Key::new();
-    let found = match (&data, files_ok) {
-        (Some(data), true) => match data.read(&mut key) {
+    let mut first = None;
+    if files_ok {
+        // A `datafs` that ends after its search and before the first read is waited for again.
+        for _ in 0..3 {
+            let Some(current) = &mut data else { break };
+            first = Some(current.read(&mut key));
+            if cfg!(feature = "break-datakey-no-reconnect")
+                || !matches!(first, Some(Err(Status::Kernel(abi::Error::PeerClosed))))
+            {
+                break;
+            }
+            let Ok(session) = rt::service::connect(&s.parent, "datafs") else {
+                break;
+            };
+            current.session = session;
+            if !volume_searched(&s.parent, level, current) {
+                late = true;
+                data = None;
+                first = None;
+            } else {
+                current.walk_until = now_ns() + WALK_WAIT_NS;
+            }
+        }
+    }
+    // `first` is None with no volume to read and with no file service.
+    let found = match first {
+        Some(first) => match first {
             // A key of no bytes is no key.
             Ok(true) if key.len == 0 => Found::NoKey,
             Ok(true) => {
@@ -506,7 +531,7 @@ fn main(_: u64) -> u64 {
                     Err(error) => rt::println!("datakey: the key could not be placed: {error:?}"),
                 }
                 #[cfg(feature = "modes")]
-                {
+                if let Some(data) = &data {
                     data.modes();
                     data.rewrite_in_place();
                 }

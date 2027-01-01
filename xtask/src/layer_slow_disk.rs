@@ -14,13 +14,18 @@
 //! * `never`: the search does not end (the failing disk and init's `break-search-unbounded`), so
 //!   that any call for the volume is held for good, and the caps of the services that wait are
 //!   shortened to 20 s (`probe-short-search-cap`): they go on with no volume and make no such
-//!   call, and the layer service leaves its mark.
+//!   call, and the layer service leaves its mark. The instance that gave up ends once
+//!   (`probe-end-once-gave-up`), the next one keeps to the mark, the `layer` command names the
+//!   late volume, and the machine stays up for 40 s more.
 //! * `restart`: the data file service ends once during its start (`probe-end-once-in-start`):
 //!   the services that wait connect to the new instance and use the volume.
 //! * `breaks`: the layer service, then the host key service, makes the call that the search holds
 //!   first (`break-layerd-call-first`, `break-datakey-call-first`) beside the failing disk: it is
 //!   silent, and the run must say so. Then each does not connect again
 //!   (`break-layerd-no-reconnect`, `break-datakey-no-reconnect`) and the boot has no volume.
+//!   The instance of the layer service that follows makes a held call after READY
+//!   (`break-layerd-stray-call`), and a wait after a served root keeps its cap
+//!   (`break-layerd-cap-after-root`, a host test).
 
 use crate::net_try::{self, DATA_SERIAL};
 use crate::{ImageProgram, efi, probe_kernel, qemu};
@@ -37,7 +42,12 @@ const PROMPT: &str = "/ # ";
 const HOST_KEY: &str = "ssh: host key SHA256:";
 /// What init says when it gives a service up for its silence, when it resets the machine and when
 /// the launcher stops waiting.
-const FORBIDDEN: [&str; 3] = ["resetting the system", "went silent", "not ready after"];
+const FORBIDDEN: [&str; 4] = [
+    "resetting the system",
+    "went silent",
+    "is silent and not restarted",
+    "not ready after",
+];
 /// What a boot with no volume says on the console and to a login shell (`/run/no-volume`): the
 /// search ended with none, or it did not end in time.
 const MISSING: (&str, &str) = (
@@ -98,6 +108,16 @@ impl Boot {
             // The read of the next line is what moves the lines on.
             let _ = self.run.expect_seen("\u{1}", Duration::from_millis(250));
         }
+    }
+
+    /// Reads the console for `time`; a forbidden line ends it at once.
+    fn linger(&mut self, time: Duration) -> Result<(), String> {
+        let began = Instant::now();
+        while began.elapsed() < time {
+            clean(self.run.lines())?;
+            let _ = self.run.expect_seen("\u{1}", Duration::from_millis(250));
+        }
+        clean(self.run.lines())
     }
 
     /// The line a login shell shows first.
@@ -176,31 +196,66 @@ fn failing(dir: &Path, data: &Path, extra: &[Extra]) -> Result<(), String> {
     })
 }
 
-fn never(dir: &Path, data: &Path) -> Result<(), String> {
-    let mut boot = Boot::start(
-        dir,
-        data,
-        &[
-            ("nvme-blk", &["probe-slow-fail"]),
-            ("init", &["break-search-unbounded"]),
-            ("layerd", &["probe-short-search-cap"]),
-            ("datakey", &["probe-short-search-cap"]),
-        ],
-    )?;
+fn never(dir: &Path, data: &Path, extra: &[Extra]) -> Result<(), String> {
+    let mut all = vec![
+        ("nvme-blk", ["probe-slow-fail"].as_slice()),
+        ("init", ["break-search-unbounded"].as_slice()),
+        (
+            "layerd",
+            ["probe-short-search-cap", "probe-end-once-gave-up"].as_slice(),
+        ),
+        ("datakey", ["probe-short-search-cap"].as_slice()),
+    ];
+    all.extend_from_slice(extra);
+    let mut boot = Boot::start(dir, data, &all)?;
     let result = boot
         .wait(SHELL_UP, WITHIN)
         .and_then(|()| boot.login())
         .and_then(|()| {
             boot.run.send("ls /run; echo listed-$((1+1))")?;
-            boot.run.expect_seen("listed-2", Duration::from_secs(30))
+            boot.run.expect_seen("listed-2", Duration::from_secs(30))?;
+            boot.linger(Duration::from_secs(40))?;
+            boot.run.send("layer status; echo asked-$((1+1))")?;
+            boot.run.expect_seen("asked-2", Duration::from_secs(30))?;
+            boot.linger(Duration::from_secs(2))
         });
     let lines = boot.stop();
     result?;
-    no_volume(&lines, LATE)?;
+    clean(&lines)?;
+    need(
+        &lines,
+        "layerd: probe: this instance ends after it gave up",
+        1,
+    )?;
+    need(
+        &lines,
+        "layerd: the volume was given up earlier in this boot",
+        1,
+    )?;
+    need(
+        &lines,
+        "layerd: the data volume was not ready in time, no call",
+        1,
+    )?;
+    need(
+        &lines,
+        "layerd: the data volume was not ready in time: the root is memory-only",
+        2,
+    )?;
+    need(
+        &lines,
+        "datakey: the data volume was not ready in time: changes and the SSH host key do not survive a restart",
+        1,
+    )?;
+    need(&lines, "layer: the data volume was not ready in time", 1)?;
+    need(&lines, "building the index", 0)?;
     need(&lines, SEARCH_ENDS, 0)?;
+    if !lines.iter().any(|l| l == LATE.1) {
+        return Err(format!("the login showed no line {:?}", LATE.1));
+    }
     if !lines
         .iter()
-        .any(|l| l.contains("layerd-no-volume") && !l.starts_with("layerd:"))
+        .any(|l| l.contains("layerd-late-volume") && !l.starts_with("layerd:"))
     {
         return Err("the layer service left no mark in /run".to_owned());
     }
@@ -303,7 +358,11 @@ fn breaks() -> Result<(), String> {
         println!("layer-slow-disk breaks: {feature} is caught ({e})");
     }
     for (package, feature, words) in [
-        ("layerd", "break-layerd-no-reconnect", "lines with \""),
+        (
+            "layerd",
+            "break-layerd-no-reconnect",
+            "lines with \"init: layerd ended\"",
+        ),
         (
             "datakey",
             "break-datakey-no-reconnect",
@@ -315,6 +374,22 @@ fn breaks() -> Result<(), String> {
         let e = crate::caught::probe(result, feature, words)?;
         println!("layer-slow-disk breaks: {feature} is caught ({e})");
     }
+    let stray =
+        with_disk(|dir, data| never(dir, data, &[("layerd", &["break-layerd-stray-call"])]));
+    let e = crate::caught::probe(stray, "break-layerd-stray-call", "init: layerd went silent")?;
+    println!("layer-slow-disk breaks: break-layerd-stray-call is caught ({e})");
+    crate::caught::host_break(
+        &[
+            "-p",
+            "layerd",
+            "--lib",
+            "--features",
+            "break-layerd-cap-after-root",
+        ],
+        "gaveup::tests::a_boot_that_lived_on_the_layers_waits_with_no_cap",
+        "assertion `left == right` failed",
+    )?;
+    println!("layer-slow-disk breaks: break-layerd-cap-after-root fails the host tests of layerd");
     Ok(())
 }
 
@@ -330,7 +405,7 @@ pub fn command(arg: Option<&str>) -> Result<(), String> {
             "the shell comes after a late disk, on the layered root, with the stored host key"
         }
         Some("never") => {
-            with_disk(never).map_err(named)?;
+            with_disk(|dir, data| never(dir, data, &[])).map_err(named)?;
             "the caps end a wait for a search that does not end, with no call for the volume"
         }
         Some("restart") => {

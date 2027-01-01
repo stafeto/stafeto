@@ -15,6 +15,11 @@ pub const NOT_SUPERUSER: &str = "layer: only the superuser changes the layers";
 /// The line of an image whose table has no layer service.
 pub const NO_SERVICE: &str = "layer: this image has no layer service";
 
+/// The line of a boot whose data volume came too late for the layer service, and the file by which
+/// that service says so (`layerd::gaveup::LATE_MARK`).
+pub const LATE_VOLUME: &str = "layer: the data volume was not ready in time, the root has no layers until the system starts again";
+pub const LATE_VOLUME_MARK: &core::ffi::CStr = c"/run/layerd-late-volume";
+
 /// The line of a layer service that never registered its root.
 pub const NO_ROOT: &str = "layer: the layer service has not registered, try again";
 

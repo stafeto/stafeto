@@ -39,6 +39,14 @@ break-layerd-call-first = []
 # Deliberate break (`cargo xtask layer-slow-disk breaks`): a `datafs` that ends during the wait is
 # not connected again.
 break-layerd-no-reconnect = []
+# Deliberate break (`cargo xtask layer-slow-disk breaks`): the wait of an instance that follows one
+# which served the layered root keeps its cap (the host tests of `gaveup` fail).
+break-layerd-cap-after-root = []
+# The instance that gave the volume up ends once, after READY (`cargo xtask layer-slow-disk never`).
+probe-end-once-gave-up = []
+# Deliberate break (`cargo xtask layer-slow-disk breaks`): the instance that follows makes a held
+# call from its loop after READY.
+break-layerd-stray-call = []
 # Deliberate break of `cargo xtask layer-posix clone-share`: the table of sessions holds a process
 # to its share and no user (#1837).
 break-layerd-clone-share = []
