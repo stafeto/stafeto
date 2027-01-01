@@ -4,8 +4,8 @@
 //! The calls of processes and threads (spec 4, 8, 11).
 
 use super::{
-    Args, Values, args_of, caller, caller_ceiling, cause, lookup, notify_channel, objects,
-    record_call, restart, set_result,
+    Args, Values, args_of, caller, caller_ceiling, cause, ceiling_of, lookup, notify_channel,
+    objects, record_call, restart, set_result,
 };
 use crate::arch::timer as clock;
 use crate::obj::Section;
@@ -277,7 +277,7 @@ pub(super) fn process_control(thread: NonNull<Thread>, a: &Args) -> Result<Value
     };
     let target = lookup(thread, a[0], Rights::MANAGE, Object::process)?;
     let cause = level.unwrap_or_else(|| cause(thread));
-    under_ceilings(cause, &[self::cause(thread)])?;
+    under_ceilings(cause, &[ceiling_of(thread)])?;
     process::control(target, suspend, cause)?;
     Ok(Values::none())
 }
@@ -289,8 +289,10 @@ pub(super) fn process_control(thread: NonNull<Thread>, a: &Args) -> Result<Value
 /// notification (spec 7.7). Until the stage Threads took them, object_info
 /// shows its threads as they were, and thread_interrupt and
 /// thread_set_priority still act on them, though none runs. Level 0 is the
-/// caller's effective priority: the teardown runs before the caller runs
-/// again, and the call returns after it. A level of 1-63 no higher than the
+/// caller's cleanup level (Node::cleanup_level): for a thread with no
+/// budget its effective priority, and the teardown runs before the caller
+/// runs again; for a thread with a budget at most 32, and above that the
+/// call returns once its own part is done. A level of 1-63 no higher than the
 /// caller's effective priority returns once the part in the call is done
 /// when it is lower; the exit notification tells of the end. A process that
 /// ended already: 0, and its teardown is raised to the level
@@ -311,7 +313,7 @@ pub(super) fn process_kill(
     let cause = match level {
         None => cause(thread),
         Some(l) => {
-            under_ceilings(l, &[cause(thread)])?;
+            under_ceilings(l, &[ceiling_of(thread)])?;
             l
         }
     };

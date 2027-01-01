@@ -29,6 +29,7 @@ notices = [
   "FILES = target:f-stack/licences.txt",
   "NOTICES = target:f-stack/NOTICES",
 ]
+changes = ["ports/f-stack/stafeto.patch"]
 build = "tools/build-fstack.py"
 files = [
   "/etc/fstack.ini = bytes:fstack.ini",

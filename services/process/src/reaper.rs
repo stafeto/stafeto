@@ -205,7 +205,7 @@ fn close(
     // the process holds the others' pages until they are closed too.
     let more = PLACES.another_open(place, work.child);
     if let (Some(nap), true, false) = (nap, work.child != 0, more) {
-        settle(nap, work.child, level, waits, told);
+        settle(nap, place, work.child, level, waits, told);
     }
     PLACES.finish(place);
     let _ = sys::thread_set_priority(me, HIGH.load(Ordering::Acquire), abi::Policy::Fifo);
@@ -228,10 +228,20 @@ const NAP_NS: u64 = 1_000_000;
 /// runs there only when nothing above wants the CPU, so the thread pauses
 /// (1 ms at a time, until 100 ms of the clock went by since it began) and
 /// looks again. It stops at once for a place of a higher level than its own:
-/// that close must not wait behind this one's pages. The process ends in
-/// the record once its pages are back.
-fn settle(nap: &Nap, child: u64, level: u8, waits: &Handle<Channel>, told: &mut u64) {
-    let child = Handle::<Process>::borrowed(abi::Handle(child));
+/// that close must not wait behind this one's pages. It stops too for another
+/// object of the same process, which the loop gives after this one when its
+/// budget ends between the two: the pages of that object are in the account
+/// until this thread closes it. The process ends in the record once its pages
+/// are back.
+fn settle(
+    nap: &Nap,
+    place: usize,
+    process: u64,
+    level: u8,
+    waits: &Handle<Channel>,
+    told: &mut u64,
+) {
+    let child = Handle::<Process>::borrowed(abi::Handle(process));
     let began = rt::time::ticks_to_ns(rt::time::now());
     let until = began + SETTLE_NS;
     let mut naps = 0u32;
@@ -246,6 +256,10 @@ fn settle(nap: &Nap, child: u64, level: u8, waits: &Handle<Channel>, told: &mut 
         }
         if PLACES.highest_open() > level {
             why = "higher";
+            break;
+        }
+        if PLACES.another_open(place, process) {
+            why = "another";
             break;
         }
         if !nap.sleep(waits, told, until) {

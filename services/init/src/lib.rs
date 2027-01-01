@@ -11,6 +11,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod allowance;
 pub mod bootdata;
 pub mod budgets;
 #[cfg(feature = "cost")]

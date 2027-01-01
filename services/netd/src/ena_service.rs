@@ -58,6 +58,9 @@ const TIMER_LABEL: u64 = 1;
 /// while it comes up: a read through memory takes a step each.
 const TICK_NS: u64 = 50_000_000;
 const BRINGUP_TICK_NS: u64 = 500_000;
+/// From one heartbeat of the start to the next: init takes 320 requests a second of a service,
+/// so a beat on every tick of a wait would pass that.
+const BEAT_NS: u64 = 200_000_000;
 /// The steps one notification takes at most. A step never waits (`ena::Ena::poll`) and makes
 /// at most `REG_ACCESSES_PER_STEP` access to a register and reads at most `EVENTS_PER_STEP`
 /// event entries (`LOADS_PER_ENTRY` loads of the device's memory each) and a few admin
@@ -389,7 +392,7 @@ fn msi_plan(
     (messages, Some(msix.at), Some(places))
 }
 
-/// Waits (at most `MAPPED_LIMIT_NS`, with a heartbeat on the way) until the ITS has run the
+/// Waits (at most `MAPPED_LIMIT_NS`, with a heartbeat every `BEAT_NS` on the way) until the ITS has run the
 /// commands of each binding's event: `irq_ack` says `WOULD_BLOCK` until it has. A message the
 /// device writes before that is lost, so the table is programmed once it is done.
 fn wait_mapped(
@@ -399,6 +402,7 @@ fn wait_mapped(
     timer: &Handle<Timer>,
 ) {
     let began = time::ticks_to_ns(time::now());
+    let mut beat = began;
     for (v, binding) in irq.iter().enumerate() {
         let Some(binding) = binding else {
             continue;
@@ -411,7 +415,10 @@ fn wait_mapped(
                 return;
             }
             waits += 1;
-            heartbeat(parent);
+            if now - beat > BEAT_NS {
+                beat = now;
+                heartbeat(parent);
+            }
             let _ = sys::timer_set(timer, now + BRINGUP_TICK_NS);
             let _ = sys::receive(channel);
         }
@@ -467,7 +474,7 @@ fn bring_up(
             rt::println!("ena: the bring-up took too long");
             return false;
         }
-        if now - beat > 200_000_000 {
+        if now - beat > BEAT_NS {
             beat = now;
             heartbeat(parent);
         }

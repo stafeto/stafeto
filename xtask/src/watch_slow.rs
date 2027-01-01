@@ -61,6 +61,7 @@ const NEVER_SILENT: [ImageProgram; 2] = [
 
 /// What the lines of a run on `cpus` CPUs say.
 pub fn verdict(lines: &[String], cpus: usize) -> Result<(), String> {
+    crate::ping_flood::within_allowance(lines)?;
     // First: a healthy silence tells more than an end line that never came.
     if let Some(l) = lines
         .iter()

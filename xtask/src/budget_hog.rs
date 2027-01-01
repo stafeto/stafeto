@@ -845,6 +845,66 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a_raised_base_takes_the_replenishment_of_a_spent_budget_with_it",
             "a replenishment that stays at the old base of a thread that raised it",
         ),
+        (
+            Variant::CleanupBudgetLevelTest,
+            "cleanup_of_a_budgeted_thread_waits_for_the_threads_above_32",
+            "a budgeted thread whose cleanup runs at its priority",
+        ),
+        (
+            Variant::CleanupBudgetLevelTest,
+            "a_waiting_client_runs_before_the_cleanup_of_its_budgeted_server",
+            "a budgeted server whose cleanup runs before its client",
+        ),
+        (
+            Variant::CleanupBudgetLevelTest,
+            "a_close_by_a_budgeted_thread_wakes_the_waiter_at_its_level",
+            "a budgeted close that frees the rights of its senders first",
+        ),
+        (
+            Variant::CleanupBudgetLevelTest,
+            "a_budgeted_close_of_a_process_takes_it_apart_below_40",
+            "a budgeted close that takes a process apart first",
+        ),
+        (
+            Variant::CleanupBudgetLevelTest,
+            "cleanup_keeps_its_level_when_the_budgeted_closer_ends",
+            "a closer that ends and leaves cleanup at its priority",
+        ),
+        (
+            Variant::CleanupBudgetLevelTest,
+            "the_exit_of_a_budgeted_thread_takes_its_process_apart_at_32",
+            "an exit that takes its process apart at its priority",
+        ),
+        (
+            Variant::CleanupBudgetLevelTest,
+            "the_fault_of_a_budgeted_thread_takes_its_process_apart_at_32",
+            "a fault that takes its process apart at its priority",
+        ),
+        (
+            Variant::CleanupTransitLevelTest,
+            "a_right_a_full_table_drops_is_released_at_the_cleanup_level",
+            "a right a full table drops released at the priority of the receiver",
+        ),
+        (
+            Variant::CleanupTransitLevelTest,
+            "the_rights_of_a_reply_to_a_dead_client_go_at_the_cleanup_level",
+            "the rights of a reply to a dead client released at the priority of the server",
+        ),
+        (
+            Variant::CleanupNoFloorTest,
+            "cleanup_of_a_thread_whose_budget_is_gone_stays_above_its_low",
+            "cleanup at the low of a thread whose budget is gone",
+        ),
+        (
+            Variant::CloseNoTopTest,
+            "a_close_by_a_budgeted_thread_wakes_the_waiter_at_its_level",
+            "a close that keeps a waiter for its cause",
+        ),
+        (
+            Variant::CeilingCleanupLevelTest,
+            "a_budgeted_thread_names_levels_up_to_its_priority",
+            "a level refused below the priority of its caller",
+        ),
     ]
     .into_iter()
     .skip(skip)

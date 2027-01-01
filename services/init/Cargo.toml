@@ -62,8 +62,11 @@ break-heartbeat-refuse = []
 pi5-feed-probe = ["pi5-qemu"]
 # A stop of the system that lasts 20 s before the RAM file service gets its notice (`cargo xtask
 # pi5-feed`), and with it an init that hangs 5 s into that stop.
-pi5-hold-stop = ["pi5-qemu"]
+pi5-hold-stop = []
 pi5-hang-stop = ["pi5-hold-stop"]
+# The board's table with no shell and no terminal, for the images of the probe of a long stop
+# (`cargo xtask pi5 --stop-probe`): nothing reads the serial line, so nothing echoes it.
+pi5-no-shell = ["table-pi5"]
 # A planted fault: the feeder of the watchdog stops with the other services (`cargo xtask pi5-feed
 # breaks`).
 break-wdog-early-stop = []
@@ -126,6 +129,26 @@ table-watch-slow = []
 # The probe of PING (xtask ping-flood): one client whose threads on the other CPUs send PING to
 # init without a pause.
 table-ping-flood = []
+# Deliberate breakage (cargo xtask ping-flood): init takes every request at once, with no
+# allowance.
+break-init-allow-all = []
+# Deliberate breakage (cargo xtask ping-flood): a request that init refuses for its header
+# takes nothing from the allowance.
+break-init-allow-refused = []
+# The fault of xtask posix-threads: init answers the first ADOPT LIMIT_REACHED, which the process
+# service must ask again after.
+adoption-limited = []
+# Deliberate breakage (cargo xtask ping-flood): a period answers every waiting request.
+break-init-release-all = []
+# Deliberate breakage (cargo xtask ping-flood): a waiting request is never answered.
+break-init-held-lost = []
+# Deliberate breakage (cargo xtask user-flood): a record has 4 requests at once, under what an
+# honest one sends.
+break-init-allowance-four = []
+# The probe of the flood of a user (xtask user-flood), with `table-pi5` and `pi5-qemu`: the shell
+# image of the Raspberry Pi 5 on QEMU with the flood program and its victim.
+pi5-user-timer = ["pi5-user-flood"]
+pi5-user-flood = []
 # The probe of the policy for a silent service on the image kind of AWS (xtask never-policy).
 table-never-policy = []
 table-cycle = []
@@ -398,6 +421,8 @@ screen-shell = ["table-screen"]
 table-pc-probe = []
 # The probe of the time budgets of the RAM, pipe and terminal services (xtask service-budget).
 table-service-budget = []
+# The probe of the time budgets of the process, clock and entropy services (xtask service-budget).
+table-service-budget-core = []
 # The probe of the terminal in C (xtask posix-tty, posix-tty-vz).
 table-posix-tty = []
 table-posix-tty-vz = []

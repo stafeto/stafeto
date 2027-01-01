@@ -111,6 +111,7 @@ static NO_SOURCE_SAID: AtomicBool = AtomicBool::new(false);
 const NO_START_DATA: u64 = 1;
 const NOT_REGISTERED: u64 = 3;
 const NO_FEEDER: u64 = 4;
+const NO_BUDGET: u64 = 7;
 const STOPPED: u64 = 5;
 
 /// The bytes the feeder hands the loop: FULL while they wait for it.
@@ -171,6 +172,12 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = s.take::<Resource>("console") {
         rt::console::set(console);
     }
+    // The kernel time budget of the request thread (init's table).
+    let serve = if cfg!(feature = "break-budget-unbound") {
+        None
+    } else {
+        rt::budget::take(&mut s, rt::budget::SERVE)
+    };
     let period_ns = ServiceArgs::read(s.args()).map_or(0, |a| a.period_ns);
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
     let mut source = Source::new();
@@ -181,6 +188,11 @@ fn main(_: u64) -> u64 {
     let Ok(channel) = sys::channel_create(1) else {
         return NOT_REGISTERED;
     };
+    // The loop is this thread: it works under its budget before the service takes a request,
+    // and a budget the kernel refuses is a start error.
+    if rt::budget::bind("entropy", "serve", serve, &s.thread).is_err() {
+        return NO_BUDGET;
+    }
     if rt::service::register(&s.parent, &channel).is_err() {
         return NOT_REGISTERED;
     }
@@ -268,6 +280,8 @@ fn main(_: u64) -> u64 {
     };
     // SAFETY: only the main thread reaches TABLE, here once.
     let table = unsafe { &mut *TABLE.0.get() };
+    #[cfg(feature = "rate-stats")]
+    rt::service::rate_name("entropy");
     let _ = rt::service::run_in(&channel, &mut service, config, table);
     STOPPED
 }

@@ -225,6 +225,16 @@ break-budget-off = []
 break-budget-slot-keeps = ["kcore/break-budget-keep-slot"]
 break-budget-refill = ["kcore/break-budget-refill"]
 break-budget-keep-level = ["kcore/break-budget-keep-level"]
+break-cleanup-budget-level = ["kcore/break-cleanup-budget-level"]
+break-cleanup-no-floor = ["kcore/break-cleanup-no-floor"]
+# The handles a message carries are released at the effective priority of
+# the thread that drops them.
+break-cleanup-transit-level = []
+# The close of a channel runs at the cause alone, whoever waits in it.
+break-close-no-top = []
+# process_kill and process_control compare a level with the level of the
+# caller's cleanup.
+break-ceiling-cleanup-level = []
 break-budget-no-free = ["kcore/break-budget-no-free"]
 break-budget-child-free = ["kcore/break-budget-child-free"]
 break-budget-forgive-loan = ["kcore/break-budget-forgive-loan"]

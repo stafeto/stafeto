@@ -664,6 +664,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // xtask
     (
+        "xtask/break-row-shared",
+        "row_lock::tests::a_second_job_is_refused_a_name_in_use",
+        "two jobs have one name",
+    ),
+    (
         "xtask/break-wake-counts-connects",
         "qemu::wake_tests::a_guest_that_stays_silent_fails",
         "a silent guest was counted",

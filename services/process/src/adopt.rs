@@ -19,7 +19,7 @@ use proto_wire::Status;
 #[cfg(feature = "adoption-refusals")]
 use proto_wire::Writer;
 use rt::handle::{Channel, Handle, Process, Thread};
-use rt::{GuardedStack, abi, sys};
+use rt::{GuardedStack, abi, sys, time};
 
 const STACK_SIZE: usize = 16 * 1024;
 static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
@@ -52,12 +52,17 @@ pub fn start(own: &Handle<Process>, level: u8) -> Result<(), abi::Error> {
     )))
 }
 
+/// How long the service asks again while init answers ADOPT with LIMIT_REACHED.
+const LIMITED_NS: u64 = 2_000_000_000;
+
 extern "C" fn receiver(_: u64) -> ! {
     let parent = make::init();
     let own = Handle::<Thread>::borrowed(abi::Handle(THREAD.load(Ordering::Acquire)));
     let mut buffer = [0; abi::MESSAGE_MAX];
     #[cfg(feature = "adoption-refusals")]
     refusals(&parent);
+    // Since when init has answered ADOPT with LIMIT_REACHED, in ns.
+    let mut limited: Option<u64> = None;
     loop {
         let mut reply = match sys::send(&parent, &Method::Adopt.header().bytes()) {
             Ok(reply) => reply,
@@ -66,9 +71,21 @@ extern "C" fn receiver(_: u64) -> ! {
             // init sees its failure and fails the POSIX records that wait.
             Err(_) => sys::process_exit(7),
         };
+        let bytes = reply.bytes(&mut buffer);
+        // Past the allowance of requests of its record init runs no ADOPT and answers
+        // LIMIT_REACHED, each reply in its turn: the service asks again, for LIMITED_NS at most.
+        if !cfg!(feature = "break-adopt-no-retry")
+            && make::status(bytes) == Ok(Status::Kernel(abi::Error::LimitReached))
+        {
+            let now = time::ticks_to_ns(time::now());
+            if now - *limited.get_or_insert(now) < LIMITED_NS {
+                continue;
+            }
+        }
+        limited = None;
         // A refusal of init (a second ADOPT, a reply out of the layout)
         // would only come again: the service ends, as above.
-        let Ok(adoption) = Adoption::read(reply.bytes(&mut buffer)) else {
+        let Ok(adoption) = Adoption::read(bytes) else {
             sys::process_exit(8);
         };
         let create = Create {

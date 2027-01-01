@@ -326,7 +326,12 @@ unsafe fn close(c: NonNull<Channel>, cause: u8) {
         (*p).cause = cause;
         refs(c).take();
         let item = NonNull::new_unchecked(&raw mut (*p).cleanup);
-        cleanup::enqueue(item, Object::Channel(c), top.max(cause));
+        let level = if cfg!(feature = "break-close-no-top") {
+            cause
+        } else {
+            top.max(cause)
+        };
+        cleanup::enqueue(item, Object::Channel(c), level);
     }
 }
 

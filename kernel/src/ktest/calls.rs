@@ -3816,7 +3816,7 @@ pub fn upcall_request_refuses_a_stopped_thread(_: &Boot) -> Result<(), &'static 
         // SAFETY: the test holds the thread.
         let stopped = unsafe { t.as_ref() }.sched.state() == State::Stopped;
         // SAFETY: as above.
-        let result = unsafe { sched::request_upcall(t, CAUSE) };
+        let result = unsafe { sched::request_upcall(t, sched::Cause::At(CAUSE)) };
         let entered = upcall().prepare(USER_VA as u64, 0, 0, || false);
         check(
             stopped && result == Err(Error::BadState) && entered.is_none(),
@@ -3968,7 +3968,7 @@ pub fn interrupt_leaves_an_accepted_request(_: &Boot) -> Result<(), &'static str
 pub fn upcall_request_waits_for_the_reply(_: &Boot) -> Result<(), &'static str> {
     with_reply_wait(true, |w| {
         // SAFETY: the test holds the client.
-        let result = unsafe { sched::request_upcall(w.t, CAUSE) };
+        let result = unsafe { sched::request_upcall(w.t, sched::Cause::At(CAUSE)) };
         check(result == Ok(()), "the request was refused")?;
         check(w.waits(w.t), "the request took back an accepted request")?;
         check(w.reply(w.r, w.token) == Ok(()), "the reply did not go")?;
@@ -3998,7 +3998,7 @@ pub fn upcall_requests_ring_the_cpu_of_their_target_once(_: &Boot) -> Result<(),
         let rung = || crate::idle::RUNG[other].load(core::sync::atomic::Ordering::Relaxed);
         let ask = || {
             // SAFETY: the test holds the client.
-            let result = unsafe { sched::request_upcall(w.t, CAUSE) };
+            let result = unsafe { sched::request_upcall(w.t, sched::Cause::At(CAUSE)) };
             crate::cmd::flush_posted();
             result
         };
@@ -12012,7 +12012,7 @@ fn suspension_crowd(kind: u8, stop_again: bool) -> Result<[u64; 6], &'static str
         }
         check(
             // SAFETY: The test retains the parked thread and its bound upcall.
-            unsafe { sched::request_upcall(t, CAUSE) } == Ok(()),
+            unsafe { sched::request_upcall(t, sched::Cause::At(CAUSE)) } == Ok(()),
             "upcall refused a parked thread",
         )?;
         sched::set_priority(t, 40, Policy::Fifo, false).map_err(|_| "parked priority failed")?;

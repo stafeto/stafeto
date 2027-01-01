@@ -1010,10 +1010,27 @@ pub fn running() -> Option<NonNull<Thread>> {
 pub unsafe fn interrupt(t: NonNull<Thread>, cause: u8) -> Result<(), Error> {
     // SAFETY: as the caller promises.
     unsafe {
-        interrupt_if(t, cause, |thread| match thread.waits {
+        interrupt_if(t, Cause::At(cause), |thread| match thread.waits {
             Some(Wait::Receive(_) | Wait::Send(_)) => Ok(true),
             Some(Wait::Reply(_)) | None => Err(Error::BadState),
         })
+    }
+}
+
+/// The level of the cleanup an interruption may cause: given, or that of the thread that
+/// asks, read only where something is released (`interrupt_if`).
+pub enum Cause {
+    At(u8),
+    Of(NonNull<Thread>),
+}
+
+impl Cause {
+    fn level(self) -> u8 {
+        match self {
+            Cause::At(level) => level,
+            // SAFETY: the thread that asks is alive: it is the caller.
+            Cause::Of(t) => unsafe { t.as_ref() }.cleanup_level(),
+        }
     }
 }
 
@@ -1029,7 +1046,7 @@ pub unsafe fn interrupt(t: NonNull<Thread>, cause: u8) -> Result<(), Error> {
 ///
 /// # Safety
 /// As for `interrupt`.
-pub unsafe fn request_upcall(t: NonNull<Thread>, cause: u8) -> Result<(), Error> {
+pub unsafe fn request_upcall(t: NonNull<Thread>, cause: Cause) -> Result<(), Error> {
     let mut first = false;
     // SAFETY: as the caller promises.
     unsafe {
@@ -1058,7 +1075,7 @@ pub unsafe fn request_upcall(t: NonNull<Thread>, cause: u8) -> Result<(), Error>
 /// As for `interrupt`.
 unsafe fn interrupt_if(
     t: NonNull<Thread>,
-    cause: u8,
+    cause: Cause,
     decide: impl FnOnce(&mut Thread) -> Result<bool, Error>,
 ) -> Result<(), Error> {
     let waited = locked(|k| {
@@ -1083,11 +1100,25 @@ unsafe fn interrupt_if(
     let Some(waited) = waited else {
         return Ok(());
     };
+    // A wait on a channel holds a reference that is never the last one: an open channel has
+    // a handle with RECEIVE, and the queue holds a closed one until its waits end. With no
+    // handle in transit nothing can then be queued for cleanup, so the level of the caller
+    // stays unread and the priority of the waiter serves.
+    let level = match waited {
+        Some(channel::Via::Channel(_))
+            // SAFETY: the caller holds the thread.
+            if !unsafe { thread::in_transit(t) } =>
+        {
+            // SAFETY: the caller holds the thread.
+            unsafe { t.as_ref().priority() }
+        }
+        _ => cause.level(),
+    };
     // SAFETY: queued send handles are still owned by the interrupted thread.
-    unsafe { thread::drop_transit(t, cause) };
+    unsafe { thread::drop_transit(t, level) };
     if let Some(via) = waited {
         // SAFETY: withdraw removed the wait that held this reference.
-        unsafe { via.let_go(cause) };
+        unsafe { via.let_go(level) };
     }
     Ok(())
 }

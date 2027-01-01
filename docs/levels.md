@@ -36,16 +36,16 @@ The columns:
 | `init` | 63 | 63 | - | - | - | - | - | fixed | services/init/src/serve.rs |
 | `init-worker` | 1 | 57 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
 | `uart` | 56 | 56 | - | 150 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
-| `posix` | 52 | 52 | 49 | - | - | - | - | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
-| `posix-reaper` | 52 | 52 | - | - | - | - | - | set by the highest job | services/process/src/reaper.rs |
-| `posix-copy` | 52 | 52 | - | - | - | - | - | raised to the client's level | services/process/src/make.rs |
-| `posix-rejoiner` | 48 | 48 | - | - | - | - | - | fixed | services/process/src/rejoiner.rs |
+| `posix` | 52 | 52 | 49 | 200 | 10000 | 32 | 0 | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
+| `posix-reaper` | 52 | 52 | - | - | - | - | - | asks for this level, held at the free level of its record | services/process/src/reaper.rs |
+| `posix-copy` | 52 | 52 | - | - | - | - | - | raised to the client's level, held at the free level of its record | services/process/src/make.rs |
+| `posix-rejoiner` | 48 | 48 | - | - | - | - | - | asks for this level, held at the free level of its record | services/process/src/rejoiner.rs |
 | `tty` | 50 | 50 | - | 75 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `ramfs` | 48 | 48 | - | 250 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `ramfs-mapper` | 1 | 31 | - | - | - | - | - | raised to the client's level | lib/rt/src/mapper.rs |
 | `pipe` | 48 | 48 | - | 75 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `pipe-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/pipe/src/main.rs |
-| `clock` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/ramfs.rs |
+| `clock` | 48 | 48 | - | 50 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `power` | 45 | 45 | - | - | - | - | - | fixed | services/init/src/table/aws.rs |
 | `power-poll` | 1 | 45 | 45 | - | - | - | - | raised to the other level by its service while overdue | services/wdog/src/main.rs |
 | `blk` | 39 | 39 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
@@ -60,7 +60,7 @@ The columns:
 | `netd-stack1-frame` | 48 | 58 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
 | `netd-switch-vpn` | 58 | 58 | - | 220 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `netd-stack0-vpn` | 48 | 58 | - | 200 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
-| `entropy` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
+| `entropy` | 48 | 48 | - | 50 | 10000 | 32 | 0 | fixed | services/init/src/table/entropy.rs |
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `datafs-worker` | 2 | 33 | 33 | 3000 | 10000 | 1 | 1 | the other level once the budget is bound | services/datafs/src/worker.rs |
 | `datakey` | 32 | 32 | - | 100 | 10000 | 2 | 0 | fixed | services/init/src/table/pkg.rs |
@@ -90,9 +90,11 @@ The columns:
 | `wake-latency` | 61 | 61 | - | 100 | 1000 | 30 | 0 | fixed | services/init/src/table/aws.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
 
+`compositor` stays first in, first out at 32: a turn of another thread of the level in the middle of a frame would delay the frame, so a window client that floods it can keep the exhausted servers of its CPU waiting.
+
 `screen`, the console on the screen, stands on CPU 1, beside `uart` on a machine of two CPUs or more. At its own level, 56, `uart` is above it. With its budget spent (150 us of 10 ms) `uart` works at 32, under the 33 of `screen`, which then holds it back by 1 ms at most, about 2 ms when two allowances of `screen` meet. The response table below places `uart` on CPU 0, so its figure for `screen` leaves `uart` out. Under a flood the service asks for up to about a fifth of its CPU, a tenth for the text and a tenth for the picture; its budget gives it a tenth at 33 and the rest at 1. A program on that CPU can then hold it back for up to 10 ms, while the terminal's buffer fills and its writer waits.
 
-The levels of the programs are 1 to 31 (the shell's top is 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
+The levels of the programs are 1 to 31 (the shell's top is 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`) or 32 (`posix`, `clock` and `entropy`), so its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound, and the adopter, the thread of exec replacements, the thread of ends, the reaper and the rejoiner of the process service) stand at that level or below. Those of the process service ask for more and get 32. The adopter copies the image of a record of init's table at the level of the client, held at 32 too. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
 
 The budget of `wgd-shake` is sized for a core that runs at least three instructions in a
 nanosecond (`SPEEDUP` in `services/wgd/src/admit.rs`; Neoverse N1 is estimated at 2.5 to 3.5
@@ -105,13 +107,13 @@ replaces the estimate.
 
 The VPN image runs on one CPU. All its budgets stand on CPU 0: the console driver 1.5 %, the RAM
 files 5 %, the switch of the network service 22 %, its stack thread 2 %, `wgd-data` 30 % and
-`wgd-shake` 11 %. The sum is 71.5 %, 74.5 % with the reserve of the CPU. The split between the
+`wgd-shake` 11 %, the entropy service 0.5 %. The sum is 72 % on the AWS image. The split between the
 switch and `wgd-data` follows the instructions each takes for a packet in an emulator and waits
 for a measurement on the hardware: the two together take at most 52 %.
 
 ### The power service (`power`, level 45)
 
-The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`services/wdog`). Level 45 is above every program (1 to 31) and above the level a service falls to when its budget is spent (32), so a long computation of a program never stops the feed of the hardware watchdog; it is below the core services (48 and up), so a service that keeps its CPU for good stops the feed, and the board resets. Real-time threads above 45 belong on CPUs 2 and 3. The shell and its commands stand on every CPU by default (`ALL_CPUS`, `docs/smp.md`), CPUs 2 and 3 among them: a real-time thread above 45 runs before them there. The feed itself follows one rule (`docs/pi5-boot.md`): init answered the last HEARTBEAT with status 0 and the time limit from the boot has not passed. The thread `power-poll` is the look at `/run/reboot`, and no part of the feed.
+The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`services/wdog`). Level 45 is above every program (1 to 31) and above the level a service falls to when its budget is spent (32), so a long computation of a program never stops the feed of the hardware watchdog; it is below the core services (48 and up), so a service with no budget that keeps its CPU for good stops the feed, and the board resets. A service with a budget that hangs, posix, clock and entropy among them, runs at 32 once its budget is spent: the feed goes on, init's heartbeat finds the service silent, and the rule of its record applies. Real-time threads above 45 belong on CPUs 2 and 3. The shell and its commands stand on every CPU by default (`ALL_CPUS`, `docs/smp.md`), CPUs 2 and 3 among them: a real-time thread above 45 runs before them there. The feed itself follows one rule (`docs/pi5-boot.md`): init answered the last HEARTBEAT with status 0 and the time limit from the boot has not passed. The thread `power-poll` is the look at `/run/reboot`, and no part of the feed.
 
 ### The CloudWatch reporter (`cwrelay`, level 32)
 
@@ -172,33 +174,36 @@ Maximum conditional response across image sets, B = 390560 ns, C_spurious = 8000
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |
 |---|---:|---:|---:|---:|---|---:|---:|---|---:|
-| `cwrelay` | 0 | 16926560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 105044560 |
-| `datafs` | 0 | 12202560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 53881560 |
+| `clock` | 0 | 16049560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 238947560 |
+| `cwrelay` | 0 | 27129560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 1124943560 |
+| `datafs` | 0 | 20857560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 344901560 |
 | `datafs-worker` | 1 | 16198560 | - | - | no deadline | 0 | - | - | unbounded |
-| `datakey` | 0 | 17310560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 130966560 |
-| `layerd` | 0 | 16860560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 112927560 |
+| `datakey` | 0 | 31921560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 1589995560 |
+| `entropy` | 0 | 16049560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 238947560 |
+| `layerd` | 0 | 30889560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 1242991560 |
 | `layerd-changes` | 1 | 43652560 | - | - | no deadline | 0 | - | - | unbounded |
 | `layerd-data` | 1 | 43652560 | - | - | no deadline | 0 | - | - | unbounded |
 | `layerd-hasher` | 1 | 22912560 | - | - | no deadline | 0 | - | - | unbounded |
 | `layerd-worker` | 1 | 33274560 | - | - | no deadline | 0 | - | - | unbounded |
-| `netd-stack0` | 0 | 4209560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 9909560 |
-| `netd-stack0-frame` | 0 | 1713560 | - | - | no deadline; if `netd-switch-frame` wakes once a period | 0 | - | - | 2043560 |
-| `netd-stack0-vpn` | 0 | 1914560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 2497560 |
+| `netd-stack0` | 0 | 6037560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 43977560 |
+| `netd-stack0-frame` | 0 | 1779560 | - | - | no deadline; if `netd-switch-frame` wakes once a period | 0 | - | - | 2184560 |
+| `netd-stack0-vpn` | 0 | 1980560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 2596560 |
 | `netd-stack1` | 1 | 790560 | - | - | no deadline | 0 | - | - | 955560 |
 | `netd-stack1-frame` | 1 | 601560 | - | - | no deadline | 0 | - | - | 733560 |
 | `netd-switch` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
 | `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured | - |
 | `netd-switch-vpn` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
-| `nvme` | 0 | 11270560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 44060560 |
-| `pipe` | 0 | 9934560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 34862560 |
-| `ramfs` | 0 | 7808560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 23953560 |
+| `nvme` | 0 | 16931560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 268971560 |
+| `pipe` | 0 | 15085560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 193824560 |
+| `posix` | 0 | 2764560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 3724560 |
+| `ramfs` | 0 | 12107560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 119967560 |
 | `screen` | 1 | 1510560 | - | - | no deadline | 0 | - | - | 1807560 |
-| `traced` | 0 | 11922560 | - | - | no deadline; if `netd-switch` wakes once a period; if programs are quiet | 0 | - | - | 51929560 |
-| `tty` | 0 | 2159560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 3053560 |
-| `uart` | 0 | 2084560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 2945560 |
+| `traced` | 0 | 21041560 | - | - | no deadline; if `netd-switch` wakes once a period; if programs are quiet | 0 | - | - | 272078560 |
+| `tty` | 0 | 2839560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 3832560 |
+| `uart` | 0 | 2132560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 2993560 |
 | `usb-input` | 0 | 610560 | - | - | no deadline | 0 | - | - | 742560 |
-| `wgd-data` | 0 | 2182560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 3130560 |
-| `wgd-shake` | 0 | 21106560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 35088560 |
+| `wgd-data` | 0 | 2248560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 3449560 |
+| `wgd-shake` | 0 | 21856560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 36654560 |
 
 `netd-switch` has no bound: nothing caps the demand of the wire (observed maxima from an emulated machine are in [The observed demand of the switch](#the-observed-demand-of-the-switch), and no figure from the hardware exists, #1259). Its deadline of 1 ms is not shown to be met. The levels below stay protected: the kernel lets the switch take at most its budget in each period at its level, and past it the thread works at the low level.
 <!-- rta:end -->
@@ -330,17 +335,33 @@ Measured at the ceiling of nginx-fast (AWS c6g.medium, 2026-12-18, #969): the me
 
 The switch gives the entries of the consumers' rings at most a share S of each millisecond, set below the kernel budget of the thread: S is `levels::consumer_share_ns`, the budget less 150 us for the wire (`levels::SWITCH_WIRE_RESERVE_NS`) and at least a quarter of the budget (250 us of 400 us; 37.5 us in the image of the frame probe); a service with no budget keeps 800 us. The service counts it by the wall time around each entry, which is never less than the thread's own time now that only `init`, the console driver and the interrupts stand above the switch.
 
-## PING to init
+## Requests to init
 
-Init answers every request at 63 on CPU 0 and sets no limit to the PINGs of a session. `cargo xtask ping-flood` measures what threads of one program on the other CPUs take from CPU 0 when they send PING without a pause: a thread at 40 on CPU 0 counts the time it ran in 500 ms. The run of 2026-12-31 on a MacBook, four CPUs of QEMU:
+Init answers at 63 on CPU 0, above every service there, and a request from another CPU costs CPU 0 a wake and the work of the reply. So each record of init's table has an allowance (services/init/src/allowance.rs, stafeto#1633): 32 requests at once and then 320 a second. Every request of the record counts before anything of it is read, HEARTBEAT and those init refuses too. A request past the allowance is taken and waits: init answers 8 of a record at most every 25 ms, in order, a PING or a request it refuses with its own status; init runs no other method of such a request, and answers it LIMIT_REACHED. A record has its own allowance and there is no bound across records. A thread has one request on the way at most, so a record has no more requests in W seconds than 32 + 320 W and one for each of its threads. The handles such a request brought close at once, and what waits for a client that went or an instance that ended is dropped. The pool of waiting replies has a place for every thread of the system; with all taken, the oldest of the same record gets LIMIT_REACHED at once.
 
-| Pingers on CPUs 1 to 3 | The thread on CPU 0, TCG | HVF |
+The replies of a period go in one pass of init at 63, which nothing on CPU 0 comes into. A table has at most 19 records and one queue for labels of none, so a pass answers 160 at most. With 126 replies in a pass (one queue, `break-init-release-all` with 126 threads, 2026-12-31 on a MacBook) the longest pass was 0.67 ms on HVF and 4.6 ms on TCG. At the same cost a reply a pass of 160 takes 0.86 ms on HVF and 5.8 ms on TCG. It takes as many records past their allowance at once.
+
+What this leaves: a burst of 32 requests of one record holds CPU 0 for the time of 32 replies, which a deadline of 1 ms does not allow for. A service that floods init waits for its own HEARTBEAT and stop notice behind its requests, and init judges it silent or kills it at its deadline.
+
+`cargo xtask ping-flood` measures what threads of one program on the other CPUs take from CPU 0 when they send PING, a PING of another version and LIST without a pause, and holds the replies of 500 ms to 224 at most (24 threads). The run of 2026-12-31 on a MacBook, four CPUs of QEMU, the share of CPU 0 a thread at 40 got in 500 ms:
+
+| Threads on CPUs 1 to 3 | TCG | HVF |
 |---|---|---|
-| none | 81 to 85 % | 78 to 100 % |
-| one on each CPU | 11 % | 46 % |
-| four on each CPU | 0 % | 0 % |
+| none | 98 % | 100 % |
+| eight on each CPU, before the allowance (break-init-allow-all) | 0 % | not run |
+| eight on each CPU, with it | 98 % | 99 % |
 
-With threads in the place of the pingers that spin and send nothing, the thread on CPU 0 kept its share (81 % on TCG). So one program can take the whole of CPU 0 from every level below 63 for as long as it sends. The probe prints the figure in every run of ci and sets no bound on it.
+## A user's requests to posix, clock and entropy
+
+The three services run under kernel time budgets on CPU 0 (stafeto#1825): the process service 200 us of each 10 ms, the clock and entropy services 50 us each, and all three work at level 32 once a budget is spent. Their records may free at 32, so the service gives its other threads at most that level too. A user's requests therefore take 3 % of CPU 0 above 32 at most, and the rest of what they cause runs at 32, below the power service (45) and the real-time programs above it. The work the kernel does for a server that has spent its budget on a lower client (the release of the objects sent to it among it) runs at 32 as well: the level of a cleanup caused by a thread with a budget is 32 at most. A client above 32 still lends the service its level for its own request. A call to the process service from level 32 or below can wait about 10 ms for each refill, up to two in one step, whenever other work fills level 32, ordinary graphics load included. The process service releases and then creates from its own quota (a failed load and the next spawn), and a kernel teardown gives the quota back only when it has run, so the service kills a process whose load failed at its own level of cleanup, 32: a teardown at the level of the dead process would wait for as long as a flood keeps CPU 0 at 32, and the next spawn would find the quota taken.
+
+`cargo xtask user-flood` measures what an ordinary user's threads on CPUs 1 to 3 take from a thread at 40 on CPU 0 when they flood the services, on the shell image of the Raspberry Pi 5 on four CPUs of QEMU. Before the budgets the thread got under 4 % with four threads a CPU to clock, posix or entropy, and the power service gave no feed for the whole of a phase of 2 s. With the budgets, in three runs of 2026-12-31 on a MacBook with no other guest, the thread kept at least 76 % in every flood phase on TCG and 90 % on HVF, and the power service fed every 250 to 260 ms. On a busy host the phases that make system calls fall far lower, and the run is judged beside its controls. The probe's phases: the same request to posix, clock, entropy, ramfs, pipe and tty; a request with the last right to a new memory object of 4 MiB; such objects made and closed with no service; spawns of a file the loader refuses; notifications to the process service; all six services at once; requests a signal interrupts; and four senders to posix for 20 s. `cargo xtask user-flood timer` reads how late a SCHED_FIFO timer of 10 ms comes in a program on CPU 1 with no thread at 40, beside two threads that sleep 1 ms with no service.
+
+A user who floods a service of CPU 0 can stop every program below level 33 on CPU 0, POSIX real-time ones included, for as long as the flood lasts, and the ends of processes on other CPUs may wait too. The budgets protect the levels 33 and above. A real-time program belongs on another CPU, and all of it: a signal to a thread goes through the main thread of its process, at that thread's level and on its CPU (stafeto#1845), so the main thread is off CPU 0 too (`taskset` at the start), or the program waits with `clock_nanosleep` or a timerfd, which is the advice for a real-time program.
+
+A timer of `timer_create` or `setitimer` still passes through the process service on CPU 0, which works at 32 once its budget is spent and gets its share back with its period of 10 ms. With the main thread and the timer's thread off CPU 0, nothing holding them there and no other process's timers due, its signal comes at most about 41 ms late. While level 32 is full, each other timer due adds about 2.2 ms: the oldest goes first, four in a step. The bound of 41 ms holds where no host takes CPU time from the machine. On a virtual machine, EC2 included, a short theft can add up to 10 ms each time. The budgets make this case worse in some phases: on TCG, in two runs each way that the host little disturbed, the timer was late by 4.9 and 3.9 ms before and 6.1 and 4.8 ms after under `close-clock-4`, 6.4 and 5.1 ms before and 21.6 and 22.5 ms after under `close-posix-4`, and 4.9 and 4.5 ms before and 12.4 and 5.6 ms after under `close-entropy-4`. The highest figure seen with the budgets on TCG, outside a run the host disturbed, is 24.0 ms. The full repair is stafeto#1845.
+
+The verdicts of the probe set each flood phase between two control phases of four threads a CPU that only compute: the thread at 40 keeps at least 60 per cent of what it keeps in the weaker of the two, and the feed comes at most as late. A control under 500 per mille, or two controls of a group more than 15 per cent apart, says the host was busy, and the run is invalid. On HVF each phase must also keep 500 per mille with feeds at most 500 ms apart. Its breaks boot the three services with no budget and no `free`, where their flood phases must fall to 100 per mille; a kernel that cleans up at the old level, where `close-ramfs-4` must break the rule of the run without the break between its two controls; and the hung services with neither budget nor `free`, where the feed must stop for more than 600 ms. The boot of the hung services shows that init finds both silent and that the feed goes on: a budgeted service that hangs runs at 32 once its budget is spent.
 
 ## Large frames in the step of the switch (step 4 of the parity plan)
 
@@ -408,7 +429,7 @@ service budget cpu c_us t_us low overruns spell
 
 The decision for the new map is written in the design (the note of 4 December 2026, kept with the design documents of the project). The defects it starts from are these, each with the issue that carries it:
 
-- **Four ways of raising a worker (#752).** The process service lowers its own loop for the walks of the terminal and raises its reaper and the copy of an image to the level of the client, the compositor steers its image thread by the level of the top window, `init` sets its worker to one above the highest ceiling among its jobs, and `rt::mapper` raises its thread to the level of the client and cuts it at `free`. The worker of the data file service holds a level that depends on whether a budget is bound. The workers of the data file service and of the package service are lent the level of the requests they serve (`rt::lend`), from the level of the ordinary programs (2, `levels::ORDINARY`). The layer service no longer raises its worker to a fixed level: its loop, worker and hasher stand at the floor of the services (33) and `rt::lend` gives each worker the level of the highest request it serves while work is queued for it, cut at the ceiling of the process; a thread whose budget is refused stands at 2 (the hasher at 1) and is lent the same way.
+- **Four ways of raising a worker (#752).** The process service lowers its own loop for the walks of the terminal, raises its adopter to the level of the client for the copy of an image and asks its reaper's level by the job (both held at its `free`, 32), the compositor steers its image thread by the level of the top window, `init` sets its worker to one above the highest ceiling among its jobs, and `rt::mapper` raises its thread to the level of the client and cuts it at `free`. The worker of the data file service holds a level that depends on whether a budget is bound. The workers of the data file service and of the package service are lent the level of the requests they serve (`rt::lend`), from the level of the ordinary programs (2, `levels::ORDINARY`). The layer service no longer raises its worker to a fixed level: its loop, worker and hasher stand at the floor of the services (33) and `rt::lend` gives each worker the level of the highest request it serves while work is queued for it, cut at the ceiling of the process; a thread whose budget is refused stands at 2 (the hasher at 1) and is lent the same way.
 - **The worker of the data file service is raised when it stays quiet, and lent by who waits for a walk.** A client that waits for the end of a walk holds no job, so the service lends the worker the highest level among these waiters. A program that waits for the walk through the layer service holds no job there either: its level reaches the worker through the layer service (LEND, the next bullet). With a job waiting and no disk call and no job completed for 5 s, the request thread raises the worker to its ceiling (33) until its next unit of work is made (a finished job, or a step of a walk or of a copy), so that a busy real-time thread cannot make the watch at 20 s end a healthy service. A unit that is longer, such as a walk made in one piece, keeps the raise until the first beat (250 ms) that sees a disk call of it. A request or a waiter above the level of the programs (30), such as an order of the layer service at 33, raises the worker for one unit of work in the same way (a waiter for a walk does so each time it asks, every 250 ms) and otherwise counts as 30: the growth of a file or the walk it may wait behind would else run whole above every real-time program. At 30 it still runs above SCHED_FIFO 1 to 31 until that request is answered, up to about 90 s for each GiB of a growth. While the service starts, a raise lasts until the volume is mounted. Such a thread above the level of the request can then be late by one step or job of the data service every 5 s, and by one more for each request of the layer service's own. The request thread takes the raise back; with its own budget spent it stands at 32, below the raised worker, so the end can come up to 10 ms later.
 - **What the layer service lends the data file service (stafeto#1784, stafeto#1764).** An order that is at the data service keeps the level it was sent with, so the layer service says the level of who came to wait since, with the request LEND on the session of its change thread. Who waits is: the change jobs behind the job that holds the lock of the names; the orders posted behind the one in flight, one of a job that holds no lock included (an open of a file that is there); and, through a walk of the data service, the programs held for its end and every change job. The change thread is lent the same level. The data service takes LEND from a session of a service alone and answers at once; it keeps the lower of the level asked and the level of the message, one for each session, and lends the worker that level while a job of the session is in hand, and through a walk, where the waiters have no job. A lent level counts 30 at most, the top of the programs. The record goes with the last job of the session or with the session. The layer service says the level when it moves, a fall included (a waiter that was killed lends nothing on), and says the same level again after an order was answered, at the start of a walk and at each of its beats. A write of COMPOSITION that the walk sent back is sent again by the worker of the layer service, which is lent the level of the waiters while the write is held: with one CPU it stands with the ordinary programs, and a busy real-time program of a lower level than the waiter would hold the end of the walk. `cargo xtask layer-posix lend-lock`, `lend-walk` and `lend-kill` hold these on one CPU.
 - **What is left without a lend (stafeto#1808).** The reads, the STAT and the OPEN of the layer service go to the data service on the session of `layerd-data`, and a write of COMPOSITION in hand goes from the worker of the layer service: neither is followed by a LEND, so a program of a higher level that comes to wait behind one of them can be held up to 5 s for each unit of work, until the watch of the worker raises it. A program that waits for the walk is lent for, and still waits for the rest of the walk. Two levels stay counted longer than their program waits: a waiter for the walk that a signal ended is still in the table of the layer service (the program waits in a receive on its own channel and says nothing), so its level counts until the walk or its session ends; and the WAIT for the end of the walk that the change thread makes at the data service keeps the level the thread had when it asked until the walk is over. A change the data service has in hand for a program nobody waits behind runs at that program's level.

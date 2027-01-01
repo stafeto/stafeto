@@ -97,12 +97,27 @@ unsafe fn sent(client: NonNull<Thread>) -> Desc {
         .expect("a request's description was checked")
 }
 
+/// The level at which `t`, the running thread, releases what a message
+/// carries or holds (spec 7.7, `Node::cleanup_level`).
+///
+/// # Safety
+/// `t` is alive.
+unsafe fn dropped_at(t: NonNull<Thread>) -> u8 {
+    // SAFETY: the caller's promise; only the node is read.
+    let t = unsafe { t.as_ref() };
+    if cfg!(feature = "break-cleanup-transit-level") {
+        t.priority()
+    } else {
+        t.cleanup_level()
+    }
+}
+
 /// The handles `values` of a message of `t`, the running thread, go where
 /// no table takes them (spec 6.1): out of its process's table, each
-/// released at `t`'s priority.
+/// released at `t`'s cleanup level.
 fn drop_handles(t: NonNull<Thread>, values: &[u64]) {
     // SAFETY: the running thread is alive and holds its process.
-    let (p, cause) = unsafe { (t.as_ref().process(), t.as_ref().priority()) };
+    let (p, cause) = unsafe { (t.as_ref().process(), dropped_at(t)) };
     let moving = process::take_handles(p, values);
     // SAFETY: the references were the handles', which left the table.
     unsafe { object::release_moving(moving, cause) };
@@ -230,10 +245,10 @@ pub fn receive(t: NonNull<Thread>, c: NonNull<Channel>, wait: bool) -> Result<()
     // the sender's wait goes, and so do the handles no table took; nothing
     // uses them afterwards.
     unsafe {
-        let cause = t.as_ref().priority();
         match taken {
-            Some(Taken::Slot(owner)) => owner.let_go(cause),
+            Some(Taken::Slot(owner)) => owner.let_go(dropped_at(t)),
             Some(Taken::Request(via, sender)) => {
+                let cause = dropped_at(t);
                 if let Some(sender) = sender {
                     thread::drop_transit(sender, cause);
                 }
@@ -305,7 +320,7 @@ unsafe fn take_request(
 /// handles `values` of its process, all checked; the request is `t`'s own
 /// x1-x9. The checks of state in the order of spec 11: BAD_STATE when `t`
 /// has no count of requests left (spec 6.1); PEER_CLOSED once the channel
-/// closed, and the handles go then, released at `t`'s priority;
+/// closed, and the handles go then, released at `t`'s cleanup level;
 /// WOULD_BLOCK with NO_WAIT when no receiver waits. Otherwise the top
 /// receiver that waits takes the request at once (`accept`) once its
 /// handles have room in the receiver's table (process::reserve_handles):
@@ -409,13 +424,15 @@ pub fn send(
         Err(e) => {
             // SAFETY: the handles on their way are the sender's own, and it
             // is alive.
-            unsafe { thread::drop_transit(t, t.as_ref().priority()) };
+            unsafe { thread::drop_transit(t, dropped_at(t)) };
             return Err(e);
         }
     };
     if took {
         // SAFETY: the reference was the receiver's wait's; the sender's
-        // handle keeps the channel, and the sender is alive.
+        // handle keeps the channel, and the sender is alive. The reference
+        // is never the last one, so the level queues nothing and the call
+        // path passes the priority.
         unsafe { release(c, Rights::NONE, t.as_ref().priority()) };
     }
     Ok(None)
@@ -478,7 +495,8 @@ fn fast_send(
         }
     })?;
     // SAFETY: the reference was the receiver's wait's; the sender's handle
-    // keeps the channel, and the sender is alive.
+    // keeps the channel, and the sender is alive. The reference is never
+    // the last one, so the priority serves, as in `send`.
     unsafe { release(c, Rights::NONE, t.as_ref().priority()) };
     Some(r)
 }
@@ -1014,7 +1032,7 @@ unsafe fn end_notice(t: NonNull<Thread>) {
 /// its handles (`deliver`) once they have room in the client's table
 /// (process::reserve_handles); with no room the reply and the client's
 /// send both fail with LIMIT_REACHED or NO_MEMORY, in x0 alone, and the
-/// handles go. Handles that go are released at `t`'s priority. Never
+/// handles go. Handles that go are released at `t`'s cleanup level. Never
 /// waits. O(1).
 pub fn reply(t: NonNull<Thread>, token: u64, desc: Desc, values: &[u64]) -> Result<(), Error> {
     reply_on(t, token, desc, values, None)
@@ -1103,7 +1121,7 @@ pub fn reply_on(
     if fit.is_err() {
         // SAFETY: the running thread is alive, and no table took its
         // handles.
-        unsafe { thread::drop_transit(t, t.as_ref().priority()) };
+        unsafe { thread::drop_transit(t, dropped_at(t)) };
     }
     fit
 }

@@ -820,6 +820,48 @@ el0_raise_then_kill:
 // Handles in messages (ktest::el0).
 
 // handle_close(x0); the kernel judges its result.
+// receive(x0 channel, 0), then handle_close(x1 handle) with its result in
+// x19, then reply to what it took with an empty message.
+.global el0_receive_close_reply
+el0_receive_close_reply:
+    mov     x19, x1
+    mov     x1, #0
+    svc     #CALL_RECEIVE
+    mov     x20, x11
+    mov     x0, x19
+    svc     #CALL_HANDLE_CLOSE
+    mov     x19, x0
+    mov     x0, x20
+    mov     x1, #0
+    svc     #CALL_REPLY
+    svc     #SVC_DONE
+
+// Spins x1 counter ticks, then handle_close(x0).
+.global el0_spin_then_close
+el0_spin_then_close:
+    isb
+    mrs     x5, cntvct_el0
+    add     x5, x5, x1
+1:  isb
+    mrs     x6, cntvct_el0
+    cmp     x6, x5
+    b.lo    1b
+    svc     #CALL_HANDLE_CLOSE
+    svc     #SVC_DONE
+
+// process_kill(x0 process, x1 level) with its result in x19, then
+// process_kill(x0, x2).
+.global el0_kill_twice
+el0_kill_twice:
+    mov     x20, x0
+    mov     x21, x2
+    svc     #CALL_PROCESS_KILL
+    mov     x19, x0
+    mov     x0, x20
+    mov     x1, x21
+    svc     #CALL_PROCESS_KILL
+    svc     #SVC_DONE
+
 .global el0_close
 el0_close:
     svc     #CALL_HANDLE_CLOSE

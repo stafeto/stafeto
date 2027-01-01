@@ -107,7 +107,7 @@ pub const POWER: Record = Record {
 };
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
-#[cfg(not(feature = "pi5-shell-net"))]
+#[cfg(not(any(feature = "pi5-shell-net", feature = "pi5-no-shell")))]
 #[cfg_attr(feature = "pi5-fb-probe", allow(dead_code))]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
@@ -133,6 +133,19 @@ const BASE_TABLE: &[Record] = &[
     POWER,
 ];
 
+/// The table of the probe of a long stop (`pi5-no-shell`): the services the stop's waves go
+/// through, and the power service. No shell and no terminal service.
+#[cfg(feature = "pi5-no-shell")]
+const BASE_TABLE: &[Record] = &[
+    CONSOLE,
+    named(DIALOG, "ramfs"),
+    named(DIALOG, "posix"),
+    named(super::ramfs::POSIX_ABI_TABLE, "clock"),
+    named(DIALOG, "pipe"),
+    super::aws::ENTROPY,
+    POWER,
+];
+
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
 #[cfg(not(any(
@@ -141,9 +154,115 @@ const BASE_TABLE: &[Record] = &[
     feature = "pi5-rp1-phy",
     feature = "pi5-fb-probe",
     feature = "pi5-screen",
-    feature = "pi5-gpio"
+    feature = "pi5-gpio",
+    feature = "pi5-user-flood"
 )))]
 pub const TABLE: &[Record] = BASE_TABLE;
+
+/// The flood of the probe `user-flood` (tests/user-flood, stafeto#1825): a POSIX program of an
+/// ordinary user that loads the services from its threads on the other CPUs.
+#[cfg(feature = "pi5-user-flood")]
+const USER_FLOOD: Record = Record {
+    name: "user-flood",
+    program: "user-flood",
+    args: b"user-flood\0",
+    connects: &["ramfs", "uart", "clock", "posix", "entropy", "pipe", "tty"],
+    cpus: super::ALL_CPUS,
+    restart: Restart::Never,
+    // An ordinary user: the image has one root process, the timer of the probe.
+    root: false,
+    // Twelve threads hold an object of 4 MiB each.
+    quota: 16384 * crate::PAGE,
+    ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
+};
+
+/// The same program for the failing spawns: a child gets the quota of its parent's record.
+#[cfg(feature = "pi5-user-flood")]
+const USER_FAIL: Record = Record {
+    name: "user-fail",
+    program: "user-flood",
+    args: b"user-flood\0fail\0",
+    connects: &["ramfs", "uart", "clock", "posix", "entropy"],
+    cpus: super::ALL_CPUS,
+    restart: Restart::Never,
+    root: false,
+    ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
+};
+
+/// The same program as root, with SCHED_FIFO timers of 10 ms on CPU 0 and CPU 1; in the timer
+/// boot (`pi5-user-timer`) on CPU 1 alone, main thread and all.
+#[cfg(feature = "pi5-user-flood")]
+const USER_TIMER: Record = Record {
+    name: "user-timer",
+    program: "user-flood",
+    args: b"user-flood\0timer\0",
+    connects: &["ramfs", "uart", "clock", "posix", "entropy"],
+    cpus: if cfg!(feature = "pi5-user-timer") {
+        2
+    } else {
+        super::ALL_CPUS
+    },
+    restart: Restart::Never,
+    ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
+};
+
+/// The thread of that probe whose share of CPU 0 is counted (tests/svc, role `V`): at 40, below
+/// the services it measures, above every program.
+#[cfg(feature = "pi5-user-flood")]
+const VICTIM: Record = Record {
+    kind: super::Kind::Client,
+    restart: Restart::Never,
+    console: true,
+    cpus: 1,
+    ..super::test::echo(
+        "victim",
+        40,
+        crate::watch::Watch {
+            period_ns: 250_000_000,
+            deadline_ns: 1_000_000_000,
+        },
+        b"V",
+    )
+};
+
+/// The witness of CPU 0 in the timer boot (tests/svc, role `Z`): at 53, above the services.
+#[cfg(feature = "pi5-user-flood")]
+const WITNESS: Record = Record {
+    name: "witness",
+    args: b"Z",
+    priority: 53,
+    ceiling: 53,
+    ..VICTIM
+};
+
+/// The shell image of the board with the probe `user-flood`.
+#[cfg(feature = "pi5-user-flood")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    // The shell's launcher leaves its place to the timer: a table has one root process.
+    // With `pi5-user-timer` there is no victim: the thread at 40 keeps the timer's signal
+    // waiting for it, so the lateness is read in a boot of its own.
+    const M: usize = N + 3;
+    let mut out = [BASE_TABLE[0]; M];
+    let (mut from, mut at) = (0, 0);
+    while from < N {
+        if !matches!(BASE_TABLE[from].name.as_bytes(), b"busybox-probe") {
+            out[at] = BASE_TABLE[from];
+            at += 1;
+        }
+        from += 1;
+    }
+    assert!(at == N - 1);
+    out[at] = USER_TIMER;
+    out[at + 1] = USER_FLOOD;
+    out[at + 2] = USER_FAIL;
+    out[at + 3] = if cfg!(feature = "pi5-user-timer") {
+        WITNESS
+    } else {
+        VICTIM
+    };
+    out
+};
 
 /// Where the bridge's outbound window has to lie for the addresses of this table to reach the RP1:
 /// 0x1c_0000_0000, as `rp1` checks before its first write (`rp1::arm`): the low bits of the base in
