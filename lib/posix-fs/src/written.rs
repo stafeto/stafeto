@@ -17,7 +17,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use proto_wire::Status;
 use rt::abi::Error;
 
-/// The places of the table: the descriptions the service holds for all its clients at most.
+/// The places of the table: twice the descriptions one session of the service may hold.
 pub const PLACES: usize = 128;
 
 /// A description opened with O_SYNC is marked too: a truncation and a part of a large call are
