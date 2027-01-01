@@ -808,6 +808,15 @@ pub enum Input {
 pub struct Transcript {
     bytes: Vec<u8>,
     from: usize,
+    /// The text the last `find` did not meet and where the next one for it goes on: a screen
+    /// that a program draws has no newline and grows to hundreds of kilobytes, and a wait asks
+    /// again at every piece of it.
+    missed: Option<(Vec<u8>, usize)>,
+    /// `line_end` has looked for a newline in the bytes before this place.
+    lines_to: usize,
+    /// The bytes the two searches looked at.
+    #[cfg(test)]
+    looked: usize,
 }
 
 impl Transcript {
@@ -815,6 +824,10 @@ impl Transcript {
         Transcript {
             bytes: bytes.to_vec(),
             from: 0,
+            missed: None,
+            lines_to: 0,
+            #[cfg(test)]
+            looked: 0,
         }
     }
 
@@ -826,13 +839,39 @@ impl Transcript {
     /// starts after it. A prompt, which no newline ends, is found too.
     pub fn find(&mut self, what: &str) -> bool {
         let what = what.as_bytes();
-        let found = self.bytes[self.from..]
+        let start = match &self.missed {
+            Some((missed, to)) if missed == what => self.from.max(*to),
+            _ => self.from,
+        };
+        let found = self.bytes[start..]
             .windows(what.len().max(1))
             .position(|w| w == what);
+        #[cfg(test)]
+        {
+            self.looked += found.unwrap_or(self.bytes.len() - start);
+        }
         if let Some(at) = found {
-            self.from += at + what.len();
+            self.from = start + at + what.len();
+            self.missed = None;
+        } else {
+            // The text may have begun in the last bytes.
+            let to = (self.bytes.len() + 1).saturating_sub(what.len().max(1));
+            self.missed = Some((what.to_vec(), to.max(start)));
         }
         found.is_some()
+    }
+
+    /// Where the newline of the line that starts at `start` is, once it came. Each byte is
+    /// looked at once: the caller asks for the lines in their order.
+    fn line_end(&mut self, start: usize) -> Option<usize> {
+        let from = self.lines_to.max(start);
+        let found = self.bytes[from..].iter().position(|&b| b == b'\n');
+        #[cfg(test)]
+        {
+            self.looked += found.unwrap_or(self.bytes.len() - from);
+        }
+        self.lines_to = found.map_or(self.bytes.len(), |at| from + at + 1);
+        found.map(|at| from + at)
     }
 
     /// Whether the bytes `what` came anywhere, before the last text found
@@ -1487,9 +1526,8 @@ impl Run {
     fn take(&mut self, piece: &[u8]) {
         let piece = self.untag.feed(piece);
         self.transcript.extend(&piece);
-        let bytes = &self.transcript.bytes;
-        while let Some(len) = bytes[self.line_start..].iter().position(|&b| b == b'\n') {
-            let raw = &bytes[self.line_start..self.line_start + len];
+        while let Some(end) = self.transcript.line_end(self.line_start) {
+            let raw = &self.transcript.bytes[self.line_start..end];
             let line = String::from_utf8_lossy(raw.strip_suffix(b"\r").unwrap_or(raw));
             (self.echo)(&line);
             self.loader.line(&line);
@@ -1499,7 +1537,7 @@ impl Run {
                 clock.print_host();
             }
             self.rejoin.push(line.into_owned(), &mut self.lines);
-            self.line_start += len + 1;
+            self.line_start = end + 1;
         }
     }
 
@@ -3824,6 +3862,44 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
     /// answer, the next prompt.
     const DIALOG: &[u8] =
         b"boot complete\r\nstafeto> echo hello stafeto\r\nhello stafeto\r\nstafeto> ";
+
+    /// A screen of `vi` with no newline (#1863): the searches of a wait look at each byte about
+    /// once, however many pieces it comes in.
+    #[test]
+    fn a_screen_with_no_newline_is_looked_at_once() {
+        const PIECES: usize = 20_000;
+        let mut t = Transcript::new(&[]);
+        for _ in 0..PIECES {
+            t.extend(b"\x1b[3;1Hline    ");
+            assert_eq!(t.line_end(0), None);
+            assert!(!t.find("' 301L, "));
+        }
+        let all = t.bytes.len();
+        assert!(t.looked <= 4 * all, "{} of {all}", t.looked);
+        t.extend(b"'/data/s.txt' 301L, 1505C\r\n");
+        assert!(t.find("' 301L, "));
+        assert_eq!(t.line_end(0), Some(t.bytes.len() - 1));
+        assert_eq!(t.line_end(t.bytes.len()), None);
+    }
+
+    /// A text that comes in two pieces is found at every place of the cut, one that comes twice
+    /// is found twice, and a search for another text starts after the last one found.
+    #[test]
+    fn a_text_cut_in_two_pieces_is_found() {
+        let text = b"ab301L, cd";
+        for cut in 0..=text.len() {
+            let mut t = Transcript::new(&text[..cut]);
+            let early = t.find("301L, ");
+            assert_eq!(early, cut >= 8);
+            t.extend(&text[cut..]);
+            assert!(early || t.find("301L, "), "cut at {cut}");
+            assert!(!t.find("301L, "));
+            assert!(!t.find("ab"));
+            assert!(t.find("cd"));
+            t.extend(b"301L, ");
+            assert!(t.find("301L, "));
+        }
+    }
 
     /// Spec 14: the answer to a command is looked for after the command
     /// was typed, so its echo and what came before do not count.
