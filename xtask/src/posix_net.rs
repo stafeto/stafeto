@@ -125,6 +125,9 @@ const BIND_REPEAT: &str = "bind-repeat";
 /// The check of a bind when the network service never gets its session with the process service;
 /// it runs alone.
 const BIND_SILENT: &str = "bind-silent";
+/// The check of two binds that wait while the session with the process service comes late; it
+/// runs alone.
+const BIND_LATE: &str = "bind-late";
 /// The check of how long a thread stands while another forks and netd is slow to learn the
 /// identity of the CLONE; it runs alone.
 const FORK_STALL: &str = "fork-stall";
@@ -197,9 +200,16 @@ fn checks(
     // of the list of the full run).
     let wanted: Vec<&str> = if only.as_deref() == Some(SOLO) {
         vec![SOLO]
-    } else if let Some(alone) = [FLOOD_FORK, BIND_FLOOD, BIND_REPEAT, BIND_SILENT, FORK_STALL]
-        .into_iter()
-        .find(|&name| only.as_deref() == Some(name))
+    } else if let Some(alone) = [
+        FLOOD_FORK,
+        BIND_FLOOD,
+        BIND_REPEAT,
+        BIND_SILENT,
+        BIND_LATE,
+        FORK_STALL,
+    ]
+    .into_iter()
+    .find(|&name| only.as_deref() == Some(name))
     {
         vec![alone]
     } else {
@@ -361,6 +371,24 @@ fn bind_silent_break_programs() -> &'static [crate::ImageProgram] {
     LIST.get_or_init(|| with_netd(&["instances-2", "probe-no-notary", "break-net-silent-wait"]))
 }
 
+/// The programs whose netd gets the session of the process service once a request was refused.
+fn bind_late_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| with_netd(&["instances-2", "probe-late-notary"]))
+}
+
+/// The programs of its break: a refusal frees every place of the session in the queue.
+fn bind_late_break_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        with_netd(&[
+            "instances-2",
+            "probe-late-notary",
+            "break-net-silent-forgets-all",
+        ])
+    })
+}
+
 /// The programs whose netd takes 300 ms to learn the identity of a CLONE.
 fn fork_stall_programs() -> &'static [crate::ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
@@ -382,6 +410,7 @@ pub fn bind_flood() -> Result<(), String> {
     run_bind_check(BIND_FLOOD, bind_flood_programs())?;
     run_bind_check(BIND_REPEAT, bind_flood_programs())?;
     run_bind_check(BIND_SILENT, bind_silent_programs())?;
+    run_bind_check(BIND_LATE, bind_late_programs())?;
     run_bind_check(FORK_STALL, fork_stall_programs())
 }
 
@@ -448,6 +477,11 @@ pub fn bind_flood_break() -> Result<(), String> {
     caught(
         run_bind_check(BIND_SILENT, bind_silent_break_programs()),
         "bind-silent",
+        "timed out waiting for a line of posix-net",
+    )?;
+    caught(
+        run_bind_check(BIND_LATE, bind_late_break_programs()),
+        "bind-late",
         "timed out waiting for a line of posix-net",
     )?;
     library_break(BIND_REPEAT, "break-bind-no-repeat")?;

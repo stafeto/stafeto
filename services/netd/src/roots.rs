@@ -256,6 +256,12 @@ fn mapped_notary(parent: &Handle<Channel>) -> Option<Handle<Channel>> {
     if cfg!(feature = "probe-no-notary") {
         return None;
     }
+    // `probe-late-notary`: the session comes once a request has waited its whole time.
+    if cfg!(feature = "probe-late-notary") {
+        while !EXPIRED.load(Ordering::Acquire) {
+            pause_ns(OWN_LEVEL, 10_000_000);
+        }
+    }
     let rt::roots::Notary::Session(notary) = rt::roots::notary(parent) else {
         return None;
     };
@@ -514,6 +520,34 @@ pub fn is_answered(at: usize, instance: u8, label: u64) -> bool {
     let slot = &QUEUE[at];
     Place::phase(slot.place.word()) == DONE && of(slot, instance, label)
 }
+
+/// The request of the place `at` of the session `label` of `instance` waits no more: its place
+/// of the queue goes.
+pub fn forget_place(at: usize, instance: u8, label: u64) {
+    let slot = &QUEUE[at];
+    if !of(slot, instance, label) {
+        return;
+    }
+    // A request the thread has not taken is taken back whole, its handle closed: the thread may
+    // be long without a session, and the place is free for another request meanwhile.
+    if slot.place.start_asking().is_some() {
+        drop(Handle::<Channel>::from_raw(abi::Handle(
+            slot.identity.load(Ordering::Acquire),
+        )));
+        slot.place.finish(false);
+        return;
+    }
+    loop {
+        let word = slot.place.word();
+        if Place::phase(word) == FREE || !of(slot, instance, label) || slot.place.leave(word) {
+            break;
+        }
+    }
+}
+
+/// `probe-late-notary`: a request waited its whole time for the session with the process service,
+/// which the thread takes after that (`cargo xtask posix-net bind-flood`).
+pub static EXPIRED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The session `label` of `instance` went: its places of the queue go.
 pub fn forget(instance: u8, label: u64) {

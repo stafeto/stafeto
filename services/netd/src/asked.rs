@@ -115,13 +115,24 @@ impl Driver<'_> {
         }
         let now = now_ns();
         let instance = self.inst.net.instance;
-        for wait in &mut self.inst.net.waits {
+        for (at, wait) in self.inst.net.waits.iter_mut().enumerate() {
             if wait
                 .as_ref()
                 .is_some_and(|w| now.saturating_sub(w.since) >= SILENT_NS)
                 && let Some(Parked { pending, .. }) = wait.take()
             {
-                roots::forget(instance, pending.label());
+                // The other requests of the session keep their places: each ends by its own
+                // time, or with the answer when the session with the process service comes.
+                // Deliberate break (`cargo xtask posix-net bind-flood break`): all of them
+                // lose their places, and one whose time was not over gets no answer.
+                if cfg!(feature = "break-net-silent-forgets-all") {
+                    roots::forget(instance, pending.label());
+                } else {
+                    roots::forget_place(at, instance, pending.label());
+                }
+                if cfg!(feature = "probe-late-notary") {
+                    roots::EXPIRED.store(true, core::sync::atomic::Ordering::Release);
+                }
                 let status = code(proto_net::NOT_ALLOWED);
                 let _ = pending.answer(&proto_wire::reply(status), Outgoing::new());
             }

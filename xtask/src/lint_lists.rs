@@ -169,6 +169,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/probe-no-notary",
     "netd/probe-slow-clone-vouch",
     "netd/break-net-silent-wait",
+    "netd/probe-late-notary",
+    "netd/break-net-silent-forgets-all",
     "netd/break-net-stale-asks",
     "netd/break-net-moved-asks",
     "netd/break-gem-no-held",

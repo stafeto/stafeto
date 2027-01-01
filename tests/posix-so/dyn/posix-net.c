@@ -4580,6 +4580,33 @@ static void bind_silent(void)
 	REQUIRE(b.tv_sec - a.tv_sec < 20);
 }
 
+/* `bind-late`, in an image whose netd gets that session once a bind has waited its whole time:
+ * a second thread binds 2 s after the first, and its bind is answered when the session comes. */
+static void *bind_later(void *arg)
+{
+	sleep(2);
+	int fd = shared_bind(7805);
+	*(int *)arg = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	return NULL;
+}
+
+static void bind_late(void)
+{
+	alarm(30);
+	pthread_t second;
+	int later = -1;
+	REQUIRE(pthread_create(&second, NULL, bind_later, &later) == 0);
+	int fd = shared_bind(7804);
+	int error = errno;
+	REQUIRE(fd == -1 && error == EACCES);
+	REQUIRE(pthread_join(second, NULL) == 0);
+	printf("posix-net: bind-late note: the second bind answered errno %d\n", later);
+	fflush(stdout);
+	REQUIRE(later == 0);
+}
+
 /* `fork-stall`, in an image whose netd takes 300 ms to learn the identity of a CLONE: a second
  * thread counts time while the first forks with a socket open. */
 static volatile int stall_stop;
@@ -4647,6 +4674,7 @@ static const struct {
 	{ "bind-flood", bind_flood },
 	{ "bind-repeat", bind_repeat },
 	{ "bind-silent", bind_silent },
+	{ "bind-late", bind_late },
 	{ "fork-stall", fork_stall },
 };
 
