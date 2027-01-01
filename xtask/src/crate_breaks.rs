@@ -577,6 +577,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "no count off the disk",
     ),
     (
+        "posix-fs/break-posix-unsynced-unconfirmed",
+        "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
+        "the bytes written are counted",
+    ),
+    (
         "datafs/break-datafs-unsynced-unsaid",
         "tests_lease::a_part_of_a_synced_call_says_that_its_bytes_await_the_sync",
         "the layer is told",

@@ -2427,11 +2427,12 @@ impl Server {
             return p::LAPSED | p::UNSYNCED;
         };
         let d = self.descriptions[di];
-        if d.kind != Kind::File || !d.sync {
+        if d.kind != Kind::File {
             return p::LAPSED;
         }
+        // A sync that failed counts whatever `fcntl` made of `SYNC` since.
         let ni = usize::from(d.object);
-        if self.nodes[ni].lapse_unsynced || self.sync_node(fs, ni).is_err() {
+        if self.nodes[ni].lapse_unsynced || (d.sync && self.sync_node(fs, ni).is_err()) {
             return p::LAPSED | p::UNSYNCED;
         }
         p::LAPSED

@@ -32,6 +32,9 @@ break-posix-unanswered-unmarked = []
 # `break-posix-short-unsynced`: a write with O_SYNC that ends short counts bytes that are not on
 # the disk (the host tests).
 break-posix-short-unsynced = []
+# `break-posix-unsynced-unconfirmed`: a write with O_SYNC that a signal cuts between parts answers
+# the error, with its first parts in the file (the host tests).
+break-posix-unsynced-unconfirmed = []
 # Deliberate breakage (cargo xtask posix-procs cwd-break): a ".." of a relative path goes to the
 # file service from a current directory below /proc.
 break-proc-dot-dot = []

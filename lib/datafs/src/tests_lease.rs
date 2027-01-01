@@ -898,31 +898,37 @@ fn a_part_of_a_synced_call_says_that_its_bytes_await_the_sync() {
 
 #[test]
 fn a_lapse_that_cannot_sync_says_so_to_the_late_part() {
-    let mut fx = fixture();
-    let h = fx.rig.open(B, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
-    let lease = fx
-        .part(B, Method::PwriteFrom, h, 4000, 0, true)
-        .unwrap()
-        .lease;
-    let waiter = read_job(fx.hc);
-    let queued = [Candidate {
-        id: 0,
-        ticket: 1,
-        owner: C,
-        queued_at: 1_200_000_000,
-        request: &waiter,
-    }];
-    fx.rig.fs.device().fail_write_after(Some(0));
-    fx.sweep(1_200_000_000, &queued);
-    assert_eq!(fx.rig.server.lease_count(), 0);
-    let r = fx
-        .part(B, Method::PwriteFrom, h, 4000, lease, false)
-        .unwrap();
-    assert_eq!(
-        (r.count, r.flags),
-        (0, p::LAPSED | p::UNSYNCED),
-        "the sync at the lapse failed"
-    );
+    for cleared in [false, true] {
+        let mut fx = fixture();
+        let h = fx.rig.open(B, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
+        let lease = fx
+            .part(B, Method::PwriteFrom, h, 4000, 0, true)
+            .unwrap()
+            .lease;
+        let waiter = read_job(fx.hc);
+        let queued = [Candidate {
+            id: 0,
+            ticket: 1,
+            owner: C,
+            queued_at: 1_200_000_000,
+            request: &waiter,
+        }];
+        fx.rig.fs.device().fail_write_after(Some(0));
+        fx.sweep(1_200_000_000, &queued);
+        assert_eq!(fx.rig.server.lease_count(), 0);
+        // O_SYNC may go before the late part comes (`fcntl`): what failed stays failed.
+        if cleared {
+            fx.rig.ok(B, |w| p::set_flags(h, 0, w));
+        }
+        let r = fx
+            .part(B, Method::PwriteFrom, h, 4000, lease, false)
+            .unwrap();
+        assert_eq!(
+            (r.count, r.flags),
+            (0, p::LAPSED | p::UNSYNCED),
+            "the sync at the lapse failed"
+        );
+    }
 }
 
 #[test]
