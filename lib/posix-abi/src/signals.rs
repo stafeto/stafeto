@@ -3113,6 +3113,10 @@ unsafe fn deliver_signal(
     // `pthread_cancel` asked for outside a section of the layer acts at
     // once; the entries stay shut through the end of the thread.
     if entered && crate::relibc::async_cancel_due() {
+        // A cleanup handler may wait for another waiter of these signals: they go on first.
+        if signal_wait != 0 && !cfg!(feature = "break-cancel-leaves-signal") {
+            route();
+        }
         let _deferred = preparation.take().expect("a preparation").settle_for_exit();
         // The wait's mark stays off: the dying thread takes no signal of the wait.
         crate::relibc::cancel_exit();
@@ -3120,6 +3124,10 @@ unsafe fn deliver_signal(
     // The wait goes on. A signal of its set that came while its mark was off woke nobody: the
     // thread's own channel says to look again.
     if signal_wait != 0 {
+        // A handler that polled a signalfd left its own set there.
+        if !cfg!(feature = "break-sigwait-set-lost") {
+            block.wait_set.store(held, Ordering::SeqCst);
+        }
         block.flags.fetch_or(signal_wait, Ordering::SeqCst);
         if !cfg!(feature = "break-sigwait-late-signal")
             && (thread_pending(block) | process_pending()) & block.wait_set.load(Ordering::SeqCst)

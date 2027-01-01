@@ -15,10 +15,17 @@
  * worker-term, worker-chld: the main thread waits in sigwait and another
  *              thread lets the signal through, at its default action; another
  *              program sends it, and the main thread takes it.
+ * cancel:      a thread is woken for the signal and an asynchronous
+ *              cancellation ends it there; its cleanup handler joins the other
+ *              waiter, which takes the signal.
+ * polled:      a handler that runs inside a sigwait polls a signalfd of
+ *              another set; the wait goes on for its own set.
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#include <sys/signalfd.h>
+#include <poll.h>
 #include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -157,6 +164,89 @@ static int longjmp_row(void) {
     return !(jumped && !woken && w[1].back && w[1].value == 1);
 }
 
+static pthread_t second;
+static volatile int joined;
+
+static void *second_thread(void *arg) {
+    struct waiter *w = arg;
+    siginfo_t info;
+    w->signal = sigwaitinfo(&w->set, &info);
+    w->value = info.si_value.sival_int;
+    w->back = 1;
+    return NULL;
+}
+
+static void join_second(void *arg) {
+    (void)arg;
+    joined = pthread_join(second, NULL) == 0;
+}
+
+static void *cancelled_thread(void *arg) {
+    struct waiter *w = arg;
+    CHECK(pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL) == 0);
+    pthread_cleanup_push(join_second, NULL);
+    siginfo_t info;
+    w->signal = sigwaitinfo(&w->set, &info);
+    woken = 1;
+    sleep_ms(2000);
+    pthread_cleanup_pop(0);
+    return NULL;
+}
+
+static int cancel_row(void) {
+    static struct waiter w[2];
+    block_all();
+    own_priority(SENDER);
+    for (int i = 0; i < 2; i++) CHECK(sigemptyset(&w[i].set) == 0 && sigaddset(&w[i].set, SIGRTMIN) == 0);
+    pthread_t cancelled = fifo_thread(cancelled_thread, &w[0], WAITER);
+    sleep_ms(20);
+    second = fifo_thread(second_thread, &w[1], WAITER);
+    sleep_ms(50);
+    send_value(SIGRTMIN, 1);
+    CHECK(pthread_cancel(cancelled) == 0);
+    sleep_ms(500);
+    printf("signal: cancel: first thread took it %d, second thread came back %d with %d, joined %d\n", woken,
+           w[1].back, w[1].value, joined);
+    return !(!woken && w[1].back && w[1].value == 1 && joined);
+}
+
+static int polled_fd;
+
+static void poll_other_set(int signal) {
+    (void)signal;
+    struct pollfd p = {.fd = polled_fd, .events = POLLIN};
+    CHECK(poll(&p, 1, 1) == 0);
+    woken = 1;
+}
+
+static void *polled_thread(void *arg) {
+    sigset_t one;
+    CHECK(sigemptyset(&one) == 0 && sigaddset(&one, SIGUSR1) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &one, NULL) == 0);
+    return second_thread(arg);
+}
+
+static int polled_row(void) {
+    static struct waiter w;
+    struct sigaction action = {.sa_handler = poll_other_set};
+    CHECK(sigemptyset(&action.sa_mask) == 0 && sigaction(SIGUSR1, &action, NULL) == 0);
+    block_all();
+    own_priority(SENDER);
+    sigset_t other;
+    CHECK(sigemptyset(&other) == 0 && sigaddset(&other, SIGUSR2) == 0);
+    polled_fd = signalfd(-1, &other, 0);
+    CHECK(polled_fd >= 0);
+    CHECK(sigemptyset(&w.set) == 0 && sigaddset(&w.set, SIGRTMIN) == 0);
+    pthread_t thread = fifo_thread(polled_thread, &w, WAITER);
+    sleep_ms(20);
+    CHECK(pthread_kill(thread, SIGUSR1) == 0);
+    sleep_ms(100);
+    send_value(SIGRTMIN, 1);
+    sleep_ms(500);
+    printf("signal: polled: handler ran %d, thread came back %d with %d\n", woken, w.back, w.value);
+    return !(woken && w.back && w.value == 1);
+}
+
 static void *open_to(void *arg) {
     sigset_t set;
     CHECK(sigemptyset(&set) == 0 && sigaddset(&set, (int)(long)arg) == 0);
@@ -198,6 +288,8 @@ static int run(const char *row) {
     if (strcmp(row, "queued") == 0) return two_waiters(row, 1, SIGRTMIN, SIGRTMIN);
     if (strcmp(row, "two-signals") == 0) return two_waiters(row, 2, SIGRTMIN, SIGRTMIN + 1);
     if (strcmp(row, "longjmp") == 0) return longjmp_row();
+    if (strcmp(row, "cancel") == 0) return cancel_row();
+    if (strcmp(row, "polled") == 0) return polled_row();
     if (strcmp(row, "worker-term") == 0) return worker_row(SIGTERM);
     if (strcmp(row, "worker-chld") == 0) return worker_row(SIGCHLD);
     CHECK(0);
@@ -205,7 +297,8 @@ static int run(const char *row) {
 }
 
 int signal_rows(int argc, char **argv) {
-    static char *const rows[] = {"queued", "two-signals", "longjmp", "worker-term", "worker-chld"};
+    static char *const rows[] = {"queued", "two-signals", "longjmp", "worker-term", "worker-chld",
+                                 "cancel", "polled"};
     if (argc > 3 && strcmp(argv[1], "send") == 0) return send_later(atoi(argv[2]), atoi(argv[3]));
     if (argc > 2 && strcmp(argv[1], "row") == 0) return run(argv[2]);
     int failed = 0;

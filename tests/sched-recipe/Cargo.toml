@@ -31,3 +31,7 @@ break-next-while-waiting = ["posix-abi/break-next-while-waiting"]
 break-no-second-look = ["posix-abi/break-no-second-look"]
 # The same command: posix-abi/break-route-every-delivery.
 break-route-every-delivery = ["posix-abi/break-route-every-delivery"]
+# The same command: posix-abi/break-cancel-leaves-signal.
+break-cancel-leaves-signal = ["posix-abi/break-cancel-leaves-signal"]
+# The same command: posix-abi/break-sigwait-set-lost.
+break-sigwait-set-lost = ["posix-abi/break-sigwait-set-lost"]

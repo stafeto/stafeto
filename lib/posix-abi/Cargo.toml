@@ -277,6 +277,10 @@ break-next-while-waiting = ["break-no-second-look"]
 # The same command: a delivery that interrupts a sigwait gives the wait's signals away though it
 # runs no handler.
 break-route-every-delivery = []
+# The same command: an asynchronous cancellation ends a sigwait and leaves its signal waiting.
+break-cancel-leaves-signal = []
+# The same command: a sigwait goes on with the set of a poll that a handler made inside it.
+break-sigwait-set-lost = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []
