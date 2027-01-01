@@ -1723,6 +1723,10 @@ const IN_WINDOW_LOOP: u64 = 0x5749_4e44_4f57;
 /// it ends by itself where no entry comes back.
 const WINDOW_GAPS: u64 = 21;
 const WINDOW_LOOP_TURNS: u64 = 1 << 22;
+/// The requests the handler makes at the most in one run of the loop.
+const WINDOW_ASKS: u64 = 1000;
+/// The runs of the loop the test makes while a run measures nothing.
+const WINDOW_RUNS: u64 = 4;
 
 fn ask_own_entry() {
     let t = Handle::<Thread>::borrowed(abi::Handle(WINDOW_THREAD.load(SeqCst)));
@@ -1750,7 +1754,7 @@ unsafe fn window_entry(context: *mut rt::upcall::Context) {
     // turns were seen.
     let seen = WINDOW_TURNS.load(SeqCst) != 0;
     let wanted = WINDOW_ENTRIES.load(SeqCst) < WINDOW_GAPS || !seen;
-    if wanted && WINDOW_ALL.fetch_add(1, SeqCst) < 1000 {
+    if wanted && WINDOW_ALL.fetch_add(1, SeqCst) < WINDOW_ASKS {
         ask_own_entry();
     } else if context.registers[1] == IN_WINDOW_LOOP {
         context.registers[0] = 1;
@@ -1779,24 +1783,56 @@ extern "C" fn window_thread(_: u64) -> ! {
     sys::thread_exit()
 }
 
+/// One run of the loop, on a thread of its own, with the handler's counts from zero.
+fn window_run() -> Outcome {
+    for count in [
+        &WINDOW_ENTRIES,
+        &WINDOW_ALL,
+        &WINDOW_LAST,
+        &WINDOW_MOST,
+        &WINDOW_TURNS,
+    ] {
+        count.store(0, SeqCst);
+    }
+    WINDOW_LEAST.store(u64::MAX, SeqCst);
+    let t = spawn(0, window_thread, 0, LOW, Policy::Fifo)?;
+    WINDOW_THREAD.store(t.raw().0, SeqCst);
+    let_run()?;
+    close(t)
+}
+
 /// An entry that returns with a request pending lets the code it
 /// interrupted run for its time before the next entry (spec 8.1). The line
 /// gives the turns of the two-instruction loop between two entries, which
 /// the run under -icount bounds; on any machine the code goes on.
+///
+/// A timer that comes after the loop has ended leaves nothing to measure
+/// (stafeto#1858): the loop then starts again, `WINDOW_RUNS` runs at the
+/// most. A run in which the handler made all its requests and the code never
+/// ran is the kernel's fault, and ends the test at once.
 fn code_an_entry_interrupted_has_its_time_before_the_next() -> Outcome {
-    let t = spawn(0, window_thread, 0, LOW, Policy::Fifo)?;
-    WINDOW_THREAD.store(t.raw().0, SeqCst);
-    let_run()?;
-    close(t)?;
-    let turns = WINDOW_TURNS.load(SeqCst);
+    let mut runs = 0;
+    let (turns, asked_all) = loop {
+        window_run()?;
+        runs += 1;
+        let turns = WINDOW_TURNS.load(SeqCst);
+        let asked_all = WINDOW_ALL.load(SeqCst) > WINDOW_ASKS;
+        if turns != 0 || asked_all || runs == WINDOW_RUNS {
+            break (turns, asked_all);
+        }
+    };
     println!(
-        "upcall window: gaps={} least={} greatest={}",
+        "upcall window: gaps={} least={} greatest={} runs={runs}",
         WINDOW_ENTRIES.load(SeqCst).saturating_sub(1),
         WINDOW_LEAST.load(SeqCst),
         WINDOW_MOST.load(SeqCst)
     );
     check(
-        turns != 0,
+        turns != 0 || !asked_all,
         "the interrupted code did not run between two entries",
+    )?;
+    check(
+        turns != 0,
+        "nothing was measured: no run of the loop saw turns between two entries",
     )
 }
