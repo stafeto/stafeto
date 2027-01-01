@@ -23,17 +23,16 @@ static void expect(const char *what, int got, int want) {
     }
 }
 
-/* What the last glob told its errfunc: the last error other than ENOENT
- * with its path, and the calls for a dangling link. */
-static int glob_refused, glob_dangling;
+/* What the last glob told its errfunc: the calls of it, and the last error
+ * other than ENOENT with its path. */
+static int glob_refused, glob_calls;
 static char glob_refused_path[400];
 
 static int glob_error(const char *path, int error) {
+    glob_calls++;
     if (error != ENOENT) {
         glob_refused = error;
         snprintf(glob_refused_path, sizeof glob_refused_path, "%s", path);
-    } else if (strstr(path, "dangling") != NULL) {
-        glob_dangling++;
     }
     return 0;
 }
@@ -55,7 +54,7 @@ static void expect_glob(const char *pattern, int flags, int want, const char *pa
     size_t at = 0;
     memset(&found, 0xa5, sizeof found);
     glob_refused = 0;
-    glob_dangling = 0;
+    glob_calls = 0;
     glob_refused_path[0] = 0;
     int got = glob(pattern, flags, glob_error, &found);
     for (size_t i = 0; i < found.gl_pathc && at < sizeof all; i++)
@@ -82,17 +81,64 @@ static void expect_glob_refused(const char *what, int error, const char *path) {
     }
 }
 
+/* A pattern that is no failure for errfunc: nothing is wrong below /tmp/g/shapes. */
+static void expect_glob_quiet(const char *pattern, int flags, int want, const char *paths) {
+    expect_glob(pattern, flags, want, paths);
+    if (glob_calls != 0) {
+        printf("posix-procs: glob of %s, flags %#x, called errfunc %d times, expected 0\n", pattern,
+               flags, glob_calls);
+        failures++;
+    }
+}
+
+/* GLOB_DOOFFS and GLOB_APPEND: gl_offs null places, then the paths of both
+ * calls; a call that ends early keeps what was found before it. */
+static void expect_appended(void) {
+    glob_t found;
+    memset(&found, 0, sizeof found);
+    found.gl_offs = 2;
+    int first = glob("/tmp/g/shapes/*/", GLOB_DOOFFS, glob_error, &found);
+    int second = glob("/tmp/g/shapes/f*", GLOB_DOOFFS | GLOB_APPEND, glob_error, &found);
+    int third = glob("/tmp/g/part/*/?", GLOB_DOOFFS | GLOB_APPEND | GLOB_ERR, glob_error, &found);
+    static const char *const want[] = {NULL,
+                                       NULL,
+                                       "/tmp/g/shapes/sub/",
+                                       "/tmp/g/shapes/to-dir/",
+                                       "/tmp/g/shapes/file",
+                                       "/tmp/g/part/a/x",
+                                       NULL};
+    int same = first == 0 && second == 0 && third == GLOB_ABORTED && found.gl_pathc == 4 &&
+               found.gl_pathv != NULL;
+    for (size_t i = 0; same && i < sizeof want / sizeof *want; i++)
+        same = want[i] == NULL ? found.gl_pathv[i] == NULL
+                               : found.gl_pathv[i] != NULL && strcmp(found.gl_pathv[i], want[i]) == 0;
+    if (!same) {
+        printf("posix-procs: glob appending after gl_offs gave %d %d %d and %zu paths\n", first, second,
+               third, found.gl_pathc);
+        failures++;
+    }
+    globfree(&found);
+}
+
 static const char *const glob_dirs[] = {"/tmp/g", "/tmp/g/search", "/tmp/g/search/open",
                                         "/tmp/g/search/open/d", "/tmp/g/closed", "/tmp/g/listed",
-                                        "/tmp/g/links"};
-static const mode_t glob_modes[] = {0755, 0711, 0755, 0755, 0700, 0744, 0755};
+                                        "/tmp/g/links",
+                                        "/tmp/g/shapes", "/tmp/g/shapes/sub", "/tmp/g/part",
+                                        "/tmp/g/part/a", "/tmp/g/part/b"};
+static const mode_t glob_modes[] = {0755, 0711, 0755, 0755, 0700, 0744, 0755,
+                                   0755,     0755,  0755, 0755, 0700};
 static const char *const glob_files[] = {"/tmp/g/search/plain",       "/tmp/g/search/open/a.txt",
                                          "/tmp/g/search/open/b.txt", "/tmp/g/search/open/x\\y",
                                          "/tmp/g/closed/f",          "/tmp/g/listed/f",
-                                         "/tmp/g/search/open/["};
+                                         "/tmp/g/search/open/[",      "/tmp/g/shapes/file",
+                                         "/tmp/g/shapes/.hidden",    "/tmp/g/shapes/sub/in",
+                                         "/tmp/g/part/a/x",          "/tmp/g/part/b/x"};
 static const char *const glob_links[][2] = {{"/tmp/g/nowhere", "/tmp/g/search/dangling"},
                                             {"/tmp/g/search/loop", "/tmp/g/search/loop"},
-                                            {"/tmp/g/nowhere", "/tmp/g/links/dangling"}};
+                                            {"/tmp/g/nowhere", "/tmp/g/links/dangling"},
+                                            {"sub", "/tmp/g/shapes/to-dir"},
+                                            {"file", "/tmp/g/shapes/to-file"},
+                                            {"nowhere", "/tmp/g/shapes/gone"}};
 
 /* Root makes the tree and a user expands patterns in it: /tmp/g/search may
  * be searched and not read, /tmp/g/closed neither, /tmp/g/listed read and
@@ -123,13 +169,12 @@ int main(void) {
     expect_glob("/tmp/g/search/open/.", 0, 0, "/tmp/g/search/open/. ");
     expect_glob("/tmp/g/search/open/../open/./d", GLOB_MARK, 0,
                 "/tmp/g/search/open/../open/./d/ ");
-    expect_glob("/tmp/g/search/open/", 0, 0, "/tmp/g/search/open ");
+    expect_glob("/tmp/g/search/open/", 0, 0, "/tmp/g/search/open/ ");
     expect_glob("/tmp/g/search/open/", GLOB_MARK, 0, "/tmp/g/search/open/ ");
     expect_glob("/tmp/g/search/none", 0, GLOB_NOMATCH, "");
     expect_glob("/tmp/g/search/none", GLOB_NOCHECK, 0, "/tmp/g/search/none ");
     expect_glob("/tmp/g/search/plain/x", 0, GLOB_NOMATCH, "");
-    expect_glob("/tmp/g/search/dangling", 0, 0, "/tmp/g/search/dangling ");
-    expect("errfunc calls for a dangling link", glob_dangling, 1);
+    expect_glob_quiet("/tmp/g/search/dangling", GLOB_ERR | GLOB_MARK, 0, "/tmp/g/search/dangling ");
 
     expect_glob("/tmp/g/search/*", 0, GLOB_NOMATCH, "");
     expect_glob_refused("a directory to read", EACCES, "/tmp/g/search");
@@ -144,8 +189,9 @@ int main(void) {
     expect_glob("/tmp/g/search/open/[", 0, 0, "/tmp/g/search/open/[ ");
 
     /* A loop of links, at the end of a pattern and inside it. */
-    expect_glob("/tmp/g/search/loop", 0, 0, "/tmp/g/search/loop ");
-    expect_glob_refused("a loop of links", ELOOP, "/tmp/g/search/loop");
+    expect_glob_quiet("/tmp/g/search/loop", GLOB_ERR | GLOB_MARK, 0, "/tmp/g/search/loop ");
+    expect_glob("/tmp/g/search/loop/", 0, GLOB_NOMATCH, "");
+    expect_glob_refused("a loop of links before a slash", ELOOP, "/tmp/g/search/loop");
     expect_glob("/tmp/g/search/loop/x", 0, GLOB_NOMATCH, "");
     expect_glob_refused("a path through a loop of links", ELOOP, "/tmp/g/search/loop");
     expect_glob("/tmp/g/search/loop/x", GLOB_ERR, GLOB_ABORTED, "");
@@ -172,15 +218,54 @@ int main(void) {
     int free_before = dup(0);
     close(free_before);
     glob_t stopped;
-    expect("a scan that errfunc ends", glob("/tmp/g/links/*", 0, glob_stop, &stopped),
+    expect("a scan that errfunc ends", glob("/tmp/g/part/*/?", 0, glob_stop, &stopped),
            GLOB_ABORTED);
     globfree(&stopped);
     int free_after = dup(0);
     close(free_after);
     expect("the lowest free descriptor after a scan that errfunc ends", free_after, free_before);
 
+    /* A slash after a pattern asks for directories, and stays in the result. */
+    expect_glob("/tmp/g/shapes/*/", 0, 0, "/tmp/g/shapes/sub/ /tmp/g/shapes/to-dir/ ");
+    expect_glob("/tmp/g/shapes/*/", GLOB_MARK, 0, "/tmp/g/shapes/sub/ /tmp/g/shapes/to-dir/ ");
+    expect_glob("/tmp/g/shapes/sub/", 0, 0, "/tmp/g/shapes/sub/ ");
+    expect_glob("/tmp/g/shapes/to-dir/", GLOB_MARK, 0, "/tmp/g/shapes/to-dir/ ");
+    expect_glob("/tmp/g/shapes/file/", 0, GLOB_NOMATCH, "");
+    expect_glob("/tmp/g/shapes/file/", GLOB_NOCHECK, 0, "/tmp/g/shapes/file/ ");
+    expect_glob("/tmp/g/shapes/to-file/", 0, GLOB_NOMATCH, "");
+    expect_glob_quiet("/tmp/g/shapes/gone/", GLOB_ERR, GLOB_NOMATCH, "");
+    /* Slashes stand in the result as the pattern has them. */
+    expect_glob("/tmp/g/shapes//su?//", 0, 0, "/tmp/g/shapes//sub// ");
+    expect_glob("/", 0, 0, "/ ");
+    expect_glob("/", GLOB_MARK, 0, "/ ");
+    expect_glob("//", 0, 0, "// ");
+
+    /* A leading period matches a wildcard with GLOB_PERIOD alone. */
+    expect_glob("/tmp/g/shapes/?hidden", 0, GLOB_NOMATCH, "");
+    expect_glob("/tmp/g/shapes/?hidden", GLOB_PERIOD, 0, "/tmp/g/shapes/.hidden ");
+    expect_glob("/tmp/g/shapes/.h*", 0, 0, "/tmp/g/shapes/.hidden ");
+
+    /* No match and a dangling link are no errors. */
+    expect_glob_quiet("/tmp/g/shapes/zz*", GLOB_ERR, GLOB_NOMATCH, "");
+    expect_glob_quiet("/tmp/g/shapes/*/zz*", GLOB_ERR, GLOB_NOMATCH, "");
+    expect_glob_quiet("/tmp/g/shapes/s*/zz", GLOB_ERR, GLOB_NOMATCH, "");
+    expect_glob_quiet("/tmp/g/shapes/go*", GLOB_ERR, 0, "/tmp/g/shapes/gone ");
+    expect_glob_quiet("/tmp/g/shapes/*", GLOB_ERR | GLOB_MARK, 0,
+                      "/tmp/g/shapes/file /tmp/g/shapes/gone /tmp/g/shapes/sub/ "
+                      "/tmp/g/shapes/to-dir/ /tmp/g/shapes/to-file ");
+    expect_glob_quiet("/tmp/g/shapes/*/in", GLOB_ERR, 0,
+                      "/tmp/g/shapes/sub/in /tmp/g/shapes/to-dir/in ");
+
+    expect_glob("", 0, GLOB_NOMATCH, "");
+    expect_glob("", GLOB_NOCHECK, 0, " ");
+
+    /* What was found before a directory that cannot be read is kept. */
+    expect_glob("/tmp/g/part/*/?", GLOB_ERR, GLOB_ABORTED, "/tmp/g/part/a/x ");
+    expect_appended();
+
     expect("chdir for glob", chdir("/tmp/g/search/open"), 0);
-    expect_glob("../../*", 0, 0, "../../closed ../../links ../../listed ../../search ");
+    expect_glob("../../*", 0, 0,
+                "../../closed ../../links ../../listed ../../part ../../search ../../shapes ");
 
     expect("chdir for glob", chdir("/tmp/g/search"), 0);
     expect_glob("open/?.txt", 0, 0, "open/a.txt open/b.txt ");
