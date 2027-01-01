@@ -143,13 +143,12 @@ pub struct Record<P> {
     /// Exec keeps it.
     pub free: u8,
     /// The base level of its process: the priority of its first thread at
-    /// the start (the ceiling until the service sets it). The service kills
-    /// the process at this level (process_kill_at) and the reaper closes the
-    /// image objects of its end at it. The teardown stages all run at the
-    /// ceiling: the kernel's R is the higher of the kill level and the
-    /// priority of the exit notification (`set_exit`), and `exit_place` puts
-    /// that at the ceiling. The base level only decides when the kill call
-    /// returns and at what level the reaper works.
+    /// the start (the ceiling until the service sets it). The service gives it
+    /// to `jobs::end_process`, which names the level 1 to the kernel
+    /// (`orders::level`): the teardown stages all run at the ceiling, since
+    /// the kernel's R is at least the priority of the exit notification
+    /// (`set_exit`), and `exit_place` puts that at the ceiling. The reaper is
+    /// given it with an image object and closes the object at its own level.
     pub level: u8,
     /// The quota and the room for handles of its process, which a child
     /// it spawns from a file gets too (5c).

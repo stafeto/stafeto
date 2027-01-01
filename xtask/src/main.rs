@@ -12342,7 +12342,7 @@ fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String
 /// service that names the level of its target loses them.
 fn posix_procs_levels(machine: &qemu::Machine, broken: bool) -> Result<(), String> {
     const WHOLE: &str =
-        "of 5 rounds, lost stop 0, ran when stopped 0, lost continue 0, lost kill 0";
+        "of 5 rounds, lost stop 0, ran when stopped 0, lost continue 0, lost kill 0, no SIGCHLD 0";
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
     let (name, programs) = if broken {
@@ -12380,22 +12380,32 @@ fn posix_procs_levels(machine: &qemu::Machine, broken: bool) -> Result<(), Strin
         println!("{line}");
     }
     done?;
-    // Three cases, each with the budget left and spent.
+    // Four cases, each with the budget left and spent, every thread of them on its CPU.
     let spinners = !outcome
         .lines
         .iter()
         .any(|l| l.contains("levels: no spinner"));
-    let whole = said.len() == 6 && said.iter().all(|l| l.ends_with(WHOLE)) && spinners;
-    // The break loses signals with the budget spent; every child has run its rounds.
-    let refused = said
+    let placed = !outcome
+        .lines
         .iter()
-        .any(|l| l.contains("budget spent") && !l.ends_with(WHOLE))
-        && !outcome.lines.iter().any(|l| {
-            l.contains("levels: no child")
-                || l.contains("levels: child thread")
-                || l.contains("the child ended early")
-                || l.contains("levels: no spinner")
-        });
+        .any(|l| l.contains("levels: wrong CPU"));
+    let whole = said.len() == 8 && said.iter().all(|l| l.ends_with(WHOLE)) && spinners && placed;
+    // With the budget spent the break loses a stop, a continue and a kill, in one case or
+    // another: which cases lose them depends on when the budget comes back, and a child whose
+    // signals were lost may keep a later one from starting. One slow report alone is not a
+    // catch, which takes all three.
+    let lost = |line: &str, what: &str| {
+        line.split(what)
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .and_then(|value| value.parse::<i32>().ok())
+            .is_some_and(|count| count > 0)
+    };
+    let spent: Vec<_> = said.iter().filter(|l| l.contains("budget spent")).collect();
+    let refused = spent.len() == 4
+        && ["lost stop ", "lost continue ", "lost kill "]
+            .iter()
+            .all(|what| spent.iter().any(|l| lost(l, what)));
     match broken {
         false if !whole => Err("posix-procs levels: a signal was lost".to_owned()),
         true if !refused => Err("posix-procs levels: the break was not caught".to_owned()),

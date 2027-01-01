@@ -68,12 +68,12 @@ static void free_spawn(const char *who, int lowered) {
 /* The stages of `levels` stay out of the steps binary (#1870). */
 #if !CHANGE_STEPS
 /* Signals to a process above the level of the services (feature
- * `procs-levels` of init: level 33, ceiling 34, `free` 30). The process
+ * `procs-levels` of init: level 33, ceiling 34, no `free`). The process
  * service has spent its budget and stands at its `low` when the signal is
  * asked for (the first rounds of each case leave it its budget). */
 #define LEVEL_ROUNDS 5
 #define LEVEL_THREADS 8
-#define LEVEL_CASES 3
+#define LEVEL_CASES 4
 #define LEVEL_SHM "/levels"
 
 static volatile unsigned *levels_count(void) {
@@ -84,11 +84,27 @@ static volatile unsigned *levels_count(void) {
     return page == MAP_FAILED ? NULL : page;
 }
 
-static void levels_pin(int cpu) {
-    cpu_set_t one;
-    CPU_ZERO(&one);
-    CPU_SET(cpu, &one);
-    if (sched_setaffinity(0, sizeof one, &one)) printf("posix-procs: levels: no pin, %d\n", errno);
+/* The mask of the process: the CPU `cpu`, or every CPU of `all` for -1.
+ * sched_setaffinity moves no running thread (docs/smp.md, #670), so the
+ * creator of a thread or of a process sets the mask before it makes it. */
+static void levels_mask(int cpu, const cpu_set_t *all) {
+    cpu_set_t set = *all;
+    if (cpu >= 0) {
+        CPU_ZERO(&set);
+        CPU_SET(cpu, &set);
+    }
+    if (sched_setaffinity(0, sizeof set, &set))
+        printf("posix-procs: levels: no mask, %d\n", errno);
+}
+
+/* Says the CPU of the calling thread, which the row checks; `want` -1 for any. */
+static void levels_here(const char *who, int want) {
+    int cpu = sched_getcpu();
+    if (want >= 0 && cpu != want)
+        printf("posix-procs: levels: wrong CPU: %s on %d, wanted %d\n", who, cpu, want);
+    else if (want >= 0)
+        printf("posix-procs: levels: cpu of %s: %d\n", who, cpu);
+    fflush(stdout);
 }
 
 static void *levels_thread(void *count) {
@@ -99,23 +115,26 @@ static void *levels_thread(void *count) {
     }
 }
 
-/* A SCHED_FIFO 32 thread on the CPU `cpu`, which counts without a rest. */
-static void *levels_spinner(void *cpu) {
-    volatile unsigned *count = levels_count();
+static int levels_spinner_cpu = -1;
+
+/* A SCHED_FIFO 32 thread which counts without a rest. */
+static void *levels_spinner(void *count) {
     struct sched_param top = {.sched_priority = 32};
-    levels_pin((int)(long)cpu);
-    int e = count ? pthread_setschedparam(pthread_self(), SCHED_FIFO, &top) : EINVAL;
+    int e = pthread_setschedparam(pthread_self(), SCHED_FIFO, &top);
     if (e) {
         printf("posix-procs: levels: no spinner, %d\n", e);
         return NULL;
     }
+    levels_here("spinner", levels_spinner_cpu);
     for (;;) __atomic_add_fetch((unsigned *)count, 1, __ATOMIC_SEQ_CST);
 }
 
-/* Threads that count while they run; `spin` is the CPU of the spinner. */
-static int levels_child(const char *spin) {
+/* Threads that count while they run; `spin` is the CPU of the spinner and
+ * `home` that of the other threads, "-" for none. */
+static int levels_child(const char *spin, const char *home) {
     volatile unsigned *count = levels_count();
     if (!count) return 1;
+    levels_here("child", home && home[0] != '-' ? atoi(home) : -1);
     /* Small stacks: a SCHED_FIFO thread commits the whole of its own. */
     pthread_attr_t small;
     if (pthread_attr_init(&small) || pthread_attr_setstacksize(&small, 65536)) return 1;
@@ -127,20 +146,27 @@ static int levels_child(const char *spin) {
             return 2;
         }
     }
-    pthread_t spinner;
-    if (spin && pthread_create(&spinner, &small, levels_spinner, (void *)(long)atoi(spin))) return 2;
+    if (spin && spin[0] != '-') {
+        cpu_set_t mine;
+        pthread_t spinner;
+        if (sched_getaffinity(0, sizeof mine, &mine)) return 2;
+        levels_spinner_cpu = atoi(spin);
+        levels_mask(levels_spinner_cpu, &mine);
+        if (pthread_create(&spinner, &small, levels_spinner, (void *)count)) return 2;
+        levels_mask(-1, &mine);
+    }
     levels_thread((void *)count);
     return 3;
 }
 
 static volatile int levels_busy_over;
 
-/* A thread of the record at 31 on the CPU `cpu`, busy until the case ends. */
+/* A thread of the record at 31, busy until the case ends. */
 static void *levels_busy(void *cpu) {
     struct sched_param param = {.sched_priority = 31};
-    levels_pin((int)(long)cpu);
     if (sched_setscheduler(0, SCHED_RR, &param) == -1)
         printf("posix-procs: levels: no busy thread, %d\n", errno);
+    levels_here("busy31", (int)(long)cpu);
     while (!levels_busy_over) {}
     return NULL;
 }
@@ -154,6 +180,29 @@ static long levels_now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+static volatile sig_atomic_t levels_signals;
+/* The CPU of the main thread, which routes the process's signals. */
+static int levels_router_cpu = -1;
+
+static void levels_on_child(int signal) {
+    (void)signal;
+    levels_signals++;
+}
+
+/* A sleep which a SIGCHLD does not cut short. */
+static void levels_rest(long ms) {
+    struct timespec left = {0, ms * 1000000};
+    while (nanosleep(&left, &left) == -1 && errno == EINTR) {}
+}
+
+/* After a report: 1 when SIGCHLD came since the count was `before`, within
+ * half a second of `began`. */
+static int levels_signalled(sig_atomic_t before, long began) {
+    struct timespec nap = {0, 200000};
+    while (levels_signals == before && levels_now() - began < 500000) nanosleep(&nap, NULL);
+    return levels_signals != before;
 }
 
 /* waitpid for up to half a second: 1 with `*status` when the child reported.
@@ -173,23 +222,31 @@ static int levels_report(pid_t child, int *status, long began, long *longest) {
 
 /* Whether the child's threads count during `ms`. */
 static int levels_runs(const volatile unsigned *count, long ms) {
-    struct timespec rest = {0, ms * 1000000};
     unsigned before = __atomic_load_n(count, __ATOMIC_SEQ_CST);
-    nanosleep(&rest, NULL);
+    levels_rest(ms);
     return __atomic_load_n(count, __ATOMIC_SEQ_CST) != before;
 }
 
+/* The CPUs of a case: of the child's spinner, of the busy thread, and of the
+ * thread that signals with the child's other threads; "-" for none. */
+struct levels_case {
+    const char *name, *spin, *busy, *home;
+};
+
 struct levels_seen {
-    int stop, ran, cont, kill;
+    int stop, ran, cont, kill, silent;
     long stop_us, cont_us, kill_us;
 };
 
-static void levels_rounds(const volatile unsigned *count, const char *spin, int spend,
+static void levels_rounds(const volatile unsigned *count, const struct levels_case *at, int spend,
                           struct levels_seen *seen) {
-    struct timespec rest = {0, 30000000};
     memset(seen, 0, sizeof *seen);
+    /* A spinner on the router's CPU runs again once the child is continued,
+     * and the main thread, at the spinner's level, takes the SIGCHLD of the
+     * continue only when the child is gone: waitpid alone is checked then. */
+    int routed_late = at->spin[0] != '-' && atoi(at->spin) == levels_router_cpu;
     for (int round = 0; round < LEVEL_ROUNDS; round++) {
-        char *argv[] = {"procs-child", "levels-child", (char *)spin, NULL};
+        char *argv[] = {"procs-child", "levels-child", (char *)at->spin, (char *)at->home, NULL};
         char *envp[] = {NULL};
         pid_t child = -1;
         int status = 0;
@@ -197,11 +254,12 @@ static void levels_rounds(const volatile unsigned *count, const char *spin, int 
         if (e != 0 || !levels_runs(count, 100)) {
             printf("posix-procs: levels: no child, %d\n", e);
             if (e == 0) kill(child, SIGKILL);
-            seen->stop = seen->ran = seen->cont = seen->kill = -1;
+            seen->stop = seen->ran = seen->cont = seen->kill = seen->silent = -1;
             return;
         }
-        nanosleep(&rest, NULL);
+        levels_rest(30);
         levels_spend(spend);
+        sig_atomic_t signals = levels_signals;
         long began = levels_now();
         if (kill(child, SIGSTOP)) printf("posix-procs: levels: SIGSTOP gave errno %d\n", errno);
         int reported = levels_report(child, &status, began, &seen->stop_us);
@@ -213,72 +271,129 @@ static void levels_rounds(const volatile unsigned *count, const char *spin, int 
         if (!reported || !WIFSTOPPED(status)) {
             seen->stop++;
         } else {
+            if (!levels_signalled(signals, began)) seen->silent++;
             /* A stop that was reported has happened. */
             if (levels_runs(count, 30)) seen->ran++;
             levels_spend(spend);
+            signals = levels_signals;
             began = levels_now();
             if (kill(child, SIGCONT)) printf("posix-procs: levels: SIGCONT gave errno %d\n", errno);
             if (!levels_report(child, &status, began, &seen->cont_us) || !WIFCONTINUED(status) ||
                 !levels_runs(count, 100))
                 seen->cont++;
+            else if (!routed_late && !levels_signalled(signals, began))
+                seen->silent++;
         }
-        nanosleep(&rest, NULL);
+        /* A stop with the budget left, which happens whatever the service
+         * does with a spent one, and the continue once it is spent. */
+        levels_rest(30);
+        began = levels_now();
+        kill(child, SIGSTOP);
+        if (!levels_report(child, &status, began, &seen->stop_us) || !WIFSTOPPED(status)) {
+            seen->stop++;
+        } else {
+            levels_spend(spend);
+            signals = levels_signals;
+            began = levels_now();
+            kill(child, SIGCONT);
+            if (!levels_report(child, &status, began, &seen->cont_us) || !WIFCONTINUED(status)) {
+                seen->cont++;
+                /* With a fresh budget, so that the child runs again. */
+                levels_rest(30);
+                kill(child, SIGCONT);
+                levels_report(child, &status, levels_now(), &seen->cont_us);
+            } else if (!routed_late && !levels_signalled(signals, began)) {
+                seen->silent++;
+            }
+        }
+        levels_rest(30);
         levels_spend(spend);
+        signals = levels_signals;
         began = levels_now();
         if (kill(child, SIGKILL)) printf("posix-procs: levels: SIGKILL gave errno %d\n", errno);
         if (!levels_report(child, &status, began, &seen->kill_us) || !WIFSIGNALED(status)) {
             seen->kill++;
             /* With a fresh budget, so that the next round starts clean. */
             for (int i = 0; i < 100; i++) {
-                nanosleep(&rest, NULL);
+                levels_rest(30);
                 kill(child, SIGKILL);
                 if (waitpid(child, &status, WNOHANG) == child) break;
             }
+        } else if (!levels_signalled(signals, began)) {
+            seen->silent++;
         }
     }
 }
 
+static const struct levels_case levels_cases[LEVEL_CASES] = {
+    {"plain", "-", "-", "-"},
+    {"spinner0", "0", "-", "1"},
+    {"spinner1", "1", "-", "0"},
+    {"busy31", "-", "0", "1"}};
+
+/* The thread of a case that signals: made once the mask has its CPU. */
+static void *levels_case_run(void *arg) {
+    const struct levels_case *at = arg;
+    volatile unsigned *count = levels_count();
+    sigset_t child;
+    sigemptyset(&child);
+    sigaddset(&child, SIGCHLD);
+    pthread_sigmask(SIG_UNBLOCK, &child, NULL);
+    levels_here("parent", at->home[0] != '-' ? atoi(at->home) : -1);
+    for (int spend = 0; count && spend < 2; spend++) {
+        struct levels_seen seen;
+        levels_rounds(count, at, spend, &seen);
+        printf("posix-procs: levels: %s: times stop %ld, continue %ld, kill %ld us, budget %s\n",
+               at->name, seen.stop_us, seen.cont_us, seen.kill_us, spend ? "spent" : "left");
+        printf("posix-procs: levels: %s: budget %s: of %d rounds, lost stop %d, "
+               "ran when stopped %d, lost continue %d, lost kill %d, no SIGCHLD %d\n",
+               at->name, spend ? "spent" : "left", LEVEL_ROUNDS, seen.stop, seen.ran, seen.cont,
+               seen.kill, seen.silent);
+        fflush(stdout);
+    }
+    return NULL;
+}
+
 static int levels_record(void) {
-    static const struct {
-        const char *name, *spin;
-        int busy;
-    } cases[LEVEL_CASES] = {
-        {"plain", NULL, 0}, {"spinner", "0", 0}, {"busy31", NULL, 1}};
     struct sched_param top = {.sched_priority = 32};
     if (sched_setscheduler(0, SCHED_RR, &top) == -1)
         printf("posix-procs: levels: SCHED_RR 32 gave errno %d\n", errno);
     free_say("record");
-    volatile unsigned *count = levels_count();
-    if (!count) {
-        printf("posix-procs: levels: no shared page, errno %d\n", errno);
+    levels_router_cpu = sched_getcpu();
+    printf("posix-procs: levels: cpu of the router: %d\n", levels_router_cpu);
+    struct sigaction on_child;
+    memset(&on_child, 0, sizeof on_child);
+    on_child.sa_handler = levels_on_child;
+    if (sigaction(SIGCHLD, &on_child, NULL))
+        printf("posix-procs: levels: no SIGCHLD handler, %d\n", errno);
+    /* The thread of a case alone takes SIGCHLD. */
+    sigset_t child;
+    sigemptyset(&child);
+    sigaddset(&child, SIGCHLD);
+    pthread_sigmask(SIG_BLOCK, &child, NULL);
+    cpu_set_t all;
+    if (!levels_count() || sched_getaffinity(0, sizeof all, &all)) {
+        printf("posix-procs: levels: no shared page or no mask, errno %d\n", errno);
         return 1;
     }
     for (int c = 0; c < LEVEL_CASES; c++) {
-        pthread_t busy[1];
+        const struct levels_case *at = &levels_cases[c];
+        pthread_t busy, run;
+        int loaded = at->busy[0] != '-';
         levels_busy_over = 0;
-        /* The spinner and the busy thread take CPU 0, which keeps it from the
-         * threads at their level and below: this thread, and the child that
-         * inherits its mask, stay on CPU 1. */
-        cpu_set_t all;
-        if (sched_getaffinity(0, sizeof all, &all)) printf("posix-procs: levels: no mask, %d\n", errno);
-        if (cases[c].spin || cases[c].busy) levels_pin(1);
-        for (long cpu = 0; cases[c].busy && cpu < 1; cpu++)
-            pthread_create(&busy[cpu], NULL, levels_busy, (void *)cpu);
-        for (int spend = 0; spend < 2; spend++) {
-            struct levels_seen seen;
-            levels_rounds(count, cases[c].spin, spend, &seen);
-            printf("posix-procs: levels: %s: times stop %ld, continue %ld, kill %ld us, budget %s\n",
-                   cases[c].name, seen.stop_us, seen.cont_us, seen.kill_us,
-                   spend ? "spent" : "left");
-            printf("posix-procs: levels: %s: budget %s: of %d rounds, lost stop %d, "
-                   "ran when stopped %d, lost continue %d, lost kill %d\n",
-                   cases[c].name, spend ? "spent" : "left", LEVEL_ROUNDS, seen.stop, seen.ran,
-                   seen.cont, seen.kill);
-            fflush(stdout);
+        if (loaded) {
+            levels_mask(atoi(at->busy), &all);
+            if (pthread_create(&busy, NULL, levels_busy, (void *)(long)atoi(at->busy)))
+                printf("posix-procs: levels: no busy thread made\n");
         }
+        levels_mask(at->home[0] != '-' ? atoi(at->home) : -1, &all);
+        if (pthread_create(&run, NULL, levels_case_run, (void *)at) == 0)
+            pthread_join(run, NULL);
+        else
+            printf("posix-procs: levels: no thread for %s\n", at->name);
         levels_busy_over = 1;
-        for (int cpu = 0; cases[c].busy && cpu < 1; cpu++) pthread_join(busy[cpu], NULL);
-        if (sched_setaffinity(0, sizeof all, &all)) printf("posix-procs: levels: no mask, %d\n", errno);
+        if (loaded) pthread_join(busy, NULL);
+        levels_mask(-1, &all);
     }
     printf("posix-procs: levels: done\n");
     fflush(stdout);
