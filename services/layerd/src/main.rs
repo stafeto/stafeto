@@ -1953,14 +1953,12 @@ impl Layerd {
                 self.probe_done(
                     job.label,
                     match &result {
-                        Ok(Done::Pass(_)) => (reply_code(w.as_bytes()), true),
                         Ok(_) => (reply_code(w.as_bytes()), false),
                         Err(status) => (reply_code(&proto_wire::reply(*status)), false),
                     },
                 );
                 let _ = match result {
                     Ok(Done::Written) => job.pending.answer(w.as_bytes(), none()),
-                    Ok(Done::Pass(pass)) => job.pending.answer(w.as_bytes(), [pass]),
                     Ok(Done::Continue(_)) => unreachable!(),
                     Err(status) => job.pending.answer(&proto_wire::reply(status), none()),
                 };
@@ -4141,6 +4139,7 @@ impl Layerd {
                         {
                             return match self.changes[place].start_create(
                                 place as u8,
+                                asks,
                                 flags,
                                 walked.path(),
                                 walked.trailing(),
@@ -4248,7 +4247,6 @@ impl Layerd {
         #[cfg(feature = "probe-waits")]
         match &done {
             Ok(Done::Continue(_)) => {}
-            Ok(Done::Pass(_)) => self.probe_done(label, (reply_code(w.as_bytes()), true)),
             Ok(Done::Written) => self.probe_done(label, (reply_code(w.as_bytes()), false)),
             Err(status) => self.probe_done(label, (reply_code(&proto_wire::reply(*status)), false)),
         }
@@ -4267,7 +4265,6 @@ impl Layerd {
                 });
             }
             Ok(Done::Written) => pending.answer(w.as_bytes(), none()),
-            Ok(Done::Pass(pass)) => pending.answer(w.as_bytes(), [pass]),
             Err(status) => pending.answer(&proto_wire::reply(status), none()),
         };
         None
@@ -4439,7 +4436,6 @@ impl Layerd {
                 });
                 match opened {
                     Ok(Done::Written) => Answer::Reply(rt::handle::Outgoing::new()),
-                    Ok(Done::Pass(pass)) => Answer::Reply([pass].into()),
                     Ok(Done::Continue(cont)) => self
                         .defer_walk(
                             r,

@@ -35,9 +35,6 @@ pub type Visit<'a> = &'a mut dyn FnMut(u64, u32, &[u8]);
 
 /// The data volume.
 pub trait Volume {
-    /// A pass for a description (EXPORT), which a program spends with ADOPT.
-    type Pass;
-
     /// The reads of the calls that follow, until `post_end`, are orders of the data thread for
     /// `owner`: a read whose answer is not there gives `wait()` and the step asks again, a CLOSE
     /// goes out as an order with no reply. A volume that makes its calls itself does nothing.
@@ -63,17 +60,11 @@ pub trait Volume {
     fn new_owner(&mut self, owner: Owner) {
         let _ = owner;
     }
-    /// The pass of the description whose handle (as the data thread took it) is `raw`; None for a
-    /// volume that gives passes by `export`.
-    fn adopt_pass(&mut self, raw: u64) -> Option<Self::Pass> {
-        let _ = raw;
-        None
-    }
-
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32>;
     /// OPEN_INTO: the file at `path` is opened into the empty place `place` of a client's session
-    /// of the data file service, whose process is `pid`.
-    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8]) -> R<()>;
+    /// of the data file service, whose process is `pid`. With a `name` the file takes that name in
+    /// the same job.
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8], name: &[u8]) -> R<()>;
     /// OPEN with CREATE and EXCLUSIVE that gives the new file the number `ino` (a native client's
     /// request).
     fn open_numbered(&mut self, path: &[u8], flags: u32, mode: u32, ino: u64) -> R<u32>;
@@ -115,8 +106,6 @@ pub trait Volume {
     /// and whether more follow. The build of the index reads a batch in one step and takes its
     /// entries in others.
     fn read_dir_attr_raw(&mut self, handle: u32, out: &mut [u8; BATCH_BYTES]) -> R<(usize, bool)>;
-    /// The pass of the description `handle`.
-    fn export(&mut self, handle: u32) -> R<Self::Pass>;
     /// Starts the load of the sealed layer `layer` from its MANIFEST (the worker reads
     /// `NN.MANIFEST` and `NN.INODES`, `feed`): `root` is the root COMPOSITION has. False when
     /// the volume has no loader and the layer is read by its directories.

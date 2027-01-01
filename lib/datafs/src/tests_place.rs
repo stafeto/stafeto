@@ -32,6 +32,7 @@ fn fill(rig: &mut Rig, handle: u32, pid: u32, flags: u32, path: &[u8]) -> Result
         flags,
         mode: 0o644,
         path,
+        name: b"",
     };
     rig.call(ROOT, |w| p::open_into(&request, w)).map(drop)
 }
@@ -90,6 +91,7 @@ fn only_a_client_of_the_service_fills_the_place_of_the_process_it_names() {
         flags: p::WRITE | p::TRUNCATE,
         mode: 0,
         path: b"/f",
+        name: b"",
     };
     assert_eq!(
         rig.call(OWNER, |w| p::open_into(&request, w)),
@@ -133,6 +135,7 @@ fn an_open_into_looks_at_the_session_of_the_place_first() {
         flags: p::READ,
         mode: 0,
         path: b"/f",
+        name: b"",
     };
     p::open_into(&into, &mut w).unwrap();
     let looked = looked_at(&rig.server, ROOT, w.as_bytes());
@@ -152,6 +155,38 @@ fn an_open_into_looks_at_the_session_of_the_place_first() {
     rig.server.bind(OWNER, user(1000, 100, &[])).unwrap();
     fill(&mut rig, h, PID, p::READ, b"/f").unwrap();
     assert_eq!(rig.read(OWNER, h, 1).unwrap(), b"x");
+}
+
+/// A new file of the layer is made under a name of its own and opens into the place: the same job
+/// gives it its name, so a refused open leaves no name.
+#[test]
+fn an_open_into_gives_the_file_its_name_in_the_same_job() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/work", 0o700).unwrap();
+    rig.put(ROOT, b"/work/c1", 0o600, b"");
+    let name = |rig: &mut Rig, handle: u32, pid: u32| {
+        let request = p::OpenInto {
+            handle,
+            pid,
+            flags: p::READ | p::WRITE,
+            mode: 0,
+            path: b"/work/c1",
+            name: b"/f",
+        };
+        rig.call(ROOT, |w| p::open_into(&request, w)).map(drop)
+    };
+    let h = empty(&mut rig, OWNER).unwrap();
+    assert_eq!(name(&mut rig, h, PID + 1), Err(code(p::BAD_HANDLE)));
+    assert_eq!(
+        rig.stat(ROOT, b"/f").err(),
+        Some(code(p::NO_ENTRY)),
+        "no name"
+    );
+    name(&mut rig, h, PID).unwrap();
+    let old = rig.stat(ROOT, b"/work/c1").err();
+    assert_eq!(old, Some(code(p::NO_ENTRY)), "the file took its name");
+    assert_eq!(rig.write(OWNER, h, b"new").unwrap(), 3);
+    assert_eq!(rig.stat(ROOT, b"/f").unwrap().size, 3);
 }
 
 #[test]

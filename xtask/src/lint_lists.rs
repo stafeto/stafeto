@@ -340,6 +340,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-clone-share",
     "layerd/break-layerd-search",
     "layerd/break-layerd-no-mark",
+    "layerd/break-layerd-place-late",
     "layerd/break-layerd-sticky",
     "layerd/break-layerd-truncate-gap",
     "layerd/break-layerd-one-step",

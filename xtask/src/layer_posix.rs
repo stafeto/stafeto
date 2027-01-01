@@ -140,7 +140,7 @@ const PASSED_REREAD: &str = "layer-posix: reread checks passed";
 
 /// The checks of the write phase (`cargo xtask layer-posix write`): the changes of names on the
 /// layer, in the order the probe runs them.
-pub const WRITE_CHECKS: [&str; 19] = [
+pub const WRITE_CHECKS: [&str; 20] = [
     "a file is created and written",
     "a file of the layer is rewritten",
     "directories are made and removed",
@@ -156,6 +156,7 @@ pub const WRITE_CHECKS: [&str; 19] = [
     "changes against descriptions",
     "the mode of a directory of the layer by its description",
     "two users hold files of the layer up to their limits",
+    "a create or a cut refused at a limit makes no file",
     "a jump out of an open loses no number and no place",
     "a fork inside an open opens in both processes",
     "an exec or a spawn during an open takes no place of it",
@@ -174,7 +175,7 @@ pub const REREAD_CHECKS: [&str; 5] = [
 /// The breaks of the layer service and of the C library (`break-posix-`) the write probe must catch: the feature, the phase whose probe
 /// must fail (the second boot reads what the first left) and the check that must be one of the
 /// failures.
-pub const WRITE_BREAKS: [(&str, bool, &str); 5] = [
+pub const WRITE_BREAKS: [(&str, bool, &str); 6] = [
     // The sticky bit of a directory is not looked at by a removal or a rename.
     ("break-layerd-sticky", false, "a sticky directory is kept"),
     // The mark of the deletion of a lower name is not written to the volume: the index hides the
@@ -183,6 +184,11 @@ pub const WRITE_BREAKS: [(&str, bool, &str); 5] = [
         "break-layerd-no-mark",
         true,
         "the names deleted stay deleted",
+    ),
+    (
+        "break-layerd-place-late",
+        false,
+        "a create or a cut refused at a limit makes no file",
     ),
     (
         "break-posix-place-unowed",
@@ -3010,8 +3016,11 @@ pub const COPY_BREAKS: [(&str, &[&str]); 4] = [
 /// The copies of the whole run: the files of the checks that copy (nine of the probe, the two of two
 /// signals and the two files of the renames), and the five writes and the two renames of a program
 /// that begin a copy the worker refuses. The link of a rename is copied in the job: no copy of the table.
+/// The cut of a lower file takes a place to read its first bytes and makes no file: that place
+/// counts as dropped.
 const COPIES_RESERVED: u32 = 19;
-const COPIES_MADE_VISIBLE: u32 = 12;
+const COPIES_MADE_VISIBLE: u32 = 11;
+const COPIES_DROPPED: u32 = 1;
 const COPIES_FAILED: u32 = 7;
 
 const COPY_PROBE: &[&str] = &["phase-copy"];
@@ -3221,10 +3230,15 @@ pub fn read_copy_counts(lines: &[String]) -> Result<(), String> {
         ));
     }
     let last = copy_counts(lines, lines.len()).ok_or("the layer service said nothing of copies")?;
-    if last != [COPIES_RESERVED, COPIES_MADE_VISIBLE, 0, COPIES_FAILED] {
+    let due = [
+        COPIES_RESERVED,
+        COPIES_MADE_VISIBLE,
+        COPIES_DROPPED,
+        COPIES_FAILED,
+    ];
+    if last != due {
         return Err(format!(
-            "the copies at the end are {last:?} (reserved, made visible, dropped, failed), {:?} were due",
-            [COPIES_RESERVED, COPIES_MADE_VISIBLE, 0, COPIES_FAILED]
+            "the copies at the end are {last:?} (reserved, made visible, dropped, failed), {due:?} were due"
         ));
     }
     Ok(())
@@ -5206,7 +5220,12 @@ mod tests {
 
     #[test]
     fn the_counts_of_the_copies_say_a_read_made_none_and_two_writers_made_one() {
-        let last = [COPIES_RESERVED, COPIES_MADE_VISIBLE, 0, COPIES_FAILED];
+        let last = [
+            COPIES_RESERVED,
+            COPIES_MADE_VISIBLE,
+            COPIES_DROPPED,
+            COPIES_FAILED,
+        ];
         assert_eq!(read_copy_counts(&copy_lines([3, 3], [4, 5], last)), Ok(()));
         // A read that reserved a copy, and two writers that reserved two, fail it.
         let err = read_copy_counts(&copy_lines([4, 0], [4, 5], last)).unwrap_err();

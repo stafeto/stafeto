@@ -1502,6 +1502,8 @@ pub struct OpenInto<'a> {
     pub flags: u32,
     pub mode: u32,
     pub path: &'a [u8],
+    /// The name the file takes in the same job, once the place holds it; empty for none.
+    pub name: &'a [u8],
 }
 
 pub fn open_into(request: &OpenInto<'_>, w: &mut Writer) -> Result<(), Status> {
@@ -1510,16 +1512,22 @@ pub fn open_into(request: &OpenInto<'_>, w: &mut Writer) -> Result<(), Status> {
     w.u32(request.pid)?;
     w.u32(request.flags)?;
     w.u32(request.mode)?;
-    w.bytes(request.path)
+    w.u32(request.path.len() as u32)?;
+    w.bytes(request.path)?;
+    w.bytes(request.name)
 }
 
 pub fn read_open_into(mut body: Reader<'_>) -> Result<OpenInto<'_>, Status> {
+    let (handle, pid) = (body.u32()?, body.u32()?);
+    let (flags, mode) = (body.u32()?, body.u32()?);
+    let path = body.u32()? as usize;
     Ok(OpenInto {
-        handle: body.u32()?,
-        pid: body.u32()?,
-        flags: body.u32()?,
-        mode: body.u32()?,
-        path: body.bytes(body.left())?,
+        handle,
+        pid,
+        flags,
+        mode,
+        path: body.bytes(path)?,
+        name: body.bytes(body.left())?,
     })
 }
 

@@ -118,8 +118,15 @@ fn who(uid: u32) -> Vouched {
     vouched_from(&crate::identity::tests_who(uid)).unwrap()
 }
 
+/// What an open of a client ends with.
+pub enum As {
+    Written,
+    /// A file opened into the client's place: its path on the volume.
+    Pass(Vec<u8>),
+}
+
 /// An open as a client of the data file service makes it: OPEN_PLACE with no place, then with one
-/// when the file asks for it. A file that opened into the place answers as `Done::Pass` with the
+/// when the file asks for it. A file that opened into the place answers as `As::Pass` with the
 /// fake's pass of that description, which the tests read as the file's path.
 pub(crate) fn as_client(
     core: &mut Core<'_, FakeVolume, FakeLower>,
@@ -127,26 +134,33 @@ pub(crate) fn as_client(
     flags: u32,
     path: &[u8],
     w: &mut Writer,
-) -> Result<Done<Vec<u8>>, Status> {
+) -> Result<As, Status> {
     let mut first = Writer::new();
-    let done = core.open_place(c, None, flags, path, &mut first)?;
-    let needs = matches!(done, Done::Written)
-        && OpenAnswer::read(first.as_bytes()) == Ok(OpenAnswer::NeedPlace);
-    if !needs {
+    let mut done = core.open_place(c, None, flags, path, &mut first)?;
+    let mut place = None;
+    if matches!(done, Done::Written)
+        && OpenAnswer::read(first.as_bytes()) == Ok(OpenAnswer::NeedPlace)
+    {
+        place = Some(core.volume.place());
+        first = Writer::new();
+        done = core.open_place(c, place, flags, path, &mut first)?;
+    }
+    assert!(
+        matches!(done, Done::Written),
+        "the open ends in its request"
+    );
+    let Some(place) =
+        place.filter(|_| OpenAnswer::read(first.as_bytes()) == Ok(OpenAnswer::Placed))
+    else {
         w.bytes(first.as_bytes())?;
-        return Ok(done);
-    }
-    let place = core.volume.place();
-    let mut second = Writer::new();
-    let done = core.open_place(c, Some(place), flags, path, &mut second)?;
-    if OpenAnswer::read(second.as_bytes()) != Ok(OpenAnswer::Placed) {
-        w.bytes(second.as_bytes())?;
-        return Ok(done);
-    }
+        return Ok(As::Written);
+    };
     let handle = core.volume.filled[&place];
-    let pass = crate::volume::Volume::export(&mut core.volume, handle)?;
+    let pass = core.volume.export(handle)?;
+    // The client closes it again: a test holds no writer open.
+    core.volume.drop_handle(handle);
     OpenAnswer::Pass.write(w)?;
-    Ok(Done::Pass(pass))
+    Ok(As::Pass(pass))
 }
 
 #[test]
@@ -161,7 +175,7 @@ fn a_file_of_the_upper_layer_opens_into_a_place_and_gives_no_pass() {
         let done = core
             .open_place(&c, place, flags, b"/etc/own.conf", &mut w)
             .unwrap();
-        assert!(!matches!(done, Done::Pass(_)), "no pass of an upper file");
+        assert!(matches!(done, Done::Written));
         let bytes = w.as_bytes().to_vec();
         OpenAnswer::read(&bytes)
             .map(|a| std::format!("{a:?}"))
@@ -206,9 +220,8 @@ fn open(
     Ok((
         w.as_bytes().to_vec(),
         match done {
-            Done::Written => None,
-            Done::Pass(p) => Some(p),
-            Done::Continue(_) => unreachable!("an open runs its calls to the end"),
+            As::Written => None,
+            As::Pass(p) => Some(p),
         },
     ))
 }
@@ -584,7 +597,7 @@ fn a_name_of_the_lower_set_is_a_redirect_to_the_ram_service_with_the_whole_path(
 }
 
 #[test]
-fn a_file_of_the_layer_of_the_user_is_a_pass_after_the_check_of_the_right_to_read() {
+fn a_file_of_the_layer_of_the_user_opens_after_the_check_of_the_right_to_read() {
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
@@ -602,8 +615,8 @@ fn a_file_of_the_layer_of_the_user_is_a_pass_after_the_check_of_the_right_to_rea
         open(&mut core, 1001, f::READ_ONLY, "/etc/own.conf").err(),
         Some(st(f::ACCESS_DENIED))
     );
-    // The description opened for the pass is closed again: the service holds none.
-    assert_eq!(core.volume.calls_of("export"), 2);
+    // The two that opened filled a place each; the service holds no description of its own.
+    assert_eq!(core.volume.calls_of("open_into"), 2);
     assert_eq!(
         core.volume.calls_of("open") - core.volume.calls_of("close"),
         0

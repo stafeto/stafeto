@@ -594,6 +594,7 @@ fn an_open_into_a_place_with_truncation_is_told_to_come_again() {
         flags: p::WRITE | p::TRUNCATE,
         mode: 0,
         path: b"/d/f",
+        name: b"",
     };
     q.add(2, crate::tests_perm::ROOT, |w| p::open_into(&into, w));
     let log: Vec<Ran> = (0..3).map(|_| q.run(&mut rig, false)).collect();

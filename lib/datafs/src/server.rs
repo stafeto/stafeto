@@ -699,13 +699,15 @@ pub fn changes_tree(request: &[u8]) -> bool {
         Some(Method::Open) => r
             .u32()
             .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
-        // The flags follow the handle and the process.
-        Some(Method::OpenInto) => r
-            .bytes(8)
-            .and_then(|_| r.u32())
-            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        Some(Method::OpenInto) => changes_as_it_fills(r),
         _ => false,
     }
+}
+
+/// Whether the OPEN_INTO after its header makes, cuts or names a file.
+fn changes_as_it_fills(r: Reader<'_>) -> bool {
+    p::read_open_into(r)
+        .is_ok_and(|into| into.flags & (p::CREATE | p::TRUNCATE) != 0 || !into.name.is_empty())
 }
 
 /// The files the walk beside the changes syncs in one step (a sync reads about what a part does).
@@ -736,11 +738,7 @@ pub fn grows(request: &[u8]) -> bool {
         Some(Method::Open) => r
             .u32()
             .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
-        // The flags follow the handle and the process.
-        Some(Method::OpenInto) => r
-            .bytes(8)
-            .and_then(|_| r.u32())
-            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        Some(Method::OpenInto) => changes_as_it_fills(r),
         _ => false,
     }
 }
@@ -770,11 +768,7 @@ pub fn needs_blocks(request: &[u8]) -> bool {
         Some(Method::Open) => r
             .u32()
             .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
-        // The flags follow the handle and the process.
-        Some(Method::OpenInto) => r
-            .bytes(8)
-            .and_then(|_| r.u32())
-            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        Some(Method::OpenInto) => changes_as_it_fills(r),
         _ => false,
     }
 }
@@ -1711,6 +1705,15 @@ impl Server {
                     Binding::Unbound => return Err(p::code(p::PLACE_LAPSED)),
                     Binding::Service => return Err(bad_handle()),
                 }
+                let mut name = [0u8; MAX_PATH];
+                let named = match into.name {
+                    b"" => 0,
+                    raw => {
+                        let m = canonical(raw, &mut name)?;
+                        visible(&name[..m], native)?;
+                        m
+                    }
+                };
                 self.do_open(
                     fs,
                     owner,
@@ -1720,7 +1723,12 @@ impl Server {
                     Some(di),
                     &path[..n],
                     w,
-                )
+                )?;
+                if named == 0 || cfg!(feature = "break-datafs-into-unnamed") {
+                    return Ok(());
+                }
+                // A name that is refused leaves the place filled, and its holder closes it.
+                self.do_rename(fs, &caller, native, &path[..n], &name[..named], false)
             }
             Method::Close => {
                 let di = self.find_any(si, r.u32()?)?;

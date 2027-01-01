@@ -607,6 +607,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the session of the place",
     ),
     (
+        "datafs/break-datafs-into-unnamed",
+        "tests_place::an_open_into_gives_the_file_its_name_in_the_same_job",
+        "the file took its name",
+    ),
+    (
         "datafs/break-datafs-place-share",
         "tests_place::the_share_of_files_is_asked_when_a_place_is_filled",
         "the share of files",

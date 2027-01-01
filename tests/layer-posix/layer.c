@@ -1873,6 +1873,28 @@ static int two_users_at_their_limits(void) {
     return 0;
 }
 
+/* A create and a cut of a lower file, refused at the limit, make no file and cut nothing (#1864). */
+static int refused_opens_make_nothing(void) {
+    struct stat st;
+    int fds[HELD_CAP];
+    int n = hold_all(fds);
+    int refused = errno;
+    /* The numbers are given back before any check, so that a failure here leaves the later
+     * rows their own. */
+    int made = FAILS(open("/etc/w-made", O_WRONLY | O_CREAT, 0644), refused) &&
+               FAILS(stat("/etc/w-made", &st), ENOENT) &&
+               FAILS(open("/etc/w-made", O_WRONLY | O_CREAT | O_EXCL, 0644), refused) &&
+               FAILS(stat("/etc/w-made", &st), ENOENT);
+    int cut = FAILS(open("/private/lower", O_WRONLY | O_TRUNC), refused);
+    drop_all(fds, n);
+    LP_CHECK(n >= 16 && n < HELD_CAP && (refused == EMFILE || refused == ENFILE));
+    LP_CHECK(made);
+    LP_CHECK(cut && has_bytes("/private/lower", "lower private\n"));
+    int fd = open("/etc/w-made", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    LP_CHECK(fd >= 0 && close(fd) == 0 && unlink("/etc/w-made") == 0);
+    return 0;
+}
+
 static sigjmp_buf out_of_open;
 static volatile sig_atomic_t jumps, forked, in_child, forks;
 
@@ -2076,6 +2098,7 @@ static int write_first(void) {
     run_check("changes against descriptions", changes_against_descriptions);
     run_check("the mode of a directory of the layer by its description", mode_by_description_of_a_directory_of_the_layer);
     run_check("two users hold files of the layer up to their limits", two_users_at_their_limits);
+    run_check("a create or a cut refused at a limit makes no file", refused_opens_make_nothing);
     run_check("a jump out of an open loses no number and no place", jumps_out_of_opens);
     run_check("a fork inside an open opens in both processes", fork_inside_opens);
     run_check("an exec or a spawn during an open takes no place of it", exec_and_spawn_during_opens);

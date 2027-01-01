@@ -29,9 +29,9 @@
 //! * What OPEN answers. REDIRECT to the file service: the path is opened there with the process's
 //!   own session (`open_image`), so the rights of the process's identity are checked against the
 //!   lower attributes, and the description is marked so that its `fstat` reports the layered
-//!   device. REDIRECT to the data file service: the path goes to `posix_abi::data`. A pass of a
-//!   description of a file of a layer of the user: ADOPT in the session with the data file service
-//!   (`data::adopt`). A directory description of the service (a directory that has a name in a
+//!   device. REDIRECT to the data file service: the path goes to `posix_abi::data`. A file of a
+//!   layer of the user: NEED_PLACE, an empty place in the session with the data file service
+//!   (`data::empty_place`), and OPEN_PLACE with it. A directory description of the service (a directory that has a name in a
 //!   layer of the user, its listing merged): a `Target::Layer` with the path kept here. A directory
 //!   of the lower set alone is a REDIRECT, and the file service lists it.
 //! * `stat`, `lstat`, `fstatat`, `access`, `readlink`, `chdir` and `realpath` of a path of the
@@ -42,8 +42,10 @@
 //! * Changes. `unlink`, `rmdir`, `mkdir`, `symlink`, `rename`, `link`, `chmod`, `chown` and
 //!   `utimensat` of a path of the root are CHANGE requests to the service (`change`); an open that
 //!   creates sends its mode (the creation mask applied) in the flags. A file opened for writing is a
-//!   pass of a writable description of the data file service, which `ADOPT` takes, so the writes are
-//!   the data file service's. A name of the lower set that is written is copied up first: the service
+//!   writable description of the data file service in the program's own session, so the writes are
+//!   the data file service's. A cut of a file of the lower set makes an empty file as it opens, after
+//!   a check that it is no program (COPYING); every other write of a name of the lower set copies it
+//!   up first: the service
 //!   answers COPYING with a ticket, the layer sends WAIT with a notification (`wait_copy`: it waits in
 //!   `receive` on its own channel for as long as the file is big, and a signal ends the wait as it
 //!   ends a long operation: EINTR unless the handler has SA_RESTART, and the copy goes on either way)
@@ -499,10 +501,9 @@ impl Raw {
     }
 }
 
-/// What a call brought: the reply and the handle it carried (the pass of a file).
+/// What a call brought: the reply.
 struct Got {
     raw: Raw,
-    handle: Option<Handle<Channel>>,
 }
 
 /// BIND with a copy of the identity session: INVALID_ARGUMENT for a session that is bound already
@@ -706,7 +707,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             forget(session);
             continue;
         }
-        let mut reply = match rt::sys::send(&channel, request) {
+        let reply = match rt::sys::send(&channel, request) {
             Ok(reply) => reply,
             Err(Error::Interrupted) => continue,
             Err(Error::PeerClosed) => {
@@ -766,12 +767,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             return Err(EIO);
         };
         if status == 0 || status == proto_fs::REDIRECT {
-            let handle = if reply.handles.is_empty() {
-                None
-            } else {
-                reply.handles.take::<Channel>(0).ok()
-            };
-            return Ok(Got { raw, handle });
+            return Ok(Got { raw });
         }
         why!("call answered with status {status}");
         // A place is what STARTING and the busy status refuse; any other answer ends the wait.
@@ -1993,23 +1989,6 @@ fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
                             Err(errno.into())
                         }
                     };
-                }
-                // A file the service made or copied up comes as a pass, which ADOPT puts at a
-                // number of its own.
-                n::OpenAnswer::Pass => {
-                    drop(number);
-                    let pass = got.handle.ok_or(EIO)?;
-                    let fd = crate::data::adopt(
-                        pass,
-                        flags & O_CLOEXEC != 0,
-                        flags & O_CLOFORK != 0,
-                        Some(crate::data::Opened {
-                            synchronous: flags & O_SYNC != 0,
-                            truncated: flags & O_TRUNC != 0,
-                        }),
-                    )?;
-                    crate::data::mark_opened(fd);
-                    return Ok(Opened::Fd(fd));
                 }
                 _ => return Err(EIO.into()),
             }

@@ -270,21 +270,16 @@ impl<'a, V: Volume> Posted<'a, V> {
 
     fn drop_answer_in(&mut self, orders: &Orders, kick: fn(), place: usize) {
         let mut close = None;
-        if let (Some((answer, handle)), Some(request)) =
-            (orders.answer(place), orders.request_of(place))
+        if let (Some((answer, _)), Some(request)) = (orders.answer(place), orders.request_of(place))
+            && request.len() >= 2
+            && matches!(
+                Method::from_number(u16::from_le_bytes([request[0], request[1]])),
+                Some(Method::Open | Method::OpenNumbered)
+            )
+            && let Ok(mut r) = p::reply(answer)
+            && let Ok(opened) = r.u32()
         {
-            if handle != 0 {
-                drop(self.inner.adopt_pass(handle));
-            } else if request.len() >= 2
-                && matches!(
-                    Method::from_number(u16::from_le_bytes([request[0], request[1]])),
-                    Some(Method::Open | Method::OpenNumbered)
-                )
-                && let Ok(mut r) = p::reply(answer)
-                && let Ok(opened) = r.u32()
-            {
-                close = Some(opened);
-            }
+            close = Some(opened);
         }
         orders.free(place);
         self.dropped += 1;
@@ -358,8 +353,6 @@ fn request(
 }
 
 impl<V: Volume> Volume for Posted<'_, V> {
-    type Pass = V::Pass;
-
     fn post_begin(&mut self, owner: usize) {
         self.owner = Some(owner);
         self.in_changes = false;
@@ -388,10 +381,6 @@ impl<V: Volume> Volume for Posted<'_, V> {
         }
     }
 
-    fn adopt_pass(&mut self, raw: u64) -> Option<Self::Pass> {
-        self.inner.adopt_pass(raw)
-    }
-
     fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> R<u32> {
         if self.owner.is_none() {
             return self.inner.open(path, flags, mode);
@@ -400,9 +389,9 @@ impl<V: Volume> Volume for Posted<'_, V> {
         self.read(&bytes[..len], |answer, _, _| p::reply(answer)?.u32())
     }
 
-    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8]) -> R<()> {
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8], name: &[u8]) -> R<()> {
         if self.owner.is_none() {
-            return self.inner.open_into(place, pid, flags, path);
+            return self.inner.open_into(place, pid, flags, path, name);
         }
         let (bytes, len) = request(|w| {
             p::open_into(
@@ -412,6 +401,7 @@ impl<V: Volume> Volume for Posted<'_, V> {
                     flags,
                     mode: 0,
                     path,
+                    name,
                 },
                 w,
             )
@@ -474,17 +464,6 @@ impl<V: Volume> Volume for Posted<'_, V> {
             let rest = r.bytes(r.left())?;
             out[..rest.len()].copy_from_slice(rest);
             Ok((rest.len(), more))
-        })
-    }
-
-    fn export(&mut self, handle: u32) -> R<Self::Pass> {
-        if self.owner.is_none() {
-            return self.inner.export(handle);
-        }
-        let (bytes, len) = request(|w| p::handle_call(Method::Export, handle, w))?;
-        self.read(&bytes[..len], |answer, raw, inner| {
-            p::reply(answer)?;
-            inner.adopt_pass(raw).ok_or(Status::BadSize)
         })
     }
 

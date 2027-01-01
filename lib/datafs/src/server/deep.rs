@@ -116,6 +116,9 @@ impl Server {
             Method::OpenInto => {
                 if let Ok(into) = p::read_open_into(r) {
                     jp.push(into.path);
+                    if !into.name.is_empty() {
+                        jp.push(into.name);
+                    }
                 }
             }
             Method::OpenNumbered => {

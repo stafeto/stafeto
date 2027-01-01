@@ -200,15 +200,24 @@ fn places() -> Option<Handle<Channel>> {
 }
 
 /// A request in the session of `PLACES`; the session is given up when no reply comes, so that the
-/// next open takes one of the service's next instance.
+/// next open takes one of the service's next instance. A request the service has no job for is
+/// sent again after a millisecond, as the C library sends it.
 fn in_places(request: &[u8]) -> Option<Answer> {
-    for _ in 0..2 {
+    let busy = proto_wire::Status::Kernel(rt::abi::Error::WouldBlock).code();
+    let mut lost = 0;
+    while lost < 2 {
         let data = core::mem::ManuallyDrop::new(places()?);
-        let answer = call(&data, request, rt::handle::Outgoing::new());
-        if answer.is_some() {
-            return answer;
+        match call(&data, request, rt::handle::Outgoing::new()) {
+            Some(answer) if answer.status() == busy => {
+                // SAFETY: usleep takes a number and touches no memory of the program.
+                unsafe { usleep(1_000) };
+            }
+            Some(answer) => return Some(answer),
+            None => {
+                lost += 1;
+                PLACES.store(0, core::sync::atomic::Ordering::Release);
+            }
         }
-        PLACES.store(0, core::sync::atomic::Ordering::Release);
     }
     None
 }

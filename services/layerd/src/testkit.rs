@@ -210,6 +210,18 @@ impl FakeVolume {
         self.next_place
     }
 
+    /// A client closes the description it holds: no call of the layer service.
+    pub fn drop_handle(&mut self, handle: u32) {
+        self.handles.remove(&handle);
+        self.writing.remove(&handle);
+    }
+
+    /// The path of the file behind a handle, which a test reads as the pass of it.
+    pub fn export(&mut self, handle: u32) -> R<Vec<u8>> {
+        let (path, _) = self.handles.get(&handle).ok_or(st(d::BAD_HANDLE))?;
+        Ok(path.clone())
+    }
+
     fn open_at(&mut self, path: &[u8], flags: u32, mode: u32, ino: Option<u64>) -> R<u32> {
         self.opens.push((path.to_vec(), flags));
         if !self.nodes.contains_key(path) {
@@ -395,8 +407,6 @@ impl FakeVolume {
 }
 
 impl Volume for FakeVolume {
-    type Pass = Vec<u8>;
-
     fn walk_waits(&mut self, wait: bool) {
         self.no_wait = !wait;
     }
@@ -425,8 +435,10 @@ impl Volume for FakeVolume {
         self.open_at(path, flags, mode, None)
     }
 
-    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8]) -> R<()> {
-        self.gate(std::format!("open_into {place} {pid} {path:?} {flags}"))?;
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8], name: &[u8]) -> R<()> {
+        self.gate(std::format!(
+            "open_into {place} {pid} {path:?} {flags} {name:?}"
+        ))?;
         if flags & d::TRUNCATE != 0 && self.walking_for > 0 && self.no_wait {
             self.calls.push("open_into".into());
             self.walking_for -= 1;
@@ -437,6 +449,13 @@ impl Volume for FakeVolume {
             return Err(st(d::BAD_HANDLE));
         }
         let handle = self.open_at(path, flags, 0, None)?;
+        if !name.is_empty() {
+            let node = self.nodes.remove(path).ok_or(st(d::NO_ENTRY))?;
+            self.nodes.insert(name.to_vec(), node);
+            if let Some(h) = self.handles.get_mut(&handle) {
+                h.0 = name.to_vec();
+            }
+        }
         self.places.remove(&place);
         self.filled.insert(place, handle);
         Ok(())
@@ -783,13 +802,6 @@ impl Volume for FakeVolume {
 
     fn load_root_opaque(&self) -> bool {
         self.opaque.as_ref().is_some_and(|o| o.root)
-    }
-
-    fn export(&mut self, handle: u32) -> R<Vec<u8>> {
-        self.gate(std::format!("export {handle}"))?;
-        self.check("export")?;
-        let (path, _) = self.handles.get(&handle).ok_or(st(d::BAD_HANDLE))?;
-        Ok(path.clone())
     }
 }
 

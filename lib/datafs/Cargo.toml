@@ -131,6 +131,8 @@ break-datafs-place-share = []
 # `break-datafs-place-unlooked`: the binding of the session of the place is not looked at before
 # OPEN_INTO.
 break-datafs-place-unlooked = []
+# `break-datafs-into-unnamed`: OPEN_INTO leaves the file under the name it was opened by.
+break-datafs-into-unnamed = []
 break-datafs-lapse-sync-dropped = []
 # `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
 break-datafs-copy-tail = []
