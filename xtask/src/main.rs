@@ -4023,6 +4023,8 @@ commands:
                            section, under a fork
   posix-procs cwd-break    the probe on a layer that takes no directory of /proc for
                            fchdir and no .. out of one (must be caught)
+  posix-procs glob-break   relibc's glob that reads the directories above a pattern, needs
+                           STAFETO_RELIBC_LOCAL (must be caught)
   posix-procs users        the share of one user of the process service beside the
                            superuser, on a pool past its records (2 GiB)
   posix-procs user-records-break | user-loaders-break | user-loaders-each-break
@@ -4990,6 +4992,9 @@ fn main() {
         Some("posix-procs") => {
             let named = std::env::var("STAFETO_MACHINE").ok();
             qemu::machine(named.as_ref()).and_then(|machine| {
+                if args[1..] == ["glob-break"] {
+                    return posix_procs_glob_break(machine);
+                }
                 if args[1..] == ["cwd-break"] {
                     return posix_procs_cwd_break(machine);
                 }
@@ -11702,7 +11707,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-wait-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-wait-break | user-pool-break | cwd-break | glob-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -11902,6 +11907,28 @@ fn posix_procs_share_caught(
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed
+}
+
+/// `cargo xtask posix-procs glob-break`: relibc's glob reads the directory above every component
+/// (`break-glob-reads-parents`, a local clone, #1870), and a user's pattern below a directory of
+/// mode 0711 matches nothing.
+fn posix_procs_glob_break(machine: &qemu::Machine) -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
+        return Err("posix-procs glob-break needs STAFETO_RELIBC_LOCAL".to_owned());
+    }
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-glob-reads-parents") };
+    let caught = posix_procs_share_caught(
+        machine,
+        &POSIX_NAMES_PROGRAMS,
+        "boot-posix-procs.img",
+        &["posix-procs: glob of /tmp/g/search/open/*.txt, flags 0, gave "],
+    );
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
+    caught?;
+    println!("posix-procs glob-break: break-glob-reads-parents is caught");
+    Ok(())
 }
 
 /// `cargo xtask posix-procs cwd-break`: the probe's checks of the current directory below /proc
