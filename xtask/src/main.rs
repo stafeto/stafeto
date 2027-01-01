@@ -5,6 +5,7 @@
 
 mod build_paths;
 mod lint_lists;
+mod loader_watch;
 mod low_lpi;
 #[macro_use]
 mod out;
@@ -1277,6 +1278,12 @@ const POSIX_USER_LOADERS_BREAK_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[3].3 = &["break-user-loaders-each"];
+    programs
+};
+/// `posix-procs user-wait-break`: a POSIX layer that asks no refused start again.
+const POSIX_USER_WAIT_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-start-wait"];
     programs
 };
 /// `posix-procs user-pool-break`: a process service that keeps no room of its pool for user 0.
@@ -4054,7 +4061,7 @@ commands:
   smp-speedup-efi read FILE CPUS
                       judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
-  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
@@ -4106,10 +4113,11 @@ commands:
   posix-procs users        the share of one user of the process service beside the
                            superuser, on a pool past its records (2 GiB)
   posix-procs user-records-break | user-loaders-break | user-loaders-each-break
-              | user-pool-break
+              | user-wait-break | user-pool-break
                            the probe on a process service with no share of records, no
                            free places of loaders, no share of them for each user or no
-                           reserve of the pool for user 0 (each must be caught)
+                           reserve of the pool for user 0, and on a POSIX layer that asks
+                           no refused start again (each must be caught)
   posix-procs places-break  the probe on a RAM file service with no share for a user and
                            no reserve: the chain of one user takes the whole table and
                            the superuser's set-ID start beside it fails (must be caught)
@@ -4496,6 +4504,12 @@ commands:
   rust-overflow        check std stack overflow diagnostics on main and worker threads
   start-stack          check the direct call paths of spawn, exec and fork
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
+  posix-net clone-share-smp   the users' shares of netd's clones on two CPUs
+  posix-net clone-share-break netd with no share of a user: `clone-share` must fail
+  posix-net stale-asks-break  netd keeps unread answers: `stale-asks` must fail
+  posix-net moved-asks        sessions that keep asking with moved credentials do not stop a fork
+  posix-net moved-asks-break  netd charges them as never vouched for: `moved-asks` must fail
+  posix-net flood-fork        a second user forks beside a flood of the process service
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
             descriptors, 1 000 sockets, a fork and an exec with many
@@ -5092,6 +5106,9 @@ fn main() {
                 if args[1..] == ["user-loaders-each-break"] {
                     return posix_procs_user_loaders_each_break(machine);
                 }
+                if args[1..] == ["user-wait-break"] {
+                    return posix_procs_user_wait_break(machine);
+                }
                 if args[1..] == ["user-pool-break"] {
                     return posix_procs_user_pool_break(machine);
                 }
@@ -5173,7 +5190,8 @@ fn main() {
             Some("breaks") => relibc_threads_lazy_breaks(),
             Some("break-timer-gone") => relibc_threads_timer_break(TIMER_GONE_BREAK),
             Some("break-timer-section") => relibc_threads_timer_break(TIMER_SECTION_BREAK),
-            Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section]"
+            Some("break-timer-firing") => relibc_threads_timer_break(TIMER_FIRING_BREAK),
+            Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing]"
                 .to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
@@ -5298,6 +5316,7 @@ fn main() {
         Some("tty-vz") => tty_probe(true),
         Some("entropy") => match args.get(1).map(String::as_str) {
             None => entropy::probe(&qemu::VIRT),
+            Some("clones-break") => entropy::clones_break(&qemu::VIRT),
             Some("--hvf") => hvf_host().and_then(|()| {
                 entropy::probe(&qemu::HVF_V3)?;
                 entropy::probe(&qemu::HVF_V2)
@@ -9830,7 +9849,7 @@ fn relibc_hello_probe() -> Result<(), String> {
     // stand in front of it.
     qemu::expect_line_end(
         &outcome,
-        "end_badly: hello.c:461: Assertion `how == NULL` failed.",
+        "end_badly: hello.c:464: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
     Ok(())
@@ -11850,7 +11869,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-wait-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -11917,8 +11936,13 @@ fn posix_procs_places_bind_break(machine: &qemu::Machine) -> Result<(), String> 
 
 /// `cargo xtask posix-procs users`: one user takes its share of the records of the process
 /// service, beside which the superuser forks and makes a set-ID start and another user forks
-/// (#719). The guest has 2 GiB.
+/// (#719). Then the bursts of one user's shell go through. The guest has 2 GiB and 4 CPUs: the
+/// bursts of two shells meet the share of the loaders on several CPUs alone.
 fn posix_procs_users(machine: &qemu::Machine) -> Result<(), String> {
+    qemu::on_cpus(4, || posix_procs_users_run(machine))
+}
+
+fn posix_procs_users_run(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
     let kernel = probe_kernel(&POSIX_USERS_PROGRAMS)?;
@@ -11987,6 +12011,19 @@ fn posix_procs_user_loaders_each_break(machine: &qemu::Machine) -> Result<(), St
         ],
     )?;
     println!("posix-procs user-loaders-each-break: break-user-loaders-each is caught");
+    Ok(())
+}
+
+/// `cargo xtask posix-procs user-wait-break`: with `break-start-wait` a refused exec is asked
+/// once, where it is asked again for a second (#719).
+fn posix_procs_user_wait_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_share_caught(
+        machine,
+        &POSIX_USER_WAIT_BREAK_PROGRAMS,
+        "boot-posix-procs-user-wait.img",
+        &["posix-procs: users: loaders of one user: the asks of a refused exec are many gave 0 "],
+    )?;
+    println!("posix-procs user-wait-break: break-start-wait is caught");
     Ok(())
 }
 
@@ -12404,7 +12441,7 @@ fn posix_procs_verdict(outcome: &qemu::Outcome) -> Result<(), String> {
     )?;
     qemu::expect_marker(
         outcome,
-        "posix-procs: libc: exit, fclose, exec of scripts, fork locks, atomics, memory streams ok",
+        "posix-procs: libc: exit, fclose, exec of scripts, fork locks, atomics, memory streams, execvpe, wait4 ok",
     )?;
     qemu::expect_marker(outcome, "posix-procs: ok")?;
     qemu::expect_marker(outcome, "posix-procs: the last image ran")?;
@@ -15052,7 +15089,15 @@ const TIMER_SECTION_BREAK: (&str, &str) = (
     "relibc-threads: a handler that calls a timer function while its thread holds the timers' lock did not return",
 );
 
-/// `cargo xtask relibc-threads break-timer-gone` and `break-timer-section`: one
+/// `break-timer-firing`: a call on a one-shot timer does not wait for the
+/// signal of its expiry.
+const TIMER_FIRING_BREAK: (&str, &str) = (
+    "break-timer-firing",
+    "relibc-threads: a one-shot timer read as expired with no signal",
+);
+
+/// `cargo xtask relibc-threads break-timer-gone`, `break-timer-section` and
+/// `break-timer-firing`: one
 /// break in a run of xtask, since a run builds the probe once.
 fn relibc_threads_timer_break((feature, said): (&str, &str)) -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
@@ -15843,6 +15888,12 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
         r#"/libexec/crypt-probe crypt"#,
         &[
             r#"crypt-probe: a key of 257 to 1024 bytes against *, !, x, an empty field and a borrowed $6$ salt is refused: ok"#,
+            r#"crypt-probe: $8$ with 10,000,000 iterations gives EINVAL: ok"#,
+            r#"crypt-probe: $argon2 with 4 GiB of memory gives EINVAL: ok"#,
+            r#"crypt-probe: $argon2 with 64 MiB of memory gives EINVAL: ok"#,
+            r#"crypt-probe: $2a$, $2b$, $2x$ and $2y$ give EINVAL: ok"#,
+            r#"crypt-probe: $7$ with the default cost of scrypt hashes or gives ENOMEM: ok"#,
+            r#"crypt-probe: $argon2id of a password verifies: ok"#,
             r#"crypt-probe: 0 failures"#,
         ],
     ),
@@ -17177,6 +17228,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs user-loaders-each-break", || {
             posix_procs_user_loaders_each_break(&qemu::VIRT)
         }),
+        job("posix-procs user-wait-break", || {
+            posix_procs_user_wait_break(&qemu::VIRT)
+        }),
         job("posix-procs user-pool-break", || {
             posix_procs_user_pool_break(&qemu::VIRT)
         }),
@@ -17546,6 +17600,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         // The entropy device's driver under -icount, its steps measured.
         job("entropy", || entropy::probe(&qemu::VIRT)),
+        job("entropy clones-break", || {
+            entropy::clones_break(&qemu::VIRT)
+        }),
         // The bus walk of QEMU's `virt` with the disk: the numbers of
         // virtio_pci::qemu against the machine.
         job("pci-walk", || pci_walk::command_qemu(&[])),
@@ -17728,6 +17785,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("data-posix", || {
             data_posix::probe(data_posix::Mode::Read, &qemu::VIRT)
+        }),
+        job("data-posix clone-share", || {
+            data_posix::probe(data_posix::Mode::CloneShare, &qemu::VIRT)
+        }),
+        job("data-posix clone-share break", || {
+            data_posix::command(&["clone-share".into(), "break".into()], &qemu::VIRT)
         }),
         job("data-posix write", || {
             data_posix::probe(data_posix::Mode::Write, &qemu::VIRT)
@@ -17920,6 +17983,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         // A request that ends the service every time: four instances end, then EIO, and init marks
         // nothing broken (#916); and the break with no limit.
+        // The shares of the users in the layer service's sessions (#1837), and the break that
+        // takes them away.
+        job("layer-posix clone-share", || {
+            layer_posix::clone_share(&qemu::VIRT)
+        }),
+        job("layer-posix clone-share break", || {
+            layer_posix::clone_share_break(&qemu::VIRT)
+        }),
         job("layer-posix poison", || layer_posix::poison(&qemu::VIRT)),
         job("layer-posix poison breaks", || {
             layer_posix::poison_breaks(&qemu::VIRT)
@@ -18291,6 +18362,20 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_net::command(&["boundaries".to_owned()])
         }),
         job("posix-net instances smp 2", posix_net::instances_smp),
+        // The shares of the users in the network service's clones (#1837): with the flood on the
+        // instance of the second CPU, and the break that takes the shares away. The check is
+        // also one of `posix-net`, on one instance.
+        job("posix-net clone-share smp 2", posix_net::clone_share_smp),
+        job("posix-net clone-share break", posix_net::clone_share_break),
+        // The places of netd's queue of identities that no session comes back for (#1837): the
+        // check `stale-asks` is one of `posix-net`, and this is its break.
+        job("posix-net stale-asks break", posix_net::stale_asks_break),
+        // The same places against sessions that keep asking with their credentials moved: the
+        // check `moved-asks` is one of `posix-net`, and this is its break.
+        job("posix-net moved-asks break", posix_net::moved_asks_break),
+        // A second user forks beside a flood of the process service, whose budget (#1825) netd's
+        // question about the user goes through.
+        job("posix-net flood-fork smp 4", posix_net::flood_fork_smp),
         // The TCP/IP stack of FreeBSD 15 (F-Stack) in a process, on its own
         // loopback: 16 MiB, 1 000 connections, its clock. Also in the group
         // `net`.

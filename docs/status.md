@@ -199,7 +199,9 @@ gives each POSIX process a key of 32 bytes; the layer of the process runs a
 ChaCha20 generator with fast key erasure on it, so `getentropy`, `getrandom`,
 `arc4random`, the reads of `/dev/random` and `/dev/urandom` (character
 devices of the RAM service) and the names of `mkstemp` need no request once
-the key is there, and a child of `fork` takes a key of its own. On HVF and
+the key is there, and a child of `fork` takes a key of its own. Once the
+generator is seeded the clones of the service's session share one session, so
+no process takes a place another needs for its `fork` (#1837). On HVF and
 Apple VZ (10 minutes, p50, recorded in the note of 3 October 2026, Mac model
 not recorded) `getentropy` of 32 and of 256 bytes takes 0.21 and
 0.93 us with two kernel calls (S23, S24), and a read of 4 KiB of
@@ -487,7 +489,17 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
 - 255 POSIX processes at once: the process service holds 256 records,
   the RAM file service keeps 320 sessions, and the clones of the clock
   service share one session, so no process can use up what another needs of
-  the clock for its `fork` (stafeto#1835).
+  the clock for its `fork` (stafeto#1835). The network service holds the
+  clones of one user to 192 of the 324 places of a stack instance
+  (stafeto#1837); the first `fork` of a process with a socket waits for the
+  answer of a thread that asks who it is, at least 1 ms. In the layer service
+  one user other than 0 holds 112 of the 192 sessions, so a user can have 112
+  processes with files of the layered root open. Two hostile users can fill
+  the table down to the 32 places kept for user 0. In the data file service
+  one user other than 0 holds 64 of the 128 sessions, and two hostile users
+  can fill that table down to the 24 places kept for user 0. Sessions that were cloned
+  before they were bound share 32 places, which every program of the 0.11
+  series that forks before its first name takes from.
   In the RAM file service a session and the image of a program each take a
   place. A place counts for the real user ID that the process service
   vouched for: a clone counts for its creator until a process binds it, and
@@ -521,7 +533,27 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   loaders at most, and all of them together leave 4 places free (EAGAIN).
   Together they leave 2 quotas of the caller's record in the pool of memory
   (ENOMEM). The loaders and the pool are checked for `fork`, `posix_spawn` and
-  `exec`. `posix-procs` shows that each limit reached by users leaves user 0 a
+  `exec`. When no place of the loaders is free for a start or an `exec`, the
+  service says so with AGAIN_PLACE (an older layer reads EAGAIN), and the POSIX
+  layer asks again, after pauses of 1 ms that double to 16 ms, for a second of
+  the monotonic clock; the caller gets EAGAIN after that. A place comes back
+  when its load ends, so an ordinary burst of a shell waits and goes through.
+  Every other limit answers EAGAIN at once. `posix_spawn` and `exec` may
+  therefore take a second, also in a thread of a real-time priority, and a
+  large enough burst still gets EAGAIN. `fork` waits only in a process with one
+  thread, since its other threads stand stopped while it runs; with more it asks
+  once. The signals of a thread that waits in `fork` or `exec` wait with it, so
+  Ctrl-C can be up to a second late there. Each ask counts as a refusal.
+  `posix-procs users` shows pipelines of 8 and of 16 commands and 16 commands
+  started at once by one shell on 4 CPUs with no command lost. Two and three
+  such shells of one user lose commands to EAGAIN when the machine is slow (seen
+  in QEMU on a loaded host), so `posix-procs users` prints their result and
+  holds them to nothing.
+  `posix-procs` shows a `fork` and an `exec` with no place asked
+  again for a second, a `fork` beside a second thread asked once while that
+  thread keeps running, and forks at 32 children, at 160 records and at a full
+  pool refused in under 50 ms; `user-wait-break` shows the wait taken out.
+  `posix-procs` shows that each limit reached by users leaves user 0 a
   `fork` and a set-ID start; user 1001 starts a program beside a full share of
   records and beside user 1000 at its share of places, and is refused beside
   three users who hold the 12 places or beside a full pool. `net-ssh` shows that
@@ -549,7 +581,7 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   is small for user 0 whose programs have a larger quota;
   a server that forks as user 0 for a user (an SSH server before it drops its
   user) takes from the reserve;
-  and `sysconf(_SC_CHILD_MAX)` of the pinned relibc still answers 65536.
+  and `sysconf(_SC_CHILD_MAX)` answers 160 as the limit does.
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
   (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the

@@ -33,8 +33,10 @@
 //! came. Unknown flags get INVALID_ARGS.
 //!
 //! CLONE (8) of the service: the header alone; the reply is status 0 and
-//! one handle, a new session (SEND, TRANSFER) with a label of the
-//! service's own, for a child of the client (posix_spawn, fork, exec).
+//! one handle, a session (SEND, TRANSFER) for a child of the client
+//! (posix_spawn, fork, exec). Once the generator is seeded it is a copy of one
+//! session that all clones share; before, a new session with a label of the
+//! service's own.
 //!
 //! VERIFY_SESSION (9), through the service's root session (`ROOT`), which the
 //! service registers with the process service (Register with the ENTROPY
@@ -42,7 +44,7 @@
 //! loader sends for the entropy session of a set-ID program. The reply is
 //! status 0 and the channel itself when it is a live session of the service
 //! (a copy of its channel with the label of an init client's session or of a
-//! clone), and a new clone otherwise, so that a channel that is not the
+//! clone), and a new answer to CLONE otherwise, so that a channel that is not the
 //! service's never receives a request. BAD_SIZE for a body, no channel or
 //! more than one, or a channel without the two rights; ACCESS_DENIED from
 //! any session other than the root, and for any other method through the root.
@@ -52,7 +54,7 @@
 //! one the way a service is reached: a program init started asks init's
 //! CONNECT, which waits while the service restarts; a loader asks the process
 //! service for the root the new instance registered and sends it
-//! VERIFY_SESSION with a channel of its own, which comes back as a new clone
+//! VERIFY_SESSION with a channel of its own, which comes back as an answer to CLONE
 //! (`reconnect` has the bound of that wait).
 //!
 //! | Request | Bytes after the header |

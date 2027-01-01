@@ -312,7 +312,13 @@ pub(super) fn run() -> bool {
         tv_sec: 0,
         tv_nsec: 5_000_000,
     };
-    let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
+    // A stall of the host can take the whole of one short sleep: the thread gets up to 1,000.
+    for _ in 0..1000 {
+        if COUNTED.load(Ordering::Relaxed) != counted {
+            break;
+        }
+        let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
+    }
     if COUNTED.load(Ordering::Relaxed) == counted {
         return failed(646);
     }

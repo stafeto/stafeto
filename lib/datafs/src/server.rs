@@ -22,6 +22,7 @@
 //! commits; the old target carries a mark (a token that its name spells, and its home name) from
 //! before the first, so that a mount puts it back when the cut came between them (`recover_orphans`).
 
+use crate::admit;
 use crate::attr::{
     ATTR_COUNTER_TYPE, ATTR_FORMAT_TYPE, ATTR_TYPE, Attr, Entry as Record, INO_BLOCK,
     RESERVE_BLOCKS, Standing, VOLUME_FORMAT, default_attr, read_entry,
@@ -32,6 +33,7 @@ use crate::{BLOCK, DIRS, Device, FILES};
 use posix_perm::{self as perm, Denial, TimesRequest};
 use proto_data as p;
 use proto_data::Method;
+use proto_wire::clones::UNNAMED;
 use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
 
 mod deep;
@@ -82,7 +84,15 @@ pub fn part_of(request: &[u8]) -> Option<(Method, u32, u32)> {
 }
 
 /// The sessions of the table: the loop of the service holds as many.
-pub const SESSIONS: usize = 64;
+pub const SESSIONS: usize = 128;
+const _: () = assert!(
+    admit::USER_MOST + admit::UNNAMED_MOST + admit::RESERVE + proto_wire::clones::OTHER_USERS_MIN
+        <= SESSIONS
+        && admit::SERVICE_SESSIONS <= admit::RESERVE,
+    "a user's share, the unnamed and the reserve leave places to the other users"
+);
+// A description is held by every session and pass at most; its count of them is a byte.
+const _: () = assert!(SESSIONS + PASSES <= u8::MAX as usize);
 /// The descriptions open at once (a bit of a session's mask each).
 pub const DESCRIPTIONS: usize = 128;
 /// The longest path the service takes.
@@ -165,8 +175,6 @@ struct Description {
     append: bool,
     /// Every write is durable before its reply.
     sync: bool,
-    /// The `lost` of the node that this description has answered for.
-    seen: u32,
     pos: u32,
     /// The sessions that hold it and the passes that name it.
     refs: u8,
@@ -183,7 +191,6 @@ impl Description {
         write: false,
         append: false,
         sync: false,
-        seen: 0,
         pos: 0,
         refs: 0,
     };
@@ -209,11 +216,6 @@ struct Node {
     unsynced: bool,
     /// The place of the walk that counts the file's blocks in steps.
     count: Option<crate::fs::WalkCursor>,
-    /// The count of failed flushes of the volume when `unsynced` was last set.
-    since: u32,
-    /// That count when a failed flush last may have lost data of the file: each description
-    /// answers IO once for it (stafeto#1712).
-    lost: u32,
     /// Writes the file had not synced were given up with it: each close answers IO.
     discarded: bool,
     /// Written since the attribute was last written: the time of the last write (`mtime` and
@@ -250,8 +252,6 @@ impl Node {
         at: None,
         unsynced: false,
         count: None,
-        since: 0,
-        lost: 0,
         discarded: false,
         wrote: false,
         wrote_at: 0,
@@ -278,6 +278,8 @@ struct Session {
     /// client of init, the root of the expenditure for a session made by SESSION): the limits of a
     /// process tree count by it.
     root: Root,
+    /// The real user ID the session counts for (`admit::user_room`), 0 for user 0 or for nobody.
+    user: u32,
     /// The session gave the service a window (WINDOW): the worker holds its handle. Parts with a
     /// cell are served only while this is set.
     window: bool,
@@ -292,6 +294,7 @@ impl Session {
         parent: 0,
         birth: 0,
         root: Root::Label(0),
+        user: 0,
         window: false,
     };
 }
@@ -943,6 +946,27 @@ impl Server {
         Binding::Unbound
     }
 
+    /// Whether `user` may have one more session (`admit::user_room`).
+    fn has_room(&self, user: u32) -> bool {
+        let (mut held, mut free) = (0, 0);
+        for s in &self.sessions {
+            held += usize::from(s.used && s.user == user);
+            free += usize::from(!s.used);
+        }
+        cfg!(feature = "break-datafs-clone-share") || admit::user_room(user, held, free)
+    }
+
+    /// The user a clone of the session `si` counts for: the real user ID bound to it now, else the
+    /// one its place counts for, `UNNAMED` when that is user 0 or nobody.
+    fn clone_user(&self, si: usize) -> u32 {
+        let s = &self.sessions[si];
+        match (s.binding, s.root) {
+            (Binding::Bound(v), _) => v.uid,
+            (_, Root::Expense(_)) if s.user == 0 => UNNAMED,
+            _ => s.user,
+        }
+    }
+
     fn free_session(&self) -> Res<usize> {
         self.sessions
             .iter()
@@ -1100,15 +1124,10 @@ impl Server {
                 if !cfg!(feature = "break-generation-close") {
                     self.invalidate(usize::from(d.object));
                 }
-                // A flush that failed is counted on the node now: another description may keep the
-                // file open, and no sync runs at this close.
-                self.note_flushes(fs, usize::from(d.object));
                 let closed = self.node_unref(fs, usize::from(d.object));
                 // The close that ends the description is where its writes are answered for.
                 let node = &self.nodes[usize::from(d.object)];
-                let lost = node.lost;
-                if !node.discarded && (cfg!(feature = "break-datafs-flush-mark") || d.seen == lost)
-                {
+                if !node.discarded {
                     closed
                 } else {
                     closed.and(Err(Error::Io))
@@ -1160,16 +1179,11 @@ impl Server {
                 Ok(())
             };
             // What was written to a file with no name left goes with it.
-            let closed = if n.orphan && !cfg!(feature = "break-datafs-orphan-copied") {
+            if n.orphan && !cfg!(feature = "break-datafs-orphan-copied") {
                 fs.discard(File(n.slot))
             } else {
                 synced.and(fs.close(File(n.slot)))
-            };
-            // The node is free, its slot of `nodes` still holds what `deref` asks about.
-            if n.unsynced && !n.orphan && fs.flush_failures() != n.since {
-                self.nodes[ni].lost = fs.flush_failures();
             }
-            closed
         };
         // A step of the copy of the tail failed and the rewrite is lost: the close says so.
         let closed = match n.tail_err {
@@ -1253,9 +1267,7 @@ impl Server {
             return volume(moved);
         }
         // littlefs drops a file at close even when the sync inside it fails, so sync first.
-        let done = fs.sync(File(node.slot));
-        self.note_flushes(fs, ni);
-        volume(done)?;
+        volume(fs.sync(File(node.slot)))?;
         self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         // The attribute follows the name: the time of the writes goes in before the move.
@@ -1648,10 +1660,7 @@ impl Server {
                 r.finish()?;
                 let d = self.descriptions[di];
                 match d.kind {
-                    Kind::File => {
-                        let done = self.sync_node(fs, usize::from(d.object));
-                        self.answer_lost(di, done)
-                    }
+                    Kind::File => self.sync_node(fs, usize::from(d.object)),
                     // Every change of a directory is durable when it returns.
                     Kind::Directory => Ok(()),
                 }
@@ -1702,7 +1711,7 @@ impl Server {
                 )) {
                     self.invalidate(ni);
                 }
-                self.mark_unsynced(fs, ni);
+                self.mark_unsynced(ni);
                 volume(fs.truncate(file, size as u32))?;
                 #[cfg(feature = "break-generation-truncate-error")]
                 self.invalidate(ni);
@@ -1978,10 +1987,15 @@ impl Server {
                 if aux == 0 || self.sessions.iter().any(|s| s.used && s.label == aux) {
                     return Err(p::code(p::INVALID));
                 }
-                // A process tree has a few clones alive at once, so that one client cannot fill the
-                // table of sessions for every other.
+                // A client of init and its clones have a few sessions alive at once. The processes,
+                // whose logins are one tree or many, count by their real user ID.
                 let root = self.sessions[si].root;
-                if self.tree_sessions(root) >= ROOT_CLONES {
+                let user = self.clone_user(si);
+                let room = match root {
+                    Root::Label(_) => self.tree_sessions(root) < ROOT_CLONES,
+                    Root::Expense(_) => self.has_room(user),
+                };
+                if !room {
                     return Err(p::code(p::TOO_MANY_OPEN));
                 }
                 let ci = self.free_session()?;
@@ -1995,6 +2009,7 @@ impl Server {
                     parent: owner,
                     birth: self.birth_seq,
                     root,
+                    user,
                     window: false,
                 };
                 self.add_refs(mask);
@@ -2437,8 +2452,7 @@ impl Server {
                 self.descriptions[di].pos = at + n as u32;
             }
             if more && n < count && n > 0 && sync && !last {
-                let done = self.sync_node(fs, usize::from(d.object));
-                self.answer_lost(di, done)?;
+                self.sync_node(fs, usize::from(d.object))?;
             }
             let ends = !more || n < count;
             let lease = if ends { 0 } else { number_of(self, held) };
@@ -2796,7 +2810,7 @@ impl Server {
         )) {
             self.invalidate(ni);
         }
-        self.mark_unsynced(fs, ni);
+        self.mark_unsynced(ni);
         let n = volume(fs.write(file, &data[..allowed]))?;
         #[cfg(feature = "break-generation-write-error")]
         self.invalidate(ni);
@@ -2808,8 +2822,7 @@ impl Server {
             // A description with `SYNC` makes the write durable before the reply; the parts of one
             // call (`last` false) leave it to the part that ends the call.
             if sync {
-                let done = self.sync_node(fs, ni);
-                self.answer_lost(di, done)?;
+                self.sync_node(fs, ni)?;
             }
         }
         Ok((pos, n))
@@ -2817,36 +2830,8 @@ impl Server {
 
     /// The file of node `ni` is about to change: what it holds past its last sync is at risk from
     /// here on.
-    fn mark_unsynced<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) {
-        self.note_flushes(fs, ni);
-        let n = &mut self.nodes[ni];
-        if !n.unsynced {
-            n.unsynced = true;
-            n.since = fs.flush_failures();
-        }
-    }
-
-    /// Called after a sync of the file, whether it succeeded or not, and before `unsynced` is
-    /// cleared. A flush that failed since the file became unsynced, whoever asked for it, may have
-    /// dropped its data from the cache of the disk.
-    fn note_flushes<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) {
-        let count = fs.flush_failures();
-        let n = &mut self.nodes[ni];
-        if n.unsynced && n.since != count {
-            n.lost = count;
-        }
-    }
-
-    /// The result of a call that makes the writes of description `di` durable: IO once when a
-    /// failed flush may have lost data of its file, though the sync of this call succeeded. A call
-    /// that failed by itself has told it.
-    fn answer_lost<T>(&mut self, di: usize, done: Res<T>) -> Res<T> {
-        let lost = self.nodes[usize::from(self.descriptions[di].object)].lost;
-        if cfg!(feature = "break-datafs-flush-mark") || self.descriptions[di].seen == lost {
-            return done;
-        }
-        self.descriptions[di].seen = lost;
-        done.and(Err(p::code(p::IO)))
+    fn mark_unsynced(&mut self, ni: usize) {
+        self.nodes[ni].unsynced = true;
     }
 
     /// The file is synced and its attribute written (the time of the writes, the set-ID bits
@@ -2860,9 +2845,7 @@ impl Server {
             return Err(status_of(e));
         }
         let slot = n.slot;
-        let done = fs.sync(File(slot));
-        self.note_flushes(fs, ni);
-        volume(done)?;
+        volume(fs.sync(File(slot)))?;
         self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         self.write_times(fs, ni)
@@ -3108,7 +3091,7 @@ impl Server {
                     let file = File(self.nodes[ni].slot);
                     if volume(fs.file_inline(file))? {
                         volume(fs.seek(file, 0, Whence::End))?;
-                        self.mark_unsynced(fs, ni);
+                        self.mark_unsynced(ni);
                         volume(fs.write(file, &[]))?;
                     }
                 }
@@ -3121,7 +3104,7 @@ impl Server {
                     )) {
                         self.invalidate(ni);
                     }
-                    self.mark_unsynced(fs, ni);
+                    self.mark_unsynced(ni);
                     if let Err(e) = fs.truncate(file, 0) {
                         if fresh {
                             self.nodes[ni].refs = 1;
@@ -3137,9 +3120,6 @@ impl Server {
                 }
                 self.nodes[ni].refs += 1;
                 description.object = ni as u8;
-                // A description answers for what is lost from its opening on.
-                self.note_flushes(fs, ni);
-                description.seen = self.nodes[ni].lost;
             }
         }
         self.generation = self.generation.wrapping_add(1).max(1);
@@ -3161,6 +3141,9 @@ impl Server {
             return Err(p::code(p::INVALID));
         }
         self.sessions[si].binding = Binding::Bound(vouched);
+        // A clone counted for the user that made it until now: from here on it is the child's,
+        // whatever share that fills.
+        self.sessions[si].user = vouched.uid;
         // The child has sent its first request: CLONE_MORE of the parent is over.
         self.sessions[si].birth = 0;
         Ok(())
@@ -3168,17 +3151,18 @@ impl Server {
 
     /// Makes the session of SESSION: a new session with the label `label` that is bound from its
     /// birth (rule 15), counted under the root of the expenditure the vouching names. TABLE_FULL
-    /// when no session is free; TOO_MANY_OPEN past `ROOT_CLONES` of that root.
+    /// when no session is free; TOO_MANY_OPEN past the share of its real user ID.
     pub fn bind_new(&mut self, label: u64, vouched: Vouched) -> Result<(), Status> {
         if label == 0 || self.sessions.iter().any(|s| s.used && s.label == label) {
             return Err(p::code(p::INVALID));
         }
         let root = Root::Expense(vouched.root);
-        if self.tree_sessions(root) >= ROOT_CLONES {
+        if !self.has_room(vouched.uid) {
             return Err(p::code(p::TOO_MANY_OPEN));
         }
         let si = self.free_session()?;
         self.sessions[si] = Session {
+            user: vouched.uid,
             used: true,
             label,
             root,
@@ -3204,6 +3188,9 @@ impl Server {
             .find(|s| s.used && s.label == label)
         {
             s.binding = binding;
+            if let Binding::Bound(v) = binding {
+                s.user = v.uid;
+            }
         }
     }
 

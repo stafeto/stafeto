@@ -4,7 +4,7 @@
 //! The windows the sessions gave the service (WINDOW): one memory object of `WINDOW_BYTES` for a
 //! session, whose handle the worker keeps until the session goes, executes a new image (UNBIND) or
 //! gives another window. The worker maps one cell of it for the time of one job at `WINDOW_AT` and
-//! unmaps it when the job is done: 64 sessions with windows would otherwise hold 64 of the 128
+//! unmaps it when the job is done: 128 sessions with windows would otherwise hold all 128
 //! mappings of the service and the page tables of 8 MiB of other processes' memory.
 
 #[cfg(feature = "steps")]

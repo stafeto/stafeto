@@ -627,14 +627,14 @@ pub const DATAFS: Record = Record {
     }),
     priority: levels::DATAFS.level,
     ceiling: levels::DATAFS.ceiling,
-    quota: 512 * PAGE,
-    // The handles the service holds at most: 64 windows (one for each session, until it goes),
-    // 64 copies of identity sessions (one for each bound session), 32 identity handles of SESSION
+    quota: 576 * PAGE,
+    // The handles the service holds at most: 128 windows (one for each session, until it goes),
+    // 128 copies of identity sessions (one for each bound session), 32 identity handles of SESSION
     // requests that wait for a job (`admit::WAITING_MAX`), 24 handles in the jobs in flight (a queued
     // WINDOW, an identity session or a handle for a reply: `admit::JOBS`), and about 40 of its own
     // (the channels, the notifications, the timers, the budgets, the buffer of the disk service and
-    // the pages of the clock and of the generations): 224, and a limit of 256.
-    handle_limit: 256,
+    // the pages of the clock and of the generations): 352, and a limit of 384.
+    handle_limit: 384,
     restart: Restart::Always,
     console: true,
     log: false,
@@ -1404,6 +1404,44 @@ mod tests {
         assert_eq!(stuck.said.last(), Some(&("ecam", 4, 0)));
     }
 
+    /// A controller of which only CSTS.RDY matters to the stop.
+    struct ReadyRegs(bool);
+
+    impl crate::device::Regs for ReadyRegs {
+        fn write(&mut self, _: &Record, _: &Write) -> bool {
+            true
+        }
+
+        fn confirmed(&mut self, _: &Record, _: Confirm) -> bool {
+            true
+        }
+
+        fn gate_open(&mut self, _: &Record, _: Gate) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_stop_says_when_it_left_the_shutdown_of_a_controller_out() {
+        assert!(crate::device::keeps_cache_debt(&NVME_QEMU_DATA));
+        assert!(!crate::device::keeps_cache_debt(&SD_BLK));
+        for ready in [true, false] {
+            let mut skipped = false;
+            let held =
+                crate::device::stop_noting(&NVME_QEMU_DATA, &mut ReadyRegs(ready), &mut skipped);
+            assert!(held);
+            assert_eq!(skipped, !ready, "CSTS.RDY = {ready}");
+        }
+    }
+
+    #[test]
+    fn the_word_of_the_cache_debt_lies_in_the_queues_object() {
+        let queues = NVME_QEMU_BLK.dma[0];
+        assert_eq!(queues.name, "nvme");
+        assert!(queues.size >= proto_init::cache_debt::AT as u64 + 4);
+        assert_eq!(proto_init::cache_debt::AT, nvme::device::OWNER_AT + 0x1000);
+    }
+
     #[test]
     fn the_nvme_record_finds_the_second_controller_its_bar_and_its_two_vectors() {
         let table: Vec<Record> = STORE_PROBE_TABLE
@@ -1505,7 +1543,7 @@ mod tests {
         }
         // The allocator's window of 32 pages and the caches of 512 blocks of metadata and 256 of file data are in a segment of the program, paid at load; the quota
         // does not hold them.
-        assert_eq!(DATAFS.quota, 512 * PAGE);
+        assert_eq!(DATAFS.quota, 576 * PAGE);
         assert_eq!(DATAKEY_PROBE_TABLE[2].name, "datadisk");
         assert!(DATA_PROBE_TABLE.iter().any(|r| r.name == "datadisk"));
         assert!(DATA_PROBE_TABLE.iter().all(|r| r.name != "blk"));

@@ -508,6 +508,27 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "switchlogic::tests::the_switch_thread_is_above_the_stack",
         "the switch is above the stack",
     ),
+    // nvme-blk
+    (
+        "nvme-blk/break-nvme-told-still-owed",
+        "debt::a_flush_the_reset_interrupted_and_told_settles_it",
+        "the client was told already",
+    ),
+    (
+        "nvme-blk/break-nvme-told-before-heard",
+        "debt::the_word_owes_until_the_client_has_heard",
+        "a crash before the client hears drops the debt",
+    ),
+    (
+        "nvme-blk/break-nvme-carried-needs-cache",
+        "debt::a_carried_debt_stands_whatever_the_controller_says_of_its_cache",
+        "the carried debt is dropped",
+    ),
+    (
+        "nvme-blk/break-nvme-vwc-kept",
+        "debt::a_reset_that_finds_a_cache_turned_on_owes_for_the_writes_after_it",
+        "the cache the controller reports now is not seen",
+    ),
     // pipe
     (
         "pipe/break-fifo-partner-gone",

@@ -3,7 +3,7 @@
 
 //! Functional probes of loader channel normalization and clone accounting.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use proto_loader::Slot;
 use proto_wire::{Reader, Status, Writer};
 use rt::abi::{Error, Rights};
@@ -338,33 +338,52 @@ pub fn places_drop(count: i32) -> i32 {
 /// The clones one call of `clones_fill` asks for at most: past the table of each service.
 const FILL_MOST: usize = CHAIN.len();
 
-/// A chain of clones of the process's session with the clock (`service` 0), pipe (1) or
-/// terminal (2) service, each made through the one before it, until the service refuses one
-/// (#1835). With `identified` each request brings the process's identity, as the layer does
+/// A chain of clones of the process's session with the clock (`service` 0), pipe (1),
+/// terminal (2) or network (3) service, each made through the one before it, until the service refuses one
+/// (#1835). The data file service (4 and 5) is `data_fill`. With `identified` each request brings the process's identity, as the layer does
 /// when the service asks; without it the request is the one a program of the 0.11 series
 /// sends. The process keeps the sessions. Returns their number, or -1 with no session to
 /// start from; `refusal` is what ended them: 0 for none, else the errno of a fork at it.
 pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
     *refusal = 0;
+    #[cfg(feature = "data")]
+    if matches!(service, 4 | 5) {
+        return data_fill(service == 5, identified, refusal);
+    }
     let own = match service {
         0 => crate::clock::session().map(Handle::raw),
         1 => crate::shared::with_files(|fs| Ok(fs.pipes().map(Handle::raw)))
             .ok()
             .flatten(),
-        _ => crate::shared::with_files(|fs| Ok(fs.terminal().map(Handle::raw)))
+        2 => crate::shared::with_files(|fs| Ok(fs.terminal().map(Handle::raw)))
             .ok()
             .flatten(),
+        3 => crate::net::session_passive(),
+        _ => None,
     };
     let Some(own) = own else {
         return -1;
     };
     let mut request = Writer::new();
-    let header = match service {
-        0 => proto_clock::Method::Clone.header(),
-        1 => proto_pipe::Method::Clone.header(),
-        _ => proto_tty::Method::Clone.header(),
+    let written = match service {
+        0 => proto_clock::Method::Clone.header().write(&mut request),
+        1 => proto_pipe::Method::Clone
+            .header()
+            .write(&mut request)
+            .and_then(|()| request.u32(0)),
+        2 => proto_tty::Method::Clone
+            .header()
+            .write(&mut request)
+            .and_then(|()| request.u32(0)),
+        _ => {
+            let none = proto_net::sockets::List::new(&[]).map(|mut list| {
+                list.asks = identified;
+                proto_net::sockets::Request::Clone(list).write(&mut request)
+            });
+            none.unwrap_or(Err(Status::BadSize))
+        }
     };
-    if header.write(&mut request).is_err() || service != 0 && request.u32(0).is_err() {
+    if written.is_err() {
         return -1;
     }
     let mut free = CHAIN
@@ -381,7 +400,21 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
             let Some(identity) = crate::process::identity() else {
                 return -1;
             };
-            crate::fork::clone_with(&from, request.as_bytes(), identity)
+            match service {
+                // The network service asks the process service apart from its requests.
+                3 => crate::fork::asking(
+                    &AtomicBool::new(false),
+                    proto_net::NEED_ID,
+                    Some(identity),
+                    |identity| match identity {
+                        Some(identity) => {
+                            crate::fork::clone_with(&from, request.as_bytes(), identity)
+                        }
+                        None => rt::service::clone_session(&from, request.as_bytes()),
+                    },
+                ),
+                _ => crate::fork::clone_with(&from, request.as_bytes(), identity),
+            }
         } else {
             rt::service::clone_session(&from, request.as_bytes())
         };
@@ -398,6 +431,144 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
         }
     }
     made as i32
+}
+
+/// The sessions of the network service that the checks of its queue of identities ask through
+/// (#1837).
+static ASKERS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+
+/// CLONE of the network service that says that the process sends its identity.
+fn net_clone_asking() -> Option<Writer> {
+    let mut request = Writer::new();
+    let written = proto_net::sockets::List::new(&[]).map(|mut list| {
+        list.asks = true;
+        proto_net::sockets::Request::Clone(list).write(&mut request)
+    });
+    matches!(written, Some(Ok(()))).then_some(request)
+}
+
+/// Makes `sessions` clones of the process's own network session, which the process keeps.
+/// Returns how many it made, or -1.
+pub fn net_askers_make(sessions: u32) -> i32 {
+    let (Some(own), Some(identity), Some(request)) = (
+        crate::net::session_passive(),
+        crate::process::identity(),
+        net_clone_asking(),
+    ) else {
+        return -1;
+    };
+    let from = Handle::<Channel>::borrowed(own);
+    let mut made = 0;
+    for kept in ASKERS.iter().take(sessions as usize) {
+        let clone = crate::fork::asking(
+            &AtomicBool::new(false),
+            proto_net::NEED_ID,
+            Some(identity),
+            |identity| match identity {
+                Some(identity) => crate::fork::clone_with(&from, request.as_bytes(), identity),
+                None => rt::service::clone_session(&from, request.as_bytes()),
+            },
+        );
+        let Ok(clone) = clone else {
+            return -1;
+        };
+        kept.store(clone.into_raw().0, Ordering::Relaxed);
+        made += 1;
+    }
+    made
+}
+
+/// One CLONE with the process's identity through each session of `net_askers_make`, none of
+/// them repeated. Returns how many of them the service answered NEED_ID, or -1.
+pub fn net_askers_ask() -> i32 {
+    let (Some(identity), Some(request)) = (crate::process::identity(), net_clone_asking()) else {
+        return -1;
+    };
+    let mut asked = 0;
+    for kept in &ASKERS {
+        let raw = kept.load(Ordering::Relaxed);
+        if raw == 0 {
+            continue;
+        }
+        let session = Handle::<Channel>::borrowed(rt::abi::Handle(raw));
+        if let Err(status) = crate::fork::clone_with(&session, request.as_bytes(), identity)
+            && status.code() == proto_net::NEED_ID
+        {
+            asked += 1;
+        }
+    }
+    asked
+}
+
+/// `clones_fill` for the data file service (#1837): sessions kept until the service has no place
+/// for another. By CLONE (4) each holds the first description of the process and is made through
+/// the one before it, the process's session bound first when `identified`; by SESSION (5) each is
+/// taken through the root of the service.
+#[cfg(feature = "data")]
+fn data_fill(by_session: bool, identified: bool, refusal: &mut i32) -> i32 {
+    use crate::data;
+    let Some(own) = data::session() else {
+        return -1;
+    };
+    if identified && data::bind(own).is_err() {
+        return -1;
+    }
+    let handle = crate::shared::with_files(|fs| {
+        Ok(fs.descriptors().find_map(|(_, target, _)| match target {
+            posix_fs::Target::Data(d) => Some(d.handle),
+            _ => None,
+        }))
+    });
+    let mut request = Writer::new();
+    let root = if by_session {
+        match data::take_root() {
+            Ok(root) => Some(root),
+            Err(_) => return -1,
+        }
+    } else {
+        let Ok(Some(handle)) = handle else {
+            return -1;
+        };
+        if proto_data::clone(&[handle], &mut request).is_err() {
+            return -1;
+        }
+        None
+    };
+    let mut last = own;
+    let mut made = 0;
+    for kept in CHAIN
+        .iter()
+        .filter(|kept| kept.load(Ordering::Relaxed) == 0)
+    {
+        let taken = match &root {
+            Some(root) => match data::take_session(root) {
+                Ok(session) => Ok(session),
+                Err(data::Attempt::Failed(errno)) => Err(errno),
+                Err(_) => Err(crate::constants::EIO),
+            },
+            None => {
+                rt::service::clone_session(&Handle::<Channel>::borrowed(last), request.as_bytes())
+                    .map_err(|status| match status {
+                        Status::Unknown(proto_data::TOO_MANY_OPEN | proto_data::TABLE_FULL) => {
+                            crate::constants::EAGAIN
+                        }
+                        _ => crate::constants::EIO,
+                    })
+            }
+        };
+        match taken {
+            Ok(session) => {
+                last = session.raw();
+                kept.store(session.into_raw().0, Ordering::Relaxed);
+                made += 1;
+            }
+            Err(errno) => {
+                *refusal = errno;
+                break;
+            }
+        }
+    }
+    made
 }
 
 /// One CLONE through `from`, a session of a service that counts the clones of a user, with
@@ -460,4 +631,107 @@ pub fn places_fill() -> i32 {
         }
     }
     made
+}
+
+/// The probe of the users' shares in the layer service's sessions (#1837).
+#[cfg(feature = "layer")]
+pub mod layer_fill {
+    use crate::constants::EIO;
+    use crate::layer;
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use proto_fs::names as n;
+    use proto_wire::{Reader, Writer};
+    use rt::abi::MESSAGE_MAX;
+    use rt::handle::{Channel, Handle};
+
+    // ---------------------------------------------------------------- the probe of the shares
+
+    /// The sessions a probe of the shares keeps (`probe_fill`).
+    static FILLED: [AtomicU64; 200] = [const { AtomicU64::new(0) }; 200];
+
+    /// What `probe_fill` takes: a chain of CLONE with no descriptions from the process's session as it
+    /// stands (0) or bound first (1), SESSION through the root (2), or CLONE from the process's own
+    /// session alone, unbound (3).
+    pub const FILL_CHAIN: u32 = 0;
+    pub const FILL_BOUND_CHAIN: u32 = 1;
+    pub const FILL_SESSION: u32 = 2;
+    pub const FILL_OWN: u32 = 3;
+
+    /// The probe of the users' shares (`cargo xtask layer-posix clone-share`): takes sessions until
+    /// the service refuses, and keeps them. Returns how many, with the errno of the refusal in
+    /// `refusal`; -1 when it could not ask.
+    pub fn probe_fill(kind: u32, refusal: &mut i32) -> i32 {
+        *refusal = 0;
+        let Ok(own) = layer::ensure(true) else {
+            return -1;
+        };
+        if kind == FILL_BOUND_CHAIN && layer::bind(own).is_err() {
+            return -1;
+        }
+        let root = match kind {
+            FILL_SESSION => match layer::take_root() {
+                Ok(root) => Some(root),
+                Err(_) => return -1,
+            },
+            _ => None,
+        };
+        let mut w = Writer::new();
+        if n::write_clone(&[], &mut w).is_err() {
+            return -1;
+        }
+        // A chain goes on from the last session an earlier fill kept.
+        let mut last = own;
+        if kind == FILL_CHAIN {
+            for kept in &FILLED {
+                match kept.load(Ordering::Relaxed) {
+                    0 => break,
+                    raw => last = rt::abi::Handle(raw),
+                }
+            }
+        }
+        let mut made = 0;
+        for kept in FILLED
+            .iter()
+            .filter(|kept| kept.load(Ordering::Relaxed) == 0)
+        {
+            let taken = match &root {
+                Some(root) => match layer::take_session(root) {
+                    Ok(session) => Ok(session),
+                    Err(layer::Attempt::Failed(errno)) => Err(errno),
+                    Err(_) => Err(EIO),
+                },
+                None => probe_clone(last, w.as_bytes()),
+            };
+            match taken {
+                Ok(session) => {
+                    let raw = session.into_raw();
+                    if kind != FILL_OWN {
+                        last = raw;
+                    }
+                    kept.store(raw.0, Ordering::Relaxed);
+                    made += 1;
+                }
+                Err(errno) => {
+                    *refusal = errno;
+                    break;
+                }
+            }
+        }
+        made
+    }
+
+    fn probe_clone(from: rt::abi::Handle, request: &[u8]) -> Result<Handle<Channel>, i32> {
+        let channel = Handle::<Channel>::borrowed(from);
+        let mut busy = crate::data::Busy::new();
+        loop {
+            let mut reply = rt::sys::send(&channel, request).map_err(|_| EIO)?;
+            let mut buffer = [0; MESSAGE_MAX];
+            match Reader::new(reply.bytes(&mut buffer)).u32() {
+                Ok(0) => return reply.handles.take::<Channel>(0).map_err(|_| EIO),
+                Ok(status) if layer::is_busy(status) && busy.wait()? => {}
+                Ok(status) => return Err(posix_fs::layer::errno_of(status)),
+                Err(_) => return Err(EIO),
+            }
+        }
+    }
 }

@@ -12,6 +12,11 @@
 //! `ldr` raises an SError that stops the machine: seen on the Raspberry Pi 5
 //! for one register (stafeto#1627), and promised by Arm for Neoverse V1 and
 //! later. A write stays `str`, and its error still comes as an SError.
+//!
+//! A `nop` follows each access. The compiler does not see the access inside the
+//! assembly, so its workaround of the Cortex-A53 erratum 835769 (a 64-bit
+//! multiply-accumulate right after a load or a store) cannot keep one of a caller
+//! away from it.
 
 use core::arch::asm;
 
@@ -25,7 +30,7 @@ pub unsafe fn read8(addr: usize) -> u8 {
     let value: u8;
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("ldarb {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
+        asm!("ldarb {v:w}, [{a}]", "nop", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
     };
     value
 }
@@ -38,7 +43,7 @@ pub unsafe fn read8(addr: usize) -> u8 {
 pub unsafe fn write8(addr: usize, value: u8) {
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("strb {v:w}, [{a}]", a = in(reg) addr, v = in(reg) value, options(nostack, preserves_flags))
+        asm!("strb {v:w}, [{a}]", "nop", a = in(reg) addr, v = in(reg) value, options(nostack, preserves_flags))
     };
 }
 
@@ -51,7 +56,7 @@ pub unsafe fn read16(addr: usize) -> u16 {
     let value: u16;
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("ldarh {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
+        asm!("ldarh {v:w}, [{a}]", "nop", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
     };
     value
 }
@@ -64,7 +69,7 @@ pub unsafe fn read16(addr: usize) -> u16 {
 pub unsafe fn write16(addr: usize, value: u16) {
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("strh {v:w}, [{a}]", a = in(reg) addr, v = in(reg) value, options(nostack, preserves_flags))
+        asm!("strh {v:w}, [{a}]", "nop", a = in(reg) addr, v = in(reg) value, options(nostack, preserves_flags))
     };
 }
 
@@ -77,7 +82,7 @@ pub unsafe fn read32(addr: usize) -> u32 {
     let value: u32;
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("ldar {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
+        asm!("ldar {v:w}, [{a}]", "nop", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
     };
     value
 }
@@ -90,7 +95,7 @@ pub unsafe fn read32(addr: usize) -> u32 {
 pub unsafe fn write32(addr: usize, value: u32) {
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("str {v:w}, [{a}]", a = in(reg) addr, v = in(reg) value, options(nostack, preserves_flags))
+        asm!("str {v:w}, [{a}]", "nop", a = in(reg) addr, v = in(reg) value, options(nostack, preserves_flags))
     };
 }
 
@@ -103,7 +108,7 @@ pub unsafe fn read64(addr: usize) -> u64 {
     let value: u64;
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("ldar {v}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
+        asm!("ldar {v}, [{a}]", "nop", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
     };
     value
 }
@@ -116,7 +121,7 @@ pub unsafe fn read64(addr: usize) -> u64 {
 pub unsafe fn write64(addr: usize, value: u64) {
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("str {v}, [{a}]", a = in(reg) addr, v = in(reg) value, options(nostack, preserves_flags))
+        asm!("str {v}, [{a}]", "nop", a = in(reg) addr, v = in(reg) value, options(nostack, preserves_flags))
     };
 }
 

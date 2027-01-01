@@ -248,10 +248,14 @@ pub const DENIED: u32 = 737;
 pub const BAD_DATA: u32 = 738;
 /// BOOT_DATA: the Memory object is not `BOOT_DATA_PAGES` pages long, or lacks MAP_WRITE.
 pub const BAD_OBJECT: u32 = 739;
+/// CLONE with `proto_wire::clones::CLONE_ASKS`: the service needs the identity of the caller
+/// (a copy of its identity session in the request), or it is asking the process service
+/// about the one it was sent. The request goes again after a pause.
+pub const NEED_ID: u32 = 740;
 
 /// Every code of the service, for the checks that none repeats and none
 /// is a code of the wire (below 512).
-pub const CODES: [u32; 33] = [
+pub const CODES: [u32; 34] = [
     BAD_FD,
     AGAIN,
     MFILE,
@@ -285,6 +289,7 @@ pub const CODES: [u32; 33] = [
     DENIED,
     BAD_DATA,
     BAD_OBJECT,
+    NEED_ID,
 ];
 
 pub const fn code(code: u32) -> Status {
@@ -431,16 +436,19 @@ pub fn read_home(mut body: Reader<'_>) -> Result<(u32, u32), Status> {
 
 /// The request HOME_MAKE: the instance that holds a process's session asks the home for a
 /// session of the same root (the label of init's client).
-pub fn write_home_make(root: u64, w: &mut Writer) -> Result<(), Status> {
+pub fn write_home_make(root: u64, user: u32, w: &mut Writer) -> Result<(), Status> {
     Method::HomeMake.header().write(w)?;
-    w.u64(root)
+    w.u64(root)?;
+    w.u32(user)
 }
 
-/// The root of HOME_MAKE from `body`: BAD_SIZE unless one u64.
-pub fn read_home_make(mut body: Reader<'_>) -> Result<u64, Status> {
+/// The root of HOME_MAKE from `body`, and the user the session is charged to (0 for none,
+/// `proto_wire::clones`): BAD_SIZE unless a u64 and a u32.
+pub fn read_home_make(mut body: Reader<'_>) -> Result<(u64, u32), Status> {
     let root = body.u64()?;
+    let user = body.u32()?;
     body.finish()?;
-    Ok(root)
+    Ok((root, user))
 }
 
 /// The family of an IPv4 address on the wire.
@@ -996,10 +1004,10 @@ mod tests {
         assert_eq!(read_home(Reader::new(&[0; 4])), Err(Status::BadSize));
         assert_eq!(read_home(Reader::new(&[0; 12])), Err(Status::BadSize));
         let mut w = Writer::new();
-        write_home_make(0x1234_5678_9abc, &mut w).unwrap();
+        write_home_make(0x1234_5678_9abc, 1000, &mut w).unwrap();
         let mut r = Reader::new(w.as_bytes());
         assert_eq!(Header::read(&mut r).unwrap(), Method::HomeMake.header());
-        assert_eq!(read_home_make(r), Ok(0x1234_5678_9abc));
+        assert_eq!(read_home_make(r), Ok((0x1234_5678_9abc, 1000)));
         assert_eq!(read_home_make(Reader::new(&[0; 4])), Err(Status::BadSize));
     }
 

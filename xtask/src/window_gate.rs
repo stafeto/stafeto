@@ -90,7 +90,7 @@ const HAND_OVERS: [(&str, usize); 3] = [
 ];
 
 /// The raw accesses of every other file, and what they reach.
-const PINNED: [(&str, usize, &str); 42] = [
+const PINNED: [(&str, usize, &str); 43] = [
     ("lib/ena/src/device.rs", 4, "DMA memory of the admin queues"),
     (
         "lib/ena/src/io.rs",
@@ -201,6 +201,11 @@ const PINNED: [(&str, usize, &str); 42] = [
         "services/netd/src/pad_probe.rs",
         1,
         "a probe's shared pages",
+    ),
+    (
+        "services/netd/src/roots.rs",
+        1,
+        "the process service's page of the credentials generations",
     ),
     (
         "services/netd/src/switch.rs",

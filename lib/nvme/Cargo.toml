@@ -12,6 +12,8 @@ description = "A driver of an NVMe controller as a library: registers, the admin
 bench = false
 
 [features]
+# The reset a service injects for its probes (`Nvme::probe_reset`).
+probe = []
 # The deliberate breaks of the host tests (`cargo xtask nvme-breaks`): each
 # makes the driver do one wrong thing a test of the model catches.
 break-nvme-cq-phase = []

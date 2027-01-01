@@ -45,6 +45,8 @@ pub struct MemDevice {
     drops_cache: bool,
     /// Every write call fails while set.
     fail_writes: bool,
+    /// Every flush fails while set, and drops the cache as `drops_cache` says.
+    refuses_flushes: bool,
 }
 
 /// Which sectors of the cache a power cut lets through to the medium.
@@ -76,6 +78,7 @@ impl MemDevice {
             fail_flush_at: None,
             drops_cache: false,
             fail_writes: false,
+            refuses_flushes: false,
         }
     }
 
@@ -105,6 +108,11 @@ impl MemDevice {
     /// The flush call number `n` from now on (0 is the next one) fails with an error, once.
     pub fn fail_flush_after(&mut self, n: Option<u64>) {
         self.fail_flush_at = n.map(|n| self.flush_calls + n);
+    }
+
+    /// Whether every flush from now on fails.
+    pub fn refuse_flushes(&mut self, refuse: bool) {
+        self.refuses_flushes = refuse;
     }
 
     /// Whether a flush that fails loses what the cache holds.
@@ -164,6 +172,7 @@ impl MemDevice {
             fail_flush_at: None,
             drops_cache: false,
             fail_writes: false,
+            refuses_flushes: false,
         }
     }
 }
@@ -234,7 +243,7 @@ impl Device for MemDevice {
             return Err(DeviceError);
         }
         self.flush_calls += 1;
-        if self.fail_flush_at == Some(self.flush_calls - 1) {
+        if self.refuses_flushes || self.fail_flush_at == Some(self.flush_calls - 1) {
             self.fail_flush_at = None;
             if self.drops_cache {
                 self.cache.clear();

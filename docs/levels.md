@@ -53,6 +53,7 @@ The columns:
 | `rng` | 49 | 49 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
 | `netd-switch` | 58 | 58 | - | 400 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `netd-stack0` | 48 | 58 | - | 200 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `netd-roots` | 32 | 32 | - | - | - | - | - | fixed | services/netd/src/roots.rs |
 | `netd-stack1` | 48 | 58 | - | 200 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
 | `netd-switch-frame` | 58 | 58 | - | 150 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
 | `netd-stack0-frame` | 48 | 58 | - | 75 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |

@@ -71,12 +71,17 @@ pub const fn clone_user(vouched: Option<u32>, asks: bool) -> Option<u32> {
     }
 }
 
+/// The places that one user at its share, the requests with no identity and
+/// the reserve leave to the other users, at least.
+pub const OTHER_USERS_MIN: usize = 16;
+
 /// The check a service with shares makes of its table of clones at compile
 /// time: one user at its share, the requests with no identity and the
 /// replacements leave places of the reserve and places for other users.
 pub const fn assert_shares(clones: usize) {
     assert!(
-        USER_MOST + UNNAMED_MOST + RESERVE < clones && REPLACEMENT_MOST < RESERVE,
+        USER_MOST + UNNAMED_MOST + RESERVE + OTHER_USERS_MIN <= clones
+            && REPLACEMENT_MOST < RESERVE,
         "the shares and the reserve must fit the table of clones"
     );
 }
@@ -97,6 +102,11 @@ impl<const N: usize> Default for Shares<N> {
 impl<const N: usize> Shares<N> {
     pub const fn new() -> Self {
         Self { of: [0; N] }
+    }
+
+    /// The user the clone at `place` counts for, 0 for none.
+    pub fn charged(&self, place: usize) -> u32 {
+        self.of.get(place).copied().unwrap_or(0)
     }
 
     /// The places that count for `user`, other than 0. The walk reads each

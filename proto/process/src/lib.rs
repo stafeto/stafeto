@@ -80,7 +80,8 @@
 //! reply waits for the loader's Boot: status u32, the child's PID u32 and
 //! one handle, the parent's copy of the loader's start channel C. AGAIN
 //! while a spawn of the record waits, past CHILDREN_MAX children or the
-//! 16 places of loaders; INVALID for a flag past SPAWN_FLAGS; PERMISSION
+//! user's share of records; AGAIN_PLACE with no place of the loaders free
+//! for the caller (ForkStart and ExecStart too); INVALID for a flag past SPAWN_FLAGS; PERMISSION
 //! for a group setpgid would refuse; NOT_FOUND without a loader in the
 //! boot image or a session of the loaders. SpawnCommit, body the child's
 //! PID u32: the LOADING child of the caller is alive, with the set-ID of
@@ -271,6 +272,10 @@ pub const NO_PROCESS: u32 = 504;
 pub const NO_CHILD: u32 = 505;
 /// EAGAIN: a limit of the moment.
 pub const AGAIN: u32 = 506;
+/// EAGAIN of SpawnStart, ForkStart and ExecStart: no place of the loaders is free for the
+/// caller. A place comes back when a load ends, so the client may ask again. A client that
+/// does not know the code reads EAGAIN. Added inside the open series 0.12.
+pub const AGAIN_PLACE: u32 = 512;
 /// EACCES.
 pub const ACCESS: u32 = 507;
 /// ENOENT: no program of that name.

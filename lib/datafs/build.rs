@@ -46,6 +46,10 @@ fn main() {
     let bare = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "none");
 
     let mut build = cc::Build::new();
+    if env::var_os("CARGO_FEATURE_BREAK_DATAFS_FLUSH_GOES_ON").is_some() {
+        build.define("DATAFS_BREAK_FLUSH_GOES_ON", None);
+    }
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_BREAK_DATAFS_FLUSH_GOES_ON");
     if env::var_os("CARGO_FEATURE_BREAK_DATAFS_CONSISTENT").is_some() {
         build.define("DATAFS_BREAK_CONSISTENT", None);
     }

@@ -13,12 +13,16 @@ use proto_wire::clones::Clones;
 
 /// The mark of the labels the service gives itself.
 pub const OWN: u64 = 1 << 63;
+/// The label of the session that the clones share once the generator is seeded (#1837): a SEED
+/// is answered at once then, so the session holds nothing a child needs of its own, and a clone
+/// takes no place of the service. No clone of the table has this label (`give` counts from one).
+pub const SHARED: u64 = OWN | 1;
 /// The mark of the labels of the notary sessions of the process service.
 const NOTARY: u64 = 1 << 62;
 
 /// Whether the channel whose label `label` is (None for a channel that is not
 /// a copy of the service's channel) is a live session of a client: an init
-/// client's session, whose label is none of the service's own marks, or a
+/// client's session, whose label is none of the service's own marks, the shared session, or a
 /// clone that is alive (its place holds its label). The root session and a
 /// label of a notary are no client's to give.
 pub fn genuine<const N: usize, const BITS: u32>(
@@ -30,6 +34,9 @@ pub fn genuine<const N: usize, const BITS: u32>(
     };
     if label == 0 || label == ROOT {
         return false;
+    }
+    if label == SHARED {
+        return true;
     }
     if label & OWN != 0 {
         return clones.place_of(label).is_some();
@@ -61,7 +68,9 @@ mod tests {
         assert!(!genuine(&clones, Some(0)));
         // A label that a client made up for a clone finds no place.
         assert!(!genuine(&clones, Some(OWN | 3 << 16 | 2)));
-        assert!(!genuine(&clones, Some(OWN | 1)));
+        assert!(!genuine(&clones, Some(OWN | 2)));
+        // The session the clones share is the service's own.
+        assert!(genuine(&clones, Some(SHARED)));
     }
 
     #[test]

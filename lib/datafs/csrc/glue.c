@@ -92,8 +92,6 @@ struct datafs {
     struct lfs_attr file_attr[DATAFS_FILES];
     uint8_t file_attr_data[DATAFS_FILES][64];
     uint32_t erases;
-    // The calls of the device's flush that failed, from every commit of littlefs.
-    uint32_t flush_failures;
     // The host tests only: the program call (counted from the call that set it, 1 is the next) that
     // answers with a bad block (LFS_ERR_CORRUPT), once; 0 is none.
     uint32_t bad_prog;
@@ -372,13 +370,17 @@ static int dev_sync(const struct lfs_config *c)
 {
     struct datafs *d = c->context;
     int e = datafs_rs_sync(d->ctx);
+#ifndef DATAFS_BREAK_FLUSH_GOES_ON
+    // The disk may have dropped writes it had answered, and littlefs still counts on the blocks
+    // it put there: a later sync of an open file would commit a list of blocks the disk does not
+    // hold. Nothing is committed after a failed flush, and the next mount starts from what the
+    // medium holds (stafeto#1768).
     if (e) {
-        d->flush_failures++;
+        d->lfs.commit_failed = true;
     }
+#endif
     return e;
 }
-
-uint32_t datafs_flush_failures(const struct datafs *d) { return d->flush_failures; }
 
 // Sets the volume up over a device of `blocks` blocks of 4 KiB. Nothing is read.
 void datafs_setup(struct datafs *d, uint32_t blocks)

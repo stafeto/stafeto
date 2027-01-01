@@ -2358,7 +2358,9 @@ fn probe_scratch_names_use_the_job_sequence() {
 /// byte of it; rt::mmio reads with `ldar`, stafeto#1627) with the address
 /// in a register, with no writeback
 /// and no pair, or the `dmb oshst` of `wmb` [G34]: a hypervisor
-/// emulates only such an access from the syndrome.
+/// emulates only such an access from the syndrome. In rt::mmio a `nop`
+/// follows each access, so that no multiply of a caller comes right after
+/// it (the Cortex-A53 erratum 835769).
 #[test]
 fn mmio_is_one_plain_load_or_store() {
     let kernel = [
@@ -2383,19 +2385,25 @@ fn mmio_is_one_plain_load_or_store() {
         "str {v}, [{a}]",
         "dmb oshst",
     ];
-    for (file, allowed) in [
-        ("karch/src/mmio.rs", kernel),
-        ("lib/rt/src/mmio.rs", programs),
+    for (file, allowed, padded) in [
+        ("karch/src/mmio.rs", kernel, false),
+        ("lib/rt/src/mmio.rs", programs, true),
     ] {
         let text = std::fs::read_to_string(root().join(file)).expect("an mmio file");
         let mut accesses = 0;
         for line in text.lines().filter(|line| line.contains("asm!(")) {
-            // The template, and no second template after it.
+            // The template, and no second template after it but the `nop` of rt::mmio.
             let template = line
                 .split_once("asm!(\"")
                 .and_then(|(_, rest)| rest.split_once('"'))
-                .filter(|(_, rest)| !rest.starts_with(", \""))
-                .map(|(template, _)| template);
+                .and_then(|(template, rest)| {
+                    let rest = match rest.strip_prefix(", \"nop\"") {
+                        Some(rest) if padded => rest,
+                        None if !padded || template == "dmb oshst" => rest,
+                        _ => return None,
+                    };
+                    (!rest.starts_with(", \"")).then_some(template)
+                });
             assert!(
                 template.is_some_and(|t| allowed.contains(&t)),
                 "{file}: {line}"
