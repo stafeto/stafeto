@@ -16,6 +16,7 @@ fn run(cmd: &mut Command) {
 fn main() {
     println!("cargo:rerun-if-changed=recipe.c");
     println!("cargo:rerun-if-changed=example.c");
+    println!("cargo:rerun-if-changed=signal.c");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_C_TOOL_DIR");
     let manifest =
@@ -43,7 +44,7 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     // example.c is the program of docs/real-time-programs.md: compiled here
     // with the probe's flags, linked nowhere.
-    for name in ["recipe", "example"] {
+    for name in ["recipe", "example", "signal"] {
         run(Command::new(tools.join("clang"))
             .args([
                 // The Linux C ABI relibc's headers describe.
@@ -70,7 +71,8 @@ fn main() {
     run(Command::new(tools.join("llvm-ar"))
         .arg("crs")
         .arg(out.join("librecipeprobe.a"))
-        .arg(out.join("recipe.o")));
+        .arg(out.join("recipe.o"))
+        .arg(out.join("signal.o")));
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static=recipeprobe");

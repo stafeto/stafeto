@@ -542,6 +542,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("relibc-threads breaks", 75),
     ("sched-recipe", 40),
     ("sched-recipe break", 30),
+    ("sched-recipe signal", 40),
+    ("sched-recipe signal breaks", 60),
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),

@@ -1098,6 +1098,11 @@ fn take_from_page(signal: i32) -> Option<SigInfo> {
     let taken = claim_page(signal, ticket).map(|_| info);
     drop(_guard);
     if taken.is_some() {
+        // A wait that took it is over: its mark goes before the service is asked for the next
+        // occurrence, whose router has to give that one to another thread.
+        if !cfg!(feature = "break-next-while-waiting") {
+            own().flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst);
+        }
         request_next(posix_signals::bit(signal).unwrap_or(0));
     }
     taken
@@ -1492,6 +1497,14 @@ fn take_in(block: &Block, set: SigSet) -> Option<(i32, SigInfo)> {
     }
 }
 
+/// Routes what waits on the page after a thread stopped waiting in sigwait: another waiter, or a
+/// thread that lets the signal through, takes it.
+fn look_again() {
+    if !cfg!(feature = "break-no-second-look") && route() {
+        deliver_now();
+    }
+}
+
 /// Waits for a signal of `set`, which the caller blocked, until `deadline`
 /// (monotonic ns, from `timeout` read after the pending check): the signal,
 /// EAGAIN once the deadline passed, EINVAL for a bad set or timeout. A
@@ -1515,6 +1528,8 @@ fn wait(
     block.flags.fetch_or(flag::SIGNAL_WAIT, Ordering::SeqCst);
     let leave = || {
         block.flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst);
+        // The router may have woken this thread for a signal it left on the page.
+        look_again();
     };
     // POSIX accepts a ready signal before validating the timeout value.
     if let Some(signal) = take() {
@@ -2921,6 +2936,10 @@ unsafe fn deliver_signal(
     let window = block.cancel_point.swap(0, Ordering::SeqCst);
     let signal_wait =
         block.flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst) & flag::SIGNAL_WAIT;
+    // A handler may leave the wait by siglongjmp: the signal the wait was woken for goes on now.
+    if signal_wait != 0 && !cfg!(feature = "break-no-second-look") {
+        route();
+    }
     // The signals the interrupted sigwait waits for are its to take, not
     // the handlers' (an unblocked signal in the set returns from the wait).
     let held = if signal_wait != 0 {

@@ -13,6 +13,7 @@ mod pi5;
 mod pi5_ssh;
 mod ramfs_room;
 mod reboot;
+mod sched_signal;
 mod screen_probe;
 mod step_line;
 
@@ -5219,7 +5220,9 @@ fn main() {
         Some("sched-recipe") => match &args[1..] {
             [] => sched_recipe(),
             [word] if word == "break" => sched_recipe_break(),
-            _ => Err("usage: cargo xtask sched-recipe [break]".into()),
+            [word] if word == "signal" => sched_signal::probe(),
+            [word, more] if word == "signal" && more == "breaks" => sched_signal::breaks(),
+            _ => Err("usage: cargo xtask sched-recipe [break | signal [breaks]]".into()),
         },
         Some("sched-load") => net_try::sched_load::command(&args[1..]),
         Some("core") => core_dump::command(&root(), &args[1..]),
@@ -16878,6 +16881,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("sched-recipe", sched_recipe),
         job("sched-recipe break", sched_recipe_break),
+        job("sched-recipe signal", sched_signal::probe),
+        job("sched-recipe signal breaks", sched_signal::breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),

@@ -538,6 +538,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-protect-unprivileged",
     "posix-abi/break-no-raise-ceiling",
     "posix-abi/break-start-wait",
+    "posix-abi/break-no-second-look",
+    "posix-abi/break-next-while-waiting",
 ];
 
 #[cfg(test)]

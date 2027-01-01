@@ -266,6 +266,11 @@ break-suspend-late-handled = ["thread-probe"]
 break-sleep-late-handled = ["thread-probe"]
 break-timerfd-late-restart = ["thread-probe"]
 break-signalfd-late-restart = ["thread-probe"]
+# Deliberate breaks (`cargo xtask sched-recipe signal breaks`): a sigwait that ends leaves the page of
+# the process unread; the second also keeps the mark of the wait while it asks for the next
+# queued occurrence.
+break-no-second-look = []
+break-next-while-waiting = ["break-no-second-look"]
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

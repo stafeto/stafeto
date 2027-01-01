@@ -1,0 +1,181 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
+
+/* Who gets a signal of the process among real-time threads (cargo xtask
+ * sched-recipe signal). Each row runs in a program of its own, so a row that
+ * fails leaves the others alone.
+ *
+ * queued:      two threads wait in sigwait for a real-time signal, two values
+ *              are queued: each thread comes back with one.
+ * two-signals: both wait for two signals, which come before the first thread
+ *              runs: it takes one and the other thread takes the other.
+ * longjmp:     a thread is woken for the signal and leaves its wait by
+ *              siglongjmp from a handler of another one: the other waiter
+ *              takes the signal.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
+
+#define CHECK(cond) do { if (!(cond)) { printf("signal: check failed at line %d: %s\n", __LINE__, #cond); exit(2); } } while (0)
+
+/* The levels of the rows: the sender stands above the threads that wait, so
+ * both signals are sent before either of them runs. */
+#define SENDER 20
+#define WAITER 10
+
+static void sleep_ms(int ms) {
+    struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+    CHECK(nanosleep(&t, NULL) == 0);
+}
+
+static void own_priority(int priority) {
+    struct sched_param p = {.sched_priority = priority};
+    CHECK(sched_setscheduler(0, SCHED_FIFO, &p) >= 0);
+}
+
+static pthread_t fifo_thread(void *(*body)(void *), void *arg, int priority) {
+    pthread_attr_t attr;
+    pthread_t thread;
+    struct sched_param p = {.sched_priority = priority};
+    CHECK(pthread_attr_init(&attr) == 0);
+    CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    CHECK(pthread_attr_setschedpolicy(&attr, SCHED_FIFO) == 0);
+    CHECK(pthread_attr_setschedparam(&attr, &p) == 0);
+    CHECK(pthread_create(&thread, &attr, body, arg) == 0);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    return thread;
+}
+
+/* One thread in sigwait for `set`: the signal and value it came back with. */
+struct waiter {
+    sigset_t set;
+    volatile int signal, value, back;
+};
+
+static void *wait_thread(void *arg) {
+    struct waiter *w = arg;
+    siginfo_t info;
+    w->signal = sigwaitinfo(&w->set, &info);
+    w->value = info.si_value.sival_int;
+    w->back = 1;
+    /* The thread lives on: its end would send a signal that waits on its way. */
+    sleep_ms(2000);
+    return NULL;
+}
+
+static void block_all(void) {
+    sigset_t all;
+    CHECK(sigfillset(&all) == 0);
+    CHECK(pthread_sigmask(SIG_SETMASK, &all, NULL) == 0);
+}
+
+static void send_value(int signal, int value) {
+    union sigval v = {.sival_int = value};
+    CHECK(sigqueue(getpid(), signal, v) == 0);
+}
+
+/* Two waiters for `set`, then `first` and `second` with the values 1 and 2. */
+static int two_waiters(const char *name, int count, int first, int second) {
+    static struct waiter w[2];
+    block_all();
+    own_priority(SENDER);
+    for (int i = 0; i < 2; i++) {
+        CHECK(sigemptyset(&w[i].set) == 0);
+        for (int s = 0; s < count; s++) CHECK(sigaddset(&w[i].set, SIGRTMIN + s) == 0);
+        fifo_thread(wait_thread, &w[i], WAITER);
+    }
+    sleep_ms(50);
+    send_value(first, 1);
+    send_value(second, 2);
+    sleep_ms(500);
+    sigset_t pending;
+    CHECK(sigpending(&pending) == 0);
+    printf("signal: %s: %d of 2 threads came back, values %d and %d, pending %d %d\n", name,
+           w[0].back + w[1].back, w[0].value, w[1].value, sigismember(&pending, first),
+           sigismember(&pending, second));
+    return !(w[0].back && w[1].back && w[0].value + w[1].value == 3 && w[0].value * w[1].value == 2);
+}
+
+static sigjmp_buf out;
+static volatile int jumped, woken;
+
+static void leave_the_wait(int signal) {
+    (void)signal;
+    siglongjmp(out, 1);
+}
+
+static void *jumping_thread(void *arg) {
+    struct waiter *w = arg;
+    sigset_t one;
+    CHECK(sigemptyset(&one) == 0 && sigaddset(&one, SIGUSR1) == 0);
+    /* The mask stays as the handler had it: setting one would send the signal on its way. */
+    if (sigsetjmp(out, 0) == 0) {
+        CHECK(pthread_sigmask(SIG_UNBLOCK, &one, NULL) == 0);
+        siginfo_t info;
+        w->signal = sigwaitinfo(&w->set, &info);
+        woken = 1;
+    } else {
+        jumped = 1;
+    }
+    /* The thread lives on: its end would send the signal on its way too. */
+    sleep_ms(2000);
+    return NULL;
+}
+
+static int longjmp_row(void) {
+    static struct waiter w[2];
+    struct sigaction action = {.sa_handler = leave_the_wait};
+    CHECK(sigemptyset(&action.sa_mask) == 0 && sigaction(SIGUSR1, &action, NULL) == 0);
+    block_all();
+    own_priority(SENDER);
+    for (int i = 0; i < 2; i++) CHECK(sigemptyset(&w[i].set) == 0 && sigaddset(&w[i].set, SIGRTMIN) == 0);
+    pthread_t jumping = fifo_thread(jumping_thread, &w[0], WAITER);
+    sleep_ms(20);
+    fifo_thread(wait_thread, &w[1], WAITER);
+    sleep_ms(50);
+    send_value(SIGRTMIN, 1);
+    CHECK(pthread_kill(jumping, SIGUSR1) == 0);
+    sleep_ms(500);
+    printf("signal: longjmp: jumped %d, first thread took it %d, second thread came back %d with %d\n",
+           jumped, woken, w[1].back, w[1].value);
+    return !(jumped && !woken && w[1].back && w[1].value == 1);
+}
+
+static int run(const char *row) {
+    if (strcmp(row, "queued") == 0) return two_waiters(row, 1, SIGRTMIN, SIGRTMIN);
+    if (strcmp(row, "two-signals") == 0) return two_waiters(row, 2, SIGRTMIN, SIGRTMIN + 1);
+    if (strcmp(row, "longjmp") == 0) return longjmp_row();
+    CHECK(0);
+    return 2;
+}
+
+int signal_rows(int argc, char **argv) {
+    static char *const rows[] = {"queued", "two-signals", "longjmp"};
+    if (argc > 2 && strcmp(argv[1], "row") == 0) return run(argv[2]);
+    int failed = 0;
+    for (unsigned i = 0; i < sizeof rows / sizeof *rows; i++) {
+        char *child[] = {"procs-child", "row", rows[i], NULL};
+        pid_t pid;
+        int status = 0;
+        CHECK(posix_spawn(&pid, "/bin/procs-child", NULL, NULL, child, environ) == 0);
+        CHECK(waitpid(pid, &status, 0) == pid);
+        int ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        printf("signal: row %s: %s\n", rows[i], ok ? "ok" : "FAILED");
+        failed += !ok;
+    }
+    if (!failed) printf("signal: ok\n");
+    return failed != 0;
+}
