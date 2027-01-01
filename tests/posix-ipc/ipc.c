@@ -2285,6 +2285,8 @@ int main(int argc, char **argv) {
     RUN(aio_close_dup);
     RUN(aio_close_file);
     RUN(aio_close_handler);
+    RUN(aio_close_stale);
+    RUN(aio_close_file_handler);
     RUN(aio_close_fork);
     RUN(aio_close_no_number);
     RUN(aio_close_in_notice);

@@ -630,6 +630,9 @@ const UNSUPPORTED_STATUS: u64 = 0o2000 | 0o4000;
 const F_DUPFD_CLOEXEC: c_int = 1030;
 /// relibc's F_DUPFD_CLOFORK of stafeto (POSIX 2024; Linux has none).
 const F_DUPFD_CLOFORK: c_int = 1100;
+/// The layer's own command for relibc: F_DUPFD with close-on-exec and close-on-fork both set in
+/// the step that makes the copy, so no `fork` or spawn of another thread sees it without them.
+const F_DUPFD_PRIVATE: c_int = 1101;
 /// relibc's FD_CLOEXEC (its fcntl.h): Linux's and musl's 1.
 const FD_CLOEXEC: c_int = 1;
 /// relibc's FD_CLOFORK of stafeto (POSIX 2024; Linux has none).
@@ -703,12 +706,15 @@ pub extern "C" fn stafeto_fcntl(fd: c_int, command: c_int, argument: u64) -> c_i
     }
     // A copy at the lowest free number from the argument may need a page of
     // the table of descriptors: the call grows the table and asks again.
-    if matches!(command, F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK) {
+    if matches!(
+        command,
+        F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK | F_DUPFD_PRIVATE
+    ) {
         let made = call(|| {
             let minimum = u32::try_from(argument).map_err(|_| EINVAL)?;
             let flags = DescriptorFlags {
-                close_on_exec: command == F_DUPFD_CLOEXEC,
-                close_on_fork: command == F_DUPFD_CLOFORK,
+                close_on_exec: matches!(command, F_DUPFD_CLOEXEC | F_DUPFD_PRIVATE),
+                close_on_fork: matches!(command, F_DUPFD_CLOFORK | F_DUPFD_PRIVATE),
             };
             number(fd).and_then(|fd| {
                 posix_abi::shared::growing_in(&[fd], |files| {

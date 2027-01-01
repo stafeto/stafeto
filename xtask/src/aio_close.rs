@@ -7,24 +7,27 @@
 //! `STAFETO_RELIBC_LOCAL`.
 
 /// The rows of tests/posix-ipc/aio_close.c, in the order they run.
-const ROWS: [&str; 7] = [
+const ROWS: [&str; 9] = [
     "aio_close_pipe",
     "aio_close_dup",
     "aio_close_file",
     "aio_close_handler",
+    "aio_close_stale",
+    "aio_close_file_handler",
     "aio_close_fork",
     "aio_close_no_number",
     "aio_close_in_notice",
 ];
 
 /// Each break and the row of the probe that fails with it.
-const BREAKS: [(&str, &str); 6] = [
+const BREAKS: [(&str, &str); 7] = [
     ("break-aio-close-keeps-queue", "aio_close_pipe"),
     ("break-aio-dup-keeps-queue", "aio_close_dup"),
     ("break-aio-close-no-wait", "aio_close_file"),
     ("break-aio-close-handler-locks", "aio_close_handler"),
     ("break-aio-copy-on-fork", "aio_close_fork"),
     ("break-aio-close-bare-number", "aio_close_no_number"),
+    ("break-aio-closed-kept", "aio_close_stale"),
 ];
 
 /// `cargo xtask posix-ipc-break-aio FEATURE`: one break in a run of xtask,

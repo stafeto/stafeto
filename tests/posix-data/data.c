@@ -25,6 +25,7 @@
  * "posix-data: read checks passed" with no failure.
  */
 
+#include <aio.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -3358,7 +3359,7 @@ static sigjmp_buf h_jump;
 static volatile int h_mode, h_fired, h_stop;
 static volatile unsigned long long h_live, h_cell0, h_ms;
 static volatile ssize_t h_wrote;
-static volatile int h_child, h_fd;
+static volatile int h_child, h_fd, h_stage;
 static volatile pid_t h_pid;
 
 /* The handler acts once, in the first call it finds under way (a signal between two calls waits for
@@ -3377,6 +3378,17 @@ static void on_usr1(int sig) {
         fill_salt(small, sizeof small, 41);
         unsigned long long t = now_ms();
         h_wrote = pwrite(h_fd, small, sizeof small, (off_t)(2 * MIB));
+        h_ms = now_ms() - t;
+        return;
+    }
+    if (h_mode == 5) {
+        /* Another thread submits a write on the file of the interrupted call, which waits for
+         * that call's lease; the handler then closes the number. */
+        h_stage = 1;
+        while (h_stage != 2) pause_ms(1);
+        pause_ms(50);
+        unsigned long long t = now_ms();
+        h_wrote = close(h_fd);
         h_ms = now_ms() - t;
         return;
     }
@@ -3547,6 +3559,112 @@ static int check_handler_write_body(void) {
     DATA_CHECK(close(fd) == 0 && unlink("/data/hw") == 0);
     return 0;
 }
+
+/* ---- close in a handler and the requests of aio (#1882) ---- */
+
+static struct aiocb h_aio;
+static unsigned char h_aio_data[1000];
+
+static void on_usr2(int sig) {
+    (void)sig;
+    h_wrote = close(h_fd);
+}
+
+static int aio_end(struct aiocb *cb) {
+    for (int i = 0; i < 30000 && aio_error(cb) == EINPROGRESS; i++) pause_ms(1);
+    return aio_error(cb);
+}
+
+/* A close in a handler of a file with a large aio write under way waits for it: the write is whole
+ * in its own file, and the file that gets the number next stays as it was. */
+static int check_aio_close_handler_body(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_usr2;
+    DATA_CHECK(sigaction(SIGUSR2, &sa, NULL) == 0);
+    int fd = open("/data/ac", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0);
+    fill_salt(big_buf, MIB, 50);
+    memset(&h_aio, 0, sizeof h_aio);
+    h_aio.aio_fildes = fd;
+    h_aio.aio_buf = big_buf;
+    h_aio.aio_nbytes = MIB;
+    h_fd = fd;
+    h_wrote = -2;
+    struct dcount before = dcounts();
+    DATA_CHECK(aio_write(&h_aio) == 0);
+    /* The write is under way: its first part was sent. */
+    for (struct dcount now = before; now.cell + now.inl == before.cell + before.inl; now = dcounts()) {
+        DATA_CHECK(aio_error(&h_aio) == EINPROGRESS);
+        sched_yield();
+    }
+    DATA_CHECK(aio_error(&h_aio) == EINPROGRESS);
+    DATA_CHECK(raise(SIGUSR2) == 0 && h_wrote == 0);
+    int victim = open("/data/ac-victim", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(victim == fd && write(victim, "keep", 4) == 4);
+    int ended = aio_end(&h_aio);
+    ssize_t took = aio_return(&h_aio);
+    printf("posix-data: the write under way at the close ended with %d and %ld bytes\n", ended, (long)took);
+    DATA_CHECK(ended == 0 && took == (ssize_t)MIB);
+    char got[32];
+    DATA_CHECK(pread(victim, got, sizeof got, 0) == 4 && memcmp(got, "keep", 4) == 0);
+    DATA_CHECK(close(victim) == 0);
+    fd = open("/data/ac", O_RDONLY);
+    DATA_CHECK(fd >= 0 && file_has_salt(fd, MIB, 50) && close(fd) == 0);
+    DATA_CHECK(unlink("/data/ac") == 0 && unlink("/data/ac-victim") == 0);
+    return 0;
+}
+
+static void *aio_submitter(void *arg) {
+    (void)arg;
+    while (h_stage != 1 && !h_stop) pause_ms(1);
+    if (h_stage != 1) return (void *)1;
+    int made = aio_write(&h_aio);
+    h_stage = 2;
+    return (void *)(intptr_t)made;
+}
+
+/* A handler interrupts a large write, which holds the lease of the file, and closes the number while
+ * an aio write on it waits for that lease: the lease lapses and `close` comes back. */
+static int check_aio_close_lease_body(void) {
+    DATA_CHECK(arm_signal() == 0);
+    int fd = open("/data/al", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0);
+    DATA_CHECK(ftruncate(fd, (off_t)(3 * MIB)) == 0);
+    fill_salt(big_buf, MIB, 51);
+    fill_salt(h_aio_data, sizeof h_aio_data, 52);
+    memset(&h_aio, 0, sizeof h_aio);
+    h_aio.aio_fildes = fd;
+    h_aio.aio_buf = h_aio_data;
+    h_aio.aio_nbytes = sizeof h_aio_data;
+    h_aio.aio_offset = (off_t)(2 * MIB);
+    h_fd = fd;
+    h_mode = 5;
+    h_stage = 0;
+    h_wrote = -2;
+    pthread_t me = pthread_self(), kick, submit;
+    DATA_CHECK(pthread_create(&submit, NULL, aio_submitter, NULL) == 0);
+    DATA_CHECK(pthread_create(&kick, NULL, kicker, &me) == 0);
+    for (int i = 0; i < 4000 && !h_fired; i++) (void)!pwrite(fd, big_buf, MIB, 0);
+    h_stop = 1;
+    void *made = (void *)99;
+    pthread_join(kick, NULL);
+    pthread_join(submit, &made);
+    h_mode = 0;
+    printf("posix-data: the close in the handler returned %ld after %llu ms\n", (long)h_wrote, h_ms);
+    DATA_CHECK(made == NULL && h_wrote == 0);
+    DATA_CHECK(h_ms >= 300 && h_ms < LAPSE_BOUND_MS(1));
+    DATA_CHECK(aio_end(&h_aio) == 0 && aio_return(&h_aio) == (ssize_t)sizeof h_aio_data);
+    fd = open("/data/al", O_RDONLY);
+    unsigned char back[1000];
+    DATA_CHECK(fd >= 0 && pread(fd, back, sizeof back, (off_t)(2 * MIB)) == 1000);
+    DATA_CHECK(memcmp(back, h_aio_data, sizeof back) == 0);
+    DATA_CHECK(close(fd) == 0 && unlink("/data/al") == 0);
+    return 0;
+}
+
+static int check_aio_close_handler(void) { return isolated(check_aio_close_handler_body); }
+static int check_aio_close_lease(void) { return isolated(check_aio_close_lease_body); }
 
 /* A fork inside a handler that interrupts a large call: the child returns from the handler into
  * the call, which goes on by messages and touches no cell of the parent. */
@@ -3832,6 +3950,8 @@ static int atomic_run(void) {
     run_check("thread exit mid-call returns the cell", check_exit);
     run_check("handler write during a long write", check_handler_write);
     run_check("fork in a handler whose child returns", check_fork_in_handler);
+    run_check("close in a handler during a large aio write", check_aio_close_handler);
+    run_check("close in a handler with an aio request behind a lease", check_aio_close_lease);
     run_check("fork and scm_rights with windows", check_fork_and_scm);
     run_check("window pages come back", check_pages_come_back);
     run_check("restart during a long write", check_restart);

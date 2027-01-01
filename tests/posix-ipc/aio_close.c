@@ -192,12 +192,10 @@ static int aio_close_handler(void) {
     aio_handler_result = -2;
     CHECK(raise(SIGUSR1) == 0 && aio_handler_result == 0);
     CHECK(sigaction(SIGUSR1, &before, NULL) == 0);
-    int waiting = aio_error(&w[1]);
     int victim = aio_victim();
     CHECK(victim == number);
     CHECK(aio_pipe_end(w, p, filled) == 0);
     CHECK(aio_victim_kept(victim));
-    CHECK(waiting == EINPROGRESS);
     CHECK(close(victim) == 0);
     return 0;
 }
@@ -256,6 +254,65 @@ static int aio_close_no_number(void) {
     CHECK(setrlimit(RLIMIT_NOFILE, &before) == 0);
     CHECK(aio_drain(p[0], filled) == 0);
     CHECK(close(p[0]) == 0 && close(p[1]) == 0);
+    return 0;
+}
+
+/* After a close in a handler the requests behind one that waits on a pipe still
+ * end: the next call that may take the lock of the lanes cancels them. */
+static int aio_close_stale(void) {
+    struct aiocb w[3];
+    int p[2];
+    long filled;
+    CHECK(aio_three(w, p, &filled) == 0);
+    struct sigaction action, before;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = aio_on_signal;
+    CHECK(sigaction(SIGUSR1, &action, &before) == 0);
+    aio_handler_fd = p[1];
+    aio_handler_result = -2;
+    CHECK(raise(SIGUSR1) == 0 && aio_handler_result == 0);
+    CHECK(sigaction(SIGUSR1, &before, NULL) == 0);
+    const struct aiocb *last = &w[2];
+    struct timespec limit = {2, 0};
+    CHECK(aio_suspend(&last, 1, &limit) == 0);
+    CHECK(aio_error(&w[1]) == ECANCELED && aio_error(&w[2]) == ECANCELED);
+    CHECK(aio_error(&w[0]) == EINPROGRESS);
+    CHECK(aio_pipe_end(w, p, filled) == 0);
+    return 0;
+}
+
+/* A close in a handler of a file with a large write under way waits for it:
+ * the file that gets the number next stays as it was. */
+static int aio_close_file_handler(void) {
+    char *big = mmap(NULL, AIO_BIG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(big != MAP_FAILED);
+    memset(big, 'x', AIO_BIG);
+    struct sigaction action, before;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = aio_on_signal;
+    CHECK(sigaction(SIGUSR1, &action, &before) == 0);
+    int fd = open("/tmp/aio-big", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(fd >= 0);
+    struct aiocb w[2];
+    memset(w, 0, sizeof w);
+    w[0].aio_fildes = w[1].aio_fildes = fd;
+    w[0].aio_buf = big;
+    w[0].aio_nbytes = AIO_BIG;
+    w[1].aio_buf = "BBBB";
+    w[1].aio_nbytes = 4;
+    CHECK(aio_write(&w[0]) == 0 && aio_write(&w[1]) == 0);
+    while (aio_size(fd) == 0)
+        sched_yield();
+    aio_handler_fd = fd;
+    aio_handler_result = -2;
+    CHECK(raise(SIGUSR1) == 0 && aio_handler_result == 0);
+    int victim = aio_victim();
+    CHECK(victim == fd);
+    CHECK(aio_wait_end(&w[0]) == 0 && aio_return(&w[0]) == AIO_BIG);
+    CHECK(aio_wait_end(&w[1]) == ECANCELED || aio_error(&w[1]) == 0);
+    CHECK(aio_victim_kept(victim));
+    CHECK(sigaction(SIGUSR1, &before, NULL) == 0);
+    CHECK(close(victim) == 0 && unlink("/tmp/aio-big") == 0 && munmap(big, AIO_BIG) == 0);
     return 0;
 }
 
