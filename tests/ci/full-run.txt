@@ -153,6 +153,7 @@ lane 0: posix-procs EL2
 lane 0: posix-map EL2
 lane 0: posix-interrupt EL2
 lane 0: posix-spawn-churn
+lane 0: posix-spawn-churn steps
 lane 0: posix-shares
 lane 0: posix-shares smp 4
 lane 0: posix-map

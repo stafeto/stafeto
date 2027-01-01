@@ -2659,6 +2659,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-lock-pages.img",
     "boot-posix-lock-fifo.img",
     "boot-posix-spawn-churn.img",
+    "boot-posix-spawn-churn-steps.img",
     "boot-posix-sync.img",
     "boot-posix-math.img",
     "boot-posix-park.img",
@@ -3586,6 +3587,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-lock-pages.img"
         | "boot-posix-lock-fifo.img"
         | "boot-posix-spawn-churn.img"
+        | "boot-posix-spawn-churn-steps.img"
         | "boot-posix-sync.img"
         | "boot-posix-math.img"
         | "boot-posix-park.img"
@@ -4664,6 +4666,7 @@ mod tests {
             "boot-posix-lock-pages.img",
             "boot-posix-lock-fifo.img",
             "boot-posix-spawn-churn.img",
+            "boot-posix-spawn-churn-steps.img",
             "boot-posix-sync.img",
             "boot-posix-resources.img",
             "boot-posix-map.img",
@@ -5130,6 +5133,7 @@ mod tests {
                 "boot-posix-lock-pages.img" => &crate::POSIX_LOCK_PAGE_PROGRAMS,
                 "boot-posix-lock-fifo.img" => &crate::POSIX_LOCK_FIFO_PROGRAMS,
                 "boot-posix-spawn-churn.img" => &crate::POSIX_SPAWN_CHURN_PROGRAMS,
+                "boot-posix-spawn-churn-steps.img" => &crate::POSIX_SPAWN_CHURN_STEPS_PROGRAMS,
                 "boot-posix-sync.img" => &crate::POSIX_SYNC_PROGRAMS,
                 "boot-posix-resources.img" => &crate::POSIX_RESOURCES_PROGRAMS,
                 "boot-posix-map.img" => &crate::POSIX_MAP_PROGRAMS,
@@ -5253,6 +5257,7 @@ mod tests {
             "boot-posix-lock-pages.img",
             "boot-posix-lock-fifo.img",
             "boot-posix-spawn-churn.img",
+            "boot-posix-spawn-churn-steps.img",
             "boot-posix-sync.img",
             "boot-posix-resources.img",
             "boot-posix-map.img",

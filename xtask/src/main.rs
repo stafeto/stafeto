@@ -1113,6 +1113,13 @@ const POSIX_SPAWN_CHURN_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["spawn-churn"];
     programs
 };
+/// The churn with the process service counting its steps: it says how each settle wait of its
+/// reaper ended.
+const POSIX_SPAWN_CHURN_STEPS_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_SPAWN_CHURN_PROGRAMS;
+    programs[3].3 = &["steps"];
+    programs
+};
 const POSIX_MATH_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5].3 = &["math-probe"];
@@ -4075,6 +4082,7 @@ commands:
   posix-fifo-steps measure named FIFO service dispatches under icount
   posix-sync verify RAM synchronization, descriptor types and cancellation
   posix-spawn-churn verify 1100 consecutive spawn/reap operations in a small image
+  posix-spawn-churn steps  the same under -icount; no settle wait of the reaper ends at its deadline
   posix-shares verify that the share of thread numbers of the process service ends in EAGAIN
   posix-lock-pages measure a full inode spread over 64 paid physical pages
   posix-lock-queue-core measure 64 genuine waits together with 64 held regions
@@ -5055,7 +5063,11 @@ fn main() {
         Some("posix-fifo") if args.get(1).is_some_and(|a| a == "break") => posix_fifo_break(),
         Some("posix-fifo") => posix_fifo_probe(),
         Some("posix-fifo-steps") => posix_fifo_run(true),
-        Some("posix-spawn-churn") => posix_spawn_churn_probe(&qemu::VIRT),
+        Some("posix-spawn-churn") => match args.get(1).map(String::as_str) {
+            None => posix_spawn_churn_probe(&qemu::VIRT),
+            Some("steps") => posix_spawn_churn_steps_probe(&qemu::VIRT),
+            Some(_) => Err("posix-spawn-churn [steps]".to_owned()),
+        },
         Some("posix-shares") => posix_shares_probe(&qemu::VIRT),
         // STAFETO_MACHINE names the machine (qemu::MACHINES), for instance
         // `HVF GICv3`; STAFETO_SMP gives it CPUs.
@@ -11748,6 +11760,54 @@ fn posix_spawn_churn_probe(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// `posix-spawn-churn steps`: the churn under `-icount shift=1` with the process service
+/// counting its steps. No settle wait of the reaper may end at its deadline: the churn's
+/// children leave nothing behind, so such a wait is one for pages that only the reaper itself
+/// can give back. It did so 7 to 12 times in 1024 children before the reaper left the wait for
+/// another object of the same process.
+fn posix_spawn_churn_steps_probe(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_SPAWN_CHURN_STEPS_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-spawn-churn-steps.img",
+        &POSIX_SPAWN_CHURN_STEPS_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args(["-icount", "shift=1,sleep=off"]);
+    let outcome = run_until(
+        cmd,
+        Duration::from_secs(180),
+        Some("init: posix-procs ended:"),
+        &kernel.elf,
+    )?;
+    qemu::expect_marker(
+        &outcome,
+        "init: posix-procs ended: exit code 0, not restarted",
+    )?;
+    let settles = settle_verdict(&outcome.lines)?;
+    println!("posix-spawn-churn steps: {settles} settle waits, none ended at its deadline");
+    Ok(())
+}
+
+/// The lines `posix-process: reaper waited ... ended by W` of a churn: how many there are, and
+/// an error for none or for one that ended at its deadline.
+fn settle_verdict(lines: &[String]) -> Result<usize, String> {
+    let settles: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("posix-process: reaper waited "))
+        .collect();
+    if let Some(late) = settles.iter().find(|l| l.contains("ended by deadline")) {
+        return Err(format!("a settle wait ended at its deadline: {late}"));
+    }
+    if settles.is_empty() {
+        return Err("no line of a settle wait of the reaper".to_owned());
+    }
+    Ok(settles.len())
+}
+
 /// The share of thread numbers of the process service (kernel spec 7.5,
 /// #354): the probe of POSIX processes in its role `shares` makes threads
 /// until pthread_create says EAGAIN, finds fork and posix_spawn refused with
@@ -14443,6 +14503,7 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
 /// The widest of the lines `service gap: T kind K G ticks of A` that `rt`
 /// prints (feature `step-stats`) when the gap between the clock and the CPU
 /// time of a step, less its waits, grows: (tag, kind, gap, whole step).
+/// The steps in which a budget ran out print `service gap spent:` and are not read here.
 fn widest_gap(lines: &[String]) -> Option<(String, usize, u64, u64)> {
     lines
         .iter()
@@ -17149,6 +17210,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_interrupt_on(false, Some(&qemu::VIRT_EL2))
         }),
         job("posix-spawn-churn", || posix_spawn_churn_probe(&qemu::VIRT)),
+        job("posix-spawn-churn steps", || {
+            posix_spawn_churn_steps_probe(&qemu::VIRT)
+        }),
         job("posix-shares", || posix_shares_probe(&qemu::VIRT)),
         job("posix-shares smp 4", || {
             qemu::on_cpus(SMP_CPUS, || posix_shares_probe(&qemu::VIRT))

@@ -550,6 +550,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-map EL2", 73),
     ("posix-interrupt EL2", 10),
     ("posix-spawn-churn", 75),
+    ("posix-spawn-churn steps", 75),
     ("posix-map", 38),
     ("posix-map big", 69),
     ("posix-so", 48),
