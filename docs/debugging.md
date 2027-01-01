@@ -159,10 +159,6 @@ A debugger that stops init stops the feed, and the machine starts again. The sam
 
 `cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or test.
 
-## The digests of the files on the ESP
-
-Before the start the loader checks the bytes of `\stafeto\Image` and `\stafeto\boot.img` against `\stafeto\sha256`, which the builder of the disk writes beside them in the form of `sha256sum`. A read of the firmware can answer with success and wrong bytes (stafeto#1849, stafeto#1874). A file that differs, or a list with no line for it, refuses the start with a line that names the file: `efi-loader: refused: stafeto\boot.img: its SHA-256 differs from the line in stafeto\sha256`. A file changed by hand needs its line written again: `sha256sum Image boot.img > sha256` in that directory. The check is against accidents: whoever can write the ESP writes the list too.
-
 ### Starts in a row
 
 The EFI loader (EC2 and every other machine it boots) counts the starts that did not last. It keeps the number of the start and its time in the UEFI variable `StafetoStarts` (vendor `bfca387e-d694-4ebc-98c2-b865077d9658`, 16 bytes, read by the boot services alone), so nothing is written to a disk. A start more than 10 minutes after the one before it is number 1 again. The count needs no help from the running system. A restart by hand counts like a failure: the loader has no way to tell them apart.
@@ -181,6 +177,12 @@ The loader prints `efi-loader: start N in a row, mode M`, with a line before eac
 To start the count again, let the system run for more than 10 minutes and restart it. Where you cannot get in, stop the instance, wait more than 10 minutes and start it; this works also where the firmware does not keep the variable, since the count is 1 then anyway. In the safe mode, do not restart more often than that either: the start after a ninth or later safe one asks for the console alone, which has no network. With the console alone, the system restarts by itself after 11 minutes, so that the next start is a normal one.
 
 A failure that comes less often than once in 10 minutes is never counted. A clock that does not move over a pause makes that start number 1. Without a time from the firmware, with a variable of another shape, or with a store that refuses the write, the start is a normal one. A machine that boots the kernel directly (`-kernel`, the Raspberry Pi 5) has no count. `cargo xtask efi-ladder` runs the ladder under edk2 with a short window and short pauses, and `cargo xtask efi-ladder break` checks that each planted break is caught.
+
+## The digests of the files on the ESP
+
+Before the start the loader checks the bytes of `\stafeto\Image` and `\stafeto\boot.img` against `\stafeto\sha256`, which the builder of the disk writes beside them in the form of `sha256sum`. A read of the firmware can answer with success and wrong bytes (stafeto#1849, stafeto#1874). At the first file that differs, or a list with no line for it, the loader connects the drivers of the volume again and reads all three files once more: a stall of the disk can leave a stale page of the firmware's cache with no error. The second failure refuses the start with a line that names the file: `efi-loader: refused: stafeto\boot.img: its SHA-256 differs from the line in stafeto\sha256`. A file changed by hand needs its line written again: `sha256sum Image boot.img > sha256` in that directory. The check is against accidents: whoever can write the ESP writes the list too.
+
+Nothing checks `\EFI\BOOT\BOOTAA64.EFI` itself, which the firmware reads through the same cache. A refused start comes before the count of the starts, so the boot counter leaves it out.
 
 ## A service is reported silent
 

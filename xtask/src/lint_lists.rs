@@ -12,6 +12,10 @@ pub const EFI_LOADER_LINT_FEATURES: &[&str] = &[
     "probe-reconnect-fails-once",
     "probe-reconnect-fails-stays",
     "break-no-read-repeat",
+    "probe-stale-page",
+    "break-no-digest",
+    "break-no-reconnect",
+    "break-no-second-look",
 ];
 
 /// The packages `ci_lints` checks as one command with `SERVICE_LINT_FEATURES`.

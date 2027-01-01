@@ -34,14 +34,16 @@ pub(super) fn rows(a: &Artifacts) -> Result<(), String> {
     const DIFFERS: &str = r"efi-loader: refused: stafeto\boot.img: its SHA-256 differs";
     let lines = run(a, &[])?;
     let has = |words: &str| lines.iter().any(|l| l.contains(words));
-    if !has(REPEAT) || !lines.iter().any(|l| l == crate::SHELL_CONNECTED) {
+    if !has(REPEAT) || has(super::AGAIN) || !lines.iter().any(|l| l == crate::SHELL_CONNECTED) {
         return Err(format!(
             "a stalled read of the disk: the loader did not read again and start the system: {:?}",
             loader_lines(&lines)
         ));
     }
     println!("a stalled read of the disk: the loader reads again and the system comes up");
-    let lines = run(a, &["break-no-reconnect"])?;
+    // The second look is off too: its reads of the whole files push the stale page out of the
+    // cache by themselves.
+    let lines = run(a, &["break-no-reconnect", "break-no-second-look"])?;
     if lines.iter().any(|l| l == crate::SHELL_CONNECTED)
         || !lines.iter().any(|l| l.contains(DIFFERS))
     {

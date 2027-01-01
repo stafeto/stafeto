@@ -56,6 +56,11 @@ break-ebs-retry = []
 break-no-digest = []
 # A repeat after a time-out asks the volume as it is, with no reconnect of its drivers.
 break-no-reconnect = []
+# A file that differs from its digest refuses the start at once, with no second read.
+break-no-second-look = []
+# A page of boot.img that reads with a changed byte and no error until the drivers of the volume
+# are connected again (`cargo xtask efi-breaks`).
+probe-stale-page = []
 break-clean = []
 break-merge = ["firmware-tree/break-merge"]
 break-spcr = ["firmware-tree/break-spcr"]
