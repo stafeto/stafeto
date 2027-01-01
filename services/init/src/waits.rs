@@ -86,7 +86,10 @@ pub enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gate {
     waits: &'static [Wait],
+    /// The wait is met or settled: READY came, or the service ended before it.
     ready: [bool; WAITS_MAX],
+    /// The first service that ended before its READY.
+    over: Option<&'static str>,
     opened: u64,
 }
 
@@ -103,21 +106,18 @@ impl Gate {
         let mut gate = Gate {
             waits: record.waits,
             ready: [false; WAITS_MAX],
+            over: None,
             opened: now,
         };
         for (i, wait) in record.waits.iter().enumerate() {
             match standing(wait.service) {
                 Standing::Ready | Standing::Gone => gate.ready[i] = true,
-                Standing::Over => {
-                    return Err(Release::Ended {
-                        service: wait.service,
-                    });
-                }
+                Standing::Over => gate.settle_over(i),
                 Standing::NotReady => {}
             }
         }
         match gate.met() {
-            true => Err(Release::Ready),
+            true => Err(gate.release()),
             false => Ok(gate),
         }
     }
@@ -144,6 +144,20 @@ impl Gate {
         self.ready[..self.waits.len()].iter().all(|&r| r)
     }
 
+    /// The wait at `i` ends with no READY to come.
+    fn settle_over(&mut self, i: usize) {
+        self.ready[i] = true;
+        self.over.get_or_insert(self.waits[i].service);
+    }
+
+    /// Why a record whose waits are all settled starts.
+    fn release(&self) -> Release {
+        match self.over {
+            Some(service) => Release::Ended { service },
+            None => Release::Ready,
+        }
+    }
+
     fn position(&self, service: &str) -> Option<usize> {
         self.waits.iter().position(|w| w.service == service)
     }
@@ -156,20 +170,24 @@ impl Gate {
             self.ready[i] = true;
         }
         if self.met() {
-            Step::Start(Release::Ready)
+            Step::Start(self.release())
         } else {
             Step::Hold
         }
     }
 
     /// An instance of `service` ended: before its READY that is the end of
-    /// the wait, since no READY comes from a service that is gone (spec 5,
-    /// section 4); after it, nothing.
+    /// the wait for it, since no READY comes from a service that is gone (spec 5,
+    /// section 4); the other waits go on. After the READY, nothing.
     pub fn ended(&mut self, service: &str) -> Step {
         match self.position(service) {
-            Some(i) if !self.ready[i] => Step::Start(Release::Ended {
-                service: self.waits[i].service,
-            }),
+            Some(i) if !self.ready[i] => {
+                self.settle_over(i);
+                match self.met() {
+                    true => Step::Start(self.release()),
+                    false => Step::Hold,
+                }
+            }
             _ => Step::Hold,
         }
     }
@@ -186,7 +204,7 @@ impl Gate {
                 service: wait.service,
                 deadline_ms: self.longest_unmet(),
             }),
-            None => Step::Start(Release::Ready),
+            None => Step::Start(self.release()),
         }
     }
 }
@@ -314,6 +332,29 @@ mod tests {
                 service: "blk",
                 deadline_ms: 10_000
             })
+        );
+    }
+
+    /// The end of one service leaves the waits for the others: the record starts when each is
+    /// settled, and the line names the one that ended.
+    #[test]
+    fn an_end_settles_its_own_wait_alone() {
+        let mut two = open(WAIT_TWO, 0);
+        assert_eq!(two.ended("blk"), Step::Hold);
+        assert_eq!(
+            two.ready("pkgd"),
+            Step::Start(Release::Ended { service: "blk" })
+        );
+        let record = waiter(WAIT_TWO);
+        let mut gate = Gate::open(&record, 0, |s| match s {
+            "blk" => Standing::Over,
+            _ => Standing::NotReady,
+        })
+        .unwrap();
+        assert_eq!(gate.deadline(), 30_000 * MS);
+        assert_eq!(
+            gate.ready("pkgd"),
+            Step::Start(Release::Ended { service: "blk" })
         );
     }
 
