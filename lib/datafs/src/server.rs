@@ -1145,12 +1145,11 @@ impl Server {
                 Ok(())
             };
             // What was written to a file with no name left goes with it.
-            let closed = if n.orphan && !cfg!(feature = "break-datafs-orphan-copied") {
+            if n.orphan && !cfg!(feature = "break-datafs-orphan-copied") {
                 fs.discard(File(n.slot))
             } else {
                 synced.and(fs.close(File(n.slot)))
-            };
-            closed
+            }
         };
         // A step of the copy of the tail failed and the rewrite is lost: the close says so.
         let closed = match n.tail_err {
