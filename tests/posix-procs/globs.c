@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -27,12 +28,14 @@ static void expect(const char *what, int got, int want) {
  * other than ENOENT with its path. */
 static int glob_refused, glob_calls;
 static char glob_refused_path[400];
+static size_t glob_refused_length;
 
 static int glob_error(const char *path, int error) {
     glob_calls++;
     if (error != ENOENT) {
         glob_refused = error;
         snprintf(glob_refused_path, sizeof glob_refused_path, "%s", path);
+        glob_refused_length = strlen(path);
     }
     return 0;
 }
@@ -124,15 +127,18 @@ static const char *const glob_dirs[] = {"/tmp/g", "/tmp/g/search", "/tmp/g/searc
                                         "/tmp/g/search/open/d", "/tmp/g/closed", "/tmp/g/listed",
                                         "/tmp/g/links",
                                         "/tmp/g/shapes", "/tmp/g/shapes/sub", "/tmp/g/part",
-                                        "/tmp/g/part/a", "/tmp/g/part/b"};
+                                        "/tmp/g/part/a", "/tmp/g/part/b", "/tmp/g/mid",
+                                        "/tmp/g/mid/.h", "/tmp/g/mid/v"};
 static const mode_t glob_modes[] = {0755, 0711, 0755, 0755, 0700, 0744, 0755,
-                                   0755,     0755,  0755, 0755, 0700};
+                                   0755,     0755,  0755, 0755, 0700, 0755, 0755, 0755};
 static const char *const glob_files[] = {"/tmp/g/search/plain",       "/tmp/g/search/open/a.txt",
                                          "/tmp/g/search/open/b.txt", "/tmp/g/search/open/x\\y",
                                          "/tmp/g/closed/f",          "/tmp/g/listed/f",
                                          "/tmp/g/search/open/[",      "/tmp/g/shapes/file",
                                          "/tmp/g/shapes/.hidden",    "/tmp/g/shapes/sub/in",
-                                         "/tmp/g/part/a/x",          "/tmp/g/part/b/x"};
+                                         "/tmp/g/part/a/x",          "/tmp/g/part/b/x",
+                                         "/tmp/g/mid/.h/x",          "/tmp/g/mid/v/x",
+                                         "/tmp/g/mid/v/n\xff"};
 static const char *const glob_links[][2] = {{"/tmp/g/nowhere", "/tmp/g/search/dangling"},
                                             {"/tmp/g/search/loop", "/tmp/g/search/loop"},
                                             {"/tmp/g/nowhere", "/tmp/g/links/dangling"},
@@ -245,6 +251,30 @@ int main(void) {
     expect_glob("/tmp/g/shapes/?hidden", GLOB_PERIOD, 0, "/tmp/g/shapes/.hidden ");
     expect_glob("/tmp/g/shapes/.h*", 0, 0, "/tmp/g/shapes/.hidden ");
 
+    /* An escaped period is a period; a bracket is none. */
+    expect_glob("/tmp/g/shapes/\\.h*", 0, 0, "/tmp/g/shapes/.hidden ");
+    expect_glob("/tmp/g/shapes/\\.h*", GLOB_NOESCAPE, GLOB_NOMATCH, "");
+    expect_glob("/tmp/g/shapes/[!a]hidden", 0, GLOB_NOMATCH, "");
+    expect_glob("/tmp/g/shapes/[!a]hidden", GLOB_PERIOD, 0, "/tmp/g/shapes/.hidden ");
+    /* A wildcard in the middle enters no hidden directory without GLOB_PERIOD. */
+    expect_glob("/tmp/g/mid/*/x", 0, 0, "/tmp/g/mid/v/x ");
+    expect_glob("/tmp/g/mid/*/x", GLOB_PERIOD, 0, "/tmp/g/mid/.h/x /tmp/g/mid/v/x ");
+    /* A name that is no UTF-8 is matched and looked up as its bytes. */
+    expect_glob("/tmp/g/mid/v/n*", 0, 0, "/tmp/g/mid/v/n\xff ");
+    expect_glob("/tmp/g/mid/v/n\xff", 0, 0, "/tmp/g/mid/v/n\xff ");
+
+    /* "." components are entered with no lookup: the walk stops where the path passes PATH_MAX. */
+    static char deep[8000] = "/tmp/g/shapes/";
+    size_t at = strlen(deep);
+    for (int i = 0; i < 3000; i++, at += 2) memcpy(deep + at, "./", 2);
+    strcpy(deep + at, "file");
+    expect_glob(deep, 0, GLOB_NOMATCH, "");
+    expect("errfunc of a path past PATH_MAX", glob_refused, ENAMETOOLONG);
+    if (glob_refused_length < PATH_MAX || glob_refused_length > PATH_MAX + 1) {
+        printf("posix-procs: glob stopped a deep pattern at %zu bytes\n", glob_refused_length);
+        failures++;
+    }
+
     /* No match and a dangling link are no errors. */
     expect_glob_quiet("/tmp/g/shapes/zz*", GLOB_ERR, GLOB_NOMATCH, "");
     expect_glob_quiet("/tmp/g/shapes/*/zz*", GLOB_ERR, GLOB_NOMATCH, "");
@@ -265,11 +295,15 @@ int main(void) {
 
     expect("chdir for glob", chdir("/tmp/g/search/open"), 0);
     expect_glob("../../*", 0, 0,
-                "../../closed ../../links ../../listed ../../part ../../search ../../shapes ");
+                "../../closed ../../links ../../listed ../../mid ../../part ../../search "
+                "../../shapes ");
 
     expect("chdir for glob", chdir("/tmp/g/search"), 0);
     expect_glob("open/?.txt", 0, 0, "open/a.txt open/b.txt ");
     expect_glob("plain", 0, 0, "plain ");
+    /* The current directory is "." to errfunc. */
+    expect_glob("*", 0, GLOB_NOMATCH, "");
+    expect_glob_refused("the current directory", EACCES, ".");
 
     expect("seteuid(0) after glob", seteuid(0), 0);
     expect("chdir back", chdir("/"), 0);
