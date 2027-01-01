@@ -21,7 +21,13 @@
 //! CLONE again (`netd::identify` says who takes the places of the queue). In
 //! an image with no process service there is no such thread and no user to
 //! count by.
+//!
+//! A right to a port is vouched for the same way (#1848). The client of a
+//! bind does not repeat its request, so the instance keeps the reply
+//! (`ports_wait`), and this thread tells the instance when the answer is
+//! there (`VOUCHED`), a refusal included.
 
+use crate::switch;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use netd::identify::{ASKS, DONE, FREE, Place, QUEUED, STALE_NS, Waiting, Who, may_wait};
 use netd::switchlogic::tables::MAX_INSTANCES;
@@ -39,6 +45,10 @@ const BUFFER: usize = abi::INIT_MSGBUF as usize + (2 + MAX_INSTANCES) * 4096;
 /// Where the thread maps the process service's page of the credentials
 /// generations, read-only, above the boot data's window.
 const GENERATIONS_AT: usize = 0x17_0000_0000;
+
+/// The bit of the notification that tells an instance of an answer to a
+/// request whose reply it keeps. It is no step: `maintenance` takes it.
+pub const VOUCHED: u64 = 4096;
 
 /// The level of the thread: it asks the process service beside the instances
 /// and above the programs.
@@ -67,6 +77,11 @@ struct Slot {
     /// The label of the session, 0 once it went.
     label: AtomicU64,
     charged: AtomicU32,
+    /// The instance keeps the reply of the request (`ask_for_reply`): the
+    /// answer stays until it is taken, whatever its age, and may say no.
+    replies: AtomicU32,
+    refused: AtomicU32,
+    euid: AtomicU32,
     /// The identity handle, the thread's to close once it is queued.
     identity: AtomicU64,
     uid: AtomicU32,
@@ -83,6 +98,9 @@ static QUEUE: [Slot; ASKS] = [const {
         instance: AtomicU32::new(0),
         label: AtomicU64::new(0),
         charged: AtomicU32::new(0),
+        replies: AtomicU32::new(0),
+        refused: AtomicU32::new(0),
+        euid: AtomicU32::new(0),
         identity: AtomicU64::new(0),
         uid: AtomicU32::new(0),
         index: AtomicU32::new(0),
@@ -130,7 +148,7 @@ pub fn start(
             core::mem::forget(thread)
         }
         _ => {
-            STATE.store(ABSENT, Ordering::Release);
+            STATE.store(ABSENT, Ordering::SeqCst);
             rt::println!(
                 "net: no thread to register the root; set-ID starts are refused until it is registered"
             );
@@ -145,8 +163,7 @@ extern "C" fn run(_: u64) -> ! {
     let channel = Handle::<Channel>::borrowed(abi::Handle(CHANNEL.load(Ordering::Acquire)));
     let level = LEVEL.load(Ordering::Acquire) as u8;
     if !rt::roots::keep_until(&parent, &channel, proto_net::ROOT, OWN_LEVEL, level, "net") {
-        STATE.store(ABSENT, Ordering::Release);
-        sys::thread_exit()
+        give_up()
     }
     serve(&parent)
 }
@@ -156,13 +173,9 @@ extern "C" fn run(_: u64) -> ! {
 fn serve(parent: &Handle<Channel>) -> ! {
     let waits = sys::channel_create(OWN_LEVEL)
         .and_then(|own| Waiter::new(&own, 0, OWN_LEVEL).map(|timer| (own, timer)));
-    let Ok((own, timer)) = waits else {
-        STATE.store(ABSENT, Ordering::Release);
-        sys::thread_exit()
-    };
+    let Ok((own, timer)) = waits else { give_up() };
     let Ok(wake) = sys::handle_duplicate(&own, Rights::NOTIFY) else {
-        STATE.store(ABSENT, Ordering::Release);
-        sys::thread_exit()
+        give_up()
     };
     let mut retry = Retry::new();
     let notary = loop {
@@ -184,6 +197,56 @@ fn serve(parent: &Handle<Channel>) -> ! {
         }
         // Any notification says that the queue has a new request.
         let _ = sys::receive(&own);
+    }
+}
+
+/// No user can be named: the thread ends. The replies that wait for it are
+/// told no.
+fn give_up() -> ! {
+    STATE.store(ABSENT, Ordering::SeqCst);
+    for slot in &QUEUE {
+        if slot.replies.load(Ordering::SeqCst) != 0
+            && let Some(there) = slot.place.start_asking()
+        {
+            drop(Handle::<Channel>::from_raw(abi::Handle(
+                slot.identity.load(Ordering::Acquire),
+            )));
+            tell(slot, there, None);
+        }
+    }
+    sys::thread_exit()
+}
+
+/// Ends a request whose reply an instance keeps with what the process service
+/// said, and tells that instance.
+fn tell(slot: &Slot, there: bool, who: Option<Who>) {
+    slot.refused
+        .store(u32::from(who.is_none()), Ordering::Relaxed);
+    if let Some(who) = who {
+        put(slot, who);
+    }
+    let instance = slot.instance.load(Ordering::Relaxed) as usize;
+    slot.place.finish(there);
+    if there {
+        switch::INNER.lanes[instance].poke(VOUCHED);
+    }
+}
+
+fn put(slot: &Slot, who: Who) {
+    slot.uid.store(who.uid, Ordering::Relaxed);
+    slot.euid.store(who.euid, Ordering::Relaxed);
+    slot.index.store(who.index, Ordering::Relaxed);
+    slot.generation.store(who.generation, Ordering::Relaxed);
+    slot.loader.store(u32::from(who.loader), Ordering::Relaxed);
+}
+
+fn get(slot: &Slot) -> Who {
+    Who {
+        uid: slot.uid.load(Ordering::Relaxed),
+        euid: slot.euid.load(Ordering::Relaxed),
+        index: slot.index.load(Ordering::Relaxed),
+        generation: slot.generation.load(Ordering::Relaxed),
+        loader: slot.loader.load(Ordering::Relaxed) != 0,
     }
 }
 
@@ -221,13 +284,17 @@ fn answer(notary: &Handle<Channel>, slot: &Slot) {
     };
     let identity: Handle<Channel> =
         Handle::from_raw(abi::Handle(slot.identity.load(Ordering::Acquire)));
-    let who = there.then(|| vouch(notary, &identity)).flatten();
-    drop(identity);
+    // The handle goes with the question, or closes here: a client may send a copy that
+    // cannot be copied again.
+    if there && slot.replies.load(Ordering::SeqCst) != 0 {
+        slow_vouch(OWN_LEVEL);
+    }
+    let who = there.then(|| vouch(notary, identity)).flatten();
+    if slot.replies.load(Ordering::SeqCst) != 0 {
+        return tell(slot, there, who);
+    }
     if let Some(who) = who {
-        slot.uid.store(who.uid, Ordering::Relaxed);
-        slot.index.store(who.index, Ordering::Relaxed);
-        slot.generation.store(who.generation, Ordering::Relaxed);
-        slot.loader.store(u32::from(who.loader), Ordering::Relaxed);
+        put(slot, who);
         slot.done_ns
             .store(time::ticks_to_ns(time::now()), Ordering::Relaxed);
     }
@@ -236,18 +303,34 @@ fn answer(notary: &Handle<Channel>, slot: &Slot) {
 
 /// What the process service says of the process whose identity session
 /// `identity` is a copy of; None for any other channel.
-fn vouch(notary: &Handle<Channel>, identity: &Handle<Channel>) -> Option<Who> {
-    let copy = sys::handle_duplicate(identity, Rights::NOTIFY | Rights::TRANSFER).ok()?;
+fn vouch(notary: &Handle<Channel>, identity: Handle<Channel>) -> Option<Who> {
     let request = proto_process::Method::Vouch.header().bytes();
-    let reply = sys::send_handles(notary, &request, [copy.erase()]).ok()?;
+    let reply = sys::send_handles(notary, &request, [identity.erase()]).ok()?;
     let mut buffer = [0; MESSAGE_MAX];
     let who = proto_process::WhoReply::read(reply.bytes(&mut buffer)).ok()?;
     Some(Who {
         uid: who.credentials.uid,
+        euid: who.credentials.euid,
         index: who.index,
         generation: who.generation,
         loader: who.loader.is_some(),
     })
+}
+
+/// `probe-slow-vouch`: a question about a right to a port takes 50 ms, as a question to the
+/// process service does once the budget of that service is spent (`cargo xtask posix-net bind-flood`).
+pub fn slow_vouch(level: u8) {
+    if !cfg!(feature = "probe-slow-vouch") {
+        return;
+    }
+    let Ok(own) = sys::channel_create(level) else {
+        return;
+    };
+    let Ok(timer) = Waiter::new(&own, 0, level) else {
+        return;
+    };
+    let deadline = time::ticks_to_ns(time::now()).saturating_add(50_000_000);
+    while let Ok(Waited::Got(_)) = timer.receive_until(&own, deadline) {}
 }
 
 /// Whether a user can be named (`UNKNOWN`, `ABSENT` or `READY`).
@@ -275,6 +358,7 @@ fn free_stale() {
     for slot in &QUEUE {
         let word = slot.place.word();
         if Place::phase(word) == DONE
+            && slot.replies.load(Ordering::Relaxed) == 0
             && now.saturating_sub(slot.done_ns.load(Ordering::Relaxed)) >= STALE_NS
         {
             let _ = slot.place.free_done(word);
@@ -282,21 +366,62 @@ fn free_stale() {
     }
 }
 
-/// Queues the identity of the session `label` of `instance`, charged to
-/// `charged`, when it may wait (`netd::identify`); the handle closes when it
-/// may not.
+/// Queues the identity of the CLONE of the session `label` of `instance`,
+/// charged to `charged`, when it may wait (`netd::identify`); the handle
+/// closes when it may not.
 pub fn ask(instance: u8, label: u64, charged: u32, identity: Handle<Channel>) {
+    let _ = queue(instance, label, charged, identity, false);
+}
+
+/// Why a request whose reply is kept takes no place.
+pub enum Refusal {
+    /// The queue, or the share of the user in it, is full.
+    Full,
+    /// No user can be named here.
+    Absent,
+}
+
+/// `ask` for a request whose reply the instance keeps: the place of the
+/// queue, which `answered` is asked for after `VOUCHED`.
+pub fn ask_for_reply(
+    instance: u8,
+    label: u64,
+    charged: u32,
+    identity: Handle<Channel>,
+) -> Result<usize, Refusal> {
+    if state() == ABSENT {
+        return Err(Refusal::Absent);
+    }
+    let at = queue(instance, label, charged, identity, true).ok_or(Refusal::Full)?;
+    // The thread may have given up between the two looks: whoever takes the
+    // place from its queue answers it (`give_up`).
+    let slot = &QUEUE[at];
+    if STATE.load(Ordering::SeqCst) == ABSENT && slot.place.start_asking().is_some() {
+        drop(Handle::<Channel>::from_raw(abi::Handle(
+            slot.identity.load(Ordering::Acquire),
+        )));
+        slot.place.finish(false);
+        return Err(Refusal::Absent);
+    }
+    Ok(at)
+}
+
+fn queue(
+    instance: u8,
+    label: u64,
+    charged: u32,
+    identity: Handle<Channel>,
+    replies: bool,
+) -> Option<usize> {
     free_stale();
-    let Some((at, slot)) = QUEUE
+    let (at, slot) = QUEUE
         .iter()
         .enumerate()
-        .find(|(_, slot)| slot.place.claim())
-    else {
-        return;
-    };
+        .find(|(_, slot)| slot.place.claim())?;
     slot.instance.store(u32::from(instance), Ordering::Relaxed);
     slot.label.store(label, Ordering::SeqCst);
     slot.charged.store(charged, Ordering::Relaxed);
+    slot.replies.store(u32::from(replies), Ordering::SeqCst);
     // Two instances that fill places at once may each see the other's and
     // refuse, never both take one past a bound by more than the other's.
     let others = QUEUE
@@ -307,15 +432,17 @@ pub fn ask(instance: u8, label: u64, charged: u32, identity: Handle<Channel>) {
             instance: other.instance.load(Ordering::Relaxed) as u8,
             label: other.label.load(Ordering::Relaxed),
             charged: other.charged.load(Ordering::Relaxed),
+            once: other.replies.load(Ordering::Relaxed) == 0,
         });
     let asking = Waiting {
         instance,
         label,
         charged,
+        once: !replies,
     };
     if !may_wait(others, asking) {
         slot.place.filled(FREE);
-        return;
+        return None;
     }
     slot.identity
         .store(identity.into_raw().0, Ordering::Release);
@@ -324,6 +451,7 @@ pub fn ask(instance: u8, label: u64, charged: u32, identity: Handle<Channel>) {
     if wake != 0 {
         let _ = sys::notify(&Handle::<Channel>::borrowed(abi::Handle(wake)), 1);
     }
+    Some(at)
 }
 
 /// Whether `slot` holds a request of the session `label` of `instance`.
@@ -337,18 +465,29 @@ fn of(slot: &Slot, instance: u8, label: u64) -> bool {
 pub fn take(instance: u8, label: u64) -> Option<Who> {
     QUEUE.iter().find_map(|slot| {
         let word = slot.place.word();
-        if Place::phase(word) != DONE || !of(slot, instance, label) {
+        if Place::phase(word) != DONE
+            || slot.replies.load(Ordering::Relaxed) != 0
+            || !of(slot, instance, label)
+        {
             return None;
         }
-        let who = Who {
-            uid: slot.uid.load(Ordering::Relaxed),
-            index: slot.index.load(Ordering::Relaxed),
-            generation: slot.generation.load(Ordering::Relaxed),
-            loader: slot.loader.load(Ordering::Relaxed) != 0,
-        };
+        let who = get(slot);
         // Another instance may have given the answer up as stale meanwhile.
         slot.place.free_done(word).then_some(who)
     })
+}
+
+/// The answer for the place `at` that the request of the session `label` of
+/// `instance` took (`ask_for_reply`), which leaves the queue with it; None
+/// while there is none, Some(None) when the process service refused.
+pub fn answered(at: usize, instance: u8, label: u64) -> Option<Option<Who>> {
+    let slot = &QUEUE[at];
+    let word = slot.place.word();
+    if Place::phase(word) != DONE || !of(slot, instance, label) {
+        return None;
+    }
+    let who = (slot.refused.load(Ordering::Relaxed) == 0).then(|| get(slot));
+    slot.place.free_done(word).then_some(who)
 }
 
 /// The session `label` of `instance` went: its places of the queue go.

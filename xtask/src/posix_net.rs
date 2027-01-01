@@ -116,6 +116,10 @@ pub const SOLO: &str = "instances";
 /// service (#1837), `cargo xtask posix-net flood-fork`.
 const FLOOD_FORK: &str = "flood-fork";
 
+/// The check of the network measured beside a flood of binds with SO_REUSEPORT (#1848), which
+/// runs alone, in an image whose netd takes 50 ms to learn a right to a port.
+const BIND_FLOOD: &str = "bind-flood";
+
 /// The image of the run with the counted steps of the network service and
 /// the pipe service (the passes of SCM_RIGHTS wait there).
 const STEPS_IMAGE: &str = "boot-posix-net-steps.img";
@@ -184,8 +188,11 @@ fn checks(
     // of the list of the full run).
     let wanted: Vec<&str> = if only.as_deref() == Some(SOLO) {
         vec![SOLO]
-    } else if only.as_deref() == Some(FLOOD_FORK) {
-        vec![FLOOD_FORK]
+    } else if let Some(alone) = [FLOOD_FORK, BIND_FLOOD]
+        .into_iter()
+        .find(|&name| only.as_deref() == Some(name))
+    {
+        vec![alone]
     } else {
         CHECKS
             .iter()
@@ -243,6 +250,12 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if args == [FLOOD_FORK] {
         return flood_fork_smp();
     }
+    if args == [BIND_FLOOD] {
+        return bind_flood();
+    }
+    if args == ["bind-flood-break"] {
+        return bind_flood_break();
+    }
     if args == ["stale-asks-break"] {
         return stale_asks_break();
     }
@@ -295,6 +308,59 @@ fn clone_break_programs() -> &'static [crate::ImageProgram] {
         }
         programs
     })
+}
+
+/// The programs of `bind-flood`: netd's question about a right to a port takes 50 ms. The
+/// image keeps the name of the network image, which says what goes into it beside the programs.
+fn bind_flood_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| with_netd(&["instances-2", "probe-slow-vouch"]))
+}
+
+/// The programs of its break: the loop of netd itself waits for the process service at a bind.
+fn bind_break_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| with_netd(&["instances-2", "probe-slow-vouch", "break-net-bind-vouch"]))
+}
+
+/// The programs of the network image with netd's features `features`.
+fn with_netd(features: &'static [&'static str]) -> Vec<crate::ImageProgram> {
+    let mut programs = net::programs().to_vec();
+    for program in &mut programs {
+        if program.0 == "netd" {
+            program.3 = features;
+        }
+    }
+    programs
+}
+
+fn run_bind_flood(programs: &'static [crate::ImageProgram]) -> Result<(), String> {
+    probe_image(
+        &qemu::VIRT,
+        false,
+        Some(BIND_FLOOD.to_owned()),
+        (net::IMAGE, programs),
+    )
+}
+
+/// `bind-flood`: the network answers beside the binds that wait.
+pub fn bind_flood() -> Result<(), String> {
+    run_bind_flood(bind_flood_programs())
+}
+
+/// The deliberate break `break-net-bind-vouch`: a call that asks nobody waits behind the binds
+/// that wait for the process service.
+pub fn bind_flood_break() -> Result<(), String> {
+    match run_bind_flood(bind_break_programs()) {
+        Err(why) if why.contains("bind-flood failed: late <= BIND_LATE_MOST") => {
+            println!("posix-net bind-flood break: {why}");
+            Ok(())
+        }
+        Err(why) => Err(format!(
+            "the break of bind-flood failed in another way: {why}"
+        )),
+        Ok(()) => Err("the break of bind-flood passed".to_owned()),
+    }
 }
 
 /// `clone-share` on two CPUs: the flood and the forks on the instance of the second one, away

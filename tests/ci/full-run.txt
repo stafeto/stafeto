@@ -588,6 +588,8 @@ lane 0: posix-net clone-share break
 lane 0: posix-net stale-asks break
 lane 0: posix-net moved-asks break
 lane 0: posix-net flood-fork smp 4
+lane 0: posix-net bind-flood
+lane 0: posix-net bind-flood break
 lane 0: fstack-probe
 lane 0: fast-probe
 lane 0: fast-probe break-look

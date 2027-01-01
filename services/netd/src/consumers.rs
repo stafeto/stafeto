@@ -12,6 +12,7 @@
 //! frames, and what it sends is checked by the switch. PORT_HOLD takes the superuser for
 //! ports below 1024, once, at the call, as BIND does.
 
+use crate::asked::Asked;
 use crate::net::{Client, Net};
 use crate::switch;
 use crate::{Driver, dma};
@@ -25,7 +26,7 @@ use netd::switchlogic::commands::{Back, Command};
 use netd::switchlogic::tables::{BLOCK_PORTS, Blocks, Both, MAX_CONSUMERS};
 use proto_net::switch::{self as sw, Attached};
 use proto_net::{Config, code};
-use proto_wire::Status;
+use proto_wire::{Status, Writer};
 use rt::handle::{Channel, Handle, Memory, MsiDevice, Outgoing};
 use rt::service::{Answer, Pending, Request, Session};
 use rt::sys;
@@ -464,11 +465,30 @@ impl Driver<'_> {
             let Ok(identity) = r.handles.take::<Channel>(0) else {
                 return refuse(proto_net::NOT_ALLOWED);
             };
+            if !cfg!(feature = "break-net-bind-vouch") {
+                let asked = Asked::PortHold(hold);
+                return self
+                    .inst
+                    .net
+                    .ask_for_right(s, r, identity, asked, proto_net::NO_BUFFERS);
+            }
             let Some(uid) = self.inst.net.vouch(identity) else {
                 return refuse(proto_net::NOT_ALLOWED);
             };
             uid
         };
+        self.port_hold_as(s, hold, tunnel, uid, r.reply())
+    }
+
+    /// PORT_HOLD for the user `uid`.
+    pub(crate) fn port_hold_as(
+        &mut self,
+        s: &mut Sess,
+        hold: sw::Hold,
+        tunnel: bool,
+        uid: u32,
+        reply: &mut Writer,
+    ) -> Answer {
         if hold.first < 1024 && uid != 0 {
             return refuse(proto_net::NOT_ALLOWED);
         }
@@ -577,7 +597,7 @@ impl Driver<'_> {
         self.inst.net.places.hold(place);
         s.data.held.add(place);
         s.data.tunnel_hold |= tunnel;
-        match sw::write_place_reply(self.inst.net.places.name(place), r.reply()) {
+        match sw::write_place_reply(self.inst.net.places.name(place), reply) {
             Ok(()) => Answer::Reply(Outgoing::new()),
             Err(status) => Answer::Status(status),
         }

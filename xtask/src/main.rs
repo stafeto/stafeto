@@ -4418,6 +4418,8 @@ commands:
   start-stack          check the direct call paths of spawn, exec and fork
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
   posix-net clone-share-smp   the users' shares of netd's clones on two CPUs
+  posix-net bind-flood        the network measured beside a flood of slow binds
+  posix-net bind-flood-break  netd waiting for the process service at a bind: it must fail
   posix-net clone-share-break netd with no share of a user: `clone-share` must fail
   posix-net stale-asks-break  netd keeps unread answers: `stale-asks` must fail
   posix-net moved-asks        sessions that keep asking with moved credentials do not stop a fork
@@ -18156,6 +18158,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // A second user forks beside a flood of the process service, whose budget (#1825) netd's
         // question about the user goes through.
         job("posix-net flood-fork smp 4", posix_net::flood_fork_smp),
+        job("posix-net bind-flood", posix_net::bind_flood),
+        job("posix-net bind-flood break", posix_net::bind_flood_break),
         // The TCP/IP stack of FreeBSD 15 (F-Stack) in a process, on its own
         // loopback: 16 MiB, 1 000 connections, its clock. Also in the group
         // `net`.

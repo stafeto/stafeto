@@ -577,6 +577,8 @@ pub struct Net {
     counter: u32,
     /// The interface's external address, when it has one.
     pub external: Option<[u8; 4]>,
+    /// The requests that wait for the process service to say whom a right to a port is for.
+    pub waits: crate::asked::Waits,
     /// The number of this instance, and the CPU it stands on.
     pub instance: u8,
     pub cpu: u8,
@@ -681,6 +683,7 @@ impl Net {
                 feature = "demand-record"
             ))]
             addr_of_mut!((*at).profile_due).write(false);
+            addr_of_mut!((*at).waits).write([const { None }; netd::identify::ASKS]);
             addr_of_mut!((*at).channel).write(Handle::borrowed(channel.raw()));
             addr_of_mut!((*at).external).write(None);
             addr_of_mut!((*at).instance).write(who);

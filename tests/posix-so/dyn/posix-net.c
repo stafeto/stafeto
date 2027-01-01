@@ -4335,6 +4335,97 @@ static void flood_fork(void)
 	REQUIRE(failed == 0);
 }
 
+/* ---------------------------------------------------------------- a flood of binds (#1848):
+ * user 1000 binds sockets with SO_REUSEPORT without a pause from several processes, each of
+ * which asks the process service whom the port is for. The image of this check has a network
+ * service that takes 50 ms to learn a right to a port. Beside the binds the superuser measures a call of that
+ * service that asks nobody, and binds a shared port itself. */
+enum { BINDERS = 4, BIND_SAMPLES = 100, BIND_LATE_US = 25000, BIND_LATE_MOST = BIND_SAMPLES / 20 };
+
+static void binder(int told, int port)
+{
+	struct sockaddr_in a = at(LOOPBACK, port);
+	int one = 1, said = 0;
+	for (;;) {
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0)
+			_exit(2);
+		if (bind(fd, (struct sockaddr *)&a, sizeof a) == 0) {
+			if (!said++ && write(told, "b", 1) != 1)
+				_exit(3);
+		} else if (errno != ENOBUFS) {
+			printf("posix-net: bind-flood failed: a binder's bind errno %d\n", errno);
+			fflush(stdout);
+			_exit(4);
+		}
+		close(fd);
+	}
+}
+
+static int by_value(const void *a, const void *b)
+{
+	long long x = *(const long long *)a, y = *(const long long *)b;
+	return x < y ? -1 : x > y;
+}
+
+static void bind_flood(void)
+{
+	int up[2];
+	REQUIRE(pipe(up) == 0);
+	pid_t children[BINDERS];
+	for (int i = 0; i < BINDERS; i++) {
+		children[i] = fork();
+		REQUIRE(children[i] >= 0);
+		if (children[i] == 0) {
+			close(up[0]);
+			if (setuid(1000) != 0)
+				_exit(3);
+			binder(up[1], 7600 + i);
+		}
+	}
+	close(up[1]);
+	/* A byte of each binder that has bound once. */
+	for (int i = 0; i < BINDERS; i++) {
+		char byte;
+		REQUIRE(read(up[0], &byte, 1) == 1);
+	}
+	close(up[0]);
+	int own = socket(AF_INET, SOCK_STREAM, 0);
+	REQUIRE(own >= 0);
+	static long long us[BIND_SAMPLES];
+	int late = 0;
+	for (int i = 0; i < BIND_SAMPLES; i++) {
+		struct timespec pause = { 0, 2000000 }, a, b;
+		nanosleep(&pause, NULL);
+		struct sockaddr_in name;
+		socklen_t len = sizeof name;
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		REQUIRE(getsockname(own, (struct sockaddr *)&name, &len) == 0);
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		us[i] = ((b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec)) / 1000;
+		late += us[i] > BIND_LATE_US;
+	}
+	/* The superuser binds a shared port beside the flood of one user. */
+	int one = 1;
+	struct sockaddr_in a = at(LOOPBACK, 7700);
+	REQUIRE(setsockopt(own, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) == 0);
+	REQUIRE(bind(own, (struct sockaddr *)&a, sizeof a) == 0);
+	close(own);
+	for (int i = 0; i < BINDERS; i++) {
+		int status = 0;
+		/* Each is alive still: a binder that met another error has ended. */
+		REQUIRE(waitpid(children[i], &status, WNOHANG) == 0);
+		REQUIRE(kill(children[i], SIGKILL) == 0);
+		REQUIRE(waitpid(children[i], &status, 0) == children[i] && WIFSIGNALED(status));
+	}
+	qsort(us, BIND_SAMPLES, sizeof us[0], by_value);
+	printf("posix-net: bind-flood note: getsockname beside the binds: median %lld us, p99 %lld us, most %lld us, %d of %d above %d us\n",
+	       us[BIND_SAMPLES / 2], us[BIND_SAMPLES * 99 / 100], us[BIND_SAMPLES - 1], late,
+	       BIND_SAMPLES, BIND_LATE_US);
+	fflush(stdout);
+	REQUIRE(late <= BIND_LATE_MOST);
+}
+
 /* Checks that run alone, in a process that has made no socket yet (named on the line). */
 static const struct {
 	const char *name;
@@ -4342,6 +4433,7 @@ static const struct {
 } SOLO[] = {
 	{ "instances", instances },
 	{ "flood-fork", flood_fork },
+	{ "bind-flood", bind_flood },
 };
 
 /* xtask takes each limit from the ABI or the service that owns it. */

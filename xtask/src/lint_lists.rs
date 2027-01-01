@@ -164,6 +164,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-msix-not-opened",
     "netd/break-idle-no-fence",
     "netd/break-net-clone-share",
+    "netd/break-net-bind-vouch",
+    "netd/probe-slow-vouch",
     "netd/break-net-stale-asks",
     "netd/break-net-moved-asks",
     "netd/break-gem-no-held",

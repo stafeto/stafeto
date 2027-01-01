@@ -34,6 +34,11 @@ break-net-stale-asks = []
 # moved since its answer is charged as one that never had an answer, and no count of asks moves it
 # to the sessions of no user (#1837).
 break-net-moved-asks = []
+# Deliberate breakage only (cargo xtask posix-net bind-flood-break): a bind, PORT_HOLD and CLAIM
+# wait for the process service in the loop of the instance (#1848).
+break-net-bind-vouch = []
+# Probe only (cargo xtask posix-net bind-flood): the question about a right to a port takes 50 ms.
+probe-slow-vouch = []
 boot-peers = ["dep:zeroize"]
 # Deliberate break (`cargo xtask net-curl break-udp-close-drop`): a datagram socket closed with
 # datagrams still in its buffer is let go of at once, and they are lost. net-curl catches it by the
