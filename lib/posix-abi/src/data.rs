@@ -1965,7 +1965,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
     }
     datawin::count_unleased(parts.unleased());
     match outcome {
-        Ok(()) => Ok((parts.finish(), parts.lapsed())),
+        Ok(()) => parts.finish().map(|n| (n, parts.lapsed())),
         Err(errno) => parts.failed(errno).map(|n| (n, false)),
     }
 }

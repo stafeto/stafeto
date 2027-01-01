@@ -29,6 +29,9 @@ break-posix-lapse-clears = []
 # again after another thread's sync.
 break-posix-stale-clears = []
 break-posix-unanswered-unmarked = []
+# `break-posix-short-unsynced`: a write with O_SYNC that ends short counts bytes that are not on
+# the disk (the host tests).
+break-posix-short-unsynced = []
 # Deliberate breakage (cargo xtask posix-procs cwd-break): a ".." of a relative path goes to the
 # file service from a current directory below /proc.
 break-proc-dot-dot = []

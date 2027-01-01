@@ -228,6 +228,9 @@ struct Node {
     /// close of the last description gives it too, though littlefs closes a file that failed with
     /// no sync.
     tail_err: Option<Error>,
+    /// The sync a lapse of a `SYNC` lease makes failed: no later part says its parts are on the
+    /// disk.
+    lapse_unsynced: bool,
     /// The growth by a gap that is under way (`grow.rs`).
     grow: Option<grow::Grow>,
     path: PathBuf,
@@ -257,6 +260,7 @@ impl Node {
         wrote_at: 0,
         tail: tail::Tail::None,
         tail_err: None,
+        lapse_unsynced: false,
         grow: None,
         path: PathBuf::EMPTY,
     };
@@ -2296,7 +2300,11 @@ impl Server {
                 // pieces with another call's work between them. The answer says `LAPSED` and 0 bytes;
                 // the layer returns the sum of the parts done.
                 lease::Number::Ended => {
-                    return p::write_part_reply(0, p::LAPSED, 0, &[], w);
+                    let flags = match writing {
+                        true => self.after_lapse(fs, si, head.handle),
+                        false => p::LAPSED,
+                    };
+                    return p::write_part_reply(0, flags, 0, &[], w);
                 }
                 lease::Number::Live(slot) => {
                     if self.leases[slot].owner != label || self.leases[slot].write != writing {
@@ -2358,8 +2366,11 @@ impl Server {
             && let Some(slot) = held
             && !self.lease_goes_on(slot, start)
         {
-            self.lease_lapse(fs, slot, 0, 0);
-            return p::write_part_reply(0, p::LAPSED, 0, &[], w);
+            let flags = match self.lease_lapse(fs, slot, 0, 0) {
+                true => p::LAPSED,
+                false => p::LAPSED | p::UNSYNCED,
+            };
+            return p::write_part_reply(0, flags, 0, &[], w);
         }
         let done = self.part_work(
             fs,
@@ -2388,20 +2399,42 @@ impl Server {
                 Err(_) => {
                     // A part that failed with nothing written ends the call: what the parts
                     // before it wrote is made durable now when the call has `SYNC`, since the
-                    // layer returns their sum and no later part will.
+                    // layer returns their sum and no later part will. The layer is told a sum
+                    // only when that sync succeeded.
+                    let mut synced = false;
                     if self.leases[slot].sync && self.leases[slot].write {
                         let ni = usize::from(self.leases[slot].node);
                         // Without the growth made for the part that failed.
                         self.grow_abort(fs, ni);
-                        let _ = self.sync_node(fs, ni);
+                        synced = self.sync_node(fs, ni).is_ok();
                     }
                     self.lease_end(fs, slot);
+                    if synced && head.lease != 0 {
+                        return p::write_part_reply(0, 0, 0, &[], w);
+                    }
                 }
             }
         }
         #[cfg(feature = "read-cost")]
         crate::cost::lap(crate::cost::TAIL);
         done.map(drop)
+    }
+
+    /// The flags for a write part whose lease ended before it came: `LAPSED`, with `UNSYNCED`
+    /// unless the parts of a `SYNC` description are on the disk now.
+    fn after_lapse<D: Device>(&mut self, fs: &mut Fs<'_, D>, si: usize, handle: u32) -> u32 {
+        let Ok(di) = self.find(si, handle) else {
+            return p::LAPSED | p::UNSYNCED;
+        };
+        let d = self.descriptions[di];
+        if d.kind != Kind::File || !d.sync {
+            return p::LAPSED;
+        }
+        let ni = usize::from(d.object);
+        if self.nodes[ni].lapse_unsynced || self.sync_node(fs, ni).is_err() {
+            return p::LAPSED | p::UNSYNCED;
+        }
+        p::LAPSED
     }
 
     /// The slot a lease number of this instance names.
@@ -2455,11 +2488,14 @@ impl Server {
             if offset.is_none() {
                 self.descriptions[di].pos = at + n as u32;
             }
-            if more && n < count && n > 0 && sync && !last {
+            if more && n < count && sync && !last {
                 self.sync_node(fs, usize::from(d.object))?;
             }
             let ends = !more || n < count;
             let lease = if ends { 0 } else { number_of(self, held) };
+            let waits =
+                sync && !last && n == count && !cfg!(feature = "break-datafs-unsynced-unsaid");
+            let flags = flags | if waits { p::UNSYNCED } else { 0 };
             p::write_part_reply(n as u32, flags, lease, &[], w)?;
             return Ok(n);
         }

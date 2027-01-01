@@ -871,6 +871,61 @@ fn a_description_with_sync_is_made_durable_after_the_part_that_ends_the_call() {
 }
 
 #[test]
+fn a_part_of_a_synced_call_says_that_its_bytes_await_the_sync() {
+    let mut fx = fixture();
+    let h = fx.rig.open(B, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
+    let first = fx.part(B, Method::PwriteFrom, h, 4000, 0, true).unwrap();
+    assert_eq!(first.flags, p::UNSYNCED, "the layer is told");
+    // A part that fails after it, with the earlier bytes synced then: no bytes, no flag.
+    let mut bad = head(h, 10, 4000, 0, p::MORE);
+    bad.lease = first.lease;
+    let mut w = Writer::new();
+    p::pwrite_from(&bad, &[], &mut w).unwrap();
+    let flushes = fx.rig.fs.device().flushes;
+    let reply = fx.rig.server.handle(&mut fx.rig.fs, B, 0, w.as_bytes());
+    let mut body = p::reply(reply.as_bytes()).unwrap();
+    assert_eq!((body.u32(), body.u32()), (Ok(0), Ok(0)));
+    assert!(fx.rig.fs.device().flushes > flushes);
+    // The sync of the last part fails: an error, whatever went before.
+    let lease = fx
+        .part(B, Method::PwriteFrom, h, 4000, 0, true)
+        .unwrap()
+        .lease;
+    fx.rig.fs.device().refuse_flushes(true);
+    let last = fx.part(B, Method::PwriteFrom, h, 4000, lease, false);
+    assert!(last.is_err(), "{last:?}");
+}
+
+#[test]
+fn a_lapse_that_cannot_sync_says_so_to_the_late_part() {
+    let mut fx = fixture();
+    let h = fx.rig.open(B, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
+    let lease = fx
+        .part(B, Method::PwriteFrom, h, 4000, 0, true)
+        .unwrap()
+        .lease;
+    let waiter = read_job(fx.hc);
+    let queued = [Candidate {
+        id: 0,
+        ticket: 1,
+        owner: C,
+        queued_at: 1_200_000_000,
+        request: &waiter,
+    }];
+    fx.rig.fs.device().fail_write_after(Some(0));
+    fx.sweep(1_200_000_000, &queued);
+    assert_eq!(fx.rig.server.lease_count(), 0);
+    let r = fx
+        .part(B, Method::PwriteFrom, h, 4000, lease, false)
+        .unwrap();
+    assert_eq!(
+        (r.count, r.flags),
+        (0, p::LAPSED | p::UNSYNCED),
+        "the sync at the lapse failed"
+    );
+}
+
+#[test]
 fn two_append_calls_do_not_mix() {
     let mut fx = fixture();
     let ha = fx.rig.open(A, b"/d/f", p::WRITE | p::APPEND, 0).unwrap();
@@ -1066,8 +1121,12 @@ fn with_sync_a_failed_part_makes_the_parts_before_it_durable_and_so_does_every_p
         .lease;
     assert!(lease != 0);
     let before = flushes(&mut fx);
-    let r = fx.part(61, Method::WriteFrom, h2, 100, lease, true);
-    assert_eq!(r.map(drop), Err(p::code(p::FILE_SIZE_LIMIT)));
+    // The earlier parts are on the disk, so the layer is answered with no bytes and returns
+    // their sum.
+    let r = fx
+        .part(61, Method::WriteFrom, h2, 100, lease, true)
+        .unwrap();
+    assert_eq!((r.count, r.flags), (0, 0));
     assert_eq!(fx.rig.server.lease_count(), 0);
     assert!(
         flushes(&mut fx) > before,

@@ -113,6 +113,11 @@ break-grow-trunc-held = []
 break-datafs-broken-open = []
 # `break-datafs-walk-file-whole`: a file the walk counts with no commit is counted in one step.
 break-datafs-walk-file-whole = []
+# `break-datafs-unsynced-unsaid`: a part of a write with `SYNC` does not say that its bytes await
+# the sync; `break-datafs-lapse-sync-dropped`: the failure of the sync at a lapse is dropped (the
+# host tests).
+break-datafs-unsynced-unsaid = []
+break-datafs-lapse-sync-dropped = []
 # `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
 break-datafs-copy-tail = []
 # `break-datafs-work-skip`: the worker finds nothing to do after a job (the steps of a tail copy and of the walk
