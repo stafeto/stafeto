@@ -42,3 +42,40 @@ static int aio_two_ways(void) {
     CHECK(close(s[0]) == 0 && close(s[1]) == 0);
     return 0;
 }
+
+#define AIO_VALUE 4242
+
+/* A notice the system refuses for the moment (the queue of signals is full)
+ * comes once there is room. */
+static int aio_notice_again(void) {
+    sigset_t set, before;
+    sigemptyset(&set);
+    sigaddset(&set, SIGRTMIN);
+    CHECK(sigprocmask(SIG_BLOCK, &set, &before) == 0);
+    union sigval value = {.sival_int = 1};
+    int queued = 0;
+    while (sigqueue(getpid(), SIGRTMIN, value) == 0)
+        queued++;
+    CHECK(queued > 0 && errno == EAGAIN);
+    int fd = open("/tmp/aio-notice", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(fd >= 0);
+    struct aiocb cb;
+    memset(&cb, 0, sizeof cb);
+    cb.aio_fildes = fd;
+    cb.aio_buf = "AAAA";
+    cb.aio_nbytes = 4;
+    cb.aio_sigevent.sigev_notify = SIGEV_SIGNAL;
+    cb.aio_sigevent.sigev_signo = SIGRTMIN;
+    cb.aio_sigevent.sigev_value.sival_int = AIO_VALUE;
+    CHECK(aio_write(&cb) == 0 && aio_wait_end(&cb) == 0 && aio_return(&cb) == 4);
+    pause_ms(50);
+    int told = 0;
+    siginfo_t info;
+    struct timespec shortly = {0, 300000000};
+    while (sigtimedwait(&set, &info, &shortly) == SIGRTMIN)
+        told += info.si_value.sival_int == AIO_VALUE;
+    CHECK(told == 1);
+    CHECK(sigprocmask(SIG_SETMASK, &before, NULL) == 0);
+    CHECK(close(fd) == 0 && unlink("/tmp/aio-notice") == 0);
+    return 0;
+}
