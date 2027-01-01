@@ -320,6 +320,39 @@ pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
             p::rename(far.as_bytes(), end.as_bytes(), w)
         })
         .unwrap();
+    for (shape, work, name) in [
+        (
+            "work of 32 names, deep name",
+            end.clone(),
+            format!("{other}/n32"),
+        ),
+        (
+            "deep work file, name of 32 names",
+            format!("{deep}/work32"),
+            format!("{short}/g"),
+        ),
+    ] {
+        m.rig.put(ROOT, work.as_bytes(), 0o644, b"");
+        let h = m
+            .rig
+            .call(crate::tests_perm::OWNER, |w| p::header_only(M::Empty, w))
+            .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+            .unwrap();
+        let _ = m
+            .serve(M::OpenInto, shape, ROOT, |w| {
+                let request = p::OpenInto {
+                    handle: h,
+                    pid: crate::tests_perm::user(1000, 100, &[]).pid,
+                    flags: p::READ | p::WRITE,
+                    mode: 0o644,
+                    path: work.as_bytes(),
+                    name: name.as_bytes(),
+                };
+                p::open_into(&request, w)
+            })
+            .unwrap();
+        m.rig.close(crate::tests_perm::OWNER, h);
+    }
     // The wide directory.
     let d = m
         .serve(M::Open, "wide, directory", ROOT, |w| {
