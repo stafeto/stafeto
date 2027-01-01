@@ -8,19 +8,25 @@
 //! its pages at the level of the caller, and a level at or above the
 //! caller's runs inside the call. The loop at the service's level would
 //! spend a long stretch of one step in it, so the loop hands the handle to
-//! this thread (`give`) and the thread closes it at the base level of the
-//! process whose end freed the image (spec 7.7: the cleanup of a process
-//! runs at the level of its cause), then tells the loop (REAPED). The loop
-//! reports the end of the process once its object is back (`take`).
+//! this thread (`give`) and the thread closes it at its own level, 32
+//! (`levels::POSIX_REAPER`), then tells the loop (REAPED). The loop reports
+//! the end of the process once its object is back (`take`).
+//!
+//! The level is the floor of the services, whatever the process: the service
+//! itself stands there once its budget is spent, and a lower level would let a
+//! flood of requests hold the end of every process (stafeto#1860). The channel
+//! of the thread has the same level, so that a notice of the loop raises the
+//! thread no higher. The release of a large image thus holds everything below
+//! 33 on its CPU.
 //!
 //! One place for each entry of the table of images: the loop writes the
-//! handle, the level and the record and tells the thread (a bit of the
-//! place); the thread sets its own priority to the level, closes the handle,
-//! sets the flag and tells the loop, and goes back to the level of the
-//! service, so that the next notice wakes it before anything below. The
-//! thread's stack and message buffer are its own.
+//! handle and the record and tells the thread (a bit of the place); the
+//! thread closes the handle, sets the flag and tells the loop. The thread's
+//! stack and message buffer are its own.
 
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+#[cfg(feature = "steps")]
+use core::sync::atomic::AtomicU16;
+use core::sync::atomic::{AtomicU64, Ordering};
 use posix_process_service::reaping::Places;
 use proto_process::IMAGES;
 use rt::handle::{Channel, Handle, Memory, Process, Thread};
@@ -33,34 +39,35 @@ static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 5 * 4096;
 
 static PLACES: Places<IMAGES> = Places::new();
-/// The channel the thread waits on, the copy of the loop's channel that
-/// tells the loop (label REAPED) and the level of the service.
+/// The level of the thread, its channel and its timer.
+const LEVEL: u8 = levels::POSIX_REAPER.level;
+/// The channel the thread waits on and the copy of the loop's channel that
+/// tells the loop (label REAPED).
 static WAITS: AtomicU64 = AtomicU64::new(0);
 static TELLS: AtomicU64 = AtomicU64::new(0);
 static THREAD: AtomicU64 = AtomicU64::new(0);
-static HIGH: AtomicU8 = AtomicU8::new(1);
-/// The longest close so far, in ticks, and the highest level one was made
-/// at (the steps build prints a new longest of each).
+/// The longest close so far, in ticks, and the levels of the last one told,
+/// in force and base (the steps build prints a new longest and a change of
+/// the levels).
 #[cfg(feature = "steps")]
 static LONGEST: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "steps")]
-static HIGHEST: AtomicU8 = AtomicU8::new(0);
+static SEEN: AtomicU16 = AtomicU16::new(0);
 
-/// Starts the thread in `own`, the service's process, at `level`; `tells` is
-/// the copy of the loop's channel with NOTIFY and the label REAPED, `exit`
-/// the one with the label of the thread's end. The copy of the thread's
-/// channel the loop tells it through comes back.
+/// Starts the thread in `own`, the service's process; `tells` is the copy of
+/// the loop's channel with NOTIFY and the label REAPED, `exit` the one with
+/// the label of the thread's end, whose notice has `level`. The copy of the
+/// thread's channel the loop tells it through comes back.
 pub fn start(
     own: &Handle<Process>,
     tells: Handle<Channel>,
     exit: Handle<Channel>,
     level: u8,
 ) -> Result<Handle<Channel>, abi::Error> {
-    let waits = sys::channel_create(level)?;
+    let waits = sys::channel_create(LEVEL)?;
     let wake = sys::handle_duplicate(&waits, abi::Rights::NOTIFY)?;
     WAITS.store(waits.into_raw().0, Ordering::Release);
     TELLS.store(tells.into_raw().0, Ordering::Release);
-    HIGH.store(level, Ordering::Release);
     // SAFETY: STACK is the thread's alone, and the page five after the main
     // thread's buffer is free.
     let thread = unsafe {
@@ -69,7 +76,7 @@ pub fn start(
             serve,
             STACK.guard(own)?,
             0,
-            level,
+            LEVEL,
             abi::Policy::Fifo,
             BUFFER,
             Some((&exit, level)),
@@ -84,7 +91,8 @@ pub fn start(
     Ok(wake)
 }
 
-/// Gives the thread `memory` to close at `level`, for the record `record`
+/// Gives the thread `memory` to close, freed by a process of `level`, for the
+/// record `record`
 /// (`exit`: its end waits for it, and `child` is the handle of its process,
 /// whose memory account the thread watches until the pages are back). The
 /// object comes back when no place is free or the thread could not be told.
@@ -102,14 +110,6 @@ pub fn give(
     };
     if sys::notify(wake, 1 << place).is_err() {
         return Err(Handle::from_raw(abi::Handle(PLACES.undo(place))));
-    }
-    // A close of a higher level than the one the thread works at lifts it
-    // (never lowers it: idle it stands at the service's level): the close it
-    // is in the middle of does not run below what waits.
-    let thread = Handle::<Thread>::borrowed(abi::Handle(THREAD.load(Ordering::Acquire)));
-    let top = PLACES.highest_open();
-    if sys::thread_info(&thread).is_ok_and(|i| i.base < top) {
-        let _ = sys::thread_set_priority(&thread, top, abi::Policy::Fifo);
     }
     Ok(())
 }
@@ -139,12 +139,9 @@ pub fn close_open() {
 
 extern "C" fn serve(_: u64) -> ! {
     let waits = Handle::<Channel>::borrowed(abi::Handle(WAITS.load(Ordering::Acquire)));
-    let Ok(me) = sys::self_thread() else {
-        sys::thread_exit();
-    };
     // The timer of the pauses is on the thread's own channel, as the loop's
     // timer is on the loop's.
-    let nap = Nap::new(&waits, HIGH.load(Ordering::Acquire));
+    let nap = Nap::new(&waits);
     #[cfg(feature = "steps")]
     if let Err(e) = &nap {
         rt::println!("posix-process: the reaper has no timer ({e:?})");
@@ -168,47 +165,53 @@ extern "C" fn serve(_: u64) -> ! {
         let place = told.trailing_zeros() as usize;
         told &= told - 1;
         if place < IMAGES {
-            close(place, &me, nap.as_ref(), &waits, &mut told);
+            close(place, nap.as_ref(), &waits, &mut told);
         }
     }
 }
 
-/// Closes the object of `place` at the highest level among the places that
-/// wait (its own at least), then tells the loop.
-fn close(
-    place: usize,
-    me: &Handle<Thread>,
-    nap: Option<&Nap>,
-    waits: &Handle<Channel>,
-    told: &mut u64,
-) {
+/// The handle of the reaper's thread, from its creation: it has every right.
+fn own_thread() -> core::mem::ManuallyDrop<Handle<Thread>> {
+    Handle::<Thread>::borrowed(abi::Handle(THREAD.load(Ordering::Acquire)))
+}
+
+/// Closes the object of `place`, then tells the loop.
+fn close(place: usize, nap: Option<&Nap>, waits: &Handle<Channel>, told: &mut u64) {
     let Some(work) = PLACES.start(place) else {
         // A notice of a place that holds nothing: given and closed already.
         return;
     };
-    let level = work.level.max(PLACES.highest_open());
-    let _ = sys::thread_set_priority(me, level, abi::Policy::Fifo);
+    // Deliberate breakage (`cargo xtask gles-probe reaper-break`): the level
+    // of the process whose end freed the object. The handle of `self_thread`
+    // has no right to set a priority, so the one of the thread's creation does.
+    if cfg!(feature = "break-reaper-level-by-process") {
+        let _ = sys::thread_set_priority(&own_thread(), work.level, abi::Policy::Fifo);
+    }
     #[cfg(feature = "steps")]
     let began = rt::time::now();
     drop(Handle::<Memory>::from_raw(abi::Handle(work.handle)));
     #[cfg(feature = "steps")]
     {
         let took = rt::time::now().saturating_sub(began);
-        if took > LONGEST.fetch_max(took, Ordering::Relaxed) {
-            rt::println!("posix-process: reaper level {level} {took} ticks");
-        }
-        if level > HIGHEST.fetch_max(level, Ordering::Relaxed) {
-            rt::println!("posix-process: reaper highest level {level}");
+        let longest = took > LONGEST.fetch_max(took, Ordering::Relaxed);
+        if let Ok(info) = sys::thread_info(&own_thread()) {
+            let (level, base) = (info.priority, info.base);
+            let pair = u16::from(level) << 8 | u16::from(base);
+            if SEEN.swap(pair, Ordering::Relaxed) != pair || longest {
+                rt::println!("posix-process: reaper level {level} base {base} {took} ticks");
+            }
         }
     }
     // Only the last object of a process waits for its pages: the account of
     // the process holds the others' pages until they are closed too.
     let more = PLACES.another_open(place, work.child);
     if let (Some(nap), true, false) = (nap, work.child != 0, more) {
-        settle(nap, place, work.child, level, waits, told);
+        settle(nap, place, work.child, waits, told);
     }
     PLACES.finish(place);
-    let _ = sys::thread_set_priority(me, HIGH.load(Ordering::Acquire), abi::Policy::Fifo);
+    if cfg!(feature = "break-reaper-level-by-process") {
+        let _ = sys::thread_set_priority(&own_thread(), LEVEL, abi::Policy::Fifo);
+    }
     let tells = Handle::<Channel>::borrowed(abi::Handle(TELLS.load(Ordering::Acquire)));
     let _ = sys::notify(&tells, 1);
 }
@@ -227,20 +230,11 @@ const NAP_NS: u64 = 1_000_000;
 /// of the object and of its payer's shell at that level, and the queue
 /// runs there only when nothing above wants the CPU, so the thread pauses
 /// (1 ms at a time, until 100 ms of the clock went by since it began) and
-/// looks again. It stops at once for a place of a higher level than its own:
-/// that close must not wait behind this one's pages. It stops too for another
-/// object of the same process, which the loop gives after this one when its
-/// budget ends between the two: the pages of that object are in the account
+/// looks again. It stops for another object of the same process, which the
+/// loop gives after this one when its budget ends between the two: the pages of that object are in the account
 /// until this thread closes it. The process ends in the record once its pages
 /// are back.
-fn settle(
-    nap: &Nap,
-    place: usize,
-    process: u64,
-    level: u8,
-    waits: &Handle<Channel>,
-    told: &mut u64,
-) {
+fn settle(nap: &Nap, place: usize, process: u64, waits: &Handle<Channel>, told: &mut u64) {
     let child = Handle::<Process>::borrowed(abi::Handle(process));
     let began = rt::time::ticks_to_ns(rt::time::now());
     let until = began + SETTLE_NS;
@@ -252,10 +246,6 @@ fn settle(
         let used = sys::process_memory(&child).map_or(0, |m| m.used);
         if used <= SETTLED {
             why = "drained";
-            break;
-        }
-        if PLACES.highest_open() > level {
-            why = "higher";
             break;
         }
         if PLACES.another_open(place, process) {
@@ -284,9 +274,9 @@ struct Nap {
 }
 
 impl Nap {
-    fn new(waits: &Handle<Channel>, level: u8) -> Result<Nap, abi::Error> {
-        let ends = sys::handle_label(waits, abi::Rights::RECEIVE, TIMER_LABEL, level)?;
-        let timer = sys::timer_create(&ends, level)?;
+    fn new(waits: &Handle<Channel>) -> Result<Nap, abi::Error> {
+        let ends = sys::handle_label(waits, abi::Rights::RECEIVE, TIMER_LABEL, LEVEL)?;
+        let timer = sys::timer_create(&ends, LEVEL)?;
         Ok(Nap { timer })
     }
 

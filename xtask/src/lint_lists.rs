@@ -230,6 +230,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-adopt-no-retry",
     "posix-process-service/break-budget-unbound",
+    "posix-process-service/break-reaper-level-by-process",
     "posix-process-service/break-child-kept",
     "posix-process-service/break-fsize-finite",
     "posix-process-service/debug",

@@ -1719,6 +1719,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "bootimg",
+ "levels",
  "posix-clock",
  "posix-credentials",
  "proto-clock",

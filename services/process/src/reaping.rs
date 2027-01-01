@@ -3,8 +3,9 @@
 
 //! The places the loop and the reaper thread pass image objects through
 //! (reaper.rs makes the calls): one place for each entry of the table of
-//! images. The loop gives a place a raw handle, the level to close it at and
-//! the record it is for, and tells the thread (a bit of the place); the thread
+//! images. The loop gives a place a raw handle, the level of the process that
+//! freed it (read by a deliberate break alone) and the record it is for, and
+//! tells the thread (a bit of the place); the thread
 //! takes the handle, closes it and sets `done`; the loop takes the place back
 //! (`take`). The logic is here with no kernel call in it, so that the host
 //! tests it.
@@ -60,8 +61,8 @@ impl<const N: usize> Places<N> {
         }
     }
 
-    /// Gives a free place the object `handle` for `record`, to close at `level`
-    /// (at least 1); the number of the place, which the thread is to be told.
+    /// Gives a free place the object `handle` for `record`, freed by a process
+    /// of `level` (at least 1); the number of the place, which the thread is to be told.
     /// None when no place is free.
     pub fn give(
         &self,
@@ -139,23 +140,6 @@ impl<const N: usize> Places<N> {
             .any(|p| p.used.load(Ordering::Acquire) && p.done.load(Ordering::Acquire))
     }
 
-    /// The highest level among the places given and not closed yet (0 for
-    /// none): the level the thread works at, so that a close of a process of a
-    /// higher level never waits behind one of a lower level.
-    pub fn highest_open(&self) -> u8 {
-        self.places
-            .iter()
-            .filter(|p| p.used.load(Ordering::Acquire) && p.handle.load(Ordering::Acquire) != 0)
-            .map(|p| p.level.load(Ordering::Acquire))
-            .max()
-            .unwrap_or(0)
-    }
-
-    /// The level of `place`.
-    pub fn level(&self, place: usize) -> u8 {
-        self.places[place].level.load(Ordering::Acquire)
-    }
-
     /// Whether another place, given for the same process (`child`) and not
     /// closed yet, is open besides `place`: only the last object of a process
     /// waits for its pages.
@@ -195,7 +179,6 @@ mod tests {
     fn a_place_goes_from_the_loop_to_the_thread_and_back() {
         let places = Places::<4>::new();
         let at = places.give(7, 99, 28, 3, true).unwrap();
-        assert_eq!(places.highest_open(), 28);
         assert!(places.take().is_none(), "not done yet");
         assert_eq!(
             places.start(at),
@@ -206,7 +189,6 @@ mod tests {
             })
         );
         assert_eq!(places.start(at), None, "a second notice finds nothing");
-        assert_eq!(places.highest_open(), 0, "closing is not open any more");
         places.finish(at);
         assert!(places.waiting());
         assert_eq!(places.take(), Some((3, true)));
@@ -228,18 +210,15 @@ mod tests {
     }
 
     #[test]
-    fn the_highest_open_level_and_the_last_object_of_a_process() {
+    fn the_last_object_of_a_process() {
         let places = Places::<4>::new();
         let a = places.give(1, 5, 10, 0, true).unwrap();
         let b = places.give(2, 5, 28, 0, true).unwrap();
         let c = places.give(3, 6, 20, 1, true).unwrap();
-        assert_eq!(places.highest_open(), 28);
         assert!(places.another_open(a, 5), "b is open for the same process");
         assert!(!places.another_open(c, 6));
         places.start(b).unwrap();
         assert!(!places.another_open(a, 5), "b is being closed");
-        assert_eq!(places.highest_open(), 20);
-        assert_eq!(places.level(a), 10);
     }
 
     #[test]

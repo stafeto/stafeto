@@ -377,7 +377,7 @@ its ceiling less one (the ceiling is 29). A record of the tables that runs the c
 directly (the pbuffer and window probes) has priority 28 and ceiling 29. The process
 service ends such a process at its base level, so only the stages that stop its threads and
 children rise to the ceiling, and the pages of its image are released by the service's
-reaper thread at that level, never inside a step of the service's loop. `cargo xtask
+reaper thread at level 32, never inside a step of the service's loop. `cargo xtask
 gles-probe load` judges the cube at that level under -icount: no late frame of a paced
 client beside it when none is late alone, none over two periods, a wake-up at most 2000 us
 longer, no wait of the swap interval that ran out and none over two periods.

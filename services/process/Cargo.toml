@@ -48,6 +48,9 @@ break-fsize-finite = ["proto-process/break-fsize-finite"]
 trace = []
 # Deliberate breakage of SERIALS (xtask otel-live breaks): the method answers UNKNOWN_METHOD.
 break-serials-off = ["trace"]
+# Deliberate break (`cargo xtask gles-probe`): the reaper closes an image object at the level of
+# the process whose end freed it (stafeto#1860).
+break-reaper-level-by-process = []
 # The refusals of ADOPT and ADOPTED that only the service can reach: the
 # adopter sends them to init first and says how they went (xtask
 # posix-threads).
@@ -111,6 +114,7 @@ proto-wire = { path = "../../proto/wire" }
 proto-init = { path = "../../proto/init" }
 proto-entropy = { path = "../../proto/entropy" }
 posix-credentials = { path = "../../lib/posix-credentials" }
+levels = { path = "../../lib/levels" }
 
 # The program alone runs on stafeto: the host tests of the library build
 # without rt.
