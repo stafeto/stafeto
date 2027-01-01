@@ -305,7 +305,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # wait4 fills the processor times and works from several threads, locales by category, hashes the
 # library cannot check are refused, dladdr, and DNS replies for the name asked only (#1166, #792,
 # #816, #813, #409); tagged pin-72a984fb.
-COMMIT = "72a984fb60947413a2294407e64154859cb7cc9c"
+# glob() looks through the directories above a pattern where the right to search them is enough,
+# tells errfunc of every failed lookup and leaves a glob_t safe to free (#1870); tagged
+# pin-330cf927.
+COMMIT = "330cf92768bf0f8c82d944b67f0fff87d757ab01"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
