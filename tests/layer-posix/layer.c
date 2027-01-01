@@ -1908,6 +1908,9 @@ static void jump_out(int sig) {
     siglongjmp(out_of_open, 1);
 }
 
+/* The library calls the function set here once an open has recorded its empty place. */
+void stafeto_probe_place_hook(void (*hook)(void));
+
 /* One fork for each open under way: a handler armed for it. Signals that came during a fork would
  * otherwise fork again at the same place. */
 static volatile sig_atomic_t armed;
@@ -1979,7 +1982,7 @@ static int jumps_out_of_data_opens(void) {
 }
 
 /* A handler that forks while an open that makes or cuts a file is under way. */
-static volatile sig_atomic_t done_at_fork;
+static volatile sig_atomic_t done_at_fork, done_forks;
 static char fork_name[64];
 static int fork_cut;
 
@@ -1992,6 +1995,7 @@ static void fork_at_open(int sig) {
     /* Whether the service had done the open's work by now. */
     done_at_fork = stat(fork_name, &st) == 0 && (!fork_cut || st.st_size == 0);
     forks++;
+    done_forks += done_at_fork;
     pid_t pid = fork();
     if (pid == 0) in_child = 1;
     else if (pid > 0) forked++;
@@ -2010,7 +2014,7 @@ static int wait_any(void) {
  * the file was made gets a descriptor of it, and no EEXIST for its own file. */
 static int fork_inside_creates_in(const char *dir) {
     struct sigaction on = {.sa_handler = fork_at_open, .sa_flags = SA_RESTART}, off = {.sa_handler = SIG_IGN};
-    forks = forked = in_child = armed = fork_cut = 0;
+    forks = forked = in_child = armed = fork_cut = done_forks = 0;
     LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
     pid_t sender = signal_me();
     LP_CHECK(sender > 0);
@@ -2036,13 +2040,15 @@ static int fork_inside_creates_in(const char *dir) {
     LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
     if (bad != 0) printf("layer-posix: a create beside a fork in %s: %d\n", dir, bad);
     LP_CHECK(bad == 0);
+    /* The rows ask about forks after the service had done the work: some must have been. */
+    LP_CHECK(forks >= 20 && done_forks > 0);
     return 0;
 }
 
 /* A child forked after the cut never cuts again: what the parent wrote at once stays. */
 static int fork_inside_cuts_of(const char *path) {
     struct sigaction on = {.sa_handler = fork_at_open, .sa_flags = SA_RESTART}, off = {.sa_handler = SIG_IGN};
-    forks = forked = in_child = armed = 0;
+    forks = forked = in_child = armed = done_forks = 0;
     fork_cut = 1;
     snprintf(fork_name, sizeof fork_name, "%s", path);
     LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
@@ -2067,6 +2073,7 @@ static int fork_inside_cuts_of(const char *path) {
     LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
     if (bad != 0) printf("layer-posix: a cut beside a fork of %s: %d\n", path, bad);
     LP_CHECK(bad == 0);
+    LP_CHECK(forks >= 20 && done_forks > 0);
     return 0;
 }
 
@@ -2128,6 +2135,11 @@ static int many_processes_of_one_user(void) {
 
 /* A handler forks inside an open: the parent's open and the child's both end with a descriptor of
  * the file. */
+static void raise_once(void) {
+    stafeto_probe_place_hook(NULL);
+    raise(SIGUSR1);
+}
+
 static int fork_inside_opens(void) {
     struct sigaction on = {.sa_handler = fork_inside, .sa_flags = SA_RESTART}, off = {.sa_handler = SIG_IGN};
     LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
@@ -2152,6 +2164,16 @@ static int fork_inside_opens(void) {
     }
     LP_CHECK(forks >= 20);
     LP_CHECK(stop_signals(sender));
+    /* One fork at a sure place: the handler runs with the place recorded and the file not yet
+     * asked for, so the child's open has no number and begins again. */
+    forks = 0;
+    armed = 1;
+    stafeto_probe_place_hook(raise_once);
+    int fd = open(LIMIT_PATH, O_RDONLY);
+    stafeto_probe_place_hook(NULL);
+    armed = 0;
+    if (in_child) _exit(fd >= 0 ? 0 : 1);
+    LP_CHECK(fd >= 0 && close(fd) == 0);
     LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
     for (int i = 0; i < forked; i++) {
         int status = 0;
@@ -2182,6 +2204,30 @@ static int start_openers(void) {
     return 0;
 }
 
+static volatile int place_held;
+
+static void hold_here(void) {
+    place_held = 1;
+    for (;;) pause();
+}
+
+static void *open_once(void *arg) {
+    (void)arg;
+    int fd = open(LIMIT_PATH, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) close(fd);
+    return NULL;
+}
+
+/* A thread stopped with its place recorded: sure to be there when the exec comes. */
+static int hold_a_place(void) {
+    pthread_t thread;
+    stafeto_probe_place_hook(hold_here);
+    if (pthread_create(&thread, NULL, open_once, NULL) != 0) return -1;
+    while (!place_held) sched_yield();
+    stafeto_probe_place_hook(NULL);
+    return 0;
+}
+
 /* The role "places": the image an exec starts holds as many files as the role was told. */
 static int places_role(char **argv) {
     int all = count_opens();
@@ -2199,6 +2245,14 @@ static int exec_and_spawn_during_opens(void) {
     int all = count_opens();
     snprintf(want, sizeof want, "%d", all);
     char *argv[] = {"layer-posix", "places", want, NULL};
+    pid_t held = fork();
+    LP_CHECK(held >= 0);
+    if (held == 0) {
+        if (hold_a_place() != 0) _exit(2);
+        execve("/bin/layer-posix", argv, environ);
+        _exit(3);
+    }
+    LP_CHECK(wait_ok(held) == 0);
     for (int i = 0; i < 40; i++) {
         pid_t pid = fork();
         LP_CHECK(pid >= 0);

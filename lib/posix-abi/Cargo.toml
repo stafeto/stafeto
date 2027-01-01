@@ -90,6 +90,10 @@ break-posix-exec-places = []
 break-posix-open-forked = ["layer"]
 # `break-posix-lapsed-final`: a place whose session lost its identity is an error at once.
 break-posix-lapsed-final = ["layer"]
+# `break-posix-open-unheld`: handlers enter while the answer of an open is out.
+break-posix-open-unheld = ["layer"]
+# `probe-place-hook`: the probe's function runs once an open has recorded its empty place.
+probe-place-hook = ["layer"]
 # Deliberate breakage (cargo xtask data-posix cache-breaks), each for a row of `restart`: the
 # O_SYNC that fcntl takes away stays; a truncation, or a part of a large write, of an O_SYNC file
 # is taken to be durable; a close that failed after the service ran it keeps the session from the

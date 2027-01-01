@@ -721,7 +721,9 @@ fn call_held(
             continue;
         }
         if let Some((entry, number)) = held.as_mut() {
-            **entry = Some(rt::upcall::defer_entries().map_err(|_| EIO)?);
+            if !cfg!(feature = "break-posix-open-unheld") {
+                **entry = Some(rt::upcall::defer_entries().map_err(|_| EIO)?);
+            }
             // A handler that ran before this pass forked: the number is the parent's, and the
             // child's open begins again.
             if !number.held() {
@@ -798,8 +800,9 @@ fn call_held(
         if status == 0 || status == proto_fs::REDIRECT {
             return Ok(Got { raw });
         }
-        // Nothing was done: the handlers run before any wait.
-        release(&mut held);
+        // The handlers stay held for a final answer, until the caller has looked: a fork in one
+        // would start a failed open again. A status that is tried again did nothing, and lets
+        // them run before its wait.
         why!("call answered with status {status}");
         // A place is what STARTING and the busy status refuse; any other answer ends the wait.
         let refused = status == pure::STARTING || status == crate::data::busy_code();
@@ -812,6 +815,7 @@ fn call_held(
         if status == proto_fs::COPYING && take {
             match pure::copying_ticket(raw.bytes()) {
                 Some(Ok(ticket)) => {
+                    release(&mut held);
                     wait_copy(ticket, interruptible)?;
                     // The wait has no window: the one of STARTING begins again.
                     if pure::wait_outside_window(status) {
@@ -830,6 +834,7 @@ fn call_held(
             && !cfg!(feature = "break-posix-build-window")
         {
             BUILDING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+            release(&mut held);
             wait_event(n::READY_TICKET, interruptible, true)?;
             if pure::wait_outside_window(status) {
                 busy.restart();
@@ -838,6 +843,7 @@ fn call_held(
         }
         if status == proto_fs::AUTHENTICATING && !bound {
             bound = true;
+            release(&mut held);
             bind(session)?;
             continue;
         }
@@ -849,6 +855,7 @@ fn call_held(
         if pure::again(status, crate::data::busy_code()) == pure::Again::Walking {
             WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
             if !cfg!(feature = "break-posix-walking-no-retry") {
+                release(&mut held);
                 crate::data::walk_wait(&mut last_walk_wait, interruptible, KIND_WALK_LAYER)?;
                 if pure::wait_outside_window(status) {
                     busy.restart();
@@ -856,8 +863,11 @@ fn call_held(
                 continue;
             }
         }
-        if is_busy(status) && busy.wait()? {
-            continue;
+        if is_busy(status) {
+            release(&mut held);
+            if busy.wait()? {
+                continue;
+            }
         }
         return Err(errno_of(status));
     }
@@ -2013,15 +2023,21 @@ fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
             match answer {
                 n::OpenAnswer::NeedPlace if place.is_none() => crate::data::empty_place(&number)?,
                 n::OpenAnswer::Placed => {
-                    let Some(fd) = number.opened(flags) else {
-                        // The place went (an `exec` of another thread that failed): a file that
-                        // was made or cut is not made or cut again.
-                        if flags & (O_CREAT | O_TRUNC) != 0 {
-                            return Err(EIO.into());
+                    match number.opened(flags) {
+                        Ok(fd) => return Ok(Opened::Fd(fd)),
+                        Err(left) => {
+                            // The place went (an `exec` of another thread that failed): a file
+                            // that was made or cut is not made or cut again.
+                            drop(entry.take());
+                            if let Some(place) = left {
+                                crate::data::close_place(place);
+                            }
+                            if flags & (O_CREAT | O_TRUNC) != 0 {
+                                return Err(EIO.into());
+                            }
+                            continue 'anew;
                         }
-                        continue 'anew;
-                    };
-                    return Ok(Opened::Fd(fd));
+                    }
                 }
                 // The session of the place lost its identity between EMPTY and OPEN_INTO: after a
                 // `setuid` the data service asks for it again, and the process service may give no
@@ -2041,13 +2057,19 @@ fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
                     crate::data::empty_place(&number)?;
                 }
                 n::OpenAnswer::Directory { handle } => {
-                    number.drop_place();
+                    // No CLOSE is made while the handlers are held off: it would be sent for
+                    // ever with a signal pending.
+                    number.owe_place();
                     if !DIRS.insert(handle, pure::DirPath::new(at.bytes())) {
+                        drop(entry.take());
                         close_description(handle);
                         return Err(EMFILE.into());
                     }
                     let target = Target::Layer(LayerTarget { handle });
-                    return match number.publish(target, flags) {
+                    let published = number.publish(target, flags);
+                    drop(entry.take());
+                    crate::data::pay_debts();
+                    return match published {
                         Ok(fd) => Ok(Opened::Fd(fd)),
                         Err(errno) => {
                             close_description(handle);

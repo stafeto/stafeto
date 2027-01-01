@@ -817,7 +817,9 @@ fn call_held(
             forget(session);
             continue;
         }
-        if let Some((held, live)) = held.as_mut() {
+        if let Some((held, live)) = held.as_mut()
+            && !(number.is_some() && cfg!(feature = "break-posix-open-unheld"))
+        {
             // `transfer` never runs with an outer deferral held (`rt::fs::send_on_with` guards its
             // own use with `!entries_deferred()`), so the deferral is always granted here.
             **held = Some(rt::upcall::defer_entries().expect("data part entry deferral"));
@@ -901,11 +903,14 @@ fn call_held(
             }
             return Ok(answer);
         }
-        release_held(&mut held);
-        if status != 0 {
-            why!("call answered with status {status}");
+        // A final answer to the open of a number keeps its handlers held until the caller has
+        // looked: a fork in one would start a failed open again.
+        if number.is_none() {
+            release_held(&mut held);
         }
+        why!("call answered with status {status}");
         if status == p::NOT_BOUND && !bound {
+            release_held(&mut held);
             bound = true;
             bind(session).map_err(Failed::local)?;
             continue;
@@ -916,6 +921,7 @@ fn call_held(
         // answer and keeps the count.
         if status == busy_code() && (tries < BUSY_TRIES || (closing && !posix_sync::critical())) {
             tries = tries.saturating_add(1);
+            release_held(&mut held);
             pause_for(1_000_000, firm).map_err(Failed::local)?;
             continue;
         }
@@ -924,6 +930,7 @@ fn call_held(
         // signal ends the wait where the call may fail with EINTR.
         if status == p::WALKING {
             DATA_WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+            release_held(&mut held);
             walk_wait(&mut last_walk_wait, !firm, crate::layer::KIND_WALK_DATA)
                 .map_err(Failed::local)?;
             continue;
@@ -1203,9 +1210,13 @@ fn open_raw(
     let (answer, listing) = match first {
         Ok(answer) => (answer, flags & p::DIRECTORY != 0),
         Err(EISDIR) if flags & (p::WRITE | p::DIRECTORY) == 0 => (
-            ask_open(entry, number, |w| {
-                p::open(vol.bytes(), flags | p::DIRECTORY, mode, w)
-            })?,
+            // Nothing was opened: the handlers run before the next request.
+            {
+                *entry = None;
+                ask_open(entry, number, |w| {
+                    p::open(vol.bytes(), flags | p::DIRECTORY, mode, w)
+                })?
+            },
             true,
         ),
         Err(errno) => return Err(errno),
@@ -1259,6 +1270,9 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
                 if let Ok(fd) = publish(number, target, flags) {
                     return Ok(fd);
                 }
+                // The number went: the description closes with no handler held off.
+                drop(entry.take());
+                let _ = close_description(target.handle);
             }
         }
     }
@@ -1293,7 +1307,19 @@ fn open_description(
     }
     let (handle, directory) = open_raw(vol, plan.flags, plan.mode, entry, number)?;
     if vol.trailing_slash && !directory {
-        let _ = close_description(handle);
+        // The number takes the description and closes it when it is given back, after the hold.
+        let recorded = number.is_some_and(|number| {
+            crate::shared::with_files(|files| {
+                files
+                    .set_place(number.0, Some(handle))
+                    .map_err(crate::error)
+            })
+            .is_ok()
+        });
+        if !recorded {
+            *entry = None;
+            let _ = close_description(handle);
+        }
         return Err(ENOTDIR);
     }
     Ok(DataTarget { handle, directory })
@@ -1402,17 +1428,23 @@ impl Number {
         }
     }
 
-    /// The file is open in the place: the number becomes its descriptor. None when the number
-    /// was given up. The file is of the root's device (`fstat` of it says so, as `stat` of its
+    /// The number became a descriptor: it is counted as taken no more, here and not at its end, which
+    /// a jump out of a handler may keep from running.
+    fn published(&self) {
+        let _ = TAKEN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    }
+
+    /// The file is open in the place: the number becomes its descriptor. `Err` when the number
+    /// was given up, with the place the caller closes. The file is of the root's device (`fstat` of it says so, as `stat` of its
     /// path): the mark is there before the descriptor is.
-    pub(crate) fn opened(&self, flags: c_int) -> Option<c_int> {
-        let handle = self.place()?;
+    pub(crate) fn opened(&self, flags: c_int) -> Result<c_int, Option<u32>> {
+        let handle = self.place().ok_or(None)?;
         posix_fs::layer::mark_data(handle);
         let target = DataTarget {
             handle,
             directory: false,
         };
-        publish(self, target, flags).ok()
+        publish(self, target, flags).map_err(|()| Some(handle))
     }
 
     /// The number becomes the descriptor of `target`, which is no description of this session.
@@ -1423,7 +1455,19 @@ impl Number {
                 .publish_number(self.0, target, flags_of)
                 .map_err(crate::error)
         })
-        .map(|fd| fd as c_int)
+        .map(|fd| {
+            self.published();
+            fd as c_int
+        })
+    }
+
+    /// The place the open has no use for goes to the debts, closed at a later open or `close`.
+    pub(crate) fn owe_place(&self) {
+        let old =
+            crate::shared::with_files(|files| Ok(files.set_place(self.0, None).unwrap_or(None)));
+        if let Ok(Some(place)) = old {
+            owe(place);
+        }
     }
 }
 
@@ -1431,8 +1475,12 @@ impl Drop for Number {
     #[inline(never)]
     fn drop(&mut self) {
         self.drop_place();
-        let _ = crate::shared::with_files(|files| Ok(files.drop_number(self.0)));
-        let _ = TAKEN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        // A published number is counted already, and one that went (a jump, a `fork`) by whoever
+        // took it.
+        if self.held() {
+            let _ = crate::shared::with_files(|files| Ok(files.drop_number(self.0)));
+            self.published();
+        }
     }
 }
 
@@ -1442,6 +1490,7 @@ impl Drop for Number {
 pub(crate) fn empty_place(number: &Number) -> Result<(), i32> {
     ASKING.fetch_add(1, Ordering::AcqRel);
     let mut held = None;
+    let mut orphan = None;
     let taken = call_held(
         &p::Method::Empty.header().bytes(),
         true,
@@ -1456,15 +1505,48 @@ pub(crate) fn empty_place(number: &Number) -> Result<(), i32> {
             files.set_place(number.0, Some(place)).map_err(crate::error)
         });
         if recorded.is_err() {
-            // The number went (a child of `fork`): the place is this process's alone to close.
-            let _ = close_description(place);
+            // The number went (an `exec` of another thread): the place is closed once the
+            // handlers are let in.
+            orphan = Some(place);
         }
     });
     // A child of a `fork` counts from zero: it takes nothing from the count.
     let _ = ASKING.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| n.checked_sub(1));
     // The handlers that waited run here: the place is recorded.
     drop(held);
+    if let Some(place) = orphan {
+        let _ = close_description(place);
+    }
+    #[cfg(feature = "probe-place-hook")]
+    probe_place_recorded();
     taken
+}
+
+/// The probe of `cargo xtask layer-posix write`: a function the program sets, called once an
+/// `empty_place` has recorded its place, with the handlers let in.
+#[cfg(feature = "probe-place-hook")]
+static PLACE_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Sets or takes away the function `PLACE_HOOK` calls.
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_place_hook(hook: Option<extern "C" fn()>) {
+    PLACE_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+#[cfg(feature = "probe-place-hook")]
+fn probe_place_recorded() {
+    let hook = PLACE_HOOK.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: a value other than 0 was stored from a function of this type.
+        let hook = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
+}
+
+/// CLOSE of a place of the data file session that no number has.
+pub(crate) fn close_place(place: u32) {
+    let _ = close_description(place);
 }
 
 /// Binds the session again: its binding lapsed.
@@ -1503,10 +1585,11 @@ fn publish(number: &Number, target: DataTarget, flags: c_int) -> Result<c_int, (
             .publish_number(number.0, Target::Data(target), flags_of)
             .map_err(crate::error)
     })
-    .map(|fd| fd as c_int)
-    .map_err(|_| {
-        let _ = close_description(target.handle);
+    .map(|fd| {
+        number.published();
+        fd as c_int
     })
+    .map_err(|_| ())
 }
 
 /// The lowest free descriptor for the description `target`, with the close-on-exec and

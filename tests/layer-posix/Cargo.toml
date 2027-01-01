@@ -46,6 +46,7 @@ break-posix-place-unowed = ["posix-crt/break-posix-place-unowed"]
 break-posix-exec-places = ["posix-crt/break-posix-exec-places"]
 break-posix-open-forked = ["posix-crt/break-posix-open-forked"]
 break-posix-lapsed-final = ["posix-crt/break-posix-lapsed-final"]
+break-posix-open-unheld = ["posix-crt/break-posix-open-unheld"]
 # The probe of the restarts of the layer service and the data file service in the middle of a call
 # (`cargo xtask layer-posix restart`).
 phase-restart = []
@@ -143,5 +144,5 @@ bench = false
 # The layer with the layer service at the root and the data file service behind it (the features
 # `layer`, `data` and `trace`: a static program has them when it asks; `trace` makes the layer print
 # the step and the status behind each EIO).
-posix-crt = { path = "../../lib/posix-crt", features = ["layer", "trace", "procfs"] }
+posix-crt = { path = "../../lib/posix-crt", features = ["layer", "trace", "procfs", "probe-place-hook"] }
 posix-abi = { path = "../../lib/posix-abi", features = ["layer"] }
