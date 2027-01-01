@@ -13128,51 +13128,43 @@ const TICK_NS: u64 = 16;
 
 /// The most a wait of kind `kind` of the service with the tag `tag` may last, in ticks. The
 /// tags are 2 for the RAM service, 4 for the pipe service and 5 for the terminal service; T and C
-/// come from the budgets in init's table. A service that has a budget makes its calls at the
-/// level `low` (32) once the budget is spent, and the levels above it work inside the wait:
-///
-/// - the waits of kinds 64 to 66 (a notification, maintenance, a session that is gone) may last
-///   until the replenishment gives the caller its own level back, T - C, so their bound is
-///   CALL_WAIT_MAX + ticks(T - C);
-/// - every request of the terminal service (tag 5) has the same CALL_WAIT_MAX + ticks(T - C): a
-///   request may call the process service (a TtySignal, a vouch), which queues the walk of a
-///   TtySignal and works at its own level less TTY_STEP_BELOW (52 - 3 = 49, below the
-///   terminal's 50) while it is queued. A terminal that spent its budget calls from 32, below
-///   that walk, and its call returns once the steps of the walk (a crowd of 64 members: eight
-///   steps of 7,000 ticks and more) have run or the replenishment gives it level 50 back, T - C
-///   at the most. Seen 86,546 ticks of kind 21 (the probe's TtySignal to a crowd of 64) and
-///   42,306 of kind 28 (Detach);
-/// - every other kind has CALL_WAIT_MAX + ticks(C1 + C2 + C3), the C of the three budgets, as
-///   each of the other two services and the service itself may take its C above 32 once inside
-///   the wait (a wait is shorter than T);
-/// - a service without a budget keeps CALL_WAIT_MAX, for the calls it applies to (see
-///   CALL_WAIT_MAX): the composition service's calls to the display driver are judged by
-///   `frame_probe::call_wait_bound`, whatever the tag, in the probes of the screen.
-fn call_wait_max(tag: &str, kind: usize) -> u64 {
-    let budgets = match tag {
-        "2" => init::table::ramfs::RAM_BUDGETS,
-        "4" => init::table::ramfs::PIPE_BUDGETS,
-        "5" => init::table::ramfs::TTY_BUDGETS,
-        _ => &[],
-    };
-    match budgets.first() {
-        Some(b) if (64..=66).contains(&kind) || tag == "5" => {
-            CALL_WAIT_MAX + (b.t_ns - b.c_ns) / TICK_NS
-        }
-        Some(_) => {
-            let c_ns: u64 = [
-                init::table::ramfs::RAM_BUDGETS,
-                init::table::ramfs::PIPE_BUDGETS,
-                init::table::ramfs::TTY_BUDGETS,
-            ]
-            .iter()
-            .filter_map(|b| b.first())
-            .map(|b| b.c_ns)
-            .sum();
-            CALL_WAIT_MAX + c_ns / TICK_NS
-        }
-        None => CALL_WAIT_MAX,
+/// come from the budgets in init's table. These three call the process service, which has a
+/// budget of its own. Once that is spent it answers a caller whose budget is spent too, or whose
+/// call comes at 32, behind the cleanup at 32, until its replenishment gives it its level back.
+/// A step under way and the step of the request can each meet that, so the bound is
+/// `spent_callee_wait`, and the C of each of the three budgets, which may be taken above 32
+/// inside the wait. The caller's own replenishment (T - C, 5 ms at most) runs at the same time and
+/// is shorter; the walk of a TtySignal, which a terminal that spent its budget waits behind, ends
+/// with it. A service without a budget keeps CALL_WAIT_MAX, for the calls it applies to (see
+/// CALL_WAIT_MAX): the composition service's calls to the display driver are judged by
+/// `frame_probe::call_wait_bound`, whatever the tag, in the probes of the screen.
+fn call_wait_max(tag: &str, _kind: usize) -> u64 {
+    let budgets = [
+        ("2", init::table::ramfs::RAM_BUDGETS),
+        ("4", init::table::ramfs::PIPE_BUDGETS),
+        ("5", init::table::ramfs::TTY_BUDGETS),
+    ];
+    let own = budgets.iter().find(|(t, _)| *t == tag);
+    if own.is_none_or(|(_, b)| b.is_empty()) {
+        return CALL_WAIT_MAX;
     }
+    let taken: u64 = budgets
+        .iter()
+        .filter_map(|(_, b)| b.first())
+        .map(|b| b.c_ns)
+        .sum();
+    spent_callee_wait(2) + taken / TICK_NS
+}
+
+/// A call of a service that waits while the process service gets its budget back `refills`
+/// times, in ticks.
+fn spent_callee_wait(refills: u64) -> u64 {
+    let refill = init::table::ramfs::POSIX_STEPS_TABLE
+        .iter()
+        .find(|r| r.name == "posix")
+        .and_then(|r| r.budgets.first())
+        .map_or(0, |b| (b.t_ns - b.c_ns) / TICK_NS);
+    CALL_WAIT_MAX + refills * refill
 }
 
 /// The services of the image of `process-steps` that divide their waits, by their tags.
@@ -13184,11 +13176,12 @@ const STEPS_WAITERS: [(&str, &str); 4] = [
 ];
 
 /// The most a wait of a budgeted service of the image of `table` may last in `process-steps`, in
-/// ticks: the call, the wait for the replenishment of the caller (T - C) and the C of each other
-/// budgeted service, which may take it above 32 inside the wait. The C of the process service is
-/// left out: it is the callee, and its answer is the call. A service with no budget keeps
-/// CALL_WAIT_MAX.
-fn steps_wait_max(table: &[init::table::Record], tag: &str) -> u64 {
+/// ticks: the call, the replenishments inside the wait and the C of each other budgeted service,
+/// which may take it above 32 inside the wait. The RAM file and pipe services call the process
+/// service, whose budget may be spent too (`call_wait_max`): `refills` of its replenishments
+/// count, two for the bound. Another service waits for its own (T - C). A service with no budget
+/// keeps CALL_WAIT_MAX.
+fn steps_wait_max(table: &[init::table::Record], tag: &str, refills: u64) -> u64 {
     let Some((_, name)) = STEPS_WAITERS.iter().find(|(t, _)| *t == tag) else {
         return CALL_WAIT_MAX;
     };
@@ -13202,13 +13195,25 @@ fn steps_wait_max(table: &[init::table::Record], tag: &str) -> u64 {
         .filter_map(budget)
         .map(|(c, _)| c / TICK_NS)
         .sum();
-    CALL_WAIT_MAX + (t_ns - c_ns) / TICK_NS + others
+    let own = CALL_WAIT_MAX + (t_ns - c_ns) / TICK_NS;
+    others
+        + match tag {
+            "2" | "4" => own.max(spent_callee_wait(refills)),
+            _ => own,
+        }
 }
 
-/// A regression gate on every wait of `process-steps`, in ticks, chosen above the greatest seen
-/// with the budgets (79,327, FinishBinding of the RAM file service in the grid run); the bound of
-/// `steps_wait_max` is far above what the runs reach.
-const STEPS_WAIT_CHOSEN: u64 = 100_000;
+/// A regression gate on every wait of `process-steps`, in ticks. A wait of the RAM file and pipe
+/// services may hold one replenishment of the process service (370,531 seen, kind 65 of the RAM
+/// file service, whose budget is spent nearly all the time of this run); two in one wait are
+/// allowed by the bound and have not been seen. The gate of the other services is chosen above
+/// the greatest wait seen with the budgets (79,327).
+fn steps_wait_chosen(table: &[init::table::Record], tag: &str) -> u64 {
+    match tag {
+        "2" | "4" => steps_wait_max(table, tag, 1),
+        _ => 100_000,
+    }
+}
 
 /// The kinds of the lines of the pipe service (tag 4), by the numbers of
 /// proto_pipe::Method.
@@ -13664,9 +13669,8 @@ fn wait_of(waits: &[(usize, u64, u64)], kind: usize) -> u64 {
 }
 
 /// Fails when a wait in the lines of the services `tags` passes
-/// `call_wait_max` (CALL_WAIT_MAX, more for the kinds 64 to 66 of a service with a budget and for
-/// every request of the terminal service; the heartbeat, kind 64, included), or when `rt` cut an
-/// accounting that added up to more than its step.
+/// `call_wait_max` (CALL_WAIT_MAX, more for a service with a budget; the heartbeat, kind 64,
+/// included), or when `rt` cut an accounting that added up to more than its step.
 fn check_waits(lines: &[String], tags: &[&str], who: &str) -> Result<(), String> {
     check_waits_by(lines, tags, who, &call_wait_max)
 }
@@ -14466,13 +14470,13 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
     let tags = ["1", "2", "4", "6", "10", "11"];
     let table = init::table::ramfs::POSIX_STEPS_TABLE;
     check_waits_by(&outcome.lines, &tags, "process-steps", &|tag, _| {
-        steps_wait_max(table, tag)
+        steps_wait_max(table, tag, 2)
     })?;
     check_waits_by(
         &outcome.lines,
         &tags,
         "process-steps (chosen gate)",
-        &|_, _| STEPS_WAIT_CHOSEN,
+        &|tag, _| steps_wait_chosen(table, tag),
     )?;
     check_heartbeats(&outcome.lines)?;
     let ram_waits = longest_waits(&outcome.lines, "2");

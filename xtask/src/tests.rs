@@ -1312,59 +1312,57 @@ fn a_wait_past_the_limit_fails() {
 }
 
 #[test]
-fn a_service_with_a_budget_may_wait_t_minus_c_more_in_its_own_calls() {
-    let on = |tag: &str| match tag {
-        "2" => init::table::ramfs::RAM_BUDGET_ON,
-        _ => true,
+fn a_service_with_a_budget_may_wait_for_two_refills_of_the_process_service() {
+    // (10 ms - 200 us) / 16 ns = 612,500 ticks for each refill, and the C of the three budgets.
+    let taken = if init::table::ramfs::RAM_BUDGET_ON {
+        25_000
+    } else {
+        9_375
     };
-    // The terminal and pipe services: (5 ms - 75 us) / 16 ns = 307 812 ticks more.
-    // Every request of the terminal service may wait behind the walk of a TtySignal.
-    assert_eq!(call_wait_max("5", 21), 355_812);
-    assert_eq!(call_wait_max("5", 28), 355_812);
-    assert_eq!(call_wait_max("5", 10), 355_812);
-    let seen = vec!["service wait: 5 kind 21 86546 ticks of 92072".to_owned()];
-    assert!(check_waits(&seen, &["5"], "t").is_ok());
+    let most = 48_000 + 2 * 612_500 + taken;
     for tag in ["4", "5"] {
-        assert_eq!(call_wait_max(tag, 65), 355_812);
-        assert_eq!(call_wait_max(tag, 64), 355_812);
-        assert_eq!(call_wait_max(tag, 66), 355_812);
-        // The other kinds: the C of the three budgets, 400 us = 25 000 ticks.
-        let all = if init::table::ramfs::RAM_BUDGET_ON {
-            25_000
-        } else {
-            9_375
-        };
-        if tag == "4" {
-            assert_eq!(call_wait_max(tag, 63), CALL_WAIT_MAX + all);
-            assert_eq!(call_wait_max(tag, 10), CALL_WAIT_MAX + all);
+        for kind in [10, 21, 28, 63, 64, 65, 66] {
+            assert_eq!(call_wait_max(tag, kind), most, "{tag} {kind}");
         }
     }
-    // The RAM service: (5 ms - 250 us) / 16 ns = 296 875 ticks more.
-    let ram = if on("2") { 344_875 } else { CALL_WAIT_MAX };
+    let ram = if init::table::ramfs::RAM_BUDGET_ON {
+        most
+    } else {
+        CALL_WAIT_MAX
+    };
     assert_eq!(call_wait_max("2", 65), ram);
-    assert_eq!(
-        call_wait_max("2", 25),
-        CALL_WAIT_MAX + if on("2") { 25_000 } else { 9_375 }
-    );
+    assert_eq!(call_wait_max("2", 25), ram);
     // A service without a budget keeps the bound.
     assert_eq!(call_wait_max("10", 65), CALL_WAIT_MAX);
-    let line = |w: u64| vec![format!("service wait: 5 kind 65 {w} ticks of 400000")];
-    assert!(check_waits(&line(355_812), &["5"], "t").is_ok());
-    assert!(check_waits(&line(355_813), &["5"], "t").is_err());
+    let line = |w: u64| vec![format!("service wait: 5 kind 65 {w} ticks of 2000000")];
+    assert!(check_waits(&line(most), &["5"], "t").is_ok());
+    assert!(check_waits(&line(most + 1), &["5"], "t").is_err());
 }
 
 #[test]
 fn the_waits_of_process_steps_follow_the_budgets_of_its_table() {
     let table = init::table::ramfs::POSIX_STEPS_TABLE;
-    // FinishBinding: the RAM file service's T - C and the C of pipe, clock and entropy.
+    // The RAM file service: the refills of the process service and the C of pipe, clock and
+    // entropy.
+    assert_eq!(steps_wait_max(table, "2", 2), 1_283_937);
+    assert_eq!(steps_wait_chosen(table, "2"), 671_437);
+    // The pipe service has the C of the RAM file service there.
     assert_eq!(
-        steps_wait_max(table, "2"),
-        48_000 + 296_875 + 4_687 + 2 * 3_125
+        steps_wait_chosen(table, "4"),
+        48_000 + 612_500 + 15_625 + 2 * 3_125
+    );
+    // Entropy waits for its own refill alone, however many the process service takes.
+    assert_eq!(
+        steps_wait_max(table, "11", 2),
+        steps_wait_max(table, "11", 0)
     );
     assert!(table.iter().all(|r| r.name != "tty"));
     // init and the entropy device's driver have no budget.
     for tag in ["6", "10"] {
-        assert_eq!(steps_wait_max(table, tag), CALL_WAIT_MAX);
+        assert_eq!(steps_wait_max(table, tag, 2), CALL_WAIT_MAX);
+    }
+    for tag in ["1", "6", "10", "11"] {
+        assert_eq!(steps_wait_chosen(table, tag), 100_000);
     }
 }
 

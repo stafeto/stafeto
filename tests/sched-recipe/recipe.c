@@ -379,10 +379,12 @@ static void lock_the_table(void) {
 
 static void *ceiling_busy(void *arg) {
     while (now() < ceiling_end) {
-        sleep_until(now() + 2 * PERIOD_NS);
-        /* The longest time between two looks at the clock: more than a few milliseconds is a stop of
-         * the CPU itself, for nothing above this thread runs that long. */
-        long long last = now();
+        long long last = now() + 2 * PERIOD_NS;
+        sleep_until(last);
+        /* The longest time between two looks at the clock, the wake included: more than a few
+         * milliseconds is a stop of the CPU itself, for nothing above this thread runs that long. */
+        if (now() - last > ceiling_stall) ceiling_stall = now() - last;
+        last = now();
         for (long long until = last + CEILING_SPIN_NS, t; (t = now()) < until; last = t)
             if (t - last > ceiling_stall) ceiling_stall = t - last;
     }
@@ -415,6 +417,8 @@ static pthread_t fifo_thread(void *(*body)(void *), int priority) {
 }
 
 static int ceiling_child(void) {
+    /* The busy thread sees a stop of its own CPU alone, so all three threads share one. */
+    if (sysconf(_SC_NPROCESSORS_ONLN) > 1) use_cpus(0, 0);
     ceiling_end = now() + CEILING_NS;
     pthread_t urgent = fifo_thread(ceiling_urgent, 32), busy = fifo_thread(ceiling_busy, 10);
     while (now() < ceiling_end) lock_the_table();
