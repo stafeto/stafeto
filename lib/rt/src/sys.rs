@@ -299,7 +299,8 @@ pub fn process_create_with(
 
 /// process_kill: the process ends, whatever its threads do; 0 for one that
 /// ended before. Its teardown runs at the caller's effective priority
-/// before the call returns. Killing the caller's own process does not
+/// before the call returns; a caller with a budget has it at 32 at most,
+/// and above that the call returns first (spec 7.7). Killing the caller's own process does not
 /// return.
 pub fn process_kill(process: &Handle<Process>) -> Result<(), Error> {
     process_kill_at(process, 0)
@@ -307,14 +308,14 @@ pub fn process_kill(process: &Handle<Process>) -> Result<(), Error> {
 
 /// process_kill with the level of its teardown (spec 7.7, 11): 1-63, no
 /// higher than the caller's effective priority (ACCESS_DENIED), or 0 for
-/// that priority. Below it the call returns once the part in the call is
+/// the level of the caller's cleanup (`process_kill`). Below it the call returns once the part in the call is
 /// done, and the exit notification tells of the end.
 pub fn process_kill_at(process: &Handle<Process>, level: u8) -> Result<(), Error> {
     call::<{ Call::ProcessKill.number() }>(&[process.raw().0, level.into()]).map(drop)
 }
 
-/// Suspend or continue a process through MANAGE. Level 0 uses the caller's
-/// effective priority; continuation returns parked threads in portions.
+/// Suspend or continue a process through MANAGE. Level 0 uses the level of
+/// the caller's cleanup (`process_kill`); continuation returns parked threads in portions.
 pub fn process_control(process: &Handle<Process>, suspend: bool, level: u8) -> Result<(), Error> {
     call::<{ Call::ProcessControl.number() }>(&[process.raw().0, u64::from(!suspend), level.into()])
         .map(drop)

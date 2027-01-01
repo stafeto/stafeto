@@ -818,6 +818,52 @@ fn the_end_of_a_session_waits_for_the_stepped_copy_and_holds_nobody_back() {
     );
 }
 
+/// A session with many files goes a few at a step, and what it wrote is there after.
+#[test]
+fn the_end_of_a_session_closes_a_few_files_a_step() {
+    let mut rig = big();
+    for i in 0..18u8 {
+        let path = [b'/', b'd', b'/', b'a' + i];
+        make(&mut rig, OWNER, &path, b"kept");
+    }
+    let mut steps = 1;
+    while !rig.server.gone_step(&mut rig.fs, OWNER) {
+        steps += 1;
+    }
+    assert!(steps > 1, "one step closed them all");
+    assert_eq!(steps, 18usize.div_ceil(crate::server::GONE_PER_STEP));
+    let h = rig.open(OTHER, b"/d/r", p::READ, 0).unwrap();
+    assert_eq!(
+        rig.call(OTHER, |w| p::pread(h, 4, 0, w)).unwrap()[4..],
+        *b"kept"
+    );
+}
+
+/// A file that a forked relative still holds takes no part of a step, so the first step frees as
+/// many places as it can.
+#[test]
+fn shared_files_take_no_part_of_a_step_of_the_end() {
+    let mut rig = big();
+    let mut handles = Vec::new();
+    for i in 0..18u8 {
+        let path = [b'/', b'd', b'/', b'a' + i];
+        handles.push(make(&mut rig, OWNER, &path, b"kept"));
+    }
+    let shared = crate::server::GONE_PER_STEP;
+    rig.clone_session(OWNER, OTHER + 1, &handles[..shared])
+        .unwrap();
+    let mut steps = 1;
+    while !rig.server.gone_step(&mut rig.fs, OWNER) {
+        steps += 1;
+    }
+    assert_eq!(steps, (18 - shared).div_ceil(crate::server::GONE_PER_STEP));
+    assert_eq!(
+        rig.call(OTHER + 1, |w| p::pread(handles[0], 4, 0, w))
+            .unwrap()[4..],
+        *b"kept"
+    );
+}
+
 /// The same for a program that opened the file twice: both descriptions end with it, so the copy is made in steps.
 /// While another program holds the file open as well, the end of the session closes nothing and waits for nothing.
 #[test]

@@ -7,8 +7,10 @@
 //! A row writes its disk, the variables of its firmware beside it, or its folder, and boots
 //! from them. `own` gives the path together with an advisory lock of that name, so a second run
 //! of the tree that wants the name while the first has it ends at once with a line that says
-//! who has it. The threads of one run share the lock; the kernel gives it up when the process
-//! dies.
+//! who has it. Within one run the name belongs to the thread that took it, which is its job:
+//! the jobs of `ci` run on threads of one process, and another job that asks for the name is
+//! refused at once. No job waits for a name, so two jobs cannot block each other. The kernel
+//! gives the lock up when the process dies.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -17,6 +19,7 @@ use std::io::{Read, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 /// How long `own` tries a lock that is held before it refuses the name.
@@ -27,8 +30,8 @@ struct Rows {
     dir: PathBuf,
     /// What this process writes into a lock file it holds.
     owner: String,
-    /// For each name held: the guards of it and the open lock file.
-    held: Mutex<HashMap<String, (usize, File)>>,
+    /// For each name held: the guards of it, the open lock file and the thread that took it.
+    held: Mutex<HashMap<String, (usize, File, ThreadId)>>,
 }
 
 /// A path under the directory, with its lock held until the value is dropped.
@@ -50,10 +53,28 @@ impl Rows {
 
     fn own(self: &Arc<Rows>, name: &str) -> Result<Owned, String> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let job = std::thread::current().id();
         match held.get_mut(name) {
-            Some((guards, _)) => *guards += 1,
+            Some((guards, _, taken_by))
+                if *taken_by == job || cfg!(feature = "break-row-shared") =>
+            {
+                *guards += 1;
+            }
+            Some(_) => {
+                let mine: Vec<&str> = held
+                    .iter()
+                    .filter(|(_, (_, _, taken_by))| *taken_by == job)
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                return Err(format!(
+                    "another job of this run has {}, which this job asks for while it has [{}]: \
+                     each job needs names of its own",
+                    self.dir.join(name).display(),
+                    mine.join(", ")
+                ));
+            }
             None => {
-                held.insert(name.to_owned(), (1, self.take(name)?));
+                held.insert(name.to_owned(), (1, self.take(name)?, job));
             }
         }
         Ok(Owned {
@@ -134,7 +155,7 @@ impl Clone for Owned {
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some((guards, _)) = held.get_mut(&self.name) {
+        if let Some((guards, _, _)) = held.get_mut(&self.name) {
             *guards += 1;
         }
         Owned {
@@ -152,7 +173,7 @@ impl Drop for Owned {
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some((guards, _)) = held.get_mut(&self.name) {
+        if let Some((guards, _, _)) = held.get_mut(&self.name) {
             *guards -= 1;
             if *guards == 0 {
                 // Closing the file gives the lock up.
@@ -197,6 +218,31 @@ mod tests {
         assert!(second.own("efi-disk-x.raw").is_err());
         drop(two);
         drop(second.own("efi-disk-x.raw").unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two threads stand for two jobs of one run.
+    #[test]
+    fn a_second_job_is_refused_a_name_in_use() {
+        let dir = crate::target_dir().join(format!("row-lock-test-{}", crate::unique_id()));
+        let rows = Rows::new(dir.clone(), "the run".to_owned());
+        let held = rows.own("efi-disk-x.raw").unwrap();
+        let other = || {
+            let rows = Arc::clone(&rows);
+            std::thread::spawn(move || {
+                let _own = rows.own("efi-disk-y.raw").unwrap();
+                rows.own("efi-disk-x.raw").map(drop)
+            })
+            .join()
+            .unwrap()
+        };
+        let refused = other().expect_err("two jobs have one name");
+        assert!(
+            refused.contains("efi-disk-x.raw") && refused.contains("[efi-disk-y.raw]"),
+            "{refused}"
+        );
+        drop(held);
+        other().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

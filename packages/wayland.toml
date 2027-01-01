@@ -26,5 +26,6 @@ license = "MIT"
 license_file = "COPYING"
 build_depends = ["libffi"]
 notices = ["COPYING-wayland-protocols = target:wayland/COPYING.protocols"]
+changes = ["ports/wayland/patches/0001-fds-out-eight.patch"]
 build = "tools/build-wayland.py"
 files = []

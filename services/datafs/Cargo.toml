@@ -19,6 +19,7 @@ bench = false
 # the sector, the line `datafs: crash point N` is printed, and nothing is written again.
 [features]
 break-datafs-clone-share = ["datafs/break-datafs-clone-share"]
+break-datafs-open-share = ["datafs/break-datafs-open-share"]
 steps = ["rt/step-stats", "count"]
 # `count`: the service says how many reads, writes and flushes the disk has had (`datafs: disk reads
 # R writes W flushes F cache meta H/L data H/L reads-of-littlefs C jobs J cpu-ns N`) when it has been
@@ -122,6 +123,8 @@ break-datafs-step-uncapped = ["datafs/break-datafs-step-uncapped"]
 break-datafs-walk-whole-tree = ["datafs/break-datafs-walk-whole-tree"]
 break-datafs-walk-unsynced = ["datafs/break-datafs-walk-unsynced"]
 break-datafs-close-unsynced = ["datafs/break-datafs-close-unsynced"]
+# The row of `cp` of `vi-dialog`: CLOSE answers success when the last sync of the file failed.
+break-datafs-close-answer = ["datafs/break-datafs-close-answer"]
 # No FLUSH before the volume is opened: the IO a restarted disk service may owe meets the open
 # (`cargo xtask data-posix walk breaks`).
 break-datafs-open-flush = []

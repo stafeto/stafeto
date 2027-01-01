@@ -16,6 +16,9 @@ bench = false
 # Deliberate break (`cargo xtask data-posix clone-share break`): the table of sessions holds no
 # user to a share (#1837).
 break-datafs-clone-share = []
+# Deliberate break (`cargo xtask data-posix clone-share break`): open descriptions count for
+# no user (#1847).
+break-datafs-open-share = []
 # The breaks of following a disk service that was started again (`follow`): each fails a host test.
 break-follow-none = ["blk-follow/break-follow-none"]
 break-follow-no-repeat = ["blk-follow/break-follow-no-repeat"]
@@ -29,6 +32,8 @@ break-follow-starved-lost = ["blk-follow/break-follow-starved-lost"]
 break-datafs-walk-unsynced = []
 # `break-datafs-close-unsynced`: the last close of a file whose sync failed does not sync it again.
 break-datafs-close-unsynced = []
+# `break-datafs-close-answer`: CLOSE answers success whatever the last sync did.
+break-datafs-close-answer = []
 # `break-datafs-flush-goes-on`: after a failed flush of the disk the volume takes changes still;
 # `tests_flush` catches it.
 break-datafs-flush-goes-on = []
@@ -73,6 +78,8 @@ break-datafs-stop-tails-first = []
 break-datafs-stop-in-turn = []
 # `break-datafs-gone-one-open`: a file the program opened twice is copied whole at its end.
 break-datafs-gone-one-open = []
+# `break-datafs-gone-all`: the end of a session closes all its files in one step.
+break-datafs-gone-all = []
 # `break-datafs-gone-whole`: the end of a session copies the tail of its file in one job; `break-datafs-orphan-copied`:
 # the last close of a file with no name copies its tail first.
 break-datafs-gone-whole = []
@@ -111,6 +118,11 @@ break-grow-trunc-held = []
 break-datafs-broken-open = []
 # `break-datafs-walk-file-whole`: a file the walk counts with no commit is counted in one step.
 break-datafs-walk-file-whole = []
+# `break-datafs-unsynced-unsaid`: a part of a write with `SYNC` does not say that its bytes await
+# the sync; `break-datafs-lapse-sync-dropped`: the failure of the sync at a lapse is dropped (the
+# host tests).
+break-datafs-unsynced-unsaid = []
+break-datafs-lapse-sync-dropped = []
 # `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
 break-datafs-copy-tail = []
 # `break-datafs-work-skip`: the worker finds nothing to do after a job (the steps of a tail copy and of the walk

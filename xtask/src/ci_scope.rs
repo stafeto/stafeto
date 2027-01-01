@@ -39,6 +39,7 @@ const SERVICE: &[&str] = &[
     "guests-4",
     "guests-5",
     "guests-6",
+    "guests-7",
     "layer-walk",
     "budgets",
 ];
@@ -55,6 +56,7 @@ const GRAPHICS: &[&str] = &[
     "guests-4",
     "guests-5",
     "guests-6",
+    "guests-7",
     "budgets",
     "doom-probe",
 ];
@@ -67,6 +69,7 @@ const DATA: &[&str] = &[
     "guests-4",
     "guests-5",
     "guests-6",
+    "guests-7",
     "layer-walk",
     "net-1",
     "net-2",
@@ -96,6 +99,7 @@ const START_ORDER: &[&str] = &[
     "guests-4",
     "guests-5",
     "guests-6",
+    "guests-7",
     "layer-walk",
     "budgets",
     "open-posix-1",

@@ -115,11 +115,14 @@ impl Server {
         let holds = self
             .sessions
             .iter()
-            .any(|s| s.used && s.label == label && s.held & (1 << di) != 0)
+            .any(|s| s.used && s.label == label && s.held.has(di))
             || self
                 .passes
                 .iter()
                 .any(|p| p.used && p.label == label && usize::from(p.description) == di);
+        if !holds {
+            return None;
+        }
         let d = &self.descriptions[di];
         let ni = usize::from(d.object);
         // The descriptions of the file that this session alone holds: a program may have opened it more than once.
@@ -129,7 +132,7 @@ impl Server {
                 .iter()
                 .enumerate()
                 .filter(|(i, o)| {
-                    s.held & (1 << i) != 0
+                    s.held.has(*i)
                         && o.used
                         && o.kind == Kind::File
                         && o.refs <= 1
@@ -142,8 +145,7 @@ impl Server {
         } else {
             ends
         };
-        (holds
-            && d.used
+        (d.used
             && d.kind == Kind::File
             && d.refs <= 1
             && usize::from(self.nodes[ni].refs) <= ends

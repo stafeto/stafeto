@@ -39,6 +39,9 @@ phase-cloneshare = []
 # The row of the chain of instances that end at their first request (`cargo xtask layer-posix diechain`).
 phase-diechain = []
 break-session-description-look = ["posix-crt/break-session-description-look"]
+break-posix-adopt-unmarked = ["posix-crt/break-posix-adopt-unmarked"]
+# Deliberate breakage (cargo xtask layer-posix clone-share break): ADOPT on a session nobody bound.
+break-adopt-unbound = ["posix-crt/break-adopt-unbound"]
 # The probe of the restarts of the layer service and the data file service in the middle of a call
 # (`cargo xtask layer-posix restart`).
 phase-restart = []
@@ -109,6 +112,9 @@ phase-copyplace = []
 phase-copyfullreread = []
 phase-cut = []
 phase-cutverify = []
+# The writes with O_SYNC that a cut of the power follows (`cargo xtask layer-cut sync`).
+phase-sync = []
+phase-syncverify = []
 # The phases of the probes of the seal and the check (`cargo xtask layer-tamper`, `cargo xtask
 # layer-cut seal`): two layers frozen and sealed, the check that names a changed file, the start
 # that raises the root, and the cut of the seal with its resume.

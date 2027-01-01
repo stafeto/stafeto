@@ -58,7 +58,7 @@
 #        datakey: host key restored from /data (every later boot of the same volume)
 #        ssh: host key SHA256:...              (the fingerprint of the host key; the same on every boot of
 #                                              an instance with the data volume)
-#        dropbear: dropbear -F -s -j -k -r /etc/dropbear/dropbear_ed25519_host_key
+#        dropbear: dropbear -F -s -j -k -w -K 60 -r /etc/dropbear/dropbear_ed25519_host_key
 #        landing: page written for ADDRESS (t4g.small)
 #        web: certificate sha256 Fingerprint=...
 #        web: nginx on 80 and 443

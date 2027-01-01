@@ -2101,6 +2101,8 @@ fn boot_forwarded(
     let output = run.stop();
     symbolize::backtrace(&output.lines, elf);
     let (seen, extra) = talked?;
+    crate::ping_flood::within_allowance(&output.lines)
+        .map_err(|e| format!("the case {case}: {e}"))?;
     if let Some(line) = output.lines.iter().find(|l| {
         l.contains("process fault:")
             || l.contains("KERNEL PANIC")

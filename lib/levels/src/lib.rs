@@ -66,6 +66,11 @@ pub enum How {
     Lent,
     /// Raised to the level of the client it works for, cut at its ceiling.
     ToClient,
+    /// Raises itself to the level of the client it works for and has no budget: the kernel holds
+    /// it at the `free` of its record.
+    ToClientCut,
+    /// Asks for `level` and has no budget: the kernel holds it at the `free` of its record.
+    CutAtFree,
     /// Stands at `other` once its budget is bound, at `level` with none.
     WithBudget,
     /// Set by the highest of the jobs it holds or waits for.
@@ -88,6 +93,10 @@ impl How {
             How::Fixed => "fixed",
             How::Lent => "base level, lent the level of the highest request it serves",
             How::ToClient => "raised to the client's level",
+            How::ToClientCut => {
+                "raised to the client's level, held at the free level of its record"
+            }
+            How::CutAtFree => "asks for this level, held at the free level of its record",
             How::WithBudget => "the other level once the budget is bound",
             How::ByJob => "set by the highest job",
             How::LowersForWalks => "lowered to the other level for terminal walks",
@@ -206,7 +215,7 @@ pub const POSIX: Row = row(
     52,
     52,
     52 - TTY_STEP_BELOW,
-    None,
+    budget(0, 200, T10, SERVICE_LOW),
     How::LowersForWalks,
     RAMFS_T,
 );
@@ -217,17 +226,18 @@ pub const POSIX_REAPER: Row = row(
     52,
     0,
     None,
-    How::ByJob,
+    How::CutAtFree,
     "services/process/src/reaper.rs",
 );
-/// The copy of a program's image, made on the loop's thread at the client's level.
+/// The copy of a program's image for a record of init's table, made on the adopter's thread at
+/// the client's level.
 pub const POSIX_COPY: Row = row(
     "posix-copy",
     52,
     52,
     0,
     None,
-    How::ToClient,
+    How::ToClientCut,
     "services/process/src/make.rs",
 );
 /// The thread of the process service that takes a restarted service's POSIX processes back.
@@ -237,7 +247,7 @@ pub const POSIX_REJOINER: Row = row(
     ENTROPY.level,
     0,
     None,
-    How::Fixed,
+    How::CutAtFree,
     "services/process/src/rejoiner.rs",
 );
 /// The terminal service.
@@ -291,12 +301,22 @@ pub const PIPE_REGISTRAR: Row = row(
     "services/pipe/src/main.rs",
 );
 /// The clock service.
-pub const CLOCK: Row = row("clock", 48, 48, 0, None, How::Fixed, RAMFS_T);
+pub const CLOCK: Row = row(
+    "clock",
+    48,
+    48,
+    0,
+    budget(0, 50, T10, SERVICE_LOW),
+    How::Fixed,
+    RAMFS_T,
+);
 /// The power service (EC2 and the Raspberry Pi 5, `services/init/src/table/pi5.rs`). Level 45 is
 /// above every program (1 to 31) and above the level a service falls to when its budget is spent
 /// (32), so a long computation of a program never stops the feed of the watchdog, and below the
-/// core services (48 and up), so a service that keeps its CPU for good stops it. Real-time
-/// threads above 45 stand on CPUs 2 and 3, apart from the CPUs of the services.
+/// core services (48 and up), so a service with no budget that keeps its CPU for good stops it.
+/// A service with a budget (posix, clock and entropy among them) that hangs works at 32 once the
+/// budget is spent and the feed goes on: init's heartbeat finds it silent. Real-time threads above
+/// 45 stand on CPUs 2 and 3, apart from the CPUs of the services.
 pub const POWER: Row = row(
     "power",
     45,
@@ -470,7 +490,7 @@ pub const ENTROPY: Row = row(
     48,
     48,
     0,
-    None,
+    budget(0, 50, T10, SERVICE_LOW),
     How::Fixed,
     "services/init/src/table/entropy.rs",
 );

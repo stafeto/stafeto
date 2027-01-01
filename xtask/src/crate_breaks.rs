@@ -561,6 +561,51 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "session::tests::a_changing_call_looks_at_the_session_on_every_pass",
         "assertion failed: !sent_on_dead",
     ),
+    (
+        "posix-fs/break-posix-close-unran",
+        "written::tests::a_close_the_service_did_not_run_says_what_the_marks_say",
+        "WouldBlock",
+    ),
+    (
+        "posix-fs/break-posix-sync-clears-after",
+        "written::tests::a_synced_write_leaves_a_mark_another_thread_set_while_it_went",
+        "the truncation is not durable",
+    ),
+    (
+        "posix-fs/break-posix-short-unsynced",
+        "data::tests::a_synced_write_that_loses_its_service_counts_nothing_unsynced",
+        "no count off the disk",
+    ),
+    (
+        "posix-fs/break-posix-unsynced-unconfirmed",
+        "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
+        "the bytes written are counted",
+    ),
+    (
+        "datafs/break-datafs-unsynced-unsaid",
+        "tests_lease::a_part_of_a_synced_call_says_that_its_bytes_await_the_sync",
+        "the layer is told",
+    ),
+    (
+        "datafs/break-datafs-lapse-sync-dropped",
+        "tests_lease::a_lapse_that_cannot_sync_says_so_to_the_late_part",
+        "the sync at the lapse failed",
+    ),
+    (
+        "posix-fs/break-posix-lapse-clears",
+        "written::tests::a_part_that_found_its_lease_lapsed_keeps_the_file_marked",
+        "the sync at the lapse may have failed",
+    ),
+    (
+        "posix-fs/break-posix-stale-clears",
+        "written::tests::a_request_told_stale_leaves_the_mark_of_a_lost_write",
+        "the write before it is lost",
+    ),
+    (
+        "posix-fs/break-posix-unanswered-unmarked",
+        "written::tests::a_change_with_no_answer_is_marked_over_a_sync_of_another_thread",
+        "the change may have come after the sync",
+    ),
     // posix-map
     (
         "posix-map/break-sendfile-early",
@@ -663,6 +708,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "what was flushed is not there",
     ),
     // xtask
+    (
+        "xtask/break-row-shared",
+        "row_lock::tests::a_second_job_is_refused_a_name_in_use",
+        "two jobs have one name",
+    ),
     (
         "xtask/break-wake-counts-connects",
         "qemu::wake_tests::a_guest_that_stays_silent_fails",

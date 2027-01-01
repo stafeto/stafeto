@@ -442,10 +442,14 @@ pub fn release(fd: posix_fs::RamTarget) -> Result<(), i32> {
 }
 
 /// Close of what `target` names in its service (a file's description, a
-/// pipe's end), which the table handed back to release, outside the lock.
+/// pipe's end), which the table handed back to release, outside the lock. No `close` of the
+/// program waits for it, so the error of the last sync of a file of the data volume is dropped.
 pub fn release_target(target: Target) -> Result<(), i32> {
     let transport = process_state(|files| Ok(files.transport()))?;
-    transport.release(Some(target)).map_err(crate::error)
+    match transport.release(Some(target)) {
+        Err(_) if matches!(target, Target::Data(_)) => Ok(()),
+        other => other.map_err(crate::error),
+    }
 }
 
 /// The reply of a read of a file or the console: its bytes, or the

@@ -275,7 +275,7 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
         elr,
     };
     // SAFETY: the running thread is alive.
-    let cause = unsafe { thread.as_ref() }.priority();
+    let cause = unsafe { thread.as_ref() }.cleanup_level();
     crate::obj::serving(crate::obj::ENTRY_FAULT);
     let _section = crate::obj::lock();
     // SAFETY: the thread's reference keeps the process until the end takes

@@ -30,6 +30,11 @@
 //! images in which one service binds no budget (`break-budget-unbound` of its crate), each of
 //! which must fail the check of the lines, and on init with no `free` level
 //! (`break-record-free`).
+//!
+//! A second image (init's `table-service-budget-core`) holds the budgets of the process, clock
+//! and entropy services: 8 clients at 20 ask one service without a pause for 200 ms, and its
+//! `serve` budget charged between one C and `ceil(P / T) * C` with one overrun. `breaks core`
+//! boots it with the three binding no budget, and the gate fails on each.
 
 use std::time::Duration;
 
@@ -624,7 +629,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         [word, only] if word == "breaks" => return breaks(Some(only)),
         _ => {
             return Err(
-                "usage: cargo xtask service-budget [two-cpu | breaks [ramfs|pipe|tty|init|uncounted|free|relift]]"
+                "usage: cargo xtask service-budget [two-cpu | breaks [ramfs|pipe|tty|init|uncounted|free|relift|core]]"
                     .into(),
             );
         }
@@ -646,6 +651,82 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     println!("service-budget: the three services keep their budgets (one CPU)");
+    core_run()
+}
+
+/// The services of the image of the process, clock and entropy services, in its order.
+const CORE_SERVICES: [&str; 3] = ["posix", "clock", "entropy"];
+
+/// The services of CORE_SERVICES whose `serve` budget did not charge between one C and
+/// `ceil(P / T) * C` with one overrun, each with its figures; an error when the lines do not give
+/// them, or the clients of a service got no answer.
+fn core_breaches(lines: &[String]) -> Result<Vec<(&'static str, String)>, String> {
+    if !lines.iter().any(|l| l == "svcbudget DONE") {
+        return Err(format!("the probe did not finish: {:?}", lines.last()));
+    }
+    let mut breaches = Vec::new();
+    for name in CORE_SERVICES {
+        let prefix = format!("svcbudget2 {name} ");
+        let line = lines
+            .iter()
+            .find(|l| l.starts_with(&prefix))
+            .ok_or_else(|| format!("{name}: no line of its phase"))?;
+        let ran = number(line, "ran_us=")?;
+        let (bound, floor) = (
+            number(line, "ran_bound_us=")?,
+            number(line, "ran_floor_us=")?,
+        );
+        if number(line, "requests=")? == 0 {
+            return Err(format!("{name}: the clients got no answers: {line}"));
+        }
+        if ran > bound || ran < floor {
+            breaches.push((
+                name,
+                format!("{name}: the budget charged {ran} us, outside {floor} to {bound}"),
+            ));
+        }
+    }
+    Ok(breaches)
+}
+
+fn core_run() -> Result<(), String> {
+    let lines = run_image_on(
+        "boot-service-budget-core.img",
+        &crate::SERVICE_BUDGET_CORE_PROGRAMS,
+        1,
+    )?;
+    for service in CORE_SERVICES {
+        let wanted = format!("{service}: serve runs under its budget");
+        if !lines.iter().any(|l| l.contains(&wanted)) {
+            return Err(format!("no line {wanted:?}: the service runs unbudgeted"));
+        }
+    }
+    let breaches = core_breaches(&lines)?;
+    if !breaches.is_empty() {
+        let said: Vec<String> = breaches.into_iter().map(|(_, said)| said).collect();
+        return Err(said.join("; "));
+    }
+    println!("service-budget: the process, clock and entropy services keep their budgets");
+    Ok(())
+}
+
+/// The image in which the process, clock and entropy services bind no budget: the gate fails on
+/// each of the three.
+fn core_break() -> Result<(), String> {
+    let lines = run_image_on(
+        "boot-service-budget-core-unbound.img",
+        &crate::SERVICE_BUDGET_CORE_UNBOUND,
+        1,
+    )?;
+    let breaches = core_breaches(&lines)?;
+    for name in CORE_SERVICES {
+        let Some((_, said)) = breaches.iter().find(|(n, _)| *n == name) else {
+            return Err(format!(
+                "the gate passed on the unbound {name}: its budget is not judged"
+            ));
+        };
+        println!("budget-breaks: the gate fails on the unbound {name} ({said})");
+    }
     Ok(())
 }
 
@@ -692,6 +773,9 @@ fn run_two_cpu() -> Result<(), String> {
 /// `break-relift-reply`) are printed for information and the kernel tests of `budget-hog`'s breaks
 /// judge both; and the host tests of init fail on init that passes no `free`.
 pub fn breaks(only: Option<&str>) -> Result<(), String> {
+    if only.is_none_or(|only| only == "core") {
+        core_break()?;
+    }
     for (service, name, programs) in [
         (
             "ramfs",

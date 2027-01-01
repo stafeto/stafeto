@@ -15,6 +15,26 @@ bench = false
 # Deliberate breakage (cargo test -p posix-fs --features break-session-swept-once): a call looks at
 # its session on its first pass only.
 break-session-swept-once = []
+# Deliberate breakage (cargo test -p posix-fs --features break-posix-close-unmarked, and the row of
+# `data-posix restart`): a write marks its description for no close.
+break-posix-close-unmarked = []
+# Deliberate breakage (cargo xtask crate-breaks): a CLOSE the service did not run says EIO for a
+# file nothing was lost of.
+break-posix-close-unran = []
+# Deliberate breakage (cargo xtask crate-breaks): the end of a write with O_SYNC clears the mark
+# after its answer, a change made meanwhile with it; a part that found its lease lapsed clears it.
+break-posix-sync-clears-after = []
+break-posix-lapse-clears = []
+# The same: a request told STALE takes the mark away; a change with no good answer is not marked
+# again after another thread's sync.
+break-posix-stale-clears = []
+break-posix-unanswered-unmarked = []
+# `break-posix-short-unsynced`: a write with O_SYNC that ends short counts bytes that are not on
+# the disk (the host tests).
+break-posix-short-unsynced = []
+# `break-posix-unsynced-unconfirmed`: a write with O_SYNC that a signal cuts between parts answers
+# the error, with its first parts in the file (the host tests).
+break-posix-unsynced-unconfirmed = []
 # Deliberate breakage (cargo xtask posix-procs cwd-break): a ".." of a relative path goes to the
 # file service from a current directory below /proc.
 break-proc-dot-dot = []

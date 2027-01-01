@@ -108,6 +108,7 @@ lane 0: posix-threads-stat-break
 lane 0: posix-threads-spread-breaks
 lane 0: posix-threads-handler-breaks
 lane 0: posix-threads-break-lock-hook
+lane 0: posix-threads-break-adopt
 lane 0: posix-threads-break-lock-wait
 lane 0: posix-cancel-input
 lane 0: posix-shared
@@ -154,6 +155,7 @@ lane 0: posix-procs EL2
 lane 0: posix-map EL2
 lane 0: posix-interrupt EL2
 lane 0: posix-spawn-churn
+lane 0: posix-spawn-churn steps
 lane 0: posix-shares
 lane 0: posix-shares smp 4
 lane 0: posix-map
@@ -395,6 +397,9 @@ lane 0: late-connect breaks
 lane 0: watch-slow
 lane 0: watch-slow breaks
 lane 2: ping-flood
+lane 3: user-flood
+lane 3: user-flood timer
+lane 3: user-flood breaks
 lane 0: never-policy
 lane 0: never-policy breaks
 lane 0: pkg-slot
@@ -486,6 +491,7 @@ lane 0: layer-cut rollback
 lane 0: layer-cut squash
 lane 0: layer-cut remove
 lane 0: layer-cut copy
+lane 0: layer-cut sync
 lane 0: layer-cut breaks
 lane 0: layer-posix ash
 lane 0: layer-posix script
@@ -527,6 +533,7 @@ lane 0: net-curl break-udp-whole
 lane 0: net-otel-live
 lane 0: net-otel-live breaks
 lane 0: net-ssh
+lane 0: net-ssh start-limit-break
 lane 0: debug-probe refusals
 lane 0: debug-probe session
 lane 0: debug-probe ends
@@ -588,6 +595,8 @@ lane 0: posix-net clone-share break
 lane 0: posix-net stale-asks break
 lane 0: posix-net moved-asks break
 lane 0: posix-net flood-fork smp 4
+lane 0: posix-net bind-flood
+lane 0: posix-net bind-flood break
 lane 0: fstack-probe
 lane 0: fast-probe
 lane 0: fast-probe break-look
@@ -598,6 +607,7 @@ lane 0: fast-nginx
 lane 0: fast-nginx-crash
 lane 0: fast-nginx-steps
 lane 0: nginx-probe cache
+lane 0: nginx-probe cache files
 lane 0: nginx-probe cache break
 lane 1: fast-scale
 lane 1: fast-scale limit

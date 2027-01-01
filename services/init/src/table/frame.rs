@@ -275,8 +275,8 @@ mod tests {
             .filter(|b| b.cpu == 0)
             .map(|b| b.share_ppm())
             .sum();
-        // netd 22.5 + ramfs 5 + pipe, tty and the console 1.5 each + datafs 1.
-        assert_eq!(ppm, 225_000 + 50_000 + 3 * 15_000 + 10_000, "{ppm}");
+        // netd 22.5 + ramfs 5 + pipe, tty and the console 1.5 each + datafs 1 + entropy 0.5.
+        assert_eq!(ppm, 225_000 + 50_000 + 3 * 15_000 + 10_000 + 5_000, "{ppm}");
     }
 
     /// The compositor needs the display driver and calls nothing above it, and
@@ -337,6 +337,6 @@ mod tests {
             .filter(|r| r.priority > 32 && r.budgets.is_empty())
             .map(|r| r.name)
             .collect();
-        assert_eq!(above, ["entropy", "datadisk", "display"]);
+        assert_eq!(above, ["datadisk", "display"]);
     }
 }

@@ -22,6 +22,9 @@ break-no-lend = []
 probe-load = []
 feed-counter = []
 probe-above = []
+# The probe of a long stop (`cargo xtask pi5 --stop-probe`): the service asks for the reset 30 s
+# after the boot, as if the shell had made /run/reboot, for an image with no shell.
+probe-ask-reset = []
 # A planted fault: the feed does not wait for init's answer (`cargo xtask pi5-feed breaks`).
 break-feed-unanswered = []
 

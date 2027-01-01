@@ -347,7 +347,8 @@ const OPEN_FLAGS: u32 = OPEN_MODE
     | crate::EXCLUSIVE
     | crate::TRUNCATE
     | crate::APPEND
-    | crate::NO_FOLLOW;
+    | crate::NO_FOLLOW
+    | crate::SYNC;
 
 /// Whether the flags of an OPEN write: an access for writing, a cut, or the legacy flag that stands
 /// for a create, a cut and an append at once. An append with read access writes nothing, and a
@@ -589,12 +590,13 @@ pub fn read_info(bytes: &[u8]) -> Result<NodeInfo, Status> {
 /// client and of the data client under it, and their tables of descriptions (the listings of
 /// directories, one buffer of a message each). A program of a layered image has them, a program of
 /// the RAM root has not, so the tables of the layered images give every process this many pages more
-/// than the same program has on the RAM root. The symbols of the client fill 34 pages at most (the
-/// whole client in a program that uses all of it) and the loaded segments of an Open POSIX test grew
-/// by 33 (171 pages on the RAM root, 204 on the layered root); the 36 leave two pages for the
-/// rounding of the three segments. `cargo xtask` fails the build of a layered image when the
-/// symbols of the client in a program fill more (`docs/layers.md`).
-pub const CLIENT_PAGES: u64 = 36;
+/// than the same program has on the RAM root. The symbols of the client in a program that uses all
+/// of it fill 37 pages (`layer-posix-probe`, with the marks of written files). The loaded segments
+/// of an Open POSIX test grew by 33 (171 pages on the RAM root, 204 on the layered root) before
+/// those marks, which add 3.3 KiB to the segments of `layer-posix-probe`; the 38 leave room for
+/// that and for the rounding of the three segments. `cargo xtask` fails the build of a layered
+/// image when the symbols of the client in a program fill more (`docs/layers.md`).
+pub const CLIENT_PAGES: u64 = 38;
 
 /// The bytes of an entry of READ_DIR before its name.
 pub const ENTRY_HEAD: usize = 16;
@@ -949,7 +951,7 @@ mod tests {
         let mut r = Reader::new(w.as_bytes());
         assert_eq!(Header::read(&mut r), Ok(NameMethod::Open.header()));
         assert_eq!(read_open(r), Ok((crate::DIRECTORY_ONLY, &b"/etc/motd"[..])));
-        for bad in [3u32, 1 << 20, crate::READ_WRITE | 1 << 9] {
+        for bad in [3u32, 1 << 20, crate::READ_WRITE | 1 << 10] {
             let mut w = Writer::new();
             w.u32(bad).unwrap();
             w.bytes(b"/x").unwrap();

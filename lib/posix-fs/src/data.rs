@@ -548,6 +548,8 @@ pub struct Parts {
     lease: u32,
     lapsed: bool,
     unleased: u32,
+    /// Bytes counted are not known to be on the disk (`UNSYNCED`, a write with O_SYNC).
+    unsynced: bool,
 }
 
 impl Parts {
@@ -559,6 +561,7 @@ impl Parts {
             lease: 0,
             lapsed: false,
             unleased: 0,
+            unsynced: false,
         }
     }
 
@@ -595,6 +598,8 @@ impl Parts {
                 self.lease = 0;
                 return Step::Bad;
             }
+            // The lapse synced the parts before it, or the call cannot count them.
+            self.unsynced &= answer.flags & p::UNSYNCED != 0;
             self.lapsed = true;
             self.lease = 0;
             return Step::Done;
@@ -610,6 +615,7 @@ impl Parts {
             return Step::Bad;
         }
         self.done += count;
+        self.unsynced = answer.flags & p::UNSYNCED != 0;
         if answer.flags & p::UNLEASED != 0 {
             self.unleased += 1;
         }
@@ -663,17 +669,38 @@ impl Parts {
         self.done
     }
 
-    /// The result of a call that ended without an error of its own.
-    pub const fn finish(&self) -> usize {
-        self.done
+    /// The result of a call that ended without an error of its own. EIO for a short call with
+    /// O_SYNC whose bytes are not known to be on the disk: a write with O_SYNC returns only a
+    /// count that is there (POSIX.1-2024 XSH write).
+    pub fn finish(&self) -> Result<usize, i32> {
+        if self.done < self.total && self.short_unsynced() {
+            return Err(errno::EIO);
+        }
+        Ok(self.done)
     }
 
-    /// The result when a part failed with `error` (what the parts before it did is the sum).
-    pub fn failed(&self, error: i32) -> Result<usize, i32> {
-        if self.done > 0 {
+    fn short_unsynced(&self) -> bool {
+        self.unsynced && !cfg!(feature = "break-posix-short-unsynced")
+    }
+
+    /// The result when a part failed with `error`: the sum of the parts before it, or `error`
+    /// when none went. Parts with O_SYNC that are not known to be on the disk are counted once
+    /// `sync` has put them there, and the call is EIO when it cannot: the caller's error would
+    /// say that nothing was written, and a program that writes again would append the bytes twice.
+    pub fn failed(&self, error: i32, sync: impl FnOnce() -> bool) -> Result<usize, i32> {
+        if self.done == 0 {
+            return Err(error);
+        }
+        if !self.short_unsynced() {
+            return Ok(self.done);
+        }
+        if cfg!(feature = "break-posix-unsynced-unconfirmed") {
+            return Err(error);
+        }
+        if sync() {
             Ok(self.done)
         } else {
-            Err(error)
+            Err(errno::EIO)
         }
     }
 }
@@ -1380,7 +1407,7 @@ mod tests {
         assert_eq!(lease, [0, 7, 7, 7]);
         assert_eq!(sent[0].flags(), p::MORE);
         assert_eq!(sent[3].flags(), 0);
-        assert_eq!(parts.finish(), total);
+        assert_eq!(parts.finish(), Ok(total));
         assert_eq!(parts.live_lease(), None);
         assert!(!parts.lapsed());
     }
@@ -1402,7 +1429,7 @@ mod tests {
         let (sent, parts) = run_whole(2 * p::CELL_BYTES, p::CELL_BYTES);
         assert_eq!(sent.len(), 2);
         assert!(sent[0].more && !sent[1].more);
-        assert_eq!(parts.finish(), 2 * p::CELL_BYTES);
+        assert_eq!(parts.finish(), Ok(2 * p::CELL_BYTES));
     }
 
     #[test]
@@ -1435,7 +1462,7 @@ mod tests {
             let step = parts.took(&plan, ans(got, 0, lease));
             assert_eq!(step, if k == 2 { Step::Done } else { Step::Next });
         }
-        assert_eq!(parts.finish(), 2 * p::CELL_BYTES + 1234);
+        assert_eq!(parts.finish(), Ok(2 * p::CELL_BYTES + 1234));
         assert_eq!(parts.live_lease(), None);
         assert_eq!(
             parts.next_part().map(|x| x.at),
@@ -1449,7 +1476,62 @@ mod tests {
         let mut parts = Parts::new(2 * p::CELL_BYTES, p::CELL_BYTES);
         let plan = parts.next_part().unwrap();
         assert_eq!(parts.took(&plan, ans(0, 0, 0)), Step::Done);
-        assert_eq!(parts.finish(), 0);
+        assert_eq!(parts.finish(), Ok(0));
+    }
+
+    /// A call of three parts after its first part, which said that its bytes await a sync.
+    fn one_unsynced_part() -> Parts {
+        let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
+        let first = parts.next_part().unwrap();
+        assert_eq!(
+            parts.took(&first, ans(first.len, p::UNSYNCED, 5)),
+            Step::Next
+        );
+        parts
+    }
+
+    #[test]
+    fn a_synced_write_that_loses_its_service_counts_nothing_unsynced() {
+        // The sync of the last part failed, or the service went between two parts.
+        assert_eq!(
+            one_unsynced_part().failed(5, || false),
+            Err(5),
+            "no count off the disk"
+        );
+        // A lapse whose sync is not confirmed, and one whose sync the service made.
+        for (flags, result) in [
+            (p::LAPSED | p::UNSYNCED, Err(errno::EIO)),
+            (p::LAPSED, Ok(p::CELL_BYTES)),
+        ] {
+            let mut parts = one_unsynced_part();
+            let second = parts.next_part().unwrap();
+            assert_eq!(parts.took(&second, ans(0, flags, 0)), Step::Done);
+            assert_eq!(parts.finish(), result, "no count off the disk");
+        }
+        // A failed part the service answers with no bytes once the parts before it are synced.
+        let mut parts = one_unsynced_part();
+        let second = parts.next_part().unwrap();
+        assert_eq!(parts.took(&second, ans(0, 0, 0)), Step::Done);
+        assert_eq!(parts.finish(), Ok(p::CELL_BYTES));
+    }
+
+    #[test]
+    fn a_synced_write_cut_by_a_signal_counts_what_it_syncs() {
+        // EINTR after the first part: the sum once the sync succeeds, EIO when it does not.
+        const EINTR: i32 = 4;
+        assert_eq!(
+            one_unsynced_part().failed(EINTR, || true),
+            Ok(p::CELL_BYTES),
+            "the bytes written are counted"
+        );
+        assert_eq!(one_unsynced_part().failed(EINTR, || false), Err(errno::EIO));
+        // No sync where none is owed: nothing written, or nothing awaiting one.
+        let parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
+        assert_eq!(parts.failed(EINTR, || panic!("synced")), Err(EINTR));
+        let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
+        let first = parts.next_part().unwrap();
+        assert_eq!(parts.took(&first, ans(first.len, 0, 5)), Step::Next);
+        assert_eq!(parts.failed(EINTR, || panic!("synced")), Ok(p::CELL_BYTES));
     }
 
     #[test]
@@ -1461,7 +1543,7 @@ mod tests {
         assert_eq!(second.lease, 5);
         assert_eq!(parts.took(&second, ans(0, p::LAPSED, 0)), Step::Done);
         assert!(parts.lapsed());
-        assert_eq!(parts.finish(), p::CELL_BYTES);
+        assert_eq!(parts.finish(), Ok(p::CELL_BYTES));
         assert_eq!(parts.next_part(), None);
         assert_eq!(parts.live_lease(), None);
     }
@@ -1480,7 +1562,7 @@ mod tests {
         assert_eq!(parts.took(&first, ans(p::CELL_BYTES + 1, 0, 3)), Step::Bad);
         assert_eq!(parts.live_lease(), Some(3));
         assert_eq!(parts.done(), 0);
-        assert_eq!(parts.failed(5), Err(5));
+        assert_eq!(parts.failed(5, || true), Err(5));
         // Bad after a part that went well keeps the lease the part before it gave.
         let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
         let a = parts.next_part().unwrap();
@@ -1488,7 +1570,7 @@ mod tests {
         let b = parts.next_part().unwrap();
         assert_eq!(parts.took(&b, ans(b.len + 1, 0, 0)), Step::Bad);
         assert_eq!(parts.live_lease(), Some(3));
-        assert_eq!(parts.failed(5), Ok(p::CELL_BYTES));
+        assert_eq!(parts.failed(5, || false), Ok(p::CELL_BYTES));
     }
 
     #[test]
@@ -1506,17 +1588,17 @@ mod tests {
         let third = parts.next_part().unwrap();
         assert_eq!((third.lease, third.more), (4, false));
         assert_eq!(parts.took(&third, ans(third.len, 0, 0)), Step::Done);
-        assert_eq!(parts.finish(), 3 * p::CELL_BYTES);
+        assert_eq!(parts.finish(), Ok(3 * p::CELL_BYTES));
         assert_eq!(parts.unleased(), 1);
     }
 
     #[test]
     fn an_error_after_some_parts_is_the_sum_and_the_first_alone_is_the_error() {
         let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
-        assert_eq!(parts.failed(28), Err(28));
+        assert_eq!(parts.failed(28, || false), Err(28));
         let first = parts.next_part().unwrap();
         assert_eq!(parts.took(&first, ans(first.len, 0, 2)), Step::Next);
-        assert_eq!(parts.failed(28), Ok(p::CELL_BYTES));
+        assert_eq!(parts.failed(28, || false), Ok(p::CELL_BYTES));
     }
 
     #[test]

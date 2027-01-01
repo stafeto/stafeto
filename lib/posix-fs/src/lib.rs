@@ -24,6 +24,7 @@ pub mod session;
 mod target;
 pub mod turns;
 pub mod windows;
+pub mod written;
 pub use target::{FifoTarget, RamTarget};
 
 use core::mem::ManuallyDrop;
@@ -511,7 +512,8 @@ static DATA_RELEASE: core::sync::atomic::AtomicUsize = core::sync::atomic::Atomi
 
 /// Names the function that closes the description `handle` of a `Target::Data`: the session with
 /// the service lives in the ABI layer (`posix_abi::data`); the transport holds no handle of it.
-pub fn set_data_release(release: fn(u32)) {
+/// Its error is the error of the last sync of the file, which `close` reports.
+pub fn set_data_release(release: fn(u32) -> Result<(), FsError>) {
     DATA_RELEASE.store(release as usize, core::sync::atomic::Ordering::Release);
 }
 
@@ -534,13 +536,14 @@ fn release_layer(handle: u32) {
     }
 }
 
-fn release_data(handle: u32) {
+fn release_data(handle: u32) -> Result<(), FsError> {
     let hook = DATA_RELEASE.load(core::sync::atomic::Ordering::Acquire);
-    if hook != 0 {
-        // SAFETY: only `set_data_release` stores a value, a `fn(u32)`.
-        let hook: fn(u32) = unsafe { core::mem::transmute::<usize, fn(u32)>(hook) };
-        hook(handle);
+    if hook == 0 {
+        return Ok(());
     }
+    // SAFETY: only `set_data_release` stores a value, a `fn(u32) -> Result<(), FsError>`.
+    let hook: fn(u32) -> Result<(), FsError> = unsafe { core::mem::transmute(hook) };
+    hook(handle)
 }
 
 /// The name `ttyname` gives the terminal `terminal`.
@@ -822,10 +825,7 @@ impl Transport {
                 release_windows();
                 Ok(())
             }
-            Some(Target::Data(data)) => {
-                release_data(data.handle);
-                Ok(())
-            }
+            Some(Target::Data(data)) => release_data(data.handle),
             Some(Target::Layer(layer)) => {
                 release_layer(layer.handle);
                 Ok(())
@@ -2178,9 +2178,20 @@ impl PosixFs {
         Ok(copy)
     }
 
+    /// Release of the description `dup2` or `dup3` replaced. The number names the new one already,
+    /// so the error of a file of the data volume is dropped (POSIX allows EIO there only with the
+    /// number left as it was).
+    fn release_replaced(&self, release: Option<Target>) -> Result<(), FsError> {
+        let data = matches!(release, Some(Target::Data(_)));
+        match self.transport().release(release) {
+            Err(_) if data => Ok(()),
+            other => other,
+        }
+    }
+
     pub fn dup2(&mut self, source: u32, target: u32) -> Result<u32, FsError> {
         let (fd, release) = self.take_dup3(source, target, None)?;
-        self.transport().release(release)?;
+        self.release_replaced(release)?;
         self.keep_windows_flags(fd)?;
         Ok(fd)
     }
@@ -2192,7 +2203,7 @@ impl PosixFs {
         flags: DescriptorFlags,
     ) -> Result<u32, FsError> {
         let (fd, release) = self.take_dup3(source, target, Some(flags))?;
-        self.transport().release(release)?;
+        self.release_replaced(release)?;
         self.keep_windows_flags(fd)?;
         Ok(fd)
     }

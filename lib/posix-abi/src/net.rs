@@ -898,10 +898,31 @@ pub fn bind(fd: i32, raw: &[u8]) -> Result<(), i32> {
         // the process service vouch for it when the port is below 1024 or
         // the socket shares its port (SO_REUSEPORT), and the layer cannot
         // tell whether the option is set.
-        let identity = crate::process::identity().and_then(|identity| {
-            rt::sys::handle_duplicate(identity, Rights::NOTIFY | Rights::TRANSFER).ok()
-        });
-        rpc(&request, identity, &mut [0; MESSAGE_MAX]).map(drop)
+        // ENOBUFS says that the places where the service waits for the
+        // process service are taken: the bind is asked again, with a new
+        // copy, after 1 ms, then 2, up to 16 ms, for 1 s in all (#1848).
+        let mut wait = 1_000_000;
+        // The wait of a fork with one thread: `bind` stops nobody.
+        let end = crate::fork::ask_until(true);
+        loop {
+            let identity = crate::process::identity().and_then(|identity| {
+                rt::sys::handle_duplicate(identity, Rights::NOTIFY | Rights::TRANSFER).ok()
+            });
+            match rpc(&request, identity, &mut [0; MESSAGE_MAX]) {
+                // Deliberate break (`cargo xtask posix-net bind-flood break`):
+                // the first ENOBUFS is the answer of `bind`.
+                Err(ENOBUFS)
+                    if !cfg!(feature = "break-bind-no-repeat")
+                        && rt::time::ticks_to_ns(rt::time::now()) < end =>
+                {
+                    // A caught signal shortens one pause: `bind` is no call
+                    // that a signal ends.
+                    let _ = crate::threads::sleep::pause(wait);
+                    wait = (wait * 2).min(crate::fork::ASK_PAUSE_MOST);
+                }
+                other => return other.map(drop),
+            }
+        }
     })
 }
 

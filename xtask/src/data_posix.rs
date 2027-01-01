@@ -156,6 +156,12 @@ impl Mode {
                 "first write after a clean stop",
                 "first write after a stop that was not clean",
                 "a commit the disk refuses",
+                "close of a write the disk refuses",
+                "exec after a close that failed",
+                "close after the service went",
+                "close after fcntl takes O_SYNC away",
+                "close after a truncation with O_SYNC",
+                "close after a write cut between its parts",
             ],
             Mode::Throughput => &["dd 64 MiB there and back"],
             Mode::Fast => &[
@@ -204,17 +210,26 @@ impl Mode {
 }
 
 /// The checks of the clone-share role.
-const CLONE_SHARE_CHECKS: [&str; 2] = [
+const CLONE_SHARE_CHECKS: [&str; 3] = [
     "root and another user fork while one user floods by CLONE",
     "root and another user fork while one user floods by SESSION",
+    "root and another user open while one user holds all it can",
 ];
 
-/// `cargo xtask data-posix clone-share break`: the data service holds no user to a share
-/// (`break-datafs-clone-share`), one user takes the whole table and the forks of the others fail.
+/// `cargo xtask data-posix clone-share break`: the data service holds no user to a share of the
+/// sessions (`break-datafs-clone-share`, #1837) and counts open descriptions for no user
+/// (`break-datafs-open-share`, #1847). One user takes the whole table of sessions and the forks
+/// of the others fail; the tree of processes is the only bound of the descriptions again, and
+/// the open of root beside one user fails. One boot shows both, each at its own line.
 fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
-    let feature = "break-datafs-clone-share";
-    let (output, seconds) =
-        boot_with(Mode::CloneShare, machine, Boot::default(), &[feature], None)?;
+    let [feature, open] = ["break-datafs-clone-share", "break-datafs-open-share"];
+    let (output, seconds) = boot_with(
+        Mode::CloneShare,
+        machine,
+        Boot::default(),
+        &[feature, open],
+        None,
+    )?;
     for way in ["CLONE", "SESSION"] {
         let fork = format!("posix-data: clone-share: beside {way} a fork of root: ");
         let refused = output
@@ -227,7 +242,15 @@ fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
             ));
         }
     }
-    println!("data-posix clone-share: {feature} is caught in {seconds} s");
+    let line = "posix-data: clone-share: beside the opens an open of root: ";
+    let refused = output
+        .lines
+        .iter()
+        .any(|l| l.contains(line) && !l.contains("an open of root: 0,"));
+    if !refused {
+        return Err(format!("data-posix clone-share: {open} left root its open"));
+    }
+    println!("data-posix clone-share: {feature} and {open} are caught in {seconds} s");
     Ok(())
 }
 
@@ -873,13 +896,37 @@ fn run(mode: Mode, machine: &qemu::Machine, how: Boot) -> Result<(), String> {
     Ok(())
 }
 
-pub const CACHE_BREAKS: [(&str, &str); 3] = [
+pub const CACHE_BREAKS: [(&str, &str); 9] = [
     (
         "break-posix-cache-skip-live",
         "pread(fd, buf, sizeof buf, 0) == -1 && errno == EIO (errno 0)",
     ),
     ("break-posix-cache-fork", "state[4] == 0 && state[5] == 0"),
     ("break-posix-cache-exec", "generation page retained at exec"),
+    (
+        "break-posix-close-dropped",
+        "close of a write the disk refuses FAILED",
+    ),
+    (
+        "break-posix-close-unmarked",
+        "close after the service went FAILED",
+    ),
+    (
+        "break-posix-setfl-unmarked",
+        "close after fcntl takes O_SYNC away FAILED",
+    ),
+    (
+        "break-posix-truncate-synced",
+        "close after a truncation with O_SYNC FAILED",
+    ),
+    (
+        "break-posix-part-synced",
+        "close after a write cut between its parts FAILED",
+    ),
+    (
+        "break-posix-close-handed",
+        "exec after a close that failed FAILED",
+    ),
 ];
 
 pub fn cache_breaks(machine: &qemu::Machine) -> Result<(), String> {

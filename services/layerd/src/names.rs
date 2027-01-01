@@ -1921,6 +1921,11 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         if flags & 3 != proto_fs::WRITE_ONLY {
             wire |= d::READ;
         }
+        // The description keeps it, F_GETFL and a later F_SETFL included: every write through
+        // the pass is synced before it is answered.
+        if flags & proto_fs::SYNC != 0 && !cfg!(feature = "break-layerd-sync") {
+            wire |= d::SYNC;
+        }
         if writes {
             wire |= d::WRITE;
             if flags & proto_fs::TRUNCATE != 0 {

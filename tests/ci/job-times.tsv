@@ -12,6 +12,8 @@
 # from the development machine until a full run measures them.
 # The row of `busybox-tests` is a warm run on the development machine until a full run measures it.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
+# The rows of the three `user-flood` units are estimates from the development machine without
+# HVF until a full run measures them.
 149	smp 4 test breaks
 70	layer-steps break datafs-walk-whole-tree
 299	fast-scale
@@ -544,6 +546,9 @@
 60	layer-posix lend-kill
 60	layer-posix lend-kill breaks
 90	store-probe busy-break
+170	user-flood
+150	user-flood timer
+130	user-flood breaks
 240	data-probe walk
 345	data-probe walk breaks
 27	kernel: busybox-tests

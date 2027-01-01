@@ -12,6 +12,8 @@ publish = false
 # from `wfi` counted in the flight of an SGI.
 [features]
 break-live-write = []
+# A name one job of a run has is given to another job too (row_lock.rs).
+break-row-shared = []
 # Takes the gap between connects to a forward out (net_curl.rs), for the test of the burst.
 break-forward-gap = []
 # A connect to the monitor of a silent QEMU counts as a wake, whatever the guest does (qemu.rs).

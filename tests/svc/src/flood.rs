@@ -2,19 +2,21 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The client of the probe of PING (`cargo xtask ping-flood`, stafeto#1633): what threads of one
-//! program on other CPUs take from CPU 0 when they send PING to init without a pause. Init
+//! program on other CPUs take from CPU 0 when they send requests to init without a pause. Init
 //! answers at 63 on CPU 0, above every service there.
 //!
-//! The victim, a thread at 40 on CPU 0, spins and counts the time it ran in two windows of the
-//! clock, one quiet and one with four pingers at 30 on each other CPU. Both windows and the end of
-//! the pingers are times of the counter fixed before the threads start, so that nothing that
-//! CPU 0 has to do ends the flood. The line at the end gives the share of CPU 0 the victim got in
-//! each window, per mille, and the PINGs answered in the second.
+//! The victim, a thread at 40 on CPU 0, spins and counts the time it ran in four windows of the
+//! clock: one quiet and three with eight pingers at 30 on each other CPU, which send PING, then a
+//! PING of another version, then LIST. The windows and the end of the pingers are times of the
+//! counter fixed before the threads start, so that nothing that CPU 0 has to do ends the flood.
+//! The line at the end gives the share of CPU 0 the victim got in each window, per mille, the
+//! requests of each flooded window that got a reply, and the pingers that ended.
 
 use crate::{FAILED, late};
-use abi::{MESSAGE_MAX, Policy};
+use abi::Policy;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use proto_init::Method;
+use proto_init::{ListRequest, Method};
+use proto_wire::{Header, Writer};
 use rt::startup::Startup;
 use rt::{Handle, Stack, println, sys, time};
 
@@ -31,7 +33,7 @@ const PINGER_LEVEL: u8 = 30;
 /// The CPUs past CPU 0 that a machine of up to four CPUs has, and the pingers on each: enough
 /// that one of them has a PING on the way while the reply of another wakes it.
 const OTHERS: usize = 3;
-const EACH: usize = 4;
+const EACH: usize = 8;
 const PINGERS: usize = OTHERS * EACH;
 const PAGE: usize = 4096;
 
@@ -43,18 +45,28 @@ static INIT: AtomicU64 = AtomicU64::new(0);
 static QUIET_AT: AtomicU64 = AtomicU64::new(0);
 static FLOOD_AT: AtomicU64 = AtomicU64::new(0);
 static PINGERS_AT: AtomicU64 = AtomicU64::new(0);
+/// The requests of the flooded windows: PING, a PING of another version, LIST.
+const KINDS: usize = 3;
+/// From one flooded window to the next.
+const EVERY_NS: u64 = WINDOW_NS + 2 * SETTLE_NS;
 /// The ns the victim ran in each window.
-static RAN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-/// The PINGs answered in the second window.
-static PINGS: AtomicU64 = AtomicU64::new(0);
+static RAN: [AtomicU64; 1 + KINDS] = [const { AtomicU64::new(0) }; 1 + KINDS];
+/// The requests of each flooded window that got a reply.
+static ANSWERED: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
+/// The pingers that ended: each got the reply of its last request.
+static ENDED: AtomicU64 = AtomicU64::new(0);
 
 fn now_ns() -> u64 {
     time::ticks_to_ns(time::now())
 }
 
 extern "C" fn victim(_: u64) -> ! {
-    let windows = [QUIET_AT.load(Relaxed), FLOOD_AT.load(Relaxed)];
-    let end = windows[1] + WINDOW_NS;
+    let first = FLOOD_AT.load(Relaxed);
+    let windows: [u64; 1 + KINDS] = core::array::from_fn(|i| match i.checked_sub(1) {
+        None => QUIET_AT.load(Relaxed),
+        Some(k) => first + k as u64 * EVERY_NS,
+    });
+    let end = windows[KINDS] + WINDOW_NS;
     let mut last = now_ns();
     while last < end {
         let t = now_ns();
@@ -70,27 +82,36 @@ extern "C" fn victim(_: u64) -> ! {
 
 extern "C" fn pinger(_: u64) -> ! {
     let init = Handle::borrowed(abi::Handle(INIT.load(Relaxed)));
-    let request = Method::Ping.header().bytes();
+    let ping = Method::Ping.header();
+    let other = Header::new(ping.method, ping.version + 1).bytes();
+    let ping = ping.bytes();
+    let mut list = Writer::new();
+    if (ListRequest { first: 0 }).write(&mut list).is_err() {
+        sys::thread_exit()
+    }
+    let requests: [&[u8]; KINDS] = [&ping, &other, list.as_bytes()];
     let from = PINGERS_AT.load(Relaxed);
     while now_ns() < from {
         core::hint::spin_loop();
     }
-    let window = FLOOD_AT.load(Relaxed);
-    let end = window + WINDOW_NS;
-    let mut buffer = [0; MESSAGE_MAX];
+    let first = FLOOD_AT.load(Relaxed);
+    let end = first + (KINDS as u64 - 1) * EVERY_NS + WINDOW_NS;
     loop {
         let sent = now_ns();
         if sent >= end {
             break;
         }
-        let Ok(reply) = sys::send(&init, &request) else {
+        // The kind changes SETTLE_NS before its window.
+        let kind = ((sent.saturating_sub(first - SETTLE_NS) / EVERY_NS) as usize).min(KINDS - 1);
+        if sys::send(&init, requests[kind]).is_err() {
             break;
-        };
-        // The status of the reply is all PING says.
-        if reply.bytes(&mut buffer).starts_with(&[0; 4]) && sent >= window {
-            PINGS.fetch_add(1, Relaxed);
+        }
+        let window = first + kind as u64 * EVERY_NS;
+        if sent >= window && sent < window + WINDOW_NS {
+            ANSWERED[kind].fetch_add(1, Relaxed);
         }
     }
+    ENDED.fetch_add(1, Relaxed);
     sys::thread_exit()
 }
 
@@ -131,15 +152,22 @@ pub fn run(mut s: Startup) -> u64 {
             pingers += 1;
         }
     }
-    if !late::sleep(&s, 3 * SETTLE_NS + 2 * WINDOW_NS + SETTLE_NS) {
+    let last_window = (KINDS as u64 - 1) * EVERY_NS + WINDOW_NS;
+    if !late::sleep(&s, 3 * SETTLE_NS + WINDOW_NS + last_window + SETTLE_NS) {
         return FAILED;
     }
-    let share = |ran: &AtomicU64| ran.load(Relaxed) / (WINDOW_NS / 1000);
+    let share = |i: usize| RAN[i].load(Relaxed) / (WINDOW_NS / 1000);
+    let answered = |i: usize| ANSWERED[i].load(Relaxed);
     println!(
-        "ping-flood: quiet {} flood {} pings {} pingers {pingers}",
-        share(&RAN[0]),
-        share(&RAN[1]),
-        PINGS.load(Relaxed)
+        "ping-flood: quiet {} flood {} {} {} answered {} {} {} pingers {pingers} ended {}",
+        share(0),
+        share(1),
+        share(2),
+        share(3),
+        answered(0),
+        answered(1),
+        answered(2),
+        ENDED.load(Relaxed)
     );
     println!("ping-flood: over");
     0

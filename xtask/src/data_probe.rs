@@ -1640,8 +1640,8 @@ const CACHE_ROWS: [CacheRow; 5] = [
 
 /// One boot of a cache row, and whether it holds: the strike, the answer of FSYNC, the error
 /// carried or not, and a write after it that is synced.
-fn cache_row(row: CacheRow, programs: &'static [ImageProgram]) -> Result<bool, String> {
-    let (tag, _, strike, fsync, carried) = row;
+fn cache_row(row: CacheRow, programs: &'static [ImageProgram], tag: &str) -> Result<bool, String> {
+    let (_, _, strike, fsync, carried) = row;
     let lines = nvme_boot_mode(programs, tag, "lost", &[], ENDS, BOOT_TIMEOUT * 6)?;
     let has = |what: &str| lines.iter().any(|l| l.contains(what));
     let holds = has(strike)
@@ -1666,7 +1666,7 @@ fn cache_row(row: CacheRow, programs: &'static [ImageProgram]) -> Result<bool, S
 /// hears of writes a reset may have dropped, and of nothing after a plain crash.
 fn cache_rows() -> Result<(), String> {
     for row in CACHE_ROWS {
-        if !cache_row(row, row.1)? {
+        if !cache_row(row, row.1, row.0)? {
             return Err(format!("data-probe reconnect: the row {} fails", row.0));
         }
         println!("data-probe reconnect: {}: ok", row.0);
@@ -1684,6 +1684,8 @@ fn cache_rows() -> Result<(), String> {
 
 /// Each break of the protection, seen by its row.
 fn cache_breaks() -> Result<(), String> {
+    // Each break boots under a tag of its own: `ci` runs the rows beside their breaks, and the
+    // disk of the loader and the machine's files carry the tag.
     for (row, programs, name) in [
         (
             CACHE_ROWS[0],
@@ -1701,7 +1703,7 @@ fn cache_breaks() -> Result<(), String> {
             "break-init-debt-dropped",
         ),
     ] {
-        if cache_row(row, programs)? {
+        if cache_row(row, programs, &format!("{}-break", row.0))? {
             return Err(format!(
                 "data-probe reconnect breaks: {name} is not caught by the row {}",
                 row.0
@@ -1761,10 +1763,17 @@ fn nvme_boot_mode(
     ends: &str,
     limit: std::time::Duration,
 ) -> Result<Vec<String>, String> {
+    // The probe of a loss waits for the data service to convert the fresh volume: the cache
+    // probes strike at a FLUSH, and one of the conversion would end it with its disk gone.
+    let wait = if mode == "lost" {
+        VERIFY_WAIT_S.to_string()
+    } else {
+        "0".to_owned()
+    };
     let env = [
         ("STAFETO_DATA_PROBE_MODE", mode),
         ("STAFETO_DATA_PROBE_MIN", "0"),
-        ("STAFETO_DATA_PROBE_WAIT_S", "0"),
+        ("STAFETO_DATA_PROBE_WAIT_S", wait.as_str()),
         ("STAFETO_DATA_PROBE_V3", "1"),
     ];
     let name: &'static str = Box::leak(format!("boot-data-probe-{tag}.img").into_boxed_str());

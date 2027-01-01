@@ -117,6 +117,10 @@ pub struct Package {
     /// and where the bytes come from (`target:<path from target/>` or
     /// `tree:<path from the root of the tree>`).
     pub notices: Vec<(String, String)>,
+    /// The files of the tree that change the upstream source before it is
+    /// built (patches, replaced headers, or the script that edits the
+    /// source itself); `SOURCE` names them.
+    pub changes: Vec<String>,
     /// The script that builds it, from the root of the workspace.
     pub build: String,
     /// The image program its build links, if it has one of its own.
@@ -316,6 +320,7 @@ pub fn parse(text: &str, origin: &str) -> Result<Package, String> {
             .ok_or_else(|| format!("{origin}: notice {entry:?} is not `name = from`"))?;
         notices.push((name.to_owned(), from.to_owned()));
     }
+    let changes = list_of(take("changes"), "changes")?;
     let dirs = list_of(take("dirs"), "dirs")?;
     let mut files = Vec::new();
     for entry in list_of(take("files"), "files")? {
@@ -342,6 +347,7 @@ pub fn parse(text: &str, origin: &str) -> Result<Package, String> {
         provides,
         needs,
         notices,
+        changes,
         build,
         program,
         dirs,
@@ -405,6 +411,15 @@ fn validate(p: &Package, origin: &str) -> Result<(), String> {
                 ));
             }
         }
+    }
+    if let Some(path) = p
+        .changes
+        .iter()
+        .find(|c| c.is_empty() || c.starts_with('/') || c.split('/').any(|w| w == ".."))
+    {
+        return fail(&format!(
+            "change {path:?} is not a path from the root of the tree"
+        ));
     }
     for (path, from) in &p.files {
         if !path.starts_with('/') || path.ends_with('/') {
@@ -918,6 +933,7 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-nginx-probe-steps.img"
         | "boot-nginx-cache.img"
         | "boot-nginx-cache-off.img"
+        | "boot-nginx-cache-files-24.img"
         | "boot-fast-probe.img"
         | "boot-fast-probe-steps.img"
         | "boot-fstack-device.img"

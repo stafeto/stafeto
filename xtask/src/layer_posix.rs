@@ -1231,7 +1231,7 @@ const PASSED_RESTART: &str = "layer-posix: restart checks passed";
 /// restart`), in the order the probe runs them. The layer service and the data file service are
 /// built to end after a change of a name `.die-after` (`.data-die-after` for the data file service) and before the answer, and on an open of
 /// `.die` for writing with O_TRUNC.
-pub const RESTART_CHECKS: [&str; 13] = [
+pub const RESTART_CHECKS: [&str; 14] = [
     "layer: a mkdir carried out before the service went is EIO and made once",
     "layer: a mkdir that waits for the new root is not ended by a handler",
     "layer: an rmdir carried out before the service went is EIO and done once",
@@ -1245,13 +1245,14 @@ pub const RESTART_CHECKS: [&str; 13] = [
     "data: a read is sent once to the next instance",
     "data: a write on a description of the old session is EIO with no question about the session",
     "data: a change on a session that died with nothing in flight succeeds",
+    "data: the close of an upper file its open emptied is EIO after the service went",
 ];
 
 /// The deliberate break of the client (a request that changes is sent again) and the checks it
 /// fails: each change a service carried out before it went gets the answer of its second execution
 /// (EEXIST or ENOENT). The client of the data file service waits for the new root as the layer's
 /// client does, so the data checks tell the break too.
-pub const RESTART_BREAKS: [(&str, &[&str]); 4] = [
+pub const RESTART_BREAKS: [(&str, &[&str]); 5] = [
     (
         "break-resend-all",
         &[
@@ -1278,6 +1279,10 @@ pub const RESTART_BREAKS: [(&str, &[&str]); 4] = [
         &[
             "data: a write on a description of the old session is EIO with no question about the session",
         ],
+    ),
+    (
+        "break-posix-adopt-unmarked",
+        &["data: the close of an upper file its open emptied is EIO after the service went"],
     ),
 ];
 
@@ -1793,9 +1798,10 @@ pub fn diechain(machine: &qemu::Machine) -> Result<(), String> {
 
 /// The checks of the clone-share role.
 #[cfg(test)]
-const CLONE_SHARE_CHECKS: [&str; 2] = [
+const CLONE_SHARE_CHECKS: [&str; 3] = [
     "a user that clones leaves the others their forks",
     "a user that takes sessions leaves the others their forks",
+    "a user that fills its share leaves the others their opens",
 ];
 
 const PASSED_CLONE_SHARE: &str = "layer-posix: clone share checks passed";
@@ -1803,12 +1809,13 @@ const PASSED_CLONE_SHARE: &str = "layer-posix: clone share checks passed";
 /// Boots the probe of the users' shares of the layer service's sessions.
 fn clone_share_boot(
     machine: &qemu::Machine,
+    probe: &'static [&'static str],
     layerd: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
     let (output, seconds) = boot_with(
         machine,
         Build {
-            probe: &["phase-cloneshare"],
+            probe,
             layerd,
             ..Build::default()
         },
@@ -1825,7 +1832,7 @@ fn clone_share_boot(
 /// `layer-posix clone-share`: a user that takes every session the layer service gives it, by
 /// CLONE and by SESSION, leaves the superuser and another user their forks (#1837).
 pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = clone_share_boot(machine, &[])?;
+    let (output, seconds) = clone_share_boot(machine, &["phase-cloneshare"], &[])?;
     if !output.lines.iter().any(|l| l.contains(PASSED_CLONE_SHARE)) {
         return Err(format!(
             "layer-posix clone-share: a check failed; last lines: {:?}",
@@ -1842,7 +1849,11 @@ pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
 /// `layer-posix clone-share break`: with no share of a user (`break-layerd-clone-share`) the
 /// superuser's fork beside the clones fails.
 pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = clone_share_boot(machine, &["break-layerd-clone-share"])?;
+    let (output, seconds) = clone_share_boot(
+        machine,
+        &["phase-cloneshare"],
+        &["break-layerd-clone-share"],
+    )?;
     for half in ["clones", "sessions"] {
         let line = format!("beside the {half} a fork of the superuser: errno ");
         let superuser_refused = output
@@ -1857,6 +1868,21 @@ pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
         }
     }
     println!("layer-posix clone-share break: caught in {seconds} s");
+    // With no BIND before ADOPT the users' forked children share the part of the unnamed
+    // (`break-adopt-unbound`).
+    let (output, seconds) =
+        clone_share_boot(machine, &["phase-cloneshare", "break-adopt-unbound"], &[])?;
+    let refused = output
+        .lines
+        .iter()
+        .any(|l| l.contains("opens: user 1000 ") && !l.contains("the superuser errno 0"));
+    if !refused {
+        return Err(format!(
+            "layer-posix open-share break: the superuser's child still opened; last lines: {:?}",
+            &output.lines[output.lines.len().saturating_sub(20)..]
+        ));
+    }
+    println!("layer-posix open-share break: caught in {seconds} s");
     Ok(())
 }
 
@@ -4529,9 +4555,122 @@ pub fn cut_breaks(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+const PASSED_SYNC: &str = "layer-posix: sync verify checks passed";
+/// The checks after the cut that follows the writes with O_SYNC (`cargo xtask layer-cut sync`);
+/// the first three are files the layer service opens.
+pub const SYNC_CHECKS: [&str; 4] = [
+    "a new file opened with O_SYNC is on the disk",
+    "a lower file opened with O_SYNC is on the disk",
+    "an upper file opened with O_SYNC is on the disk",
+    "a file given O_SYNC by fcntl is on the disk",
+];
+/// The layer service that drops O_SYNC.
+const SYNC_BREAK: &str = "break-layerd-sync";
+
+fn sync_lower_files() -> Vec<crate::rootfs::RootFile> {
+    vec![
+        directory("/cutsync"),
+        pattern_file(
+            "/cutsync/lower",
+            0o644,
+            (0, 0),
+            "lp-sync-lower",
+            b"before\n",
+        ),
+    ]
+}
+
+/// The writes with O_SYNC, the machine killed once they have returned, and the lines of the boot
+/// that reads the files.
+fn cut_after_synced_writes(
+    machine: &qemu::Machine,
+    layerd: &'static [&'static str],
+) -> Result<(Vec<String>, u64), String> {
+    let disk = small_disk("cutsync", CUT_DISK_BYTES)?;
+    let marker = "layer-posix: sync cut now";
+    let (cut, _) = boot_until(
+        machine,
+        Build {
+            probe: &["phase-sync"],
+            layerd,
+            ..Build::default()
+        },
+        &disk,
+        sync_lower_files(),
+        LIMIT,
+        &[],
+        marker,
+    )?;
+    if !cut.stopped_on_marker {
+        return Err(format!(
+            "layer-cut sync: the probe never said {marker:?}: {:?}",
+            mine(&cut.lines)
+        ));
+    }
+    let (verify, seconds) = boot_until(
+        machine,
+        Build {
+            probe: &["phase-syncverify"],
+            layerd,
+            ..Build::default()
+        },
+        &disk,
+        sync_lower_files(),
+        LIMIT,
+        &[],
+        ENDS,
+    )?;
+    Ok((verify.lines, seconds))
+}
+
+/// `cargo xtask layer-cut sync` (#1867): a write with O_SYNC to a file of the layer of the user is
+/// on the disk when it returns.
+fn cut_sync(machine: &qemu::Machine) -> Result<(), String> {
+    let (lines, seconds) = cut_after_synced_writes(machine, &[])?;
+    read_checks(&lines, &SYNC_CHECKS, PASSED_SYNC)?;
+    println!(
+        "layer-cut sync on {}: the writes with O_SYNC are there after a cut ({seconds} s): ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// The break of O_SYNC loses the three writes of the files the layer service opened.
+fn sync_break(machine: &qemu::Machine) -> Result<(), String> {
+    let layerd: &'static [&'static str] = Box::leak(vec![SYNC_BREAK].into_boxed_slice());
+    let (lines, seconds) = cut_after_synced_writes(machine, layerd)?;
+    let mine = mine(&lines);
+    for check in &SYNC_CHECKS[..3] {
+        let wanted = format!("{check} FAILED");
+        if !mine.iter().any(|l| *l == wanted) {
+            return Err(format!(
+                "layer-cut breaks: {SYNC_BREAK} did not fail {check:?}; the lines: {mine:?}"
+            ));
+        }
+    }
+    // The flag set by fcntl does not go through the layer service: its file stays, so the volume
+    // was read.
+    let kept = format!("{} ok", SYNC_CHECKS[3]);
+    if !mine.iter().any(|l| *l == kept) {
+        return Err(format!(
+            "layer-cut breaks: {SYNC_BREAK}: {:?} did not pass; the lines: {mine:?}",
+            SYNC_CHECKS[3]
+        ));
+    }
+    println!(
+        "layer-cut breaks: {SYNC_BREAK} is caught by {:?} after a cut (in {seconds} s)",
+        SYNC_CHECKS[0]
+    );
+    Ok(())
+}
+
 pub fn cut(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("breaks") if args.len() == 1 => cut_breaks(machine),
+        Some("breaks") if args.len() == 1 => {
+            cut_breaks(machine)?;
+            sync_break(machine)
+        }
+        Some("sync") if args.len() == 1 => cut_sync(machine),
         _ => cut_command(args, machine),
     }
 }
@@ -4892,6 +5031,7 @@ mod tests {
             .chain(&crate::layer_tamper::TAMPER_CHECKS)
             .chain(&GROWTH_CHECKS)
             .chain(&CLONE_SHARE_CHECKS)
+            .chain(&SYNC_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
             assert_eq!(source.matches(&quoted).count(), 1, "{check}");
@@ -4904,6 +5044,7 @@ mod tests {
                 + WALKING_CHECKS.len()
                 + GROWTH_CHECKS.len()
                 + CLONE_SHARE_CHECKS.len()
+                + SYNC_CHECKS.len()
                 + SEAL_FIRST_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()

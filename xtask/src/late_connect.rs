@@ -71,6 +71,7 @@ const NO_FIRST_BEAT: [ImageProgram; 2] = [
 /// What the lines of a run say: the first line that tells a service went silent, and the position
 /// of each line of `STARTED` that came.
 pub fn verdict(lines: &[String]) -> Result<(), String> {
+    crate::ping_flood::within_allowance(lines)?;
     if let Some(l) = lines
         .iter()
         .find(|l| l.contains(" went silent") && !l.starts_with("init: hold went silent"))

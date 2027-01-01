@@ -1157,6 +1157,11 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 53] = [
         "the end of the session does not wait",
     ),
     (
+        "break-datafs-gone-all",
+        "tests_tail::the_end_of_a_session_closes_a_few_files_a_step",
+        "one step closed them all",
+    ),
+    (
         "break-datafs-gone-whole",
         "tests_tail::the_end_of_a_session_waits_for_the_stepped_copy_and_holds_nobody_back",
         "the end of the session goes first",

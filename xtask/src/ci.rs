@@ -41,7 +41,7 @@ pub mod shares;
 pub mod weights;
 
 /// Groups of the guest probes, balanced by expected time.
-const GUEST_GROUPS: usize = 6;
+const GUEST_GROUPS: usize = 7;
 const NET_GROUPS: usize = 2;
 /// Whether a probe is one of the long boots of a cold walk, which have the group `layer-walk`.
 fn is_walk(name: &str) -> bool {
@@ -475,7 +475,7 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 32] = [
+const NET_NAMED: [&str; 33] = [
     "debug-probe ends",
     "debug-probe lldb",
     "debug-probe refusals",
@@ -496,6 +496,7 @@ const NET_NAMED: [&str; 32] = [
     "fast-nginx-crash",
     "fast-nginx-steps",
     "nginx-probe cache",
+    "nginx-probe cache files",
     "nginx-probe cache break",
     "fast-scale",
     "fast-scale limit",
@@ -524,6 +525,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-threads-spread-breaks", 60),
     ("posix-threads-handler-breaks", 200),
     ("posix-threads-break-lock-hook", 60),
+    ("posix-threads-break-adopt", 40),
     ("posix-threads-break-lock-wait", 40),
     ("posix-cancel-input", 31),
     ("posix-shared", 38),
@@ -552,6 +554,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-map EL2", 73),
     ("posix-interrupt EL2", 10),
     ("posix-spawn-churn", 75),
+    ("posix-spawn-churn steps", 75),
     ("posix-map", 38),
     ("posix-map big", 69),
     ("posix-so", 48),
@@ -723,7 +726,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("late-connect breaks", 51),
     ("watch-slow", 20),
     ("watch-slow breaks", 40),
-    ("ping-flood", 15),
+    ("ping-flood", 45),
+    ("user-flood", 159),
+    ("user-flood timer", 150),
+    ("user-flood breaks", 130),
     ("never-policy", 12),
     ("never-policy breaks", 114),
     ("pkg-slot", 35),
@@ -847,7 +853,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-cut squash", 242),
     ("layer-cut remove", 182),
     ("layer-cut copy", 217),
-    ("layer-cut breaks", 47),
+    ("layer-cut sync", 20),
+    ("layer-cut breaks", 67),
     ("layer-posix ash", 20),
     ("layer-posix script", 36),
     ("layer-posix script breaks", 30),
@@ -947,6 +954,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("efi EFI_EL2", 17),
     ("fast-nginx-steps", 40),
     ("nginx-probe cache", 75),
+    ("nginx-probe cache files", 200),
     ("nginx-probe cache break", 77),
     ("fast-switch-steps", 29),
     ("fast-switch-share", 13),
@@ -1031,6 +1039,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-net stale-asks break", 30),
     ("posix-net moved-asks break", 30),
     ("posix-net flood-fork smp 4", 30),
+    ("posix-net bind-flood", 60),
+    ("posix-net bind-flood break", 150),
     ("posix-random-rejoin-steps", 36),
     ("power button seen break", 21),
     ("random breaks", 37),
@@ -1119,7 +1129,11 @@ const HEAVY: [&str; 15] = [
 ///
 /// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
 /// sound one after it.
-const SOLO: [&str; 5] = [
+const SOLO: [&str; 8] = [
+    // The shares of CPU 0 and the times of the guest: no guest beside them.
+    "user-flood",
+    "user-flood timer",
+    "user-flood breaks",
     "nvme-persist steps",
     "layer-cli",
     "layer-cli breaks",
@@ -1217,6 +1231,10 @@ const TIMING: &[&str] = &[
     "smp 4 window",
     // The share of CPU 0 in the window with no pinger, which the load of the host takes.
     "ping-flood",
+    // The shares of the control phases, as for ping-flood.
+    "user-flood",
+    "user-flood timer",
+    "user-flood breaks",
 ];
 
 /// The kind of a probe.
@@ -3302,6 +3320,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     lines.extend(retry_summary(&retries, &quarantined_so_far(), &flakes));
     lines.extend(crate::loader_watch::new_boot_summary());
+    lines.extend(crate::loader_watch::repeats_summary());
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
     println!("{text}");
@@ -3415,6 +3434,7 @@ mod tests {
                 "net-otel-live",
                 "net-otel-live breaks",
                 "net-ssh",
+                "net-ssh start-limit-break",
                 "debug-probe refusals",
                 "debug-probe session",
                 "debug-probe ends",
@@ -3468,6 +3488,7 @@ mod tests {
                 "fast-nginx-crash",
                 "fast-nginx-steps",
                 "nginx-probe cache",
+                "nginx-probe cache files",
                 "nginx-probe cache break",
                 "fast-scale",
                 "fast-scale limit",
@@ -4332,6 +4353,9 @@ mod tests {
                 "window-poll",
                 "smp 4 window",
                 "ping-flood",
+                "user-flood",
+                "user-flood timer",
+                "user-flood breaks",
             ]
         );
         // A step past its bound is the defect the step probes exist to catch.
