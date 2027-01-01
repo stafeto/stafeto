@@ -14552,7 +14552,8 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
 /// The widest of the lines `service gap: T kind K G ticks of A` that `rt`
 /// prints (feature `step-stats`) when the gap between the clock and the CPU
 /// time of a step, less its waits, grows: (tag, kind, gap, whole step).
-/// The steps in which a budget ran out print `service gap spent:` and are not read here.
+/// The steps of the process service in which its budget ran out print `service gap spent:` and
+/// are not read here.
 fn widest_gap(lines: &[String]) -> Option<(String, usize, u64, u64)> {
     lines
         .iter()

@@ -66,13 +66,26 @@ fn ended_after_login(ssh: &mut std::process::Child) -> Result<Duration, String> 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(err).lines().map_while(Result::ok) {
-            if line.contains("Authenticated to ") && tx.send(()).is_err() {
+            if tx.send(line).is_err() {
                 break;
             }
         }
     });
-    rx.recv_timeout(LOGIN_WITHIN)
-        .map_err(|_| "ssh -N did not log in".to_owned())?;
+    // What the client said, for the message of a login that did not come.
+    let mut said = Vec::new();
+    let until = Instant::now() + LOGIN_WITHIN;
+    loop {
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(line) if line.contains("Authenticated to ") => break,
+            Ok(line) => said.push(line),
+            Err(_) => {
+                let last = &said[said.len().saturating_sub(6)..];
+                return Err(format!("ssh -N did not log in: {last:?}"));
+            }
+        }
+    }
+    // The rest of its words is read and dropped, so that the client never waits for a reader.
+    std::thread::spawn(move || rx.into_iter().for_each(drop));
     let began = Instant::now();
     while ssh.try_wait().map_err(|e| format!("ssh: {e}"))?.is_none() {
         if began.elapsed() > LATEST {

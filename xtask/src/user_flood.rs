@@ -169,7 +169,8 @@ fn controls(phases: &[Phase], at: usize) -> Result<[&Phase; 2], String> {
 }
 
 /// The phases that pass a bound of the flood, each with its figures; `hvf` adds the absolute
-/// bounds. An error says the controls of a group disagree.
+/// bounds. A phase that holds them against the stronger control passes, however far the two
+/// are apart. For any other phase an error says that its controls disagree.
 fn past(phases: &[Phase], hvf: bool) -> Result<Vec<(&str, String)>, String> {
     let mut named = Vec::new();
     for (at, p) in phases.iter().enumerate() {
@@ -178,6 +179,13 @@ fn past(phases: &[Phase], hvf: bool) -> Result<Vec<(&str, String)>, String> {
         }
         let [a, b] = controls(phases, at)?;
         let (low_share, high_share) = (a.share.min(b.share), a.share.max(b.share));
+        let under =
+            |control| p.share * 100 < control * OF_CONTROL || (hvf && p.share < HVF_SHARE_MIN);
+        let hungry =
+            |gap| p.feed_gap * OF_CONTROL > gap * 100 || (hvf && p.feed_gap > HVF_FEED_GAP_MAX);
+        if !under(high_share) && !hungry(a.feed_gap.min(b.feed_gap)) {
+            continue;
+        }
         if (high_share - low_share) * 100 > high_share * CONTROLS_APART {
             return Err(format!(
                 "{TIMING_MARK}{HOST_MARK}invalid run: {} and {}, the controls around {}, got {} \
@@ -186,9 +194,7 @@ fn past(phases: &[Phase], hvf: bool) -> Result<Vec<(&str, String)>, String> {
             ));
         }
         let gap = a.feed_gap.max(b.feed_gap);
-        let low = p.share * 100 < low_share * OF_CONTROL || (hvf && p.share < HVF_SHARE_MIN);
-        let hungry = p.feed_gap * OF_CONTROL > gap * 100 || (hvf && p.feed_gap > HVF_FEED_GAP_MAX);
-        if low || hungry {
+        if under(low_share) || hungry(gap) {
             let said = format!(
                 "{}: the thread at 40 got {} per mille of CPU 0 ({low_share} in the weaker \
                  control), feeds {} ms apart ({gap} ms)",
@@ -853,9 +859,16 @@ mod tests {
     }
 
     #[test]
-    fn controls_apart_leave_the_run_unjudged() {
+    fn controls_apart_leave_a_phase_below_the_stronger_one_unjudged() {
         let mut phases = figures(&lines(990, 7), &PHASES).unwrap();
         phases[at("spin-c")].share = 990 * (100 - CONTROLS_APART) / 100;
+        // Every phase holds its share against the control of 990.
+        for p in phases.iter_mut().filter(|p| !p.name.starts_with("spin")) {
+            p.share = 600;
+        }
+        assert!(names(&phases, false).is_empty());
+        let after = at("spin-c") + 1;
+        phases[after].share = 590;
         let e = past(&phases, false).unwrap_err();
         assert!(e.contains(TIMING_MARK) && e.contains(HOST_MARK), "{e}");
         assert!(e.contains("spin-c"), "{e}");
