@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "v3d"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The V3D 7.1 graphics processor of the Raspberry Pi 5: page tables of the programs, the order of the switch between programs, the job queue, the time limits and the reset; with a model of the registers for tests (stafeto#1901)"
+
+[lib]
+bench = false
+
+
+[dependencies]
