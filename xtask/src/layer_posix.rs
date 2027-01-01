@@ -1842,15 +1842,18 @@ pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
 /// superuser's fork beside the clones fails.
 pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
     let (output, seconds) = clone_share_boot(machine, &["break-layerd-clone-share"])?;
-    let superuser_refused = output.lines.iter().any(|l| {
-        l.contains("beside the clones a fork of the superuser: errno ")
-            && !l.contains("a fork of the superuser: errno 0,")
-    });
-    if !superuser_refused {
-        return Err(format!(
-            "layer-posix clone-share break: the superuser still forked; last lines: {:?}",
-            &output.lines[output.lines.len().saturating_sub(20)..]
-        ));
+    for half in ["clones", "sessions"] {
+        let line = format!("beside the {half} a fork of the superuser: errno ");
+        let superuser_refused = output
+            .lines
+            .iter()
+            .any(|l| l.contains(&line) && !l.contains("a fork of the superuser: errno 0,"));
+        if !superuser_refused {
+            return Err(format!(
+                "layer-posix clone-share break: the superuser still forked beside the {half}; last lines: {:?}",
+                &output.lines[output.lines.len().saturating_sub(20)..]
+            ));
+        }
     }
     println!("layer-posix clone-share break: caught in {seconds} s");
     Ok(())

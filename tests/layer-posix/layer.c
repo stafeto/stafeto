@@ -5262,6 +5262,15 @@ static int cs_holder(const int *kinds, struct cs_held *held) {
     memset(held->made, 0, sizeof held->made);
     if (pipe(up) != 0 || pipe(down) != 0) return -1;
     pid_t pid = fork();
+    if (pid < 0) {
+        int error = errno;
+        close(up[0]);
+        close(up[1]);
+        close(down[0]);
+        close(down[1]);
+        errno = error;
+        return -1;
+    }
     if (pid == 0) {
         close(up[0]);
         close(down[1]);
@@ -5281,7 +5290,7 @@ static int cs_holder(const int *kinds, struct cs_held *held) {
     }
     close(up[1]);
     close(down[0]);
-    if (pid < 0 || read(up[0], held->made, sizeof held->made) != sizeof held->made) return -1;
+    if (read(up[0], held->made, sizeof held->made) != sizeof held->made) return -1;
     close(up[0]);
     held->pid = pid;
     held->release = down[1];
@@ -5338,32 +5347,56 @@ static int cs_by_clone(void) {
     return 0;
 }
 
+/* What one attempt of cs_by_session saw. */
+struct cs_sessions {
+    int forks, sessions, rest, last, started;
+};
+
 /* Three processes take their 16 by SESSION, a chain of CLONE takes what is left of the user's
  * share, and a fourth process is refused at its first SESSION: SESSION is counted for the user.
  * The pool of this image has room for eight processes, so five stand beside the forks. */
-static int cs_by_session(void) {
+static int cs_sessions_once(struct cs_sessions *saw) {
     static const int by_session[3] = {CS_SESSION, -1, -1};
     static const int by_clone[3] = {CS_BOUND_CHAIN, -1, -1};
-    struct cs_held held[CS_HOLDERS], rest, last;
-    int sessions = 0;
-    for (int i = 0; i < CS_HOLDERS; i++) {
-        LP_CHECK(cs_holder(by_session, &held[i]) == 0);
-        sessions += held[i].made[0];
-    }
-    LP_CHECK(cs_holder(by_clone, &rest) == 0);
-    LP_CHECK(cs_holder(by_session, &last) == 0);
+    struct cs_held held[CS_HOLDERS + 2];
+    const int holders = CS_HOLDERS + 2;
+    memset(saw, 0, sizeof *saw);
+    /* A holder that does not start, as under the break, leaves the forks beside the others. */
+    int started = 0;
+    while (started < holders
+           && cs_holder(started == CS_HOLDERS ? by_clone : by_session, &held[started]) == 0)
+        started++;
+    saw->started = started == holders;
+    for (int i = 0; i < started && i < CS_HOLDERS; i++) saw->sessions += held[i].made[0];
+    if (started > CS_HOLDERS) saw->rest = held[CS_HOLDERS].made[0];
+    if (saw->started) saw->last = held[CS_HOLDERS + 1].made[0];
     printf("layer-posix: clone-share: user 1000 holds %d by SESSION, %d by CLONE and %d more by SESSION\n",
-           sessions, rest.made[0], last.made[0]);
-    int forks = cs_forks_beside("sessions");
+           saw->sessions, saw->rest, saw->last);
+    saw->forks = cs_forks_beside("sessions");
     /* A holder has the pipe ends of those forked before it: the last one goes first. */
-    LP_CHECK(cs_end(&last) == 0);
-    LP_CHECK(cs_end(&rest) == 0);
-    for (int i = CS_HOLDERS - 1; i >= 0; i--) LP_CHECK(cs_end(&held[i]) == 0);
-    LP_CHECK(forks == 0);
-    LP_CHECK(sessions == CS_HOLDERS * CS_PER_PROCESS);
-    /* The session BIND moved to the user is the one more of its share. */
-    LP_CHECK(rest.made[0] == CS_USER - sessions - 1);
-    LP_CHECK(last.made[0] == 0);
+    for (int i = started - 1; i >= 0; i--) LP_CHECK(cs_end(&held[i]) == 0);
+    return 0;
+}
+
+/* The session BIND moved to the user is the one more of its share. */
+static int cs_counts_right(const struct cs_sessions *saw) {
+    return saw->sessions == CS_HOLDERS * CS_PER_PROCESS
+           && saw->rest == CS_USER - saw->sessions - 1 && saw->last == 0;
+}
+
+static int cs_by_session(void) {
+    struct cs_sessions saw;
+    /* The sessions of the check before may still be closing, and count for the user until the
+     * service has heard of each: the attempt repeats for 5 s at the most. */
+    for (int attempt = 0;; attempt++) {
+        LP_CHECK(cs_sessions_once(&saw) == 0);
+        if (saw.forks != 0 || !saw.started || cs_counts_right(&saw) || attempt == 50) break;
+        struct timespec pause = {0, 100 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    LP_CHECK(saw.forks == 0);
+    LP_CHECK(saw.started);
+    LP_CHECK(cs_counts_right(&saw));
     return 0;
 }
 
