@@ -2972,7 +2972,6 @@ fn oldest() -> Option<usize> {
     best.map(|(_, i)| i)
 }
 
-/// Whether the request is WINDOW.
 /// WINDOW: `offered` is the memory object the session sent. It is the session's window when it is a
 /// memory object of exactly `WINDOW_BYTES` that maps read-write; the window it replaces closes.
 fn window_job(
