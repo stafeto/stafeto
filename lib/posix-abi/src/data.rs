@@ -86,7 +86,7 @@ use posix_fs::data::{self as pure, errno_of};
 use posix_fs::written::{CloseReply, Written, close_result};
 use posix_fs::{DataTarget, FsError, Target};
 use proto_data as p;
-use proto_wire::{Header, Reader, Status, Writer};
+use proto_wire::{HEADER_LEN, Reader, Status, Writer};
 use rt::abi::{Error, MESSAGE_MAX, Rights};
 use rt::handle::{Channel, Handle};
 
@@ -716,57 +716,68 @@ fn release_held(
     }
 }
 
-/// The handle a request names whose file it changes, or whose writes it makes durable.
-fn change_of(request: &[u8]) -> Option<(p::Method, u32)> {
-    let mut r = Reader::new(request);
-    let method = p::Method::from_number(Header::read(&mut r).ok()?.method)?;
-    matches!(
-        method,
-        p::Method::Write
-            | p::Method::Pwrite
-            | p::Method::WriteFrom
-            | p::Method::PwriteFrom
-            | p::Method::Truncate
-            | p::Method::Fsync
-    )
-    .then(|| r.u32().ok().map(|handle| (method, handle)))?
+/// For a request that changes a file or makes its writes durable: whether it is the sync, and
+/// the handle, the word after the header.
+fn change_of(request: &[u8]) -> Option<(bool, u32)> {
+    use p::Method as M;
+    const CHANGES: [u16; 5] = [
+        M::Write.number(),
+        M::Pwrite.number(),
+        M::WriteFrom.number(),
+        M::PwriteFrom.number(),
+        M::Truncate.number(),
+    ];
+    let method = u16::from_le_bytes(*request.first_chunk()?);
+    let sync = method == M::Fsync.number();
+    let handle = u32::from_le_bytes(*request.get(HEADER_LEN..)?.first_chunk()?);
+    (sync || CHANGES.contains(&method)).then_some((sync, handle))
 }
 
-/// `send_held`, with the writes of each description and their syncs marked for its close
-/// (`posix_fs::written`).
-fn call_held(
-    request: &[u8],
-    take: bool,
-    held: Option<(
-        &mut Option<rt::upcall::DeferredEntry>,
-        Option<&datawin::Live>,
-    )>,
-) -> Result<Answer, Failed> {
-    let Some((method, handle)) = change_of(request) else {
-        return send_held(request, take, held);
-    };
-    if method == p::Method::Fsync {
-        let had = WRITTEN.syncing(handle);
-        let answer = send_held(request, take, held);
-        if had && answer.is_err() {
-            WRITTEN.wrote(handle);
-        }
-        return answer;
+/// The mark of a request that changes a file or makes its writes durable, while it is under way
+/// (`posix_fs::written`). The mark is set again when it goes, with no look at the answer, unless
+/// the request ended otherwise: on the stack a few bytes, where an answer holds a whole message.
+struct Marked {
+    handle: u32,
+    sync: bool,
+    /// A write set the mark itself.
+    set: bool,
+    /// The mark is to be set at the end.
+    again: bool,
+}
+
+impl Marked {
+    fn before(request: &[u8]) -> Option<Marked> {
+        let (sync, handle) = change_of(request)?;
+        // A sync that fails gives back the mark it took.
+        let again = sync && WRITTEN.syncing(handle);
+        let set = !sync && WRITTEN.wrote(handle);
+        Some(Marked {
+            handle,
+            sync,
+            set,
+            again,
+        })
     }
-    let set = WRITTEN.wrote(handle);
-    let answer = send_held(request, take, held);
-    match &answer {
-        Ok(_) => {
-            WRITTEN.wrote(handle);
-        }
-        // A description of an instance before: the request changed nothing. Any other failure
-        // may have changed a part of the file.
-        Err(failed) if set && failed.status == p::STALE => {
-            WRITTEN.syncing(handle);
-        }
-        Err(_) => {}
+
+    fn answered(&mut self) {
+        self.again = !self.sync;
     }
-    answer
+
+    /// A description of an instance before: a write changed nothing. Any other failure may have
+    /// changed a part of the file.
+    fn stale(&mut self) {
+        if self.set {
+            WRITTEN.syncing(self.handle);
+        }
+    }
+}
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        if self.again {
+            WRITTEN.wrote(self.handle);
+        }
+    }
 }
 
 /// `call_status` for a part of a large call. With `held`, the entries of signal handlers are
@@ -776,7 +787,7 @@ fn call_held(
 /// otherwise run its handler on the return from the send, before the lease is recorded, and the
 /// jump would leave the lease to run out on its timer). A send that a signal interrupts drops
 /// the deferral first, so that the handler runs, and goes on with a new one.
-fn send_held(
+fn call_held(
     request: &[u8],
     take: bool,
     mut held: Option<(
@@ -788,6 +799,7 @@ fn send_held(
     let mut reborn = false;
     let mut tries = 0;
     let mut last_walk_wait: Option<u64> = None;
+    let mut mark = Marked::before(request);
     // An operation with no EINTR in POSIX waits for a service to its end at any handler.
     let firm = !p::has_eintr(request);
     let mut sweep = posix_fs::session::Sweep::new(take, p::carries_description(request));
@@ -873,6 +885,9 @@ fn send_held(
                 len: bytes.len() - 4,
             };
             answer.bytes[..bytes.len() - 4].copy_from_slice(&bytes[4..]);
+            if let Some(mark) = &mut mark {
+                mark.answered();
+            }
             return Ok(answer);
         }
         release_held(&mut held);
@@ -902,6 +917,11 @@ fn send_held(
         // let go (`finish_file_size` of the call that asked).
         if status == p::FILE_SIZE_LIMIT {
             return Err(Failed::local(crate::FILE_SIZE_REFUSAL));
+        }
+        if status == p::STALE
+            && let Some(mark) = &mut mark
+        {
+            mark.stale();
         }
         return Err(Failed {
             errno: errno_of(status),
