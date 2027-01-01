@@ -221,6 +221,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-proc-dot-dot",
     "posix-abi/break-proc-access",
     "posix-abi/break-proc-leaving",
+    "posix-abi/break-adopt-unbound",
     "posix-abi/break-layer-proc-link",
     "ramfs/break-ramfs-proc-link",
     "posix-abi/rtbench",

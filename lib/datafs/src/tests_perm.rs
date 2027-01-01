@@ -3582,3 +3582,27 @@ fn a_user_at_the_reserve_gets_no_space_without_a_walk_each_time() {
         .unwrap();
     assert_eq!(rig.write(ROOT, more, &[2u8; 900]).unwrap(), 900);
 }
+
+#[test]
+fn every_user_id_pays_for_its_own_opens() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o666, b"x");
+    // The helper derives the pid and the root from the ID, so the ID is set after it.
+    let mut who = user(5000, 500, &[]);
+    (who.uid, who.euid, who.suid) = (u32::MAX - 1, u32::MAX - 1, u32::MAX - 1);
+    rig.server.bind_new(101, who).unwrap();
+    rig.server.bind_new(102, who).unwrap();
+    rig.server.bind_new(103, who).unwrap();
+    for i in 0..crate::admit::USER_DESCRIPTIONS {
+        let session = if i < crate::server::HELD_MAX {
+            101
+        } else {
+            102
+        };
+        rig.open(session, b"/f", p::READ, 0).unwrap();
+    }
+    assert_eq!(
+        rig.open(103, b"/f", p::READ, 0),
+        Err(p::code(p::TABLE_FULL))
+    );
+}

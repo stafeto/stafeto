@@ -105,9 +105,6 @@ const _: () = assert!(
         && admit::USER_DIRS + admit::RESERVE_DIRS < crate::DIRS,
     "a user's share and the reserve of each table of open things leave places to the other users"
 );
-/// The payer of a description that a native client opened for a program and that no session has
-/// taken with ADOPT yet: nobody. The session that takes it pays.
-const PASSING: u32 = UNNAMED - 1;
 /// The descriptions open at once (a bit of a session's mask each).
 pub const DESCRIPTIONS: usize = 128;
 /// The longest path the service takes.
@@ -203,8 +200,11 @@ struct Description {
     /// The sessions that hold it and the passes that name it.
     refs: u8,
     /// The real user ID it counts for (`admit::table_room`) until its last close: of the session
-    /// that opened it, or `PASSING`.
+    /// that opened it; none while `passing`.
     user: u32,
+    /// A native client opened it for a program and no session has taken it with ADOPT yet: it
+    /// counts for nobody, and the session that takes it pays.
+    passing: bool,
 }
 
 impl Description {
@@ -222,6 +222,7 @@ impl Description {
         pos: 0,
         refs: 0,
         user: 0,
+        passing: false,
     };
 }
 
@@ -1051,7 +1052,7 @@ impl Server {
                 .filter(move |&(i, d)| d.used && Some(i) != without)
                 .map(|(_, d)| d)
         };
-        let held = others().filter(|d| d.user == user).count();
+        let held = others().filter(|d| !d.passing && d.user == user).count();
         let free = DESCRIPTIONS - others().count();
         if !admit::table_room(
             user,
@@ -1068,7 +1069,10 @@ impl Server {
         }
         let in_table = |d: &&Description| d.kind == kind && !d.searched;
         let mut mine = [false; 256];
-        for d in others().filter(in_table).filter(|d| d.user == user) {
+        for d in others()
+            .filter(in_table)
+            .filter(|d| !d.passing && d.user == user)
+        {
             mine[usize::from(d.object)] = true;
         }
         // A file or a slot the user is charged with already costs it nothing more.
@@ -2209,12 +2213,13 @@ impl Server {
                 self.may_hold(si, di)?;
                 // A description opened for a program counts for the session that takes it.
                 let d = self.descriptions[di];
-                if d.user == PASSING {
+                if d.passing {
                     let user = self.clone_user(si);
                     if !self.may_charge(user, Some(di), d.kind, Some(d.object), d.searched) {
                         return Err(p::code(p::TABLE_FULL));
                     }
                     self.descriptions[di].user = user;
+                    self.descriptions[di].passing = false;
                 }
                 self.passes[pi].used = false;
                 if self.sessions[si].held & (1 << di) != 0 {
@@ -3083,11 +3088,8 @@ impl Server {
         // The last places are kept for the native clients: the layered file service must always be
         // able to open a file, whatever the programs hold. An open a native client makes for a
         // program (`FOR_PROGRAM`) takes from the places of the programs.
-        let user = if native && flags & p::FOR_PROGRAM != 0 {
-            PASSING
-        } else {
-            self.clone_user(si)
-        };
+        let passing = native && flags & p::FOR_PROGRAM != 0;
+        let user = self.clone_user(si);
         let native = native && flags & p::FOR_PROGRAM == 0;
         if !native && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS {
             return Err(p::code(p::TABLE_FULL));
@@ -3110,6 +3112,7 @@ impl Server {
             kind,
             refs: 1,
             user,
+            passing,
             ..Description::EMPTY
         };
         match kind {
@@ -3131,8 +3134,7 @@ impl Server {
                 if !perm::permits(id, &entry.attr.perm(Kind::Directory), wanted) {
                     return Err(p::code(p::ACCESS));
                 }
-                if user != PASSING && !self.may_charge(user, None, kind, None, flags & p::READ == 0)
-                {
+                if !passing && !self.may_charge(user, None, kind, None, flags & p::READ == 0) {
                     return Err(p::code(p::TABLE_FULL));
                 }
                 if flags & p::READ == 0 {
@@ -3213,7 +3215,7 @@ impl Server {
                 }
                 // Before anything is made: the share of the user that opens.
                 let known = self.node_at(path).map(|ni| ni as u8);
-                if user != PASSING && !self.may_charge(user, None, kind, known, false) {
+                if !passing && !self.may_charge(user, None, kind, known, false) {
                     return Err(p::code(p::TABLE_FULL));
                 }
                 let (ni, fresh) = match self.node_at(path) {

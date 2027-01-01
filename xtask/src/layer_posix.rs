@@ -1793,9 +1793,10 @@ pub fn diechain(machine: &qemu::Machine) -> Result<(), String> {
 
 /// The checks of the clone-share role.
 #[cfg(test)]
-const CLONE_SHARE_CHECKS: [&str; 2] = [
+const CLONE_SHARE_CHECKS: [&str; 3] = [
     "a user that clones leaves the others their forks",
     "a user that takes sessions leaves the others their forks",
+    "a user that fills its share leaves the others their opens",
 ];
 
 const PASSED_CLONE_SHARE: &str = "layer-posix: clone share checks passed";
@@ -1803,12 +1804,13 @@ const PASSED_CLONE_SHARE: &str = "layer-posix: clone share checks passed";
 /// Boots the probe of the users' shares of the layer service's sessions.
 fn clone_share_boot(
     machine: &qemu::Machine,
+    probe: &'static [&'static str],
     layerd: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
     let (output, seconds) = boot_with(
         machine,
         Build {
-            probe: &["phase-cloneshare"],
+            probe,
             layerd,
             ..Build::default()
         },
@@ -1825,7 +1827,7 @@ fn clone_share_boot(
 /// `layer-posix clone-share`: a user that takes every session the layer service gives it, by
 /// CLONE and by SESSION, leaves the superuser and another user their forks (#1837).
 pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = clone_share_boot(machine, &[])?;
+    let (output, seconds) = clone_share_boot(machine, &["phase-cloneshare"], &[])?;
     if !output.lines.iter().any(|l| l.contains(PASSED_CLONE_SHARE)) {
         return Err(format!(
             "layer-posix clone-share: a check failed; last lines: {:?}",
@@ -1842,7 +1844,11 @@ pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
 /// `layer-posix clone-share break`: with no share of a user (`break-layerd-clone-share`) the
 /// superuser's fork beside the clones fails.
 pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = clone_share_boot(machine, &["break-layerd-clone-share"])?;
+    let (output, seconds) = clone_share_boot(
+        machine,
+        &["phase-cloneshare"],
+        &["break-layerd-clone-share"],
+    )?;
     for half in ["clones", "sessions"] {
         let line = format!("beside the {half} a fork of the superuser: errno ");
         let superuser_refused = output
@@ -1857,6 +1863,21 @@ pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
         }
     }
     println!("layer-posix clone-share break: caught in {seconds} s");
+    // With no BIND before ADOPT the users' forked children share the part of the unnamed
+    // (`break-adopt-unbound`).
+    let (output, seconds) =
+        clone_share_boot(machine, &["phase-cloneshare", "break-adopt-unbound"], &[])?;
+    let refused = output
+        .lines
+        .iter()
+        .any(|l| l.contains("opens: user 1000 ") && !l.contains("the superuser errno 0"));
+    if !refused {
+        return Err(format!(
+            "layer-posix open-share break: the superuser's child still opened; last lines: {:?}",
+            &output.lines[output.lines.len().saturating_sub(20)..]
+        ));
+    }
+    println!("layer-posix open-share break: caught in {seconds} s");
     Ok(())
 }
 
