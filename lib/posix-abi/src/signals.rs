@@ -879,8 +879,7 @@ pub(crate) fn route() -> bool {
             let _ = sys::notify(&channel, posix_sync::bit::WAKE);
             continue;
         }
-        if let Some(again) = take_default(signal, &mut next) {
-            pending |= again;
+        if take_default(signal, &mut next) {
             continue;
         }
         // The thread that takes it is the one of the highest level among those
@@ -945,9 +944,9 @@ pub(crate) fn route() -> bool {
     moved
 }
 
-/// Whether the action of `signal` is a default one that ends or stops the process.
-fn ends_or_stops(signal: i32) -> bool {
-    action(signal).handler == DEFAULT
+/// Whether `action` of `signal` is a default one that ends or stops the process.
+fn ends_or_stops(signal: i32, action: &SigAction) -> bool {
+    action.handler == DEFAULT
         && matches!(
             posix_signals::default_action(signal),
             posix_signals::DefaultAction::Terminate | posix_signals::DefaultAction::Stop
@@ -955,18 +954,19 @@ fn ends_or_stops(signal: i32) -> bool {
 }
 
 /// The routing thread takes a default action that ends or stops the process itself, at its own
-/// level, when a thread of the program lets the signal through: it claims the signal from the page
-/// and reads the action again. Its mask stays shut, so no handler of the program ever runs on it;
-/// a signal whose action became a handler meanwhile goes back to the page. None when the signal is
-/// none of the router's to take, else the bit to look at again (0 for none). `next` gets the bit of
-/// a signal taken off the page, whose next occurrence the service may hold.
-fn take_default(signal: i32, next: &mut u64) -> Option<u64> {
+/// level, when a thread of the program lets the signal through. It reads the action of the table
+/// and claims the signal from the page in one step, under the locks `sigaction` takes, so that no
+/// handler is ever due for what it claimed, and its mask stays shut: no handler of the program
+/// runs on it. Nothing goes back to the page, which the queue of a real-time signal could not
+/// take. False when the signal is none of the router's to take: `route` chooses as for any other.
+/// `next` gets the bit of a signal taken off the page, whose next occurrence the service may hold.
+fn take_default(signal: i32, next: &mut u64) -> bool {
     let me = own();
     if cfg!(feature = "break-router-default")
         || !crate::relibc::is_router(me.thread_id)
-        || !ends_or_stops(signal)
+        || !ends_or_stops(signal, &action(signal))
     {
-        return None;
+        return false;
     }
     let bit = 1u64 << (signal - 1);
     let mut open = false;
@@ -977,48 +977,56 @@ fn take_default(signal: i32, next: &mut u64) -> Option<u64> {
             && block.mask.load(Ordering::SeqCst) & bit == 0;
     });
     if !open {
-        return None;
+        return false;
     }
+    #[cfg(feature = "router-claim-hook")]
+    probe_before_claim();
     let claimed = {
+        let _actions = ACTIONS_LOCK.lock();
+        // SAFETY: the lock gives this borrow alone.
+        let table = unsafe { &*ACTIONS.0.get() };
+        if !ends_or_stops(signal, &table.get(signal).expect("a signal of the table")) {
+            return false;
+        }
         let _guard = INFO_LOCK.lock();
-        page_info(signal)
-            .and_then(|(ticket, info)| claim_page(signal, ticket).map(|ticket| (ticket, info)))
+        page_info(signal).and_then(|(ticket, _)| claim_page(signal, ticket))
     };
     // None: another thread took it meanwhile.
-    let Some((ticket, info)) = claimed else {
-        return Some(0);
+    let Some(ticket) = claimed else {
+        return true;
     };
     *next |= bit;
-    if !ends_or_stops(signal) {
-        put_on_page(me, signal, ticket, &info);
-        return Some(bit);
-    }
     if posix_signals::default_action(signal) == posix_signals::DefaultAction::Stop {
         let _ = crate::process::stop_self(signal, ticket);
     } else {
+        // As the delivery: no entry cuts the dump of the core short or changes the number of
+        // the end.
+        let _ = rt::upcall::mask();
         // SAFETY: no frame of an entry.
         unsafe { crate::coredump::end(signal, core::ptr::null(), 0, 0) }
     }
-    Some(0)
+    true
 }
 
-/// Returns a process signal that `block`, the calling thread's, claimed from the page: the service
-/// publishes it again.
-fn put_on_page(block: &Block, signal: i32, ticket: u64, info: &SigInfo) {
-    let returning = 1u64 << (block.thread_id - 1);
-    let guard = rt::upcall::defer_entries().expect("signal return entry deferral");
-    RETURNING.fetch_or(returning, Ordering::SeqCst);
-    // As `give_back`: with the entries masked the send blocks, and a request of an entry waits.
-    let was_masked = rt::upcall::mask().unwrap_or(true);
-    while crate::process::return_signal(signal, ticket, info).is_err() {
-        let _ = sys::yield_now();
+/// A hook of the probe of the signals, run once by the routing thread between its first look at a
+/// default action and the claim of the signal.
+#[cfg(feature = "router-claim-hook")]
+static CLAIM_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "router-claim-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_router_claim_hook(hook: extern "C" fn()) {
+    CLAIM_HOOK.store(hook as usize, Ordering::SeqCst);
+}
+
+#[cfg(feature = "router-claim-hook")]
+fn probe_before_claim() {
+    let hook = CLAIM_HOOK.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only `stafeto_probe_router_claim_hook` stores a value, such a function.
+        let hook: extern "C" fn() = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
     }
-    RETURNING.fetch_and(!returning, Ordering::SeqCst);
-    if !was_masked {
-        // SAFETY: the entries were open when the call began.
-        let _ = unsafe { rt::upcall::enable() };
-    }
-    drop(guard);
 }
 
 /// `route`, and what it gave to the calling thread is delivered.

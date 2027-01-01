@@ -290,6 +290,8 @@ break-router-default = []
 break-router-handlers-open = ["thread-probe"]
 # The same command: the routing thread on the CPU after that of the first thread of real time.
 break-router-cpu = []
+# A hook of the rows of `cargo xtask sched-recipe signal` in the routing thread.
+router-claim-hook = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

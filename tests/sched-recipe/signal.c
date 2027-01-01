@@ -667,6 +667,213 @@ static int toggle_row(void) {
     return !(foreign == 0 && lost == 0 && stops > 0 && handlers > 0);
 }
 
+/* Queued values of SIGRTMIN, a real-time signal, whose default action ends the process. */
+static int value_pipe[2];
+
+static void value_handler(int signal, siginfo_t *info, void *context) {
+    (void)signal;
+    (void)context;
+    int value = info->si_value.sival_int;
+    (void)!write(value_pipe[1], &value, sizeof value);
+}
+
+static void rt_action(void (*handler)(int, siginfo_t *, void *), void (*plain)(int)) {
+    struct sigaction action = {.sa_flags = SA_RESTART};
+    if (handler != NULL) {
+        action.sa_sigaction = handler;
+        action.sa_flags |= SA_SIGINFO;
+    } else {
+        action.sa_handler = plain;
+    }
+    CHECK(sigaction(SIGRTMIN, &action, NULL) == 0);
+}
+
+/* The next value the child's handler wrote, -1 after `ms` without one. */
+static int next_value(int ms) {
+    struct pollfd fd = {.fd = value_pipe[0], .events = POLLIN};
+    int value = -1;
+    if (poll(&fd, 1, ms) != 1 || read(value_pipe[0], &value, sizeof value) != sizeof value) return -1;
+    return value;
+}
+
+static int send_rt(pid_t child, int value) {
+    union sigval v = {.sival_int = value};
+    return sigqueue(child, SIGRTMIN, v);
+}
+
+/* What runs in the library's thread between its first look at the default action of SIGRTMIN
+ * and its claim: another action by then. */
+extern void stafeto_probe_router_claim_hook(void (*hook)(void));
+
+static void hook_catches(void) {
+    rt_action(value_handler, NULL);
+}
+
+static void hook_ignores(void) {
+    rt_action(NULL, SIG_IGN);
+}
+
+/* A child whose library's thread sees SIGRTMIN at its default action and finds `hook`'s action
+ * at the claim. `hook` NULL: the default stays. */
+static pid_t hooked_child(void (*hook)(void), int ready) {
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child != 0) return child;
+    thread_on(idle_for, (void *)(intptr_t)1, 5, 0);
+    if (hook != NULL) stafeto_probe_router_claim_hook(hook);
+    /* The helper ends first: one thread takes the values, so their order is the queue's. */
+    sleep_ms(20);
+    CHECK(write(ready, "r", 1) == 1);
+    if (hook == hook_ignores) {
+        sleep_ms(100);
+        rt_action(value_handler, NULL);
+        CHECK(write(ready, "r", 1) == 1);
+    }
+    for (;;) pause();
+}
+
+static int rt_hook_row(void) {
+    own_priority(32);
+    CHECK(pipe(value_pipe) == 0);
+    int ready[2];
+    CHECK(pipe(ready) == 0);
+    char byte;
+    int status = 0, bad = 0;
+
+    /* A handler by the claim: the handler gets every value, in order. */
+    pid_t child = hooked_child(hook_catches, ready[1]);
+    CHECK(read(ready[0], &byte, 1) == 1);
+    for (int v = 1; v <= 3; v++) CHECK(send_rt(child, v) == 0);
+    for (int v = 1; v <= 3; v++) {
+        int got = next_value(1000);
+        if (got != v) {
+            printf("signal: rt-hook: handler installed at the claim: expected value %d, got %d\n", v, got);
+            bad = 1;
+            break;
+        }
+    }
+    CHECK(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child);
+
+    /* Ignored by the claim: that value goes, later ones come to the handler. */
+    child = hooked_child(hook_ignores, ready[1]);
+    CHECK(read(ready[0], &byte, 1) == 1);
+    CHECK(send_rt(child, 1) == 0);
+    CHECK(read(ready[0], &byte, 1) == 1);
+    for (int v = 10; v <= 12; v++) CHECK(send_rt(child, v) == 0);
+    for (int v = 10; v <= 12; v++) {
+        int got = next_value(1000);
+        if (got != v) {
+            printf("signal: rt-hook: ignored at the claim: expected value %d, got %d\n", v, got);
+            bad = 1;
+            break;
+        }
+    }
+    CHECK(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child);
+
+    /* The default still: the process ends by the signal. */
+    child = hooked_child(NULL, ready[1]);
+    CHECK(read(ready[0], &byte, 1) == 1);
+    CHECK(send_rt(child, 1) == 0);
+    CHECK(waitpid(child, &status, 0) == child);
+    if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGRTMIN) {
+        printf("signal: rt-hook: the default action gave status %#x\n", status);
+        bad = 1;
+    }
+    return bad;
+}
+
+/* On two CPUs a thread changes the action of SIGRTMIN while another program queues values: the
+ * handler gets them in order. Against the default, every value before the end of a fresh child
+ * was handled; against SIG_IGN, the values handled grow. */
+#define RT_CHILDREN 12
+#define RT_VALUES 100
+
+static volatile sig_atomic_t changer_stop;
+
+static void stop_changer(int signal) {
+    (void)signal;
+    changer_stop = 1;
+}
+
+static void *change_rt_action(void *other) {
+    /* The main thread alone takes the values, so their order is the queue's. */
+    mask(SIG_BLOCK, SIGRTMIN);
+    for (unsigned round = 0; !changer_stop; round++) {
+        if (round % 2) rt_action(value_handler, NULL);
+        else rt_action(NULL, other != NULL ? SIG_IGN : SIG_DFL);
+        for (volatile unsigned spin = 0; spin < round % 97 * 8; spin++) {
+        }
+    }
+    rt_action(value_handler, NULL);
+    CHECK(write(value_pipe[1], &(int){0}, sizeof(int)) == sizeof(int));
+    for (;;) pause();
+    return NULL;
+}
+
+static pid_t changing_child(int ignore, int ready) {
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child != 0) return child;
+    struct sigaction stop = {.sa_handler = stop_changer, .sa_flags = SA_RESTART};
+    CHECK(sigaction(SIGUSR2, &stop, NULL) == 0);
+    rt_action(value_handler, NULL);
+    thread_on(idle_for, (void *)(intptr_t)1, 5, 0);
+    thread_on(change_rt_action, ignore ? &value_pipe : NULL, 10, 1);
+    sleep_ms(10);
+    CHECK(write(ready, "r", 1) == 1);
+    for (;;) pause();
+}
+
+static int rt_toggle_row(void) {
+    own_priority(32);
+    CHECK(pipe(value_pipe) == 0);
+    int ready[2];
+    CHECK(pipe(ready) == 0);
+    char byte;
+    int status = 0, ends = 0, handled_values = 0, bad = 0;
+    for (int round = 0; round <= RT_CHILDREN && !bad; round++) {
+        int ignore = round == RT_CHILDREN;
+        pid_t child = changing_child(ignore, ready[1]);
+        CHECK(read(ready[0], &byte, 1) == 1);
+        int last = 0, ended = 0;
+        for (int v = 1; v <= RT_VALUES && !ended && !bad; v++) {
+            CHECK(send_rt(child, v) == 0);
+            int got = next_value(2);
+            while (got > 0 && !bad) {
+                bad = ignore ? got <= last : got != last + 1;
+                if (bad) printf("signal: rt-toggle: value %d after %d\n", got, last);
+                last = got;
+                handled_values++;
+                got = next_value(0);
+            }
+            pid_t waited = waitpid(child, &status, WNOHANG);
+            CHECK(waited >= 0);
+            if (waited == child) ended = 1;
+        }
+        if (ended) {
+            ends++;
+            bad |= ignore || !WIFSIGNALED(status) || WTERMSIG(status) != SIGRTMIN;
+        } else if (!bad) {
+            /* The action stays a handler from here: what is queued comes, and a value after it. */
+            CHECK(kill(child, SIGUSR2) == 0);
+            sleep_ms(50);
+            CHECK(send_rt(child, 1000) == 0);
+            for (int got; !bad && last != 1000;) {
+                got = next_value(1000);
+                if (got == 0) continue;
+                bad = got < 0 || (got != 1000 && (ignore ? got <= last : got != last + 1));
+                if (bad) printf("signal: rt-toggle: value %d after %d at the end\n", got, last);
+                last = got;
+            }
+        }
+        if (!ended) CHECK(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child);
+        while (next_value(0) >= 0) {
+        }
+    }
+    printf("signal: rt-toggle: %d values handled, %d children ended by the signal\n", handled_values, ends);
+    return bad || handled_values == 0;
+}
+
 static int stop_row(void) {
     pid_t child = fork();
     CHECK(child >= 0);
@@ -1073,6 +1280,8 @@ static int run(const char *row) {
     if (strcmp(row, "abort") == 0) return end_row(1);
     if (strcmp(row, "main-end") == 0) return main_end_row();
     if (strcmp(row, "toggle") == 0) return toggle_row();
+    if (strcmp(row, "rt-hook") == 0) return rt_hook_row();
+    if (strcmp(row, "rt-toggle") == 0) return rt_toggle_row();
     if (strcmp(row, "stop") == 0) return stop_row();
     if (strcmp(row, "term") == 0) return default_row(SIGTERM);
     if (strcmp(row, "tstp") == 0) return default_row(SIGTSTP);
@@ -1095,12 +1304,12 @@ int signal_rows(int argc, char **argv) {
         "queued", "two-signals", "longjmp", "worker-term",
         "worker-chld", "cancel", "polled", "timer-sigwait", "timer-handler", "timer-signalfd", "itimer",
         "kill", "sigqueue", "pthread-kill", "nanosleep", "raise-self", "raise-other", "fork", "exec",
-        "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full",
+        "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",
         "cpu0-sigqueue", "cpu1-timer-sigwait", "cpu1-timer-handler", "cpu1-timer-signalfd",
-        "cpu1-itimer", "cpu1-kill", "cpu1-sigqueue", "high-router", "lowered", "open", "toggle",
+        "cpu1-itimer", "cpu1-kill", "cpu1-sigqueue", "high-router", "lowered", "open", "toggle", "rt-toggle",
     };
     if (argc > 5 && strcmp(argv[1], "sender") == 0)
         return sender_program(atoi(argv[2]), atoll(argv[3]), atoll(argv[4]), argv[5][0] == 'q');

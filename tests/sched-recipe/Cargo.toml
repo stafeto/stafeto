@@ -24,7 +24,7 @@ break-protect-unprivileged = ["posix-abi/break-protect-unprivileged"]
 # The same command: posix-abi/break-no-raise-ceiling.
 break-no-raise-ceiling = ["posix-abi/break-no-raise-ceiling"]
 # The rows of signal.c (`cargo xtask sched-recipe signal`) for the recipe's own.
-signal-rows = []
+signal-rows = ["posix-abi/router-claim-hook"]
 # Deliberate break (`cargo xtask sched-recipe signal breaks`): posix-abi/break-next-while-waiting.
 break-next-while-waiting = ["posix-abi/break-next-while-waiting"]
 # The same command: posix-abi/break-no-second-look.
