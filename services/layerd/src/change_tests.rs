@@ -7182,6 +7182,47 @@ mod walk_hold_tests {
         }
     }
 
+    /// A create whose named fill meets the walk holds the changes once, and then fills the same
+    /// place with the same file of work/.
+    #[test]
+    fn a_create_whose_fill_meets_the_walk_is_asked_again_with_its_file_and_its_place() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        open(&mut core, 0, creating(f::WRITE_ONLY, 0o644), "/etc/before").unwrap();
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        crate::volume::Volume::walk_waits(&mut core.volume, false);
+        core.volume.walking_at = Some("open_into");
+        core.volume.fills.clear();
+        let asks = placed(&mut core);
+        let mut job = J::new();
+        let flags = creating(f::WRITE_ONLY | f::EXCLUSIVE, 0o644);
+        job.start_create(0, asks, flags, b"/etc/fresh", false)
+            .unwrap();
+        let (mut walked, mut done) = (0, None);
+        for _ in 0..1000 {
+            match core.change_step(&c, &mut job, &mut Writer::new()) {
+                ChangeStep::Walking => {
+                    walked += 1;
+                    assert!(core.walk_hold);
+                    core.walk_hold = false;
+                }
+                ChangeStep::More | ChangeStep::Posted => {}
+                ChangeStep::Wait => panic!("the lock is free"),
+                ChangeStep::Done(r) => {
+                    done = Some(r.map(drop));
+                    break;
+                }
+            }
+        }
+        assert_eq!((done, walked), (Some(Ok(())), 1));
+        let fills = &core.volume.fills;
+        assert_eq!(fills.len(), 2, "{fills:?}");
+        assert_eq!(fills[0], fills[1], "the same place and the same file");
+        assert!(core.volume.nodes.keys().any(|k| k.ends_with(b"/etc/fresh")));
+    }
+
     /// A create whose place the data file service refuses to fill makes no name: a program that
     /// asks again with O_EXCL finds none. A place that is gone or lost its identity is said in the
     /// answer.

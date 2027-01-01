@@ -72,6 +72,8 @@ pub struct FakeVolume {
     /// The next call of this name (`unlink`, `truncate`, ...) answers WALKING once, while the caller
     /// asked for no wait.
     pub walking_at: Option<&'static str>,
+    /// The place and the path of each OPEN_INTO asked, answered or not.
+    pub fills: std::vec::Vec<(u32, std::vec::Vec<u8>)>,
     /// The next call of this name is refused with this status, once.
     pub refuse_at: Option<(&'static str, Status)>,
     no_wait: bool,
@@ -444,9 +446,13 @@ impl Volume for FakeVolume {
             self.walking_for -= 1;
             return Err(st(d::WALKING));
         }
+        self.fills.push((place, path.to_vec()));
         self.check("open_into")?;
         if !self.places.contains(&place) {
             return Err(st(d::BAD_HANDLE));
+        }
+        if !name.is_empty() && self.nodes.contains_key(name) {
+            return Err(st(d::EXISTS));
         }
         let handle = self.open_at(path, flags, 0, None)?;
         if !name.is_empty() {
