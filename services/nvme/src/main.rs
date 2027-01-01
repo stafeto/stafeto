@@ -1067,7 +1067,7 @@ impl Disk {
         }
         // The debt is told to the client of the disk alone: the session that gave the buffer.
         let label = r.label();
-        if self.buffer != Some(label) {
+        if self.buffer != Some(label) && !cfg!(feature = "break-nvme-flush-without-buffer") {
             return self.refuse(Refusal::NoBuffer);
         }
         if self.debt.take() {

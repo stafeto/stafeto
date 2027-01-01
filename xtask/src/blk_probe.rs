@@ -78,6 +78,8 @@ const ENDS: &str = "init: blk-probe ended: ";
 
 /// The lines of the probe, once each, per mode.
 pub const NO_BUFFER: &str = "blk-probe: READ before BUFFER is NO_BUFFER";
+/// The probe built with `flush-needs-buffer`, over the NVMe service.
+pub const FLUSH_NO_BUFFER: &str = "blk-probe: FLUSH before BUFFER is NO_BUFFER";
 pub const INFO: &str = "blk-probe: 131072 sectors, block 512, flush";
 pub const WRITE_LINES: [&str; 7] = [
     "blk-probe: bad requests are refused: counts, cell, range, keys",

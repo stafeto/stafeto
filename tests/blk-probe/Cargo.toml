@@ -12,6 +12,10 @@ name = "blk-probe"
 test = false
 bench = false
 
+[features]
+# `flush-needs-buffer`: the service under the probe refuses a FLUSH before BUFFER (NVMe).
+flush-needs-buffer = []
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 proto-blk = { path = "../../proto/blk" }

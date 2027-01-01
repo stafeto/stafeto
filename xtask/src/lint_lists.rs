@@ -272,6 +272,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "nvme-blk/crash",
     "nvme-blk/break-nvme-identity",
     "nvme-blk/break-nvme-write-offset",
+    "nvme-blk/break-nvme-flush-without-buffer",
+    "blk-probe/flush-needs-buffer",
     "nvme-blk/probe-controller-down",
     "nvme-blk/probe-slow-disk",
     "nvme-blk/probe-slow-fail",

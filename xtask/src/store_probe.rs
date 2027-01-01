@@ -2326,7 +2326,25 @@ pub const OTHER_NAME: &str = "nvme: datadisk has another name, the next function
 /// record is `blk`, the name the probe connects to; init stops the controller before it starts the
 /// service again.
 fn nvme_blk_probe() -> Result<(), String> {
-    let programs: &'static [ImageProgram] = &[
+    nvme_blk_probe_of(false)?;
+    let words = "blk-probe: failed: a FLUSH before BUFFER was not refused";
+    let why = crate::caught::probe(
+        nvme_blk_probe_of(true),
+        "break-nvme-flush-without-buffer",
+        words,
+    )?;
+    println!("nvme-persist blk-probe: break-nvme-flush-without-buffer is caught: {why}");
+    Ok(())
+}
+
+/// The two runs of the probe; `broken` takes the service that flushes for a session with no buffer.
+fn nvme_blk_probe_of(broken: bool) -> Result<(), String> {
+    let service: &'static [&'static str] = if broken {
+        &["crash", "break-nvme-flush-without-buffer"]
+    } else {
+        &["crash"]
+    };
+    let list: Vec<ImageProgram> = vec![
         (
             "init",
             "init",
@@ -2334,14 +2352,15 @@ fn nvme_blk_probe() -> Result<(), String> {
             &["table-blk-probe-nvme", "nvme-store"],
         ),
         ("uart", "uart", UART_STACK_SIZE, &[]),
+        ("nvme-blk", "nvme-blk", blk_probe::BLK_STACK_SIZE, service),
         (
-            "nvme-blk",
-            "nvme-blk",
-            blk_probe::BLK_STACK_SIZE,
-            &["crash"],
+            "blk-probe",
+            "blk-probe",
+            CHILD_STACK_SIZE,
+            &["flush-needs-buffer"],
         ),
-        ("blk-probe", "blk-probe", CHILD_STACK_SIZE, &[]),
     ];
+    let programs: &'static [ImageProgram] = Vec::leak(list);
     let image = build_boot_image("boot-nvme-persist-blk-probe.img", programs, BOOT_PROFILE)?;
     let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
@@ -2380,7 +2399,12 @@ fn nvme_blk_probe() -> Result<(), String> {
                     .collect::<Vec<_>>()
             ));
         }
-        for marker in [blk_probe::NO_BUFFER, blk_probe::INFO].iter().chain(wanted) {
+        let start = [
+            blk_probe::NO_BUFFER,
+            blk_probe::FLUSH_NO_BUFFER,
+            blk_probe::INFO,
+        ];
+        for marker in start.iter().chain(wanted) {
             let n = lines.iter().filter(|l| l.contains(*marker)).count();
             if n != 1 {
                 return Err(format!(
