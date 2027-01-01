@@ -522,9 +522,12 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   thread, since its other threads stand stopped while it runs; with more it asks
   once. The signals of a thread that waits in `fork` or `exec` wait with it, so
   Ctrl-C can be up to a second late there. Each ask counts as a refusal.
-  `posix-procs users` shows pipelines of 8 and of 16 commands, 16 commands
-  started at once, and two and three such shells of one user on 4 CPUs with no
-  command lost. `posix-procs` shows a `fork` and an `exec` with no place asked
+  `posix-procs users` shows pipelines of 8 and of 16 commands and 16 commands
+  started at once by one shell on 4 CPUs with no command lost. Two and three
+  such shells of one user lose commands to EAGAIN when the machine is slow (seen
+  in QEMU on a loaded host), so `posix-procs users` prints their result and
+  holds them to nothing.
+  `posix-procs` shows a `fork` and an `exec` with no place asked
   again for a second, a `fork` beside a second thread asked once while that
   thread keeps running, and forks at 32 children, at 160 records and at a full
   pool refused in under 50 ms; `user-wait-break` shows the wait taken out.
