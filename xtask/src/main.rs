@@ -156,6 +156,7 @@ mod layer_probe;
 mod layer_reads;
 mod layer_restart;
 mod layer_seal;
+mod layer_slow_disk;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
@@ -5426,6 +5427,7 @@ fn main() {
         Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
+        Some("layer-slow-disk") => layer_slow_disk::run(),
         Some("disk-delay") => match &args[1..] {
             [] => nginx_cache::delayed().and_then(|()| net_try::delayed_root()),
             [mode] if mode == "root" => net_try::delayed_root(),
