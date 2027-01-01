@@ -124,3 +124,47 @@ static int aio_notice_code(void) {
     CHECK(close(fd) == 0 && unlink("/tmp/aio-notice") == 0);
     return 0;
 }
+
+static volatile int aio_told;
+static void aio_notice_mark(union sigval value) {
+    aio_told += value.sival_int;
+}
+
+/* The attributes of a notice thread are the request's from the moment it is
+ * made: the program may change them while the request runs. */
+static int aio_notice_attributes(void) {
+    pthread_attr_t attr;
+    CHECK(pthread_attr_init(&attr) == 0);
+    CHECK(pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) == 0);
+    CHECK(pthread_attr_setstacksize(&attr, 128 * 1024) == 0);
+    int p[2];
+    CHECK(pipe(p) == 0);
+    long filled = aio_fill(p[1]);
+    struct aiocb one, listed;
+    memset(&one, 0, sizeof one);
+    one.aio_fildes = p[1];
+    one.aio_buf = "AAAA";
+    one.aio_nbytes = 4;
+    one.aio_lio_opcode = LIO_WRITE;
+    one.aio_sigevent.sigev_notify = SIGEV_THREAD;
+    one.aio_sigevent.sigev_notify_function = aio_notice_mark;
+    one.aio_sigevent.sigev_notify_attributes = &attr;
+    one.aio_sigevent.sigev_value.sival_int = 1;
+    listed = one;
+    listed.aio_sigevent.sigev_notify = SIGEV_NONE;
+    struct sigevent whole = one.aio_sigevent;
+    whole.sigev_value.sival_int = 100;
+    struct aiocb *list[1] = {&listed};
+    aio_told = 0;
+    CHECK(aio_write(&one) == 0);
+    CHECK(lio_listio(LIO_NOWAIT, list, 1, &whole) == 0);
+    /* No thread can be made of the attributes as they are now. */
+    CHECK(pthread_attr_setstacksize(&attr, (size_t)1 << 40) == 0);
+    CHECK(aio_drain(p[0], filled + 8) == 0);
+    CHECK(aio_wait_end(&one) == 0 && aio_wait_end(&listed) == 0);
+    for (int i = 0; i < 3000 && aio_told != 101; i++)
+        pause_ms(1);
+    CHECK(aio_told == 101);
+    CHECK(close(p[0]) == 0 && close(p[1]) == 0 && pthread_attr_destroy(&attr) == 0);
+    return 0;
+}

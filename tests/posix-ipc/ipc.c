@@ -2296,6 +2296,7 @@ int main(int argc, char **argv) {
     RUN(aio_two_ways);
     RUN(aio_notice_again);
     RUN(aio_notice_code);
+    RUN(aio_notice_attributes);
     RUN(mq_order);
     RUN(mq_blocking);
     RUN(mq_interrupts);
