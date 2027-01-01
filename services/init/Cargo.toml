@@ -62,8 +62,11 @@ break-heartbeat-refuse = []
 pi5-feed-probe = ["pi5-qemu"]
 # A stop of the system that lasts 20 s before the RAM file service gets its notice (`cargo xtask
 # pi5-feed`), and with it an init that hangs 5 s into that stop.
-pi5-hold-stop = ["pi5-qemu"]
+pi5-hold-stop = []
 pi5-hang-stop = ["pi5-hold-stop"]
+# The board's table with no shell and no terminal, for the images of the probe of a long stop
+# (`cargo xtask pi5 --stop-probe`): nothing reads the serial line, so nothing echoes it.
+pi5-no-shell = ["table-pi5"]
 # A planted fault: the feeder of the watchdog stops with the other services (`cargo xtask pi5-feed
 # breaks`).
 break-wdog-early-stop = []
