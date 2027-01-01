@@ -1,0 +1,537 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+ *
+ * The v3d driver over the lower layer and the stub service, on the host.
+ * Each test runs in a process of its own. Run by
+ * `python3 tools/build-mesa.py --v3d-test`.
+ *
+ *   v3d_stafeto_test SAMPLE [--update-sample] [NAME...] */
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "cso_cache/cso_context.h"
+#include "pipe/p_context.h"
+#include "pipe/p_defines.h"
+#include "pipe/p_screen.h"
+#include "pipe/p_state.h"
+#include "util/u_draw_quad.h"
+#include "util/u_inlines.h"
+#include "util/u_simple_shaders.h"
+
+#include "v3d/v3d_context.h"
+#include "v3d/v3d_screen.h"
+
+#include "stub.h"
+
+static const char *sample_path;
+static bool update_sample;
+
+#define CHECK(condition)                                                     \
+   do {                                                                      \
+      if (!(condition)) {                                                    \
+         fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);     \
+         exit(1);                                                            \
+      }                                                                      \
+   } while (0)
+
+/* A screen, a context and what a triangle needs. */
+struct program {
+   struct pipe_screen *screen;
+   struct pipe_context *pipe;
+   struct cso_context *cso;
+   struct pipe_resource *target, *vertices;
+   void *vs, *fs;
+};
+
+static struct pipe_resource *
+texture(struct pipe_screen *screen, unsigned width, unsigned height)
+{
+   const struct pipe_resource template = {
+      .target = PIPE_TEXTURE_2D,
+      .format = PIPE_FORMAT_R8G8B8A8_UNORM,
+      .width0 = width,
+      .height0 = height,
+      .depth0 = 1,
+      .array_size = 1,
+      .bind = PIPE_BIND_RENDER_TARGET,
+   };
+   return screen->resource_create(screen, &template);
+}
+
+static void
+program_open(struct program *p, struct stub *stub)
+{
+   memset(p, 0, sizeof(*p));
+   const struct v3d_stafeto_transport transport = stub_connect(stub);
+   p->screen = v3d_stafeto_screen_create(&transport);
+   CHECK(p->screen);
+   p->pipe = p->screen->context_create(p->screen, NULL, 0);
+   CHECK(p->pipe);
+   p->cso = cso_create_context(p->pipe, 0);
+   p->target = texture(p->screen, 64, 64);
+   CHECK(p->target);
+
+   static const float vertices[3][2][4] = {
+      { { -0.5f, -0.5f, 0, 1 }, { 1, 0, 0, 1 } },
+      { { 0.5f, -0.5f, 0, 1 }, { 0, 1, 0, 1 } },
+      { { 0, 0.5f, 0, 1 }, { 0, 0, 1, 1 } },
+   };
+   p->vertices = pipe_buffer_create(p->screen, PIPE_BIND_VERTEX_BUFFER,
+                                    PIPE_USAGE_DEFAULT, sizeof(vertices));
+   CHECK(p->vertices);
+   pipe_buffer_write(p->pipe, p->vertices, 0, sizeof(vertices), vertices);
+
+   const enum tgsi_semantic names[] = { TGSI_SEMANTIC_POSITION, TGSI_SEMANTIC_COLOR };
+   const unsigned indexes[] = { 0, 0 };
+   p->vs = util_make_vertex_passthrough_shader(p->pipe, 2, names, indexes, false);
+   p->fs = util_make_fragment_passthrough_shader(p->pipe, TGSI_SEMANTIC_COLOR,
+                                                 TGSI_INTERPOLATE_PERSPECTIVE, true);
+
+   struct pipe_framebuffer_state fb = { .width = 64, .height = 64, .nr_cbufs = 1 };
+   fb.cbufs[0].format = PIPE_FORMAT_R8G8B8A8_UNORM;
+   fb.cbufs[0].texture = p->target;
+   const struct pipe_blend_state blend = { .rt[0].colormask = PIPE_MASK_RGBA };
+   const struct pipe_depth_stencil_alpha_state dsa = { 0 };
+   const struct pipe_rasterizer_state rasterizer = {
+      .half_pixel_center = 1, .bottom_edge_rule = 1,
+      .depth_clip_near = 1, .depth_clip_far = 1,
+   };
+   const struct pipe_viewport_state viewport = {
+      .scale = { 32, 32, 0.5f }, .translate = { 32, 32, 0.5f },
+      .swizzle_x = PIPE_VIEWPORT_SWIZZLE_POSITIVE_X,
+      .swizzle_y = PIPE_VIEWPORT_SWIZZLE_POSITIVE_Y,
+      .swizzle_z = PIPE_VIEWPORT_SWIZZLE_POSITIVE_Z,
+      .swizzle_w = PIPE_VIEWPORT_SWIZZLE_POSITIVE_W,
+   };
+   struct cso_velems_state elements = { .count = 2 };
+   for (unsigned i = 0; i < 2; i++) {
+      elements.velems[i].src_offset = i * 16;
+      elements.velems[i].src_stride = 32;
+      elements.velems[i].src_format = PIPE_FORMAT_R32G32B32A32_FLOAT;
+   }
+   cso_set_framebuffer(p->cso, &fb);
+   cso_set_blend(p->cso, &blend);
+   cso_set_depth_stencil_alpha(p->cso, &dsa);
+   cso_set_rasterizer(p->cso, &rasterizer);
+   cso_set_viewport(p->cso, &viewport);
+   cso_set_sample_mask(p->cso, ~0);
+   cso_set_vertex_elements(p->cso, &elements);
+   cso_set_vertex_shader_handle(p->cso, p->vs);
+   cso_set_fragment_shader_handle(p->cso, p->fs);
+}
+
+/* A cleared frame with one triangle, sent; the fence of it. */
+static struct pipe_fence_handle *
+draw(struct program *p)
+{
+   const union pipe_color_union black = { { 0, 0, 0, 1 } };
+   p->pipe->clear(p->pipe, PIPE_CLEAR_COLOR0, ~0, 0, NULL, &black, 0, 0);
+   util_draw_vertex_buffer(p->pipe, p->cso, p->vertices, 0, MESA_PRIM_TRIANGLES, 3, 2);
+   struct pipe_fence_handle *fence = NULL;
+   p->pipe->flush(p->pipe, &fence, 0);
+   CHECK(fence);
+   return fence;
+}
+
+static bool
+finish(struct program *p, struct pipe_fence_handle **fence, uint64_t timeout_ns)
+{
+   bool ok = p->screen->fence_finish(p->screen, NULL, *fence, timeout_ns);
+   if (ok)
+      p->screen->fence_reference(p->screen, fence, NULL);
+   return ok;
+}
+
+static void
+program_close(struct program *p)
+{
+   cso_destroy_context(p->cso);
+   p->pipe->delete_vs_state(p->pipe, p->vs);
+   p->pipe->delete_fs_state(p->pipe, p->fs);
+   pipe_resource_reference(&p->vertices, NULL);
+   pipe_resource_reference(&p->target, NULL);
+   p->pipe->destroy(p->pipe);
+   p->screen->destroy(p->screen);
+}
+
+static char *
+read_file(const char *path)
+{
+   FILE *f = fopen(path, "rb");
+   if (!f)
+      return NULL;
+   fseek(f, 0, SEEK_END);
+   long size = ftell(f);
+   rewind(f);
+   char *text = calloc(1, size + 1);
+   CHECK(fread(text, 1, size, f) == (size_t)size);
+   fclose(f);
+   return text;
+}
+
+/* The command lists of one triangle, as Mesa's clif decodes the buffers of
+ * the job, and the bounds in the message against those of the dump. The
+ * driver writes the dump to the log, which MESA_LOG_FILE names. */
+static void
+test_triangle_clif(void)
+{
+   char path[] = "/tmp/v3d-stafeto-clif-XXXXXX";
+   int fd = mkstemp(path);
+   CHECK(fd >= 0);
+   close(fd);
+   setenv("V3D_DEBUG", "clif", 1);
+   setenv("MESA_LOG", "file", 1);
+   setenv("MESA_LOG_FILE", path, 1);
+
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   struct pipe_fence_handle *fence = draw(&p);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   CHECK(stub_counts_of(stub).submits == 1);
+   CHECK(stub_counts_of(stub).bad_requests == 0);
+   const struct v3dw_submit job = stub_last_job(stub, 0);
+   CHECK(job.bcl_end > job.bcl_start && job.qms > 0);
+   program_close(&p);
+
+   char *dump = read_file(path);
+   CHECK(dump && *dump);
+   unlink(path);
+   /* Without the log's prefix of every line. */
+   const char prefix[] = "MESA: info: ";
+   for (char *at = dump; (at = strstr(at, prefix));)
+      memmove(at, at + strlen(prefix), strlen(at + strlen(prefix)) + 1);
+   const char *bin = strstr(dump, "@add_bin 0");
+   const char *render = strstr(dump, "@add_render 0");
+   CHECK(bin && render);
+   if (update_sample) {
+      FILE *f = fopen(sample_path, "wb");
+      CHECK(f && fputs(dump, f) >= 0 && fclose(f) == 0);
+      return;
+   }
+   char *sample = read_file(sample_path);
+   CHECK(sample);
+   if (strcmp(sample, dump) != 0) {
+      char other[1024];
+      snprintf(other, sizeof(other), "%s.got", sample_path);
+      FILE *f = fopen(other, "wb");
+      if (f) {
+         fputs(dump, f);
+         fclose(f);
+      }
+      fprintf(stderr, "the command lists differ from the sample; got: %s\n", other);
+      exit(1);
+   }
+   free(sample);
+   free(dump);
+}
+
+static void
+test_full_queue_waits(void)
+{
+   struct stub *stub = stub_new();
+   stub_set_depth(stub, 2);
+   struct program p;
+   program_open(&p, stub);
+   struct pipe_fence_handle *fence = NULL;
+   for (int i = 0; i < 10; i++) {
+      p.screen->fence_reference(p.screen, &fence, NULL);
+      fence = draw(&p);
+   }
+   CHECK(stub_counts_of(stub).submits == 10);
+   CHECK(stub_counts_of(stub).fulls > 0);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   program_close(&p);
+}
+
+static void
+test_wait_with_a_time_limit(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   struct pipe_fence_handle *fence = draw(&p);
+   CHECK(!finish(&p, &fence, 0));
+   /* The buffer of the target is busy for the driver, which asks with no
+    * time: an answer, and the program goes on. */
+   CHECK(!v3d_bo_wait(v3d_resource(p.target)->bo, 0, NULL));
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   CHECK(v3d_bo_wait(v3d_resource(p.target)->bo, 0, NULL));
+   program_close(&p);
+}
+
+static void
+test_reset_waits_complete(void)
+{
+   struct stub *stub = stub_new();
+   struct program guilty, other;
+   program_open(&guilty, stub);
+   program_open(&other, stub);
+   CHECK(guilty.pipe->get_device_reset_status(guilty.pipe) == PIPE_NO_RESET);
+   stub_hang(stub, 0);
+   struct pipe_fence_handle *a = draw(&guilty);
+   struct pipe_fence_handle *b = draw(&other);
+   CHECK(finish(&guilty, &a, OS_TIMEOUT_INFINITE));
+   CHECK(finish(&other, &b, OS_TIMEOUT_INFINITE));
+   CHECK(guilty.pipe->get_device_reset_status(guilty.pipe) == PIPE_GUILTY_CONTEXT_RESET);
+   CHECK(guilty.pipe->get_device_reset_status(guilty.pipe) == PIPE_NO_RESET);
+   CHECK(other.pipe->get_device_reset_status(other.pipe) == PIPE_NO_RESET);
+   /* The session goes on. */
+   a = draw(&guilty);
+   CHECK(finish(&guilty, &a, OS_TIMEOUT_INFINITE));
+   program_close(&guilty);
+   program_close(&other);
+}
+
+static unsigned
+waiting_ranges(const struct program *p)
+{
+   struct v3d_stafeto_counts counts;
+   v3d_stafeto_counts_of(p->screen, &counts);
+   return counts.waiting_ranges;
+}
+
+/* A range a dropped job named has no new use until the service says the
+ * processor let go of it. */
+static void
+test_reset_keeps_ranges(void)
+{
+   struct stub *stub = stub_new();
+   stub_auto_reset(stub, false);
+   struct program p;
+   program_open(&p, stub);
+   struct v3d_screen *screen = v3d_screen(p.screen);
+   stub_hang(stub, 0);
+   struct pipe_fence_handle *fence = draw(&p);
+   struct v3d_bo *bo = v3d_resource(p.target)->bo;
+   const uint32_t address = bo->offset, size = bo->size;
+   /* Give the target up, past the driver's cache of freed buffers. */
+   bo->private = false;
+   const struct pipe_framebuffer_state none = { 0 };
+   cso_set_framebuffer(p.cso, &none);
+   pipe_resource_reference(&p.target, NULL);
+   CHECK(waiting_ranges(&p) == 1);
+
+   stub_reset_begin(stub, 0);
+   struct v3d_bo *during = v3d_bo_alloc(screen, size, "during");
+   CHECK(during && during->offset != address);
+   CHECK(!finish(&p, &fence, 1000));
+
+   stub_reset_end(stub, 0);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   /* Fill the pool until the room of the old range is asked for. */
+   struct v3d_bo *after = v3d_bo_alloc(screen, size, "after");
+   CHECK(after);
+   struct v3d_bo *filler = v3d_bo_alloc(screen, 4u << 20, "filler");
+   CHECK(filler);
+   bool again = after->offset == address;
+   for (int i = 0; i < 2000 && !again; i++) {
+      struct v3d_bo *more = v3d_bo_alloc(screen, size, "more");
+      CHECK(more);
+      again = more->offset == address;
+   }
+   CHECK(again);
+   CHECK(waiting_ranges(&p) == 0);
+}
+
+/* True when every page of the range is mapped. */
+static bool
+mapped(void *start, size_t size)
+{
+   return msync(start, size, MS_ASYNC) == 0;
+}
+
+static void
+test_pool_stays_mapped(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   struct v3d_screen *screen = v3d_screen(p.screen);
+   /* munmap takes whole pages of the host (16 KiB on macOS): bring the next
+    * buffer to a boundary of 64 KiB. */
+   struct v3d_bo *fill = v3d_bo_alloc(screen, 4096, "fill");
+   while ((fill->offset + fill->size) % 65536)
+      fill = v3d_bo_alloc(screen, 4096, "fill");
+   struct v3d_bo *a = v3d_bo_alloc(screen, 65536, "a");
+   struct v3d_bo *b = v3d_bo_alloc(screen, 65536, "b");
+   struct v3d_bo *c = v3d_bo_alloc(screen, 65536, "c");
+   char *pa = v3d_bo_map(a), *pb = v3d_bo_map(b), *pc = v3d_bo_map(c);
+   CHECK(pb == pa + 65536 && pc == pb + 65536);
+   CHECK((uintptr_t)pa % 65536 == 0);
+   b->private = false; /* past the driver's cache */
+   v3d_bo_unreference(&b);
+   CHECK(mapped(pa, 3 * 65536));
+   pb[0] = 1;
+   pc[0] = 1;
+   /* The freed range comes back zeroed, as the kernel's buffers do. */
+   b = v3d_bo_alloc(screen, 65536, "b_again");
+   CHECK(v3d_bo_map(b) == pb && pb[0] == 0 && pc[0] == 1);
+   v3d_bo_unreference(&a);
+   v3d_bo_unreference(&b);
+   v3d_bo_unreference(&c);
+   program_close(&p);
+}
+
+static unsigned
+overflow_pools(const struct program *p)
+{
+   struct v3d_stafeto_counts counts;
+   v3d_stafeto_counts_of(p->screen, &counts);
+   return counts.overflow_pools;
+}
+
+static void
+test_overflow_grows(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   CHECK(overflow_pools(&p) == 1);
+   stub_set_overflow_peak(stub, 0, 3u << 20);
+   struct pipe_fence_handle *fence = draw(&p);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   /* The peak is known from the reply; the pool comes before the next job. */
+   CHECK(overflow_pools(&p) == 1);
+   fence = draw(&p);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   CHECK(overflow_pools(&p) == 2);
+   fence = draw(&p);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   CHECK(overflow_pools(&p) == 2);
+   program_close(&p);
+}
+
+static void
+test_dead_service(void)
+{
+   struct stub *stub = stub_new();
+   stub_set_depth(stub, 1);
+   struct program p;
+   program_open(&p, stub);
+   stub_hang(stub, 0);
+   struct pipe_fence_handle *fence = draw(&p);
+   stub_kill(stub);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   CHECK(v3d_bo_wait(v3d_resource(p.target)->bo, OS_TIMEOUT_INFINITE, NULL));
+   CHECK(p.pipe->get_device_reset_status(p.pipe) == PIPE_INNOCENT_CONTEXT_RESET);
+   CHECK(p.pipe->get_device_reset_status(p.pipe) == PIPE_NO_RESET);
+   for (int i = 0; i < 3; i++) {
+      fence = draw(&p);
+      CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   }
+   /* New memory is still the program's own. */
+   struct pipe_resource *more = texture(p.screen, 2048, 2048);
+   CHECK(more);
+   CHECK(v3d_bo_map(v3d_resource(more)->bo));
+   pipe_resource_reference(&more, NULL);
+   program_close(&p);
+}
+
+static void
+refused(bool by_service)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   struct pipe_fence_handle *fence = draw(&p);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   if (by_service)
+      stub_refuse_pools(stub, true);
+   else
+      stub_set_quota(stub, 0);
+   /* The texture is refused, and the program goes on drawing. */
+   CHECK(texture(p.screen, 4096, 4096) == NULL);
+   fence = draw(&p);
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   CHECK(stub_counts_of(stub).bad_requests == 0);
+   program_close(&p);
+}
+
+static void test_quota_used_up(void) { refused(false); }
+static void test_pool_refused(void) { refused(true); }
+
+/* The driver cannot go on without a command list: the program ends by
+ * abort, with the line of v3d_stafeto_buffer_refused on the log. */
+static void
+test_command_list_refused(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   stub_set_quota(stub, 0);
+   pid_t child = fork();
+   CHECK(child >= 0);
+   if (child == 0) {
+      for (;;)
+         CHECK(v3d_bo_alloc(v3d_screen(p.screen), 1u << 20, "CL"));
+   }
+   int status = 0;
+   CHECK(waitpid(child, &status, 0) == child);
+   CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+}
+
+static const struct {
+   const char *name;
+   void (*run)(void);
+} tests[] = {
+   { "triangle_clif", test_triangle_clif },
+   { "full_queue_waits", test_full_queue_waits },
+   { "wait_with_a_time_limit", test_wait_with_a_time_limit },
+   { "reset_waits_complete", test_reset_waits_complete },
+   { "reset_keeps_ranges", test_reset_keeps_ranges },
+   { "pool_stays_mapped", test_pool_stays_mapped },
+   { "overflow_grows", test_overflow_grows },
+   { "dead_service", test_dead_service },
+   { "quota_used_up", test_quota_used_up },
+   { "pool_refused", test_pool_refused },
+   { "command_list_refused", test_command_list_refused },
+};
+
+int
+main(int argc, char **argv)
+{
+   if (argc < 2) {
+      fprintf(stderr, "usage: %s SAMPLE [--update-sample] [NAME...]\n", argv[0]);
+      return 2;
+   }
+   sample_path = argv[1];
+   int first = 2;
+   if (first < argc && strcmp(argv[first], "--update-sample") == 0) {
+      update_sample = true;
+      first++;
+   }
+   unsigned failed = 0, ran = 0;
+   for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+      bool named = first == argc;
+      for (int a = first; a < argc; a++)
+         named |= strcmp(argv[a], tests[i].name) == 0;
+      if (!named)
+         continue;
+      ran++;
+      fflush(NULL);
+      pid_t child = fork();
+      if (child == 0) {
+         /* A test that stands is a failed one. */
+         alarm(60);
+         tests[i].run();
+         exit(0);
+      }
+      int status = 0;
+      if (child < 0 || waitpid(child, &status, 0) != child || status != 0) {
+         failed++;
+         printf("FAILED %s (%s %d)\n", tests[i].name,
+                WIFSIGNALED(status) ? "signal" : "status",
+                WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+      } else {
+         printf("ok %s\n", tests[i].name);
+      }
+   }
+   printf("%u tests, %u failed\n", ran, failed);
+   return failed || !ran;
+}

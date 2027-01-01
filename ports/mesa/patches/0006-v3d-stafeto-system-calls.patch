@@ -1,0 +1,126 @@
+v3d: the kernel's calls go to the lower layer of stafeto (V3D_STAFETO): the
+ioctls and sync objects through v3d_stafeto_drm.h, a buffer's map inside its
+pool with no munmap, the screen's close, no native fence file descriptors, and
+a line on the log before the program ends for a refused buffer the driver
+cannot do without.
+
+SPDX-License-Identifier: MIT
+Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+diff --git a/src/broadcom/common/v3d_util.h b/src/broadcom/common/v3d_util.h
+index 7b60d93..3e6ee6e 100644
+--- a/src/broadcom/common/v3d_util.h
++++ b/src/broadcom/common/v3d_util.h
+@@ -111,13 +111,21 @@ uint32_t
+ v3d_compute_rt_row_row_stride_128_bits(uint32_t tile_width,
+                                        uint32_t bpp);
+ 
++#ifdef V3D_STAFETO
++#include "v3d_stafeto_drm.h"
++#endif
++
+ static inline int
+ v3d_ioctl(int fd, unsigned long request, void *arg)
+ {
++#ifdef V3D_STAFETO
++        return v3d_stafeto_ioctl(fd, request, arg);
++#else
+ #if USE_V3D_SIMULATOR
+         return v3d_simulator_ioctl(fd, request, arg);
+ #else
+         return drmIoctl(fd, request, arg);
+ #endif
++#endif
+ }
+ #endif
+diff --git a/src/gallium/drivers/v3d/v3d_bufmgr.c b/src/gallium/drivers/v3d/v3d_bufmgr.c
+index e82fd06..0040a44 100644
+--- a/src/gallium/drivers/v3d/v3d_bufmgr.c
++++ b/src/gallium/drivers/v3d/v3d_bufmgr.c
+@@ -161,6 +161,9 @@ v3d_bo_alloc(struct v3d_screen *screen, uint32_t size, const char *name)
+                 }
+ 
+                 mesa_loge("Failed to allocate device memory for BO");
++#ifdef V3D_STAFETO
++                v3d_stafeto_buffer_refused(name);
++#endif
+                 free(bo);
+                 return NULL;
+         }
+@@ -203,7 +206,12 @@ v3d_bo_free(struct v3d_bo *bo)
+                 } else
+ #endif
+                 {
++#if !defined(V3D_STAFETO)
++                        munmap(bo->map, bo->size);
++#elif defined(V3D_STAFETO_BREAK_POOL_MUNMAP)
+                         munmap(bo->map, bo->size);
++#endif
++                        /* On stafeto the mapping is the pool's. */
+                         VG(VALGRIND_FREELIKE_BLOCK(bo->map, 0));
+                 }
+         }
+@@ -505,6 +513,14 @@ v3d_bo_map_unsynchronized(struct v3d_bo *bo)
+         if (bo->map)
+                 return bo->map;
+ 
++#ifdef V3D_STAFETO
++        /* The buffer is a range of a pool, which the program has mapped. */
++        bo->map = v3d_stafeto_bo_map(bo->screen->fd, bo->handle);
++        if (!bo->map) {
++                mesa_loge("no map of bo %d", bo->handle);
++                abort();
++        }
++#else
+         struct drm_v3d_mmap_bo map;
+         memset(&map, 0, sizeof(map));
+         map.handle = bo->handle;
+@@ -522,6 +538,7 @@ v3d_bo_map_unsynchronized(struct v3d_bo *bo)
+                           bo->handle, (long long)offset, bo->size);
+                 abort();
+         }
++#endif
+         VG(VALGRIND_MALLOCLIKE_BLOCK(bo->map, bo->size, 0, false));
+ 
+         return bo->map;
+diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
+index 849a820..b4e30be 100644
+--- a/src/gallium/drivers/v3d/v3d_screen.c
++++ b/src/gallium/drivers/v3d/v3d_screen.c
+@@ -96,7 +96,11 @@ v3d_screen_destroy(struct pipe_screen *pscreen)
+ 
+         u_transfer_helper_destroy(pscreen->transfer_helper);
+ 
++#ifdef V3D_STAFETO
++        v3d_stafeto_close(screen->fd);
++#else
+         close(screen->fd);
++#endif
+         ralloc_free(pscreen);
+ }
+ 
+@@ -366,7 +370,12 @@ v3d_init_screen_caps(struct v3d_screen *screen)
+ 
+         caps->image_store_formatted = false;
+ 
++#ifdef V3D_STAFETO
++        /* A fence is a sequence number of the session: no sync files. */
++        caps->native_fence_fd = false;
++#else
+         caps->native_fence_fd = true;
++#endif
+ 
+         caps->clip_planes = 0;
+         caps->depth_clip_disable = screen->devinfo.ver >= 71;
+@@ -884,7 +893,11 @@ v3d_screen_create(int fd, const struct pipe_screen_config *config,
+         return pscreen;
+ 
+ fail:
++#ifdef V3D_STAFETO
++        v3d_stafeto_close(fd);
++#else
+         close(fd);
++#endif
+         ralloc_free(pscreen);
+         return NULL;
+ }
