@@ -13,6 +13,12 @@ test = false
 bench = false
 
 [features]
+# The wait for the end of the search for the volume gives up after 20 s (`cargo xtask
+# layer-slow-disk never`).
+probe-short-search-cap = []
+# Deliberate break (`cargo xtask layer-slow-disk breaks`): the call that the search holds is made
+# first, with no wait and no heartbeat.
+break-datakey-call-first = []
 # The probe of an upgrade reads the modes the service finds on the volume after the conversion
 # (`datakey: modes ...`): the root, /ssh and the key file.
 modes = []

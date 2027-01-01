@@ -18,6 +18,7 @@ bench = false
 # boot image was written (`cargo xtask data-crash`): that write is torn at
 # the sector, the line `datafs: crash point N` is printed, and nothing is written again.
 [features]
+probe-search-never-ends = ["datafs/probe-search-never-ends"]
 break-datafs-clone-share = ["datafs/break-datafs-clone-share"]
 break-datafs-open-share = ["datafs/break-datafs-open-share"]
 steps = ["rt/step-stats", "count"]

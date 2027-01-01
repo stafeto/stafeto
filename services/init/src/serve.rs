@@ -1058,8 +1058,14 @@ impl Init {
                 Some(gate) => gate.ended(name),
                 None => continue,
             };
-            if let Step::Start(why) = step {
-                self.release(waiter, why);
+            match step {
+                Step::Start(why) => self.release(waiter, why),
+                // A wait that was met may have brought the deadline of the gate nearer.
+                Step::Hold => {
+                    if let Some(gate) = self.entries[waiter].gate {
+                        self.set_deadline(waiter, gate.deadline());
+                    }
+                }
             }
         }
     }

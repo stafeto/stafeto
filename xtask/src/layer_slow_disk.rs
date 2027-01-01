@@ -1,85 +1,290 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! `cargo xtask layer-slow-disk` (stafeto#1839): the full layered image of EC2 beside a data disk
-//! whose controller fails after 16 s at every start (`probe-slow-fail`). The disk service looks
-//! for the volume until init ends the search, 120 s on, and everything behind the data file
-//! service waits with it. Through all of that no service is taken for silent, the machine does not
-//! reset, and the shell comes up.
+//! `cargo xtask layer-slow-disk [late|never|breaks]` (stafeto#1839): the full layered image of EC2
+//! beside a data disk that takes long. Through the whole wait no service is taken for silent, the
+//! machine does not reset, and the shell comes up.
+//!
+//! * With no argument the controller of the data disk fails after 16 s at every start
+//!   (`probe-slow-fail`), with the limits the image ships: the disk service looks for the volume
+//!   until init ends the search 120 s on, and everything behind the data file service waits with
+//!   it. The shell comes up on the base root, and the console and the login say what is lost.
+//! * `late`: the disk answers 40 s after its start (`probe-late-disk`), on a volume that an
+//!   earlier boot left: the shell comes after it, on the layered root, with the stored host key.
+//! * `never`: the word of the search never clears (`probe-search-never-ends`) and the caps of the
+//!   services that wait are shortened to 20 s (`probe-short-search-cap`): they go on with no
+//!   volume.
+//! * `breaks`: the layer service, then the host key service, makes the call that the search holds
+//!   first (`break-layerd-call-first`, `break-datakey-call-first`) beside the failing disk: it is
+//!   silent, and the run must say so.
 
 use crate::net_try::{self, DATA_SERIAL};
-use crate::{efi, probe_kernel, qemu};
+use crate::{ImageProgram, efi, probe_kernel, qemu};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// The line of init that ends the search for the data volume.
 const SEARCH_ENDS: &str = "broken: not found within 120 s";
 /// The line of the boot script before the SSH server.
 const SHELL_UP: &str = "dropbear: dropbear -F";
-/// What init says when it gives a service up for its silence, and when it resets the machine.
-const FORBIDDEN: [&str; 4] = [
-    "resetting the system",
-    "init: layerd went silent",
-    "init: datakey silent",
-    "init: datakey is silent",
-];
+/// The prompt of the console's shell.
+const PROMPT: &str = "/ # ";
+/// The start of the line that shows the key of the SSH server.
+const HOST_KEY: &str = "ssh: host key SHA256:";
+/// What init says when it gives a service up for its silence, when it resets the machine and when
+/// the launcher stops waiting.
+const FORBIDDEN: [&str; 3] = ["resetting the system", "went silent", "not ready after"];
+/// The line a login shell shows on a boot with no volume (`/run/no-volume`).
+const NOTE: &str =
+    "There is no data volume: changes and the SSH host key do not survive a restart.";
+/// The console's line of the same.
+const CONSOLE_NOTE: &str =
+    "datakey: no data volume: changes and the SSH host key do not survive a restart";
 /// The bound of the search, the bring-up under way, the boot and the shell behind it.
 const WITHIN: Duration = Duration::from_secs(240);
 
-/// Whether the boot is over: something forbidden was said, or the search ended and the shell is up.
-fn over(lines: &[String]) -> bool {
-    let has = |what: &str| lines.iter().any(|l| l.contains(what));
-    FORBIDDEN.iter().any(|f| has(f)) || (has(SEARCH_ENDS) && has(SHELL_UP))
+/// The features one program of the image gets on top of its own.
+type Extra = (&'static str, &'static [&'static str]);
+
+/// One boot of the image with `extra` features, on the data disk `data`.
+struct Boot {
+    run: qemu::Run,
 }
 
-/// What the lines of a boot show, or the first thing that is wrong with them.
-fn verdict(lines: &[String]) -> Result<(), String> {
-    if let Some(line) = lines
+impl Boot {
+    fn start(dir: &Path, data: &Path, extra: &[Extra]) -> Result<Boot, String> {
+        let mut programs = crate::aws_qemu_program_list(true, false);
+        for &(package, features) in extra {
+            let program: &mut ImageProgram = programs
+                .iter_mut()
+                .find(|p| p.1 == package)
+                .ok_or(format!("no program {package}"))?;
+            program.3 = Vec::leak([program.3, features].concat());
+        }
+        let mut kernel = probe_kernel(&programs)?;
+        kernel.boot_image = net_try::image_with_programs(&programs)?;
+        let firmware = efi::firmware()?;
+        let loader = efi::build_loader(&[])?;
+        let esp = dir.join("esp.raw");
+        efi::make_disk(&loader, &kernel, &esp)?;
+        let mut cmd = efi::command(&efi::EFI_2G, &firmware, &esp, true, "layer-slow-disk")?;
+        net_try::data_drive(&mut cmd, DATA_SERIAL, data);
+        cmd.args(qemu::net(&[]));
+        Ok(Boot {
+            run: qemu::Run::start(cmd, qemu::Input::Pipe)?,
+        })
+    }
+
+    /// Waits until one of the lines holds `what`; a forbidden line ends the wait at once.
+    fn wait(&mut self, what: &str, within: Duration) -> Result<(), String> {
+        let began = Instant::now();
+        loop {
+            let lines = self.run.lines();
+            clean(lines)?;
+            if lines.iter().any(|l| l.contains(what)) {
+                return Ok(());
+            }
+            if began.elapsed() > within {
+                return Err(format!("no line with {what:?} in {} s", within.as_secs()));
+            }
+            // The read of the next line is what moves the lines on.
+            let _ = self.run.expect_seen("\u{1}", Duration::from_millis(250));
+        }
+    }
+
+    /// The line a login shell shows first.
+    fn login(&mut self) -> Result<(), String> {
+        self.run.expect(PROMPT, Duration::from_secs(30))?;
+        self.run.send("sh -l -c true; echo login-$((1+1))")?;
+        self.run.expect_seen("login-2", Duration::from_secs(30))
+    }
+
+    fn stop(self) -> Vec<String> {
+        self.run.stop().lines
+    }
+}
+
+/// The first forbidden line among `lines`.
+fn clean(lines: &[String]) -> Result<(), String> {
+    match lines
         .iter()
         .find(|l| FORBIDDEN.iter().any(|f| l.contains(f)))
     {
-        return Err(format!("init gave a service up while it waited: {line}"));
+        Some(line) => Err(format!("init gave a service up while it waited: {line}")),
+        None => Ok(()),
     }
-    let ends = lines.iter().filter(|l| l.contains(SEARCH_ENDS)).count();
-    if ends != 1 {
-        return Err(format!("the search for the volume ended {ends} times"));
+}
+
+fn count(lines: &[String], what: &str) -> usize {
+    lines.iter().filter(|l| l.contains(what)).count()
+}
+
+fn need(lines: &[String], what: &str, times: usize) -> Result<(), String> {
+    match count(lines, what) {
+        n if n == times => Ok(()),
+        n => Err(format!("{n} lines with {what:?}, {times} wanted")),
     }
-    if !lines.iter().any(|l| l.contains(SHELL_UP)) {
-        return Err("the shell did not come up".to_owned());
+}
+
+/// What a boot with no volume shows.
+fn no_volume(lines: &[String]) -> Result<(), String> {
+    clean(lines)?;
+    need(lines, "layerd: serve runs under its budget", 1)?;
+    need(lines, "layerd: no data volume: the root is memory-only", 1)?;
+    need(lines, CONSOLE_NOTE, 1)?;
+    if !lines.iter().any(|l| l == NOTE) {
+        return Err("the login said nothing about the lost changes".to_owned());
     }
     Ok(())
 }
 
-pub fn run() -> Result<(), String> {
+/// The failing disk and the limits that ship.
+fn failing(dir: &Path, data: &Path, extra: &[Extra]) -> Result<(), String> {
+    let mut all = vec![("nvme-blk", ["probe-slow-fail"].as_slice())];
+    all.extend_from_slice(extra);
+    let mut boot = Boot::start(dir, data, &all)?;
+    let result = boot
+        .wait(SEARCH_ENDS, WITHIN)
+        .and_then(|()| boot.wait(SHELL_UP, Duration::from_secs(60)))
+        .and_then(|()| boot.login());
+    let lines = boot.stop();
+    result?;
+    no_volume(&lines)?;
+    need(&lines, SEARCH_ENDS, 1)?;
+    need(&lines, "datakey: still looking for the data volume", 4).or_else(|e| {
+        match count(&lines, "datakey: still looking for the data volume") {
+            3 | 5 => Ok(()),
+            _ => Err(e),
+        }
+    })
+}
+
+fn never(dir: &Path, data: &Path) -> Result<(), String> {
+    let mut boot = Boot::start(
+        dir,
+        data,
+        &[
+            ("datafsd", &["probe-search-never-ends"]),
+            ("layerd", &["probe-short-search-cap"]),
+            ("datakey", &["probe-short-search-cap"]),
+        ],
+    )?;
+    let result = boot.wait(SHELL_UP, WITHIN).and_then(|()| boot.login());
+    let lines = boot.stop();
+    result?;
+    no_volume(&lines)?;
+    need(
+        &lines,
+        "layerd: the search for the data volume did not end",
+        1,
+    )?;
+    need(
+        &lines,
+        "datakey: the search for the data volume did not end",
+        1,
+    )
+}
+
+/// The key line of a boot.
+fn host_key(lines: &[String]) -> Result<String, String> {
+    lines
+        .iter()
+        .find_map(|l| l.find(HOST_KEY).map(|at| l[at..].to_owned()))
+        .ok_or("no line with the host key".to_owned())
+}
+
+fn late(dir: &Path, data: &Path) -> Result<(), String> {
+    let mut boot = Boot::start(dir, data, &[])?;
+    let result = boot.wait(SHELL_UP, WITHIN).and_then(|()| {
+        boot.run.expect(PROMPT, Duration::from_secs(30))?;
+        boot.run.send("sync; echo synced-$((1+1))")?;
+        boot.run.expect_seen("synced-2", Duration::from_secs(60))
+    });
+    let first = boot.stop();
+    result?;
+    clean(&first)?;
+    let key = host_key(&first)?;
+
+    let mut boot = Boot::start(dir, data, &[("nvme-blk", &["probe-late-disk"])])?;
+    let result = boot.wait(SHELL_UP, WITHIN);
+    let lines = boot.stop();
+    result?;
+    clean(&lines)?;
+    let ready = lines
+        .iter()
+        .position(|l| l.starts_with("datafs: READY at "))
+        .ok_or("the data file service said no READY")?;
+    let shell = lines
+        .iter()
+        .position(|l| l.contains("ash-launch: ash on tty"))
+        .ok_or("no shell")?;
+    if shell < ready {
+        return Err("the shell came before the volume".to_owned());
+    }
+    let ms: u64 = lines[ready]
+        .split_whitespace()
+        .nth(3)
+        .and_then(|n| n.parse().ok())
+        .ok_or("the READY line has no time")?;
+    if ms < 40_000 {
+        return Err(format!("the disk was not late: READY at {ms} ms"));
+    }
+    need(&lines, "building the index", 1)?;
+    need(&lines, CONSOLE_NOTE, 0)?;
+    match host_key(&lines)? {
+        k if k == key => Ok(()),
+        k => Err(format!(
+            "another host key: {k:?}, the first boot had {key:?}"
+        )),
+    }
+}
+
+/// Runs `job` on a directory of its own with an empty data disk.
+fn with_disk(job: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<(), String> {
     crate::relibc()?;
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::net_build()?;
-    let mut programs = crate::aws_qemu_program_list(true, false);
-    programs
-        .iter_mut()
-        .find(|p| p.1 == "nvme-blk")
-        .ok_or("no program nvme-blk")?
-        .3 = &["probe-slow-fail"];
-    let mut kernel = probe_kernel(&programs)?;
-    kernel.boot_image = net_try::image_with_programs(&programs)?;
-    let firmware = efi::firmware()?;
-    let loader = efi::build_loader(&[])?;
-    let dir = crate::target_dir().join(format!("layer-slow-disk-{}", crate::unique_id()));
+    let tag = format!("layer-slow-disk-{}", crate::unique_id());
+    let dir = crate::target_dir().join(&tag);
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    let (esp, disk) = (dir.join("esp.raw"), dir.join("data.raw"));
-    efi::make_disk(&loader, &kernel, &esp)?;
-    qemu::store_file(&disk, 64 << 20, true)?;
-    let mut cmd = efi::command(&efi::EFI_2G, &firmware, &esp, true, "layer-slow-disk")?;
-    net_try::data_drive(&mut cmd, DATA_SERIAL, &disk);
-    cmd.args(qemu::net(&[]));
-    let began = Instant::now();
-    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
-    while began.elapsed() < WITHIN && !over(&run.lines()) {
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    let output = run.stop();
+    let data = dir.join("data.raw");
+    let result = qemu::store_file(&data, 64 << 20, true).and_then(|()| job(&dir, &data));
     let _ = std::fs::remove_dir_all(&dir);
-    verdict(&output.lines).map_err(|e| format!("layer-slow-disk: {e}"))?;
-    println!("layer-slow-disk: the search ends without a volume and the shell comes up: ok");
+    result
+}
+
+fn breaks() -> Result<(), String> {
+    for (package, feature, name) in [
+        ("layerd", "break-layerd-call-first", "layerd"),
+        ("datakey", "break-datakey-call-first", "datakey"),
+    ] {
+        let features: &'static [&'static str] = Vec::leak(vec![feature]);
+        let result = with_disk(|dir, data| failing(dir, data, &[(package, features)]));
+        let e = crate::caught::probe(result, feature, &format!("init: {name} went silent"))?;
+        println!("layer-slow-disk breaks: {feature} is caught ({e})");
+    }
+    Ok(())
+}
+
+pub fn command(arg: Option<&str>) -> Result<(), String> {
+    let named = |e: String| format!("layer-slow-disk: {e}");
+    let said = match arg {
+        None => {
+            with_disk(|dir, data| failing(dir, data, &[])).map_err(named)?;
+            "the search ends without a volume and the shell comes up"
+        }
+        Some("late") => {
+            with_disk(late).map_err(named)?;
+            "the shell comes after a late disk, on the layered root, with the stored host key"
+        }
+        Some("never") => {
+            with_disk(never).map_err(named)?;
+            "the caps end a wait that the word of the search would not"
+        }
+        Some("breaks") => return breaks(),
+        Some(other) => return Err(format!("layer-slow-disk: unknown argument {other:?}")),
+    };
+    println!("layer-slow-disk: {said}: ok");
     Ok(())
 }

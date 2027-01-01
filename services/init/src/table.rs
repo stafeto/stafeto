@@ -925,7 +925,7 @@ pub struct Wait {
 /// The waits of one record at most.
 pub const WAITS_MAX: usize = 3;
 /// The longest deadline of a wait, in milliseconds.
-pub const WAIT_MAX_MS: u32 = 60_000;
+pub const WAIT_MAX_MS: u32 = 210_000;
 
 /// `cpus` cut to the CPUs that are up (the mask `up`): a record whose mask
 /// names none of them gets all that are up, and `false` says that was so.

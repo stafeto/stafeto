@@ -963,7 +963,12 @@ pub const DATAKEY_PROBE: Record = Record {
     quota: 64 * PAGE,
     handle_limit: 32,
     connects: &["ramfs", "datakey"],
-    waits: &[],
+    // The service registers before it looks for the volume, so the probe waits for its READY: the
+    // key of the volume is in the file service by then.
+    waits: &[Wait {
+        service: "datakey",
+        deadline_ms: 60_000,
+    }],
     ..DATA_PROBE
 };
 

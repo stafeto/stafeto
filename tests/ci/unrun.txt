@@ -320,6 +320,3 @@ feature xtask/break-tail-open
 feature xtask/break-tail-short
 feature xtask/break-tail-switch
 feature xtask/break-tail-timer
-
-[unrun] red until the repair of the services that wait for the data disk (issue 1839)
-command layer-slow-disk

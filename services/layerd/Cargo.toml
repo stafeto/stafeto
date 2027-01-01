@@ -30,6 +30,12 @@ bench = false
 # `break-layerd-one-step`: the build of the index walks the whole layer in one step of the loop, so
 # the longest step grows with the layer (`cargo xtask layer-steps breaks`).
 [features]
+# The wait for the end of the search for the volume gives up after 20 s (`cargo xtask
+# layer-slow-disk never`).
+probe-short-search-cap = []
+# Deliberate break (`cargo xtask layer-slow-disk breaks`): the call that the search holds is made
+# first, with no wait and no heartbeat.
+break-layerd-call-first = []
 # Deliberate break of `cargo xtask layer-posix clone-share`: the table of sessions holds a process
 # to its share and no user (#1837).
 break-layerd-clone-share = []

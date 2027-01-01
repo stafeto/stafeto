@@ -48,6 +48,20 @@ const SECOND_NS: u64 = 1_000_000_000;
 /// How long after its start the service waits for a volume that holds its changes back, at most: the
 /// launcher of the shell and init give the service 30 s to be READY.
 const WALK_WAIT_NS: u64 = 20 * SECOND_NS;
+/// The longest wait for the end of the search for the volume (stafeto#1839): the search ends by
+/// init at the first failure after 120 s, and one bring-up of the disk may take 60 s. Past it the
+/// boot has no volume.
+const SEARCH_CAP_NS: u64 = if cfg!(feature = "probe-short-search-cap") {
+    20 * SECOND_NS
+} else {
+    200 * SECOND_NS
+};
+/// The console says this often that the volume is still looked for.
+const SEARCH_LINE_NS: u64 = 30 * SECOND_NS;
+/// The file of the live layer that `/etc/profile` shows to a login shell.
+const NO_VOLUME_FILE: &[u8] = b"/run/no-volume";
+const NO_VOLUME_NOTE: &[u8] =
+    b"There is no data volume: changes and the SSH host key do not survive a restart.\n";
 /// The pause between two asks of a change that is held back.
 const WALK_PAUSE_NS: u64 = 50_000_000;
 
@@ -132,6 +146,16 @@ fn read_ram(key: &mut Key) -> Result<bool, FsError> {
     result.and(closed)?;
     key.len = len;
     Ok(true)
+}
+
+/// Places the line a login shell shows on a boot with no volume.
+fn write_note() -> Result<(), FsError> {
+    let files = files();
+    let flags = proto_fs::WRITE_ONLY | proto_fs::CREATE | proto_fs::TRUNCATE;
+    let fd = files.open_policy(NO_VOLUME_FILE, flags, 0o644, 0, DescriptorFlags::default())?;
+    let written = files.write(fd, NO_VOLUME_NOTE);
+    let closed = files.close(fd);
+    written.and(closed)
 }
 
 /// Writes the key into the file service, mode 0600, from its start. The file is created here: a key that
@@ -391,8 +415,28 @@ enum Found {
     NoVolume,
 }
 
+/// Waits until the search of `datafs` for its volume is over, beating; false when it did not end
+/// in `SEARCH_CAP_NS`, and then `datafs` gets no further call.
+fn volume_searched(parent: &Handle<Channel>, level: u8, data: &Data) -> bool {
+    if cfg!(feature = "break-datakey-call-first") {
+        return true;
+    }
+    let mut told = now_ns();
+    rt::service::beat_while(parent, level, SECOND_NS, SEARCH_CAP_NS, || {
+        let starting = data
+            .call(proto_data::stats)
+            .ok()
+            .and_then(|reply| proto_data::Stats::read(&reply.bytes[..reply.len]).ok())
+            .is_some_and(|stats| stats.starting);
+        if starting && now_ns() - told >= SEARCH_LINE_NS {
+            told = now_ns();
+            rt::println!("datakey: still looking for the data volume, up to 3 minutes");
+        }
+        starting
+    })
+}
+
 fn main(_: u64) -> u64 {
-    let walk_until = now_ns() + WALK_WAIT_NS;
     let Ok(mut s) = rt::startup() else {
         return START_FAILED;
     };
@@ -405,6 +449,15 @@ fn main(_: u64) -> u64 {
         return START_FAILED;
     }
     let args = ServiceArgs::read(s.args()).ok();
+    // Registered before the calls to the other services, so that the heartbeats of the wait for
+    // the volume are taken.
+    let Ok(channel) = sys::channel_create(1) else {
+        return NOT_REGISTERED;
+    };
+    if rt::service::register(&s.parent, &channel).is_err() {
+        return NOT_REGISTERED;
+    }
+    let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
     let files_ok = match connect_files(&s.parent) {
         Ok(()) => true,
         Err(error) => {
@@ -416,7 +469,19 @@ fn main(_: u64) -> u64 {
         .ok()
         .map(|session| Data {
             session,
-            walk_until,
+            walk_until: 0,
+        })
+        .filter(|data| {
+            let ended = volume_searched(&s.parent, level, data);
+            if !ended {
+                rt::println!("datakey: the search for the data volume did not end, no volume");
+            }
+            ended
+        })
+        // The wait for the walk of the volume counts from the end of the search.
+        .map(|data| Data {
+            walk_until: now_ns() + WALK_WAIT_NS,
+            ..data
         });
     let mut key = Key::new();
     let found = match (&data, files_ok) {
@@ -455,11 +520,13 @@ fn main(_: u64) -> u64 {
     } else {
         (None, keep::Home::Done)
     };
-    let Ok(channel) = sys::channel_create(1) else {
-        return NOT_REGISTERED;
-    };
-    if rt::service::register(&s.parent, &channel).is_err() {
-        return NOT_REGISTERED;
+    if !volume {
+        rt::println!(
+            "datakey: no data volume: changes and the SSH host key do not survive a restart"
+        );
+        if files_ok && let Err(error) = write_note() {
+            rt::println!("datakey: the note for the login was not placed: {error:?}");
+        }
     }
     if let Err(why) = rt::service::ready(&s.parent) {
         rt::println!("datakey: READY refused: {why:?}");

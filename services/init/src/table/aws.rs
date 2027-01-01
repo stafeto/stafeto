@@ -417,7 +417,7 @@ pub const PROCESS_SERVICE_LAYERED: Record = Record {
 };
 
 /// How long the launcher waits for the host key service.
-pub const DATAKEY_READY_MS: u32 = 30_000;
+pub const DATAKEY_READY_MS: u32 = super::base::VOLUME_WAIT_MS;
 
 /// The launcher of the shell with a session with the network service: the shell and its
 /// commands get the same (the launcher's connections are the shell's), and the quota of a
@@ -597,7 +597,7 @@ pub const LAUNCHER_LAYERED: Record = Record {
     waits: &[
         Wait {
             service: "layerd",
-            deadline_ms: super::base::LAYERD_READY_MS,
+            deadline_ms: super::base::VOLUME_WAIT_MS,
         },
         Wait {
             service: "datakey",

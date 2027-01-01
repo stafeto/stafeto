@@ -104,8 +104,11 @@ const BRINGUP_TICK_NS: u64 = 200_000;
 /// The bring-up may take this long (the controller's own limits are inside it), and init is
 /// told the service lives at least every `BEAT_NS` on the way.
 const BRINGUP_LIMIT_NS: u64 = 60_000_000_000;
-#[cfg(feature = "probe-slow-disk")]
+#[cfg(all(feature = "probe-slow-disk", not(feature = "probe-late-disk")))]
 const SLOW_DISK_NS: u64 = 12_000_000_000;
+/// The late disk is past the 30 s of a start watch (`cargo xtask layer-slow-disk late`).
+#[cfg(feature = "probe-late-disk")]
+const SLOW_DISK_NS: u64 = 40_000_000_000;
 const BEAT_NS: u64 = 200_000_000;
 /// How long the ITS may take to run the commands of an event before the table is written.
 const MAPPED_LIMIT_NS: u64 = 2_000_000_000;
@@ -618,7 +621,7 @@ fn main(_: u64) -> u64 {
         Ok(kept) => disk.budget = kept,
     }
     // The right disk answers late: the clients init holds back wait this long.
-    #[cfg(feature = "probe-slow-disk")]
+    #[cfg(any(feature = "probe-slow-disk", feature = "probe-late-disk"))]
     if !refused {
         wait_beating(SLOW_DISK_NS, &s.parent, &sleeper);
     }

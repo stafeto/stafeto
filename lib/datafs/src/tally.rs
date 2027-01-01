@@ -13,6 +13,7 @@ use proto_data::Stats;
 /// The bits of `Tally::state`.
 const DISK: u32 = 1;
 const MOUNTED: u32 = 2;
+const STARTING: u32 = 4;
 
 /// The word of free blocks while they are not known.
 const UNKNOWN: u64 = u64::MAX;
@@ -43,7 +44,7 @@ impl Default for Tally {
 impl Tally {
     pub const fn new() -> Tally {
         Tally {
-            state: AtomicU32::new(0),
+            state: AtomicU32::new(STARTING),
             blocks: AtomicU64::new(0),
             free_blocks: AtomicU64::new(UNKNOWN),
             read_bytes: AtomicU64::new(0),
@@ -57,7 +58,10 @@ impl Tally {
     /// mounted.
     pub fn started(&self, disk: bool, volume: Option<u64>) {
         self.blocks.store(volume.unwrap_or(0), Relaxed);
-        let state = if disk { DISK } else { 0 } | if volume.is_some() { MOUNTED } else { 0 };
+        let mut state = if disk { DISK } else { 0 } | if volume.is_some() { MOUNTED } else { 0 };
+        if cfg!(feature = "probe-search-never-ends") {
+            state |= STARTING;
+        }
         self.state.store(state, Relaxed);
     }
 
@@ -94,6 +98,7 @@ impl Tally {
             disk: state & DISK != 0,
             mounted: state & MOUNTED != 0,
             space,
+            starting: state & STARTING != 0,
             start_ns,
             read_bytes: self.read_bytes.load(Relaxed),
             write_bytes: self.write_bytes.load(Relaxed),
@@ -116,12 +121,14 @@ mod tests {
         assert_eq!(
             tally.stats(5),
             Stats {
+                starting: true,
                 start_ns: 5,
                 ..Stats::default()
             }
         );
         // A disk with no volume on it.
         tally.started(true, None);
+        assert!(!tally.stats(5).starting);
         assert!(tally.stats(5).disk && !tally.stats(5).mounted);
         tally.started(true, Some(1000));
         tally.read(4096);

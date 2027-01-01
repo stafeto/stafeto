@@ -399,6 +399,35 @@ fn report_stack_depth() {
 #[cfg(feature = "steps")]
 const LAYERD_STACK_BYTES: usize = 256 * 1024;
 
+/// The longest wait for the end of the search of `datafs` for its volume (stafeto#1839): the
+/// search ends by init at the first failure after 120 s, and one bring-up of the disk may take
+/// 60 s. Past it the boot has no volume.
+const SEARCH_CAP_NS: u64 = if cfg!(feature = "probe-short-search-cap") {
+    20_000_000_000
+} else {
+    200_000_000_000
+};
+
+/// Waits until the search of `datafs` for its volume is over, beating: a call for the volume
+/// would be held until then, and the loop would send no heartbeat. False when the search did not
+/// end in `SEARCH_CAP_NS`, and then `datafs` gets no further call.
+fn volume_searched(parent: &Handle<Channel>, level: u8, session: &Handle<Channel>) -> bool {
+    if cfg!(feature = "break-layerd-call-first") {
+        return true;
+    }
+    let mut w = proto_wire::Writer::new();
+    if proto_data::stats(&mut w).is_err() {
+        return true;
+    }
+    rt::service::beat_while(parent, level, 1_000_000_000, SEARCH_CAP_NS, || {
+        let Ok(reply) = sys::send(session, w.as_bytes()) else {
+            return false;
+        };
+        let mut bytes = [0; abi::MESSAGE_MAX];
+        proto_data::Stats::read(reply.bytes(&mut bytes)).is_ok_and(|stats| stats.starting)
+    })
+}
+
 fn main(_: u64) -> u64 {
     // The clock of the build of the index starts here: the connections, the first read of the
     // volume and the table all count (the measurement reads READY of the data file service to
@@ -448,6 +477,7 @@ fn main(_: u64) -> u64 {
     if rt::service::register(&s.parent, &channel).is_err() {
         return NOT_REGISTERED;
     }
+    let searched = volume_searched(&s.parent, level, &session);
     let Ok(step) = sys::handle_label(
         &channel,
         Rights::NOTIFY | Rights::TRANSFER,
@@ -498,13 +528,17 @@ fn main(_: u64) -> u64 {
     ) else {
         return NOT_REGISTERED;
     };
-    let kick = match worker::start(worker::Start {
-        process: &s.process,
-        files: worker_files,
-        data: worker_data,
-        done: copied,
-        budget: copy,
-    }) {
+    let started = match searched {
+        true => worker::start(worker::Start {
+            process: &s.process,
+            files: worker_files,
+            data: worker_data,
+            done: copied,
+            budget: copy,
+        }),
+        false => Ok(None),
+    };
+    let kick = match started {
         Ok(kick) => kick,
         Err(why) => {
             rt::println!("layerd: no thread for the copies: {why}");
@@ -653,7 +687,12 @@ fn main(_: u64) -> u64 {
     // break `break-layerd-data-in-loop` keeps them in the loop.
     core.posting = datathread::running() && !cfg!(feature = "break-layerd-data-in-loop");
     data::kind(layerd::calls::PREPARE);
-    core.prepare();
+    if searched {
+        core.prepare();
+    } else {
+        rt::println!("layerd: the search for the data volume did not end, no volume");
+        core.state = State::NoStore;
+    }
     // The probe of the instances that end in a row: this instance ends at its first request that
     // names `.die-first` when the counter on the volume says so.
     #[cfg(feature = "probe-die-first-request")]
