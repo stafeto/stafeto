@@ -17,6 +17,7 @@ bench = false
 boot-ladder = { path = "../../lib/boot-ladder" }
 firmware-tree = { path = "../firmware-tree" }
 kboot = { path = "../../kboot" }
+sha2 = { version = "0.11", default-features = false }
 posix-random = { path = "../../lib/posix-random" }
 rtc = { path = "../../lib/rtc" }
 tpm-wire = { path = "../tpm-wire", optional = true }
@@ -51,6 +52,10 @@ early-marks = []
 break-no-stamp = []
 # Deliberate breaks (stafeto-design tasks/2026-11-12-aws-efi-loader.md, section 7).
 break-ebs-retry = []
+# The digests of `\stafeto\sha256` are compared and the answer is ignored.
+break-no-digest = []
+# A repeat after a time-out asks the volume as it is, with no reconnect of its drivers.
+break-no-reconnect = []
 break-clean = []
 break-merge = ["firmware-tree/break-merge"]
 break-spcr = ["firmware-tree/break-spcr"]

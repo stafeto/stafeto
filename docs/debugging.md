@@ -159,6 +159,10 @@ A debugger that stops init stops the feed, and the machine starts again. The sam
 
 `cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or test.
 
+## The digests of the files on the ESP
+
+Before the start the loader checks the bytes of `\stafeto\Image` and `\stafeto\boot.img` against `\stafeto\sha256`, which the builder of the disk writes beside them in the form of `sha256sum`. A read of the firmware can answer with success and wrong bytes (stafeto#1849, stafeto#1874). A file that differs, or a list with no line for it, refuses the start with a line that names the file: `efi-loader: refused: stafeto\boot.img: its SHA-256 differs from the line in stafeto\sha256`. A file changed by hand needs its line written again: `sha256sum Image boot.img > sha256` in that directory. The check is against accidents: whoever can write the ESP writes the list too.
+
 ### Starts in a row
 
 The EFI loader (EC2 and every other machine it boots) counts the starts that did not last. It keeps the number of the start and its time in the UEFI variable `StafetoStarts` (vendor `bfca387e-d694-4ebc-98c2-b865077d9658`, 16 bytes, read by the boot services alone), so nothing is written to a disk. A start more than 10 minutes after the one before it is number 1 again. The count needs no help from the running system. A restart by hand counts like a failure: the loader has no way to tell them apart.

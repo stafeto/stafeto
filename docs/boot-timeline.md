@@ -9,7 +9,7 @@ Every stamp is a value of the virtual counter, CNTVCT_EL0, printed on the consol
 | stamp | where | when |
 |---|---|---|
 | `efi-loader: stamp entry T hz F` | `boot/efi-loader` | first thing in the loader's `main`; `F` is the counter's frequency |
-| `efi-loader: stamp files T` | loader | the kernel and the boot image are read |
+| `efi-loader: stamp files T` | loader | the kernel and the boot image are read and their digests checked |
 | `efi-loader: stamp exit T` | loader | the boot services are left and the device tree is written |
 | `efi-loader: stamp jump T` | loader | the caches are cleaned, the next step is the kernel |
 | `init: stamp entry - T`, `init: stamp started - T` | `services/init` | init's `main` starts; every record has had its first start |

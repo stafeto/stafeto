@@ -3,7 +3,8 @@
 
 //! The UEFI application that boots stafeto (stafeto-design tasks/2026-11-12-aws-efi-loader.md). The firmware runs
 //! it as `\EFI\BOOT\BOOTAA64.EFI` from the ESP. It reads `\stafeto\Image` and
-//! `\stafeto\boot.img` from the same volume, builds the device tree from the
+//! `\stafeto\boot.img` from the same volume, checks both against the digests of
+//! `\stafeto\sha256` (`digest`), builds the device tree from the
 //! ACPI tables and the EFI memory map (`firmware-tree`), checks the tree with
 //! the kernel's own code, leaves the boot services and enters `head.S` the
 //! way U-Boot's `booti` does: x0 = the tree, the MMU and the data cache off.
@@ -18,6 +19,7 @@ extern crate alloc;
 
 mod arena;
 mod cpu;
+mod digest;
 #[cfg(feature = "vpn-identity")]
 mod identity;
 mod ladder;
@@ -53,6 +55,7 @@ static HEAP: arena::Bump = arena::Bump::new();
 const PAGE: u64 = 4096;
 const KERNEL_PATH: &CStr16 = cstr16!("stafeto\\Image");
 const BOOT_IMAGE_PATH: &CStr16 = cstr16!("stafeto\\boot.img");
+const DIGESTS_PATH: &CStr16 = cstr16!("stafeto\\sha256");
 /// The boot page tables map the GiBs 1..511 (the note, 2.1 item 6).
 const BELOW_512_GIB: u64 = 512 << 30;
 
@@ -258,6 +261,9 @@ impl Volume {
                 say(&format!(
                     "efi-loader: cannot {what} {path}: {e}: repeat {repeats} of {TIME_OUT_REPEATS}\n"
                 ));
+                if cfg!(feature = "break-no-reconnect") {
+                    break;
+                }
                 match self.reconnect() {
                     Ok(()) => break,
                     Err(back) => say(&format!(
@@ -337,6 +343,27 @@ fn injected_read_time_out(file: &mut RegularFile, dest: &mut [u8]) -> uefi::Resu
         return Status::TIMEOUT.to_result();
     }
     Ok(())
+}
+
+/// Refuses the start when `kernel` or `image`, as read from the ESP, differ from the digests in
+/// `DIGESTS_PATH`.
+fn check_digests(volume: &mut Volume, kernel: &[u8], image: &[u8]) {
+    let length = volume.size(DIGESTS_PATH);
+    ensure!(length <= PAGE, "{DIGESTS_PATH} is {length} bytes");
+    let mut list = alloc::vec![0; length as usize];
+    volume.read(DIGESTS_PATH, &mut list);
+    for (path, name, bytes) in [
+        (KERNEL_PATH, "Image", kernel),
+        (BOOT_IMAGE_PATH, "boot.img", image),
+    ] {
+        match digest::matches(&list, name, bytes) {
+            Some(same) => ensure!(
+                same || cfg!(feature = "break-no-digest"),
+                "{path}: its SHA-256 differs from the line in {DIGESTS_PATH}"
+            ),
+            None => refuse(&format!("{DIGESTS_PATH} has no line for {path}")),
+        }
+    }
 }
 
 // ---- the memory map ---------------------------------------------------------
@@ -837,6 +864,7 @@ fn main() -> Status {
     let image_buf =
         unsafe { core::slice::from_raw_parts_mut(image_ptr.as_ptr(), image_len as usize) };
     volume.read(BOOT_IMAGE_PATH, image_buf);
+    check_digests(&mut volume, &kernel_buf[..kernel_len as usize], image_buf);
     // The ladder first: it may pause, and the time of the start is read after it.
     ladder::start(image_buf);
     stamp_time(image_buf);
