@@ -39,6 +39,12 @@ break-net-moved-asks = []
 break-net-bind-vouch = []
 # Probe only (cargo xtask posix-net bind-flood): the question about a right to a port takes 50 ms.
 probe-slow-vouch = []
+# Probe only (cargo xtask posix-net bind-flood): the thread of `roots` never gets its session with
+# the process service.
+probe-no-notary = []
+# Deliberate breakage only (cargo xtask posix-net bind-flood-break): a request waits for that
+# session without a bound.
+break-net-silent-wait = []
 boot-peers = ["dep:zeroize"]
 # Deliberate break (`cargo xtask net-curl break-udp-close-drop`): a datagram socket closed with
 # datagrams still in its buffer is let go of at once, and they are lost. net-curl catches it by the

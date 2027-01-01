@@ -3631,8 +3631,9 @@ impl Service<0> for Driver<'_> {
 
     fn maintenance(&mut self, sessions: &mut [Option<Session<Client, 0>>], notice: Notice) {
         if matches!(notice.source, Source::Unlabeled) && notice.bits & roots::VOUCHED != 0 {
-            self.rights_answered(sessions);
+            self.rights_answered(sessions, notice.bits & STEP_BITS != 0);
         }
+        self.expire_waits();
     }
 }
 

@@ -252,6 +252,10 @@ fn get(slot: &Slot) -> Who {
 
 /// The notary session with the page of the generations it gave, mapped.
 fn mapped_notary(parent: &Handle<Channel>) -> Option<Handle<Channel>> {
+    // `probe-no-notary`: the process service never answers (`cargo xtask posix-net bind-flood`).
+    if cfg!(feature = "probe-no-notary") {
+        return None;
+    }
     let rt::roots::Notary::Session(notary) = rt::roots::notary(parent) else {
         return None;
     };
@@ -488,6 +492,12 @@ pub fn answered(at: usize, instance: u8, label: u64) -> Option<Option<Who>> {
     }
     let who = (slot.refused.load(Ordering::Relaxed) == 0).then(|| get(slot));
     slot.place.free_done(word).then_some(who)
+}
+
+/// Whether `answered` would give the answer for the place `at`.
+pub fn is_answered(at: usize, instance: u8, label: u64) -> bool {
+    let slot = &QUEUE[at];
+    Place::phase(slot.place.word()) == DONE && of(slot, instance, label)
 }
 
 /// The session `label` of `instance` went: its places of the queue go.

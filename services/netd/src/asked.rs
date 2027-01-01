@@ -9,7 +9,7 @@
 //! instance.
 
 use crate::net::Net;
-use crate::{Driver, roots};
+use crate::{Driver, roots, switch};
 use netd::identify::ASKS;
 use proto_net::{Address, code};
 use proto_wire::{Status, Writer};
@@ -38,6 +38,19 @@ pub enum Asked {
 pub struct Parked {
     pending: Pending,
     asked: Asked,
+    /// When it began to wait, in nanoseconds.
+    since: u64,
+}
+
+/// How long a request waits while the thread of `roots` has no session with
+/// the process service: then it is refused with NOT_ALLOWED.
+const SILENT_NS: u64 = 5_000_000_000;
+/// The notices that also ran a step of the stack and put an answer off, in a
+/// row, at the most: a loaded stack does not hold an answer for good.
+const PUT_OFF_MOST: u8 = 4;
+
+fn now_ns() -> u64 {
+    rt::time::ticks_to_ns(rt::time::now())
 }
 
 /// The places of the requests that wait, as an instance keeps them.
@@ -61,7 +74,13 @@ impl Net {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         };
         match roots::ask_for_reply(self.instance, s.label(), charged, identity) {
-            Ok(at) => self.waits[at] = Some(Parked { pending, asked }),
+            Ok(at) => {
+                self.waits[at] = Some(Parked {
+                    pending,
+                    asked,
+                    since: now_ns(),
+                })
+            }
             Err(refusal) => {
                 let status = match refusal {
                     roots::Refusal::Full => code(full),
@@ -85,17 +104,58 @@ impl Net {
 }
 
 impl Driver<'_> {
-    /// Goes on with the requests whose answers are there.
-    pub(crate) fn rights_answered(&mut self, sessions: &mut [Option<Sess>]) {
-        let mut any = false;
+    /// Refuses the requests that waited `SILENT_NS` while there is no session
+    /// with the process service: a service that never answers must not hold a
+    /// `bind` for good. The beat of the loop brings it here.
+    pub(crate) fn expire_waits(&mut self) {
+        // Deliberate break (`cargo xtask posix-net bind-flood break`): a
+        // request waits for the session without a bound.
+        if cfg!(feature = "break-net-silent-wait") || roots::state() == roots::READY {
+            return;
+        }
+        let now = now_ns();
+        let instance = self.inst.net.instance;
+        for wait in &mut self.inst.net.waits {
+            if wait
+                .as_ref()
+                .is_some_and(|w| now.saturating_sub(w.since) >= SILENT_NS)
+                && let Some(Parked { pending, .. }) = wait.take()
+            {
+                roots::forget(instance, pending.label());
+                let status = code(proto_net::NOT_ALLOWED);
+                let _ = pending.answer(&proto_wire::reply(status), Outgoing::new());
+            }
+        }
+    }
+
+    /// Goes on with one request whose answer is there, and tells the instance
+    /// again when another is ready: each answer is a step of its own. A notice
+    /// that also ran a step of the stack (`stepped`) puts the answer off to
+    /// the next.
+    pub(crate) fn rights_answered(&mut self, sessions: &mut [Option<Sess>], stepped: bool) {
+        if stepped && self.inst.net.put_off < PUT_OFF_MOST {
+            self.inst.net.put_off += 1;
+            self.answer_again();
+            return;
+        }
+        self.inst.net.put_off = 0;
+        let instance = self.inst.net.instance;
+        let mut answered = false;
         for at in 0..ASKS {
             let Some(label) = self.inst.net.waits[at].as_ref().map(|w| w.pending.label()) else {
                 continue;
             };
-            let Some(who) = roots::answered(at, self.inst.net.instance, label) else {
+            if answered {
+                if roots::is_answered(at, instance, label) {
+                    self.answer_again();
+                    break;
+                }
+                continue;
+            }
+            let Some(who) = roots::answered(at, instance, label) else {
                 continue;
             };
-            let Some(Parked { pending, asked }) = self.inst.net.waits[at].take() else {
+            let Some(Parked { pending, asked, .. }) = self.inst.net.waits[at].take() else {
                 continue;
             };
             // A session that is not there any more gets PEER_CLOSED.
@@ -143,10 +203,14 @@ impl Driver<'_> {
                     "net: a reply of a request that waited for a user could not be written"
                 );
             }
-            any = true;
+            answered = true;
         }
-        if any {
+        if answered {
             self.after_request();
         }
+    }
+
+    fn answer_again(&self) {
+        switch::INNER.lanes[usize::from(self.inst.net.instance)].poke(roots::VOUCHED);
     }
 }

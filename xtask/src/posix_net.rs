@@ -119,6 +119,12 @@ const FLOOD_FORK: &str = "flood-fork";
 /// The check of the network measured beside a flood of binds with SO_REUSEPORT (#1848), which
 /// runs alone, in an image whose netd takes 50 ms to learn a right to a port.
 const BIND_FLOOD: &str = "bind-flood";
+/// The check of 16 binds at once and of a bind whose socket closes or whose process is killed
+/// while it waits, in the image of `bind-flood`; it runs alone.
+const BIND_REPEAT: &str = "bind-repeat";
+/// The check of a bind when the network service never gets its session with the process service;
+/// it runs alone.
+const BIND_SILENT: &str = "bind-silent";
 
 /// The image of the run with the counted steps of the network service and
 /// the pipe service (the passes of SCM_RIGHTS wait there).
@@ -188,7 +194,7 @@ fn checks(
     // of the list of the full run).
     let wanted: Vec<&str> = if only.as_deref() == Some(SOLO) {
         vec![SOLO]
-    } else if let Some(alone) = [FLOOD_FORK, BIND_FLOOD]
+    } else if let Some(alone) = [FLOOD_FORK, BIND_FLOOD, BIND_REPEAT, BIND_SILENT]
         .into_iter()
         .find(|&name| only.as_deref() == Some(name))
     {
@@ -249,6 +255,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
     }
     if args == [FLOOD_FORK] {
         return flood_fork_smp();
+    }
+    if args == [BIND_REPEAT] {
+        return run_bind_check(BIND_REPEAT, bind_flood_programs());
     }
     if args == [BIND_FLOOD] {
         return bind_flood();
@@ -334,33 +343,91 @@ fn with_netd(features: &'static [&'static str]) -> Vec<crate::ImageProgram> {
     programs
 }
 
-fn run_bind_flood(programs: &'static [crate::ImageProgram]) -> Result<(), String> {
+/// The programs whose netd never gets its session with the process service.
+fn bind_silent_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| with_netd(&["instances-2", "probe-no-notary"]))
+}
+
+/// The programs of its break: a request waits for that session without a bound.
+fn bind_silent_break_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| with_netd(&["instances-2", "probe-no-notary", "break-net-silent-wait"]))
+}
+
+fn run_bind_check(check: &str, programs: &'static [crate::ImageProgram]) -> Result<(), String> {
     probe_image(
         &qemu::VIRT,
         false,
-        Some(BIND_FLOOD.to_owned()),
+        Some(check.to_owned()),
         (net::IMAGE, programs),
     )
 }
 
-/// `bind-flood`: the network answers beside the binds that wait.
+/// `bind-flood`: the network answers beside the binds that wait, 16 binds at once all succeed,
+/// and a bind with no process service to ask ends.
 pub fn bind_flood() -> Result<(), String> {
-    run_bind_flood(bind_flood_programs())
+    run_bind_check(BIND_FLOOD, bind_flood_programs())?;
+    run_bind_check(BIND_REPEAT, bind_flood_programs())?;
+    run_bind_check(BIND_SILENT, bind_silent_programs())
 }
 
-/// The deliberate break `break-net-bind-vouch`: a call that asks nobody waits behind the binds
-/// that wait for the process service.
-pub fn bind_flood_break() -> Result<(), String> {
-    match run_bind_flood(bind_break_programs()) {
-        Err(why) if why.contains("bind-flood failed: late <= BIND_LATE_MOST") => {
-            println!("posix-net bind-flood break: {why}");
+/// Takes the failure `why` of a break's run, which must name `said`.
+fn caught(run: Result<(), String>, what: &str, said: &str) -> Result<(), String> {
+    match run {
+        Err(why) if why.contains(said) => {
+            println!("posix-net {what} break: {why}");
             Ok(())
         }
-        Err(why) => Err(format!(
-            "the break of bind-flood failed in another way: {why}"
-        )),
-        Ok(()) => Err("the break of bind-flood passed".to_owned()),
+        Err(why) => Err(format!("the break of {what} failed in another way: {why}")),
+        Ok(()) => Err(format!("the break of {what} passed")),
     }
+}
+
+/// The deliberate breaks of the three rows: netd waits for the process service in its loop
+/// (`break-net-bind-vouch`: a call that asks nobody waits behind the binds), the library answers
+/// the first ENOBUFS (`break-bind-no-repeat`, a second run of the row in a child process with
+/// libc.so built with it), and a request waits without a bound (`break-net-silent-wait`).
+pub fn bind_flood_break() -> Result<(), String> {
+    caught(
+        run_bind_check(BIND_FLOOD, bind_break_programs()),
+        "bind-flood",
+        "bind-flood failed: late <= BIND_LATE_MOST",
+    )?;
+    caught(
+        run_bind_check(BIND_SILENT, bind_silent_break_programs()),
+        "bind-silent",
+        "timed out waiting for a line of posix-net",
+    )?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = std::process::Command::new(&exe)
+        .args(["posix-net", BIND_REPEAT])
+        .env("STAFETO_LAYER_EXTRA_FEATURES", "break-bind-no-repeat")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text =
+        String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+    let restored = std::process::Command::new(&exe)
+        .arg("libc-so")
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !restored.success() {
+        return Err("posix-net bind-repeat break: libc.so was not built again".to_owned());
+    }
+    for line in text.lines().filter(|l| l.contains("bind-repeat note")) {
+        println!("{line}");
+    }
+    let run = if out.status.success() {
+        Ok(())
+    } else {
+        Err(text
+            .lines()
+            .rev()
+            .find(|l| l.starts_with("xtask: "))
+            .unwrap_or("no verdict")
+            .to_owned())
+    };
+    caught(run, "bind-repeat", "bind-repeat failed")
 }
 
 /// `clone-share` on two CPUs: the flood and the forks on the instance of the second one, away
