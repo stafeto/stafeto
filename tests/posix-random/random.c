@@ -371,6 +371,83 @@ static int crypt_salts(void) {
     return 0;
 }
 
+/* Published hashes of each family of crypt, which a stored string must give again (stafeto#1843):
+ * FreeSec's DES, `openssl passwd` for $1$, $5$ and $6$, RFC 7914 section 12 (scrypt N 1024, r 8, p 16) in the form of
+ * libxcrypt for $7$, RFC 7914 section 11 (PBKDF2-HMAC-SHA256) in relibc's form for $8$, and the
+ * test vectors of the Argon2 reference code. */
+static const struct {
+    const char *password, *stored;
+} published[] = {
+    {"password", "abJnggxhB/yWI"},
+    {"Hello world!", "$1$saltstri$YMyguxXMBpd2TEZ.vS/3q1"},
+    {"Hello world!", "$5$saltstring$5B8vYYiY.CVt1RlTTf8KbXBH3hsxY/GNooZaBBGWEc5"},
+    {"Hello world!", "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"},
+    {"password", "$7$86....E....NaCl$xffjQo7Bm/.SKRS4B2EuynbOLjAmXU5AbDbRXhoBl64"},
+    {"passwd", "$8$1$salt$TYuCZjZhAH9qDnFAHSQ0/dj/fQDr1ePj3msbT6GLpJu"},
+    {"Password", "$8$13880$NaCl$RbxW7esWtgEBBM3c6ga/8UOYP/hOR.OSpt6Gf0qyozW"},
+    {"password", "$argon2i$v=19$m=256,t=2,p=1$c29tZXNhbHQ$iekCn0Y3spW+sCcFanM2xBT63UP2sghkUoHLIUpWRS8"},
+    {"password", "$argon2i$v=19$m=256,t=2,p=2$c29tZXNhbHQ$T/XOJ2mh1/TIpJHfCdQan76Q5esCFVoT5MAeIM1Oq2E"},
+};
+
+/* Settings of which crypt makes a new hash, which then takes its own password alone. */
+static const char *const made_from[] = {
+    "ab", "$1$saltsalt$", "$5$saltsalt", "$6$saltsalt", "$7$86..../....",
+    "$7$86..../....SodiumChloride", "$8$1000$", "$8$1000$salt",
+};
+
+static int takes(const char *password, const char *stored) {
+    const char *got = crypt(password, stored);
+    return got != NULL && strcmp(got, stored) == 0;
+}
+
+static int crypt_stored(void) {
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof published / sizeof published[0]; i++) {
+        if (!takes(published[i].password, published[i].stored)) {
+            printf("posix-random: crypt refused the right password of %.40s (errno %d)\n",
+                   published[i].stored, errno);
+            wrong = 1;
+        }
+        CHECK(!takes("wrong password", published[i].stored));
+    }
+    for (size_t i = 0; i < sizeof made_from / sizeof made_from[0]; i++) {
+        const char *got = crypt("a password", made_from[i]);
+        if (got == NULL) printf("posix-random: crypt made nothing of %s\n", made_from[i]);
+        CHECK(got != NULL);
+        char made[256];
+        CHECK(strlen(got) < sizeof made);
+        strcpy(made, got);
+        if (!takes("a password", made)) {
+            printf("posix-random: crypt refused the right password of %.40s\n", made);
+            wrong = 1;
+        }
+        CHECK(!takes("wrong password", made));
+    }
+    /* bcrypt has no code here. */
+    errno = 0;
+    CHECK(crypt("password", "$2a$04$UuTkLRZZ6QofpDOlMz32Mu") == NULL && errno == EINVAL);
+    if (wrong) return 1;
+    printf("posix-random: crypt takes the stored hashes of every family and refuses a wrong "
+           "password\n");
+    return 0;
+}
+
+/* The role `cryptnomem`: with its heap full, a hash whose work memory does not fit answers
+ * ENOMEM, for argon2 of 19 MiB and for $7$ of 16 MiB. */
+static int crypt_no_memory_role(void) {
+    size_t held = 0;
+    while (held < 4096 && malloc(1 << 20) != NULL) held++;
+    CHECK(held < 4096);
+    errno = 0;
+    CHECK(crypt("password", "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$"
+                            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == NULL &&
+          errno == ENOMEM);
+    errno = 0;
+    CHECK(crypt("password", "$7$C6..../....SodiumChloride") == NULL && errno == ENOMEM);
+    printf("posix-random: with a full heap of %zu MiB crypt gave ENOMEM for argon2 and $7$\n", held);
+    return 0;
+}
+
 /* The role `arc4fork`: the first arc4random output of a program starts from the spare bytes of
  * AT_RANDOM, and a forked child must not repeat the parent's. Neither calls arc4random before
  * the fork. */
@@ -949,12 +1026,14 @@ static int first(void) {
     CHECK(arc4() == 0);
     CHECK(temporary() == 0);
     CHECK(crypt_salts() == 0);
+    CHECK(crypt_stored() == 0);
     CHECK(descriptor() == 0);
     CHECK(at_random() == 0);
     CHECK(canary() == 0);
     CHECK(smash() == 0);
     CHECK(spawn_role("arc4fork", -1) == 0);
     CHECK(spawn_role("noentropy", -1) == 0);
+    CHECK(spawn_role("cryptnomem", -1) == 0);
     CHECK(forged() == 0);
     CHECK(forged_pipes() == 0);
     return 0;
@@ -1512,6 +1591,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "smash") == 0) return smash_role();
     if (argc > 1 && strcmp(argv[1], "arc4fork") == 0) return arc4_fork_role();
     if (argc > 1 && strcmp(argv[1], "noentropy") == 0) return no_entropy_role();
+    if (argc > 1 && strcmp(argv[1], "cryptnomem") == 0) return crypt_no_memory_role();
     if (argc > 2 && strcmp(argv[1], "fdread") == 0) return fd_read(argv[2]);
     if (argc > 2 && strcmp(argv[1], "fdclosed") == 0) return fd_closed(argv[2]);
     status = argc > 1 && strcmp(argv[1], "fork") == 0 ? forked() : first();
