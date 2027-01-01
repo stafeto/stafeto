@@ -285,6 +285,54 @@ fn fill_named(
     p::reply(reply.as_bytes()).map(drop)
 }
 
+/// The open makes its file in the directory of the name, which changes that directory between the
+/// look for the name and the rename.
+#[test]
+fn a_named_open_into_makes_its_file_in_the_directory_of_the_name() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/d", 0o755).unwrap();
+    let h = empty(&mut rig, OWNER).unwrap();
+    let flags = p::READ | p::WRITE | p::CREATE;
+    assert_eq!(
+        fill_named(&mut rig, h, flags, b"/d/work", b"/d/a-longer-name"),
+        Ok(())
+    );
+    assert_eq!(rig.write(OWNER, h, b"new"), Ok(3));
+    close(&mut rig, OWNER, h).unwrap();
+    assert_eq!(rig.stat(ROOT, b"/d/a-longer-name").unwrap().size, 3);
+    assert_eq!(rig.stat(ROOT, b"/d/work").err(), Some(code(p::NO_ENTRY)));
+    // The count of the directory is the one name: it can be emptied and removed.
+    rig.call(ROOT, |w| {
+        p::path_call(p::Method::Unlink, b"/d/a-longer-name", w)
+    })
+    .unwrap();
+    rig.call(ROOT, |w| p::path_call(p::Method::Rmdir, b"/d", w))
+        .unwrap();
+}
+
+/// A path equal to the name: the open makes the name, and the rename to itself does nothing.
+#[test]
+fn a_named_open_into_of_the_name_itself_makes_it_once() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/d", 0o755).unwrap();
+    let h = empty(&mut rig, OWNER).unwrap();
+    let flags = p::READ | p::WRITE | p::CREATE;
+    assert_eq!(fill_named(&mut rig, h, flags, b"/d/f", b"/d/f"), Ok(()));
+    assert_eq!(rig.write(OWNER, h, b"new"), Ok(3));
+    close(&mut rig, OWNER, h).unwrap();
+    assert_eq!(rig.stat(ROOT, b"/d/f").unwrap().size, 3);
+    // With the name there, the job says so and the place stays empty.
+    let h = empty(&mut rig, OWNER).unwrap();
+    assert_eq!(
+        fill_named(&mut rig, h, flags, b"/d/f", b"/d/f"),
+        Err(code(p::EXISTS))
+    );
+    rig.call(ROOT, |w| p::path_call(p::Method::Unlink, b"/d/f", w))
+        .unwrap();
+    rig.call(ROOT, |w| p::path_call(p::Method::Rmdir, b"/d", w))
+        .unwrap();
+}
+
 #[test]
 fn a_place_takes_no_name_that_exists() {
     let mut rig = Rig::new();

@@ -1729,8 +1729,10 @@ impl Server {
                 };
                 // The name is a new one: the job waits for no tail of a file that the name would
                 // replace (`Server::wants`). It is looked for once, here, and the rename takes
-                // what was found: the open below leaves the directory of the name as it is, and
-                // no other request runs between the two.
+                // what was found: no other request runs between the two. The open below may change
+                // the times and the pair of the name's directory; the rename reads neither from
+                // here. With `path` equal to the name the open may make it, and a rename of a
+                // name to itself does nothing.
                 let taken = match named {
                     0 => None,
                     m => Some(self.lookup(fs, &caller, false, &name[..m])?),

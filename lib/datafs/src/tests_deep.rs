@@ -317,6 +317,38 @@ fn a_directory_swapped_between_the_walks_of_a_job_is_checked_as_the_new_one() {
     }
 }
 
+/// Both paths of a rename in one directory: the lookups of both read the table of the walk of the
+/// first, and a directory closed between the walks, or another under its name, is closed for both.
+#[test]
+fn a_rename_in_a_deep_directory_closed_between_its_walks_is_refused() {
+    for swap in [false, true] {
+        let mut rig = Rig::new();
+        dirs(&mut rig, &[("/p", 0o755)]);
+        let [x, _] = two_chains(&mut rig, "s", 0o777);
+        two_chains(&mut rig, "new", 0o700);
+        let (from, to) = (format!("{x}/f"), format!("{x}/g"));
+        let job = |w: &mut Writer| p::rename(from.as_bytes(), to.as_bytes(), w);
+        let got = between(&mut rig, OTHER, &job, |rig| {
+            if swap {
+                rig.call(ROOT, |w| p::rename(b"/p/s", b"/p/old", w))
+                    .unwrap();
+                rig.call(ROOT, |w| p::rename(b"/p/new", b"/p/s", w))
+                    .unwrap();
+            } else {
+                rig.chmod(ROOT, b"/p/s", 0o700).unwrap();
+            }
+        });
+        assert_eq!(got, Err(p::ACCESS), "swap {swap}");
+        // Nothing moved: the file is where it was, in both trees after a swap.
+        assert!(rig.stat(ROOT, from.as_bytes()).is_ok(), "swap {swap}");
+        assert!(rig.stat(ROOT, to.as_bytes()).is_err(), "swap {swap}");
+        if swap {
+            let old = from.replacen("/p/s", "/p/old", 1);
+            assert!(rig.stat(ROOT, old.as_bytes()).is_ok());
+        }
+    }
+}
+
 /// `/` has no directory above it to begin at: a change of its mode forgets every chain.
 #[test]
 fn a_change_of_the_root_between_the_walks_of_a_job_is_seen() {
