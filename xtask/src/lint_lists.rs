@@ -369,6 +369,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-walk-whole-tree",
     "datafsd/break-datafs-walk-unsynced",
     "datafsd/break-datafs-close-unsynced",
+    "datafsd/break-datafs-close-answer",
     "init/break-init-skip-silent",
     "init/break-init-debt-dropped",
     "nvme-blk/break-nvme-reset-forgets",

@@ -156,6 +156,8 @@ impl Mode {
                 "first write after a clean stop",
                 "first write after a stop that was not clean",
                 "a commit the disk refuses",
+                "close of a write the disk refuses",
+                "close after the service went",
             ],
             Mode::Throughput => &["dd 64 MiB there and back"],
             Mode::Fast => &[
@@ -873,13 +875,21 @@ fn run(mode: Mode, machine: &qemu::Machine, how: Boot) -> Result<(), String> {
     Ok(())
 }
 
-pub const CACHE_BREAKS: [(&str, &str); 3] = [
+pub const CACHE_BREAKS: [(&str, &str); 5] = [
     (
         "break-posix-cache-skip-live",
         "pread(fd, buf, sizeof buf, 0) == -1 && errno == EIO (errno 0)",
     ),
     ("break-posix-cache-fork", "state[4] == 0 && state[5] == 0"),
     ("break-posix-cache-exec", "generation page retained at exec"),
+    (
+        "break-posix-close-dropped",
+        "close of a write the disk refuses FAILED",
+    ),
+    (
+        "break-posix-close-unmarked",
+        "close after the service went FAILED",
+    ),
 ];
 
 pub fn cache_breaks(machine: &qemu::Machine) -> Result<(), String> {

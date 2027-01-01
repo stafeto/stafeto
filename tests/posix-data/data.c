@@ -2149,6 +2149,60 @@ static int restart_after_a_refused_commit(void) {
     return 0;
 }
 
+/* Wait for a new instance of the service to answer for `path`. */
+static int up_again(const char *path) {
+    struct stat st;
+    for (int i = 0; i < 120; i++) {
+        if (stat(path, &st) == 0) return 1;
+        pause_ms(100);
+    }
+    return 0;
+}
+
+static int end_the_service(void) {
+    pid_t child = fork();
+    if (child == 0) _exit(open("/data/.die", O_WRONLY | O_TRUNC) < 0 ? 0 : 20);
+    return child > 0 && wait_ok(child) == 0;
+}
+
+/* The last close of a file whose sync the disk refuses says so (stafeto#1861): the close of a
+ * duplicate before it says nothing, and the number is closed in every case. */
+static int restart_close_of_a_refused_write(void) {
+    int fd = open("/data/lost", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && write_pattern(fd, 9000, 16) == 0);
+    int copy = dup(fd);
+    DATA_CHECK(copy >= 0);
+    DATA_CHECK(open("/data/.refuse", O_RDONLY) == -1 && errno == ENOENT);
+    DATA_CHECK(close(copy) == 0);
+    errno = 0;
+    DATA_CHECK(close(fd) == -1 && errno == EIO);
+    errno = 0;
+    DATA_CHECK(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+    DATA_CHECK(up_again("/data/kept"));
+    return 0;
+}
+
+/* A descriptor from before a restart answers EIO at its close when it wrote since its last sync;
+ * one that wrote nothing, or wrote with O_SYNC, closes with success. `dup2` over a descriptor
+ * with a lost write succeeds. */
+static int restart_close_after_the_service_went(void) {
+    int dirty = open("/data/dirty", O_RDWR | O_CREAT | O_EXCL, 0644);
+    int replaced = open("/data/replaced", O_RDWR | O_CREAT | O_EXCL, 0644);
+    int synced = open("/data/synced", O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0644);
+    int reading = open("/data/kept", O_RDONLY);
+    DATA_CHECK(dirty >= 0 && replaced >= 0 && synced >= 0 && reading >= 0);
+    DATA_CHECK(write(dirty, "x", 1) == 1 && write(replaced, "x", 1) == 1);
+    DATA_CHECK(write(synced, "x", 1) == 1);
+    DATA_CHECK(end_the_service() && up_again("/data/kept"));
+    errno = 0;
+    DATA_CHECK(close(dirty) == -1 && errno == EIO);
+    DATA_CHECK(dup2(reading, replaced) == replaced);
+    DATA_CHECK(close(replaced) == 0);
+    DATA_CHECK(close(synced) == 0);
+    DATA_CHECK(close(reading) == 0);
+    return 0;
+}
+
 static int restart_run(void) {
     run_check("stale descriptor EIO", restart_stale_descriptor);
     run_check("close of a stale descriptor", restart_close_of_a_stale_descriptor);
@@ -2157,6 +2211,8 @@ static int restart_run(void) {
     run_check("first write after a clean stop", restart_first_write_clean);
     run_check("first write after a stop that was not clean", restart_first_write_unclean);
     run_check("a commit the disk refuses", restart_after_a_refused_commit);
+    run_check("close of a write the disk refuses", restart_close_of_a_refused_write);
+    run_check("close after the service went", restart_close_after_the_service_went);
     if (failures != 0) {
         printf("posix-data: %d checks failed\n", failures);
         return 20;

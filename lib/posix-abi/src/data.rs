@@ -83,9 +83,10 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 pub use posix_fs::data::RawIov;
 use posix_fs::data::{self as pure, errno_of};
-use posix_fs::{DataTarget, Target};
+use posix_fs::written::{CloseReply, Written, close_result};
+use posix_fs::{DataTarget, FsError, Target};
 use proto_data as p;
-use proto_wire::{Reader, Status, Writer};
+use proto_wire::{Header, Reader, Status, Writer};
 use rt::abi::{Error, MESSAGE_MAX, Rights};
 use rt::handle::{Channel, Handle};
 
@@ -715,6 +716,59 @@ fn release_held(
     }
 }
 
+/// The handle a request names whose file it changes, or whose writes it makes durable.
+fn change_of(request: &[u8]) -> Option<(p::Method, u32)> {
+    let mut r = Reader::new(request);
+    let method = p::Method::from_number(Header::read(&mut r).ok()?.method)?;
+    matches!(
+        method,
+        p::Method::Write
+            | p::Method::Pwrite
+            | p::Method::WriteFrom
+            | p::Method::PwriteFrom
+            | p::Method::Truncate
+            | p::Method::Fsync
+    )
+    .then(|| r.u32().ok().map(|handle| (method, handle)))?
+}
+
+/// `send_held`, with the writes of each description and their syncs marked for its close
+/// (`posix_fs::written`).
+fn call_held(
+    request: &[u8],
+    take: bool,
+    held: Option<(
+        &mut Option<rt::upcall::DeferredEntry>,
+        Option<&datawin::Live>,
+    )>,
+) -> Result<Answer, Failed> {
+    let Some((method, handle)) = change_of(request) else {
+        return send_held(request, take, held);
+    };
+    if method == p::Method::Fsync {
+        let had = WRITTEN.syncing(handle);
+        let answer = send_held(request, take, held);
+        if had && answer.is_err() {
+            WRITTEN.wrote(handle);
+        }
+        return answer;
+    }
+    let set = WRITTEN.wrote(handle);
+    let answer = send_held(request, take, held);
+    match &answer {
+        Ok(_) => {
+            WRITTEN.wrote(handle);
+        }
+        // A description of an instance before: the request changed nothing. Any other failure
+        // may have changed a part of the file.
+        Err(failed) if set && failed.status == p::STALE => {
+            WRITTEN.syncing(handle);
+        }
+        Err(_) => {}
+    }
+    answer
+}
+
 /// `call_status` for a part of a large call. With `held`, the entries of signal handlers are
 /// deferred from the send to the answer and stay deferred in `held` after an answer that
 /// succeeded: a handler that jumps out then runs only once the caller has recorded the lease of
@@ -722,7 +776,7 @@ fn release_held(
 /// otherwise run its handler on the return from the send, before the lease is recorded, and the
 /// jump would leave the lease to run out on its timer). A send that a signal interrupts drops
 /// the deferral first, so that the handler runs, and goes on with a new one.
-fn call_held(
+fn send_held(
     request: &[u8],
     take: bool,
     mut held: Option<(
@@ -1149,12 +1203,13 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
         // once; the caller's description is the reading one that follows.
         let first = pure::truncating_open(plan);
         let (handle, _) = open_raw(vol, first.flags, first.mode)?;
-        close_description(handle);
+        WRITTEN.wrote(handle);
+        close_description(handle).map_err(crate::error)?;
         plan = pure::reading_open(plan);
     }
     let (handle, directory) = open_raw(vol, plan.flags, plan.mode)?;
     if vol.trailing_slash && !directory {
-        close_description(handle);
+        let _ = close_description(handle);
         return Err(ENOTDIR);
     }
     insert_description(DataTarget { handle, directory }, flags)
@@ -1163,6 +1218,10 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
 /// The lowest free descriptor for the description `target`, with the close-on-exec and
 /// close-on-fork bits of `flags`; the description closes when no descriptor can be made.
 fn insert_description(target: DataTarget, flags: c_int) -> Result<c_int, i32> {
+    WRITTEN.opened(target.handle, flags & O_SYNC != 0);
+    if flags & O_TRUNC != 0 {
+        WRITTEN.wrote(target.handle);
+    }
     let flags_of = crate::descriptor_flags(flags);
     let inserted = crate::shared::growing(|files| {
         files
@@ -1172,28 +1231,48 @@ fn insert_description(target: DataTarget, flags: c_int) -> Result<c_int, i32> {
     match inserted {
         Ok(fd) => Ok(fd as c_int),
         Err(errno) => {
-            close_description(target.handle);
+            let _ = close_description(target.handle);
             Err(errno)
         }
     }
 }
 
-/// CLOSE of the description `handle`: the last descriptor of it went. The answer matters to no one:
-/// a service that went has closed what the session held.
-pub fn close_description(handle: u32) {
+/// The descriptions with writes that no sync followed.
+static WRITTEN: Written = Written::new();
+
+/// CLOSE of the description `handle`: the last descriptor of it in this process went, and the
+/// description is closed in every case. The error is the one `close` reports (stafeto#1861): the
+/// service's answer to the last sync, or EIO when nothing says what became of a write with no sync
+/// after it (`posix_fs::written`).
+pub fn close_description(handle: u32) -> Result<(), FsError> {
+    let dirty = WRITTEN.closed(handle);
     LISTINGS.forget(handle);
     posix_fs::layer::unmark_data(handle);
     // A process with no session (the old one died with its instance) holds nothing the service
-    // knows: the close succeeds with no call, and no session is taken for it.
+    // knows: no call is made and no session is taken for the close.
     let mut w = Writer::new();
-    if p::handle_call(p::Method::Close, handle, &mut w).is_ok()
-        && session().is_some()
-        && call_with(w.as_bytes(), false).is_err()
-    {
-        // The description stays in the session: an exec must not hand the session to an image that
-        // could read it by guessing the handle (`session_for_exec`).
-        CLOSE_FAILED.store(true, Ordering::Release);
+    let built = p::handle_call(p::Method::Close, handle, &mut w).is_ok();
+    let reply = if !built || session().is_none() {
+        CloseReply::Unknown
+    } else {
+        match call_status(w.as_bytes(), false) {
+            Ok(_) => CloseReply::Done,
+            Err(failed) => {
+                // The description may stay in the session: an exec must not hand the session to
+                // an image that could read it by guessing the handle (`session_for_exec`).
+                CLOSE_FAILED.store(true, Ordering::Release);
+                if failed.status == 0 || failed.status == p::STALE || failed.errno == EBADF {
+                    CloseReply::Unknown
+                } else {
+                    CloseReply::Failed(failed.errno)
+                }
+            }
+        }
+    };
+    if cfg!(feature = "break-posix-close-dropped") {
+        return Ok(());
     }
+    close_result(reply, dirty)
 }
 
 /// read of the description at its position: the bytes, 0 at the end of the file. A read of more

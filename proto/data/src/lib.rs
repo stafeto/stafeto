@@ -1085,12 +1085,14 @@ impl Method {
 impl Method {
     /// Whether POSIX allows EINTR for the operation of this method. `mkdir`, `rmdir`, `unlink`,
     /// `rename`, `chmod`, `chown` and `utimes` have none: the client waits for a restarting
-    /// service to the end of its window at any handler. A method that is not listed here is
-    /// interruptible.
+    /// service to the end of its window at any handler. `close` removes the number before its
+    /// request goes, so it has none either: a program could not call it again. A method that is
+    /// not listed here is interruptible.
     pub const fn has_eintr(self) -> bool {
         !matches!(
             self,
-            Method::Mkdir
+            Method::Close
+                | Method::Mkdir
                 | Method::MkdirNumbered
                 | Method::Unlink
                 | Method::Rmdir
@@ -2197,6 +2199,9 @@ mod tests {
         let mut w = Writer::new();
         write(3, b"x", &mut w).unwrap();
         assert!(has_eintr(w.as_bytes()));
+        let mut w = Writer::new();
+        handle_call(Method::Close, 3, &mut w).unwrap();
+        assert!(!has_eintr(w.as_bytes()));
         assert!(has_eintr(&[]));
         // Every method that changes and names a description is one that has the handle first.
         for m in Method::ALL {

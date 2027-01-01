@@ -46,6 +46,45 @@ pub fn programs() -> &'static [ImageProgram] {
     })
 }
 
+/// `programs` (the image keeps its name, which chooses its files and packages) with a data file service that fails the flush of a CLOSE on request
+/// (`probe-restart`), with the break that answers success for it when `broken`.
+fn close_programs(broken: bool) -> Vec<ImageProgram> {
+    let mut list = programs().to_vec();
+    let at = list.len() - 1;
+    list[at].3 = if broken {
+        &["probe-restart", "break-datafs-close-answer"]
+    } else {
+        &["probe-restart"]
+    };
+    list
+}
+
+/// `cp` onto a volume whose disk refuses the sync at the last close of the copy ends with an error
+/// (stafeto#1861). With the break it ends with success, which shows that the row sees the answer.
+fn cp_close(broken: bool) -> Result<(), String> {
+    let list: &'static [ImageProgram] = Box::leak(close_programs(broken).into_boxed_slice());
+    let kernel = probe_kernel(list)?;
+    let image = build_boot_image(IMAGE, list, BOOT_PROFILE)?;
+    let disk = std::env::temp_dir().join(format!("stafeto-cp-close-{}.img", crate::unique_id()));
+    let result: Result<(), String> = (|| {
+        qemu::store_file(&disk, DISK_BYTES, true)?;
+        boot(&kernel, &image, &disk, |run| {
+            run.send("echo source >/data/from; cat /data/.refuse-close")?;
+            run.expect("# ", DIALOG_STEP)?;
+            run.send("cp /data/from /data/to; echo \"cp=$?\"")?;
+            let want = if broken { "cp=0" } else { "cp=1" };
+            if !broken {
+                run.expect("cp: error writing to '/data/to': I/O error", DIALOG_STEP)?;
+            }
+            run.expect_line("the status of cp", |l| l.trim() == want, DIALOG_STEP)?;
+            run.expect("# ", DIALOG_STEP)
+        })
+        .map(drop)
+    })();
+    let _ = std::fs::remove_file(&disk);
+    result
+}
+
 const ESC: &[u8] = b"\x1b";
 
 /// "privet mir" in Cyrillic (the repository holds no Cyrillic letter, so the escapes).
@@ -187,7 +226,8 @@ fn boot(
         line.contains("process fault:")
             || line.contains("KERNEL PANIC")
             || line.contains("out of memory")
-            || line.contains("I/O error")
+            // The error of `cp` that its row asks for.
+            || (line.contains("I/O error") && !line.starts_with("cp: error writing to"))
     }) {
         return Err("vi dialog faulted".into());
     }
@@ -238,5 +278,9 @@ pub fn vi_dialog() -> Result<(), String> {
     let _ = std::fs::remove_file(&disk);
     result?;
     println!("vi-dialog: saved and read back ok");
+    cp_close(false)?;
+    println!("vi-dialog: cp of a copy the disk refuses at close ends with an error ok");
+    cp_close(true)?;
+    println!("vi-dialog: break-datafs-close-answer is caught by the status of cp");
     Ok(())
 }

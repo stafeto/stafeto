@@ -63,11 +63,10 @@ enum Admission {
 
 /// Admission and backend selection share one table lock.
 pub(crate) fn close(fd: u32) -> Result<(), i32> {
-    let result = operation(fd, None, false).map(|_| ());
-    if result.is_ok() {
-        crate::epoll::closed(fd);
-    }
-    result
+    let (_, released) = operation(fd, None, false)?;
+    // The number went, whatever the release of what it named answered.
+    crate::epoll::closed(fd);
+    released
 }
 pub(crate) fn replace(
     source: u32,
@@ -75,23 +74,21 @@ pub(crate) fn replace(
     flags: Option<DescriptorFlags>,
 ) -> Result<u32, i32> {
     crate::shared::ensure_page_for(target);
-    let result = operation(target, Some((source, flags)), false);
-    if result.is_ok() {
-        // The number names another descriptor now: the records of the old go.
-        crate::epoll::closed(target);
-    }
-    result
+    let (number, released) = operation(target, Some((source, flags)), false)?;
+    // The number names another descriptor now: the records of the old go.
+    crate::epoll::closed(target);
+    released.map(|()| number)
 }
 /// An implementation-owned descriptor must publish cleanup before its caller
 /// releases signal deferral. Retry only Full, never a post-admission error.
 pub(crate) fn close_owned(fd: u32) -> Result<(), i32> {
-    operation(fd, None, true).map(|_| ())
+    operation(fd, None, true)?.1
 }
 fn operation(
     fd: u32,
     replacement: Option<(u32, Option<DescriptorFlags>)>,
     wait_for_admission: bool,
-) -> Result<u32, i32> {
+) -> Result<(u32, Result<(), i32>), i32> {
     let owner = crate::relibc::open_owner()
         .ok()
         .and_then(|owner| OwnerToken::new(owner).ok());
@@ -156,16 +153,21 @@ fn operation(
                 // Only this admitted continuation may infer success after an exact
                 // helper retires the confirmed record, including a delayed reply.
                 if first_turn(token, transport, snapshot, asked)? {
-                    return Ok(number);
+                    return Ok((number, Ok(())));
                 }
                 drive(token)?;
-                return Ok(number);
+                return Ok((number, Ok(())));
             }
             Admission::Pending(token) => drive(token)?,
             Admission::Open(token) => crate::open_driver::wait_pending(token)?,
             Admission::Legacy(number, transport, release) => {
-                transport.release(release).map_err(crate::error)?;
-                return Ok(number);
+                let data = matches!(release, Some(Target::Data(_)));
+                let released = match transport.release(release) {
+                    // `dup2` cannot fail once the number names the new descriptor.
+                    Err(_) if data && replacement.is_some() => Ok(()),
+                    other => other.map_err(crate::error),
+                };
+                return Ok((number, released));
             }
             Admission::Full => {
                 if !help_once() {

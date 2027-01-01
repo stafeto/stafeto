@@ -74,6 +74,10 @@ break-cancel-masks-error = []
 break-posix-cache-skip-live = []
 break-posix-cache-fork = []
 break-posix-cache-exec = []
+# Deliberate breakage (cargo xtask data-posix cache-breaks): `close` of a file of the data volume
+# drops the answer of its last sync.
+break-posix-close-dropped = []
+break-posix-close-unmarked = ["posix-fs/break-posix-close-unmarked"]
 # Deliberate break (`cargo xtask posix-resources breaks`): a spawn or exec refuses arguments and
 # environment above 64 KiB, as before ARG_MAX was 128 KiB.
 break-arg-max-64k = []

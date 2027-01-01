@@ -1596,6 +1596,23 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     {
                         REFUSE_FLUSH.store(true, Release);
                     }
+                    // The flush of the next CLOSE fails, for a probe whose program makes commits
+                    // of its own before it closes.
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 12
+                        && u16::from_le_bytes([request[0], request[1]]) == 1
+                        && request.ends_with(b"/.refuse-close")
+                    {
+                        REFUSE_AT_CLOSE.store(true, Release);
+                    }
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 2
+                        && u16::from_le_bytes([request[0], request[1]])
+                            == proto_data::Method::Close.number()
+                        && REFUSE_AT_CLOSE.swap(false, core::sync::atomic::Ordering::AcqRel)
+                    {
+                        REFUSE_FLUSH.store(true, Release);
+                    }
                     // The probe of a clean stop: the volume is put away as at the stop of init (the
                     // window is saved and the volume unmounted) and the service ends with the exit
                     // code 1, so that init starts it again.
@@ -2646,6 +2663,10 @@ fn stop_decision() -> Drain {
 /// The next flush of the disk fails (`probe-restart`).
 #[cfg(feature = "probe-restart")]
 static REFUSE_FLUSH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The flush of the next CLOSE fails (`probe-restart`).
+#[cfg(feature = "probe-restart")]
+static REFUSE_AT_CLOSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The first change of the mount has told its reads (`probe-restart`).
 #[cfg(feature = "probe-restart")]
