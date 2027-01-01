@@ -1326,7 +1326,7 @@ fn install(
                 .map_err(|_| EIO);
             let adopted = match (pass, kind) {
                 (Ok(pass), KIND_NET) => crate::net::adopt(pass, kept),
-                (Ok(pass), KIND_DATA) => crate::data::adopt(pass, cloexec, false, None),
+                (Ok(pass), KIND_DATA) => crate::data::adopt(pass, cloexec, false),
                 (Ok(pass), KIND_RAM) => crate::ram_pass::adopt(pass, cloexec, false),
                 (Ok(pass), _) => {
                     drop(pass);
