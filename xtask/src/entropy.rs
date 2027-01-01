@@ -464,7 +464,7 @@ static RANDOM_PROGRAMS_STEPS: [ImageProgram; 9] = random_programs(&["steps"], &[
 static RANDOM_BREAK_PROGRAMS: [ImageProgram; 9] = random_programs(&[], &["break-at-random"]);
 
 /// The lines of the C probe, each a check that passed.
-const RANDOM_LINES: [&str; 29] = [
+const RANDOM_LINES: [&str; 31] = [
     "posix-random: the start waited for the first seed, so getrandom with GRND_NONBLOCK gave every byte in main",
     "posix-random: getentropy with another inside a handler",
     "posix-random: a pipe read went on after another inside a handler",
@@ -482,6 +482,8 @@ const RANDOM_LINES: [&str; 29] = [
     "posix-random: arc4random, arc4random_buf and arc4random_uniform",
     "posix-random: mkstemp gave",
     "posix-random: crypt drew the salts",
+    "posix-random: crypt takes the stored hashes of every family and refuses a wrong password",
+    "posix-random: with a full heap of",
     "posix-random: a device descriptor crosses posix_spawn, FD_CLOEXEC closes it",
     "posix-random: a device descriptor crosses fork, the bytes of parent and child differ",
     "posix-random: AT_RANDOM gave 16 bytes to each of two programs, they differ and are not zero",
@@ -1083,7 +1085,30 @@ pub fn random_breaks() -> Result<(), String> {
     Ok(())
 }
 
-fn random_run(machine: &qemu::Machine, steps: bool) -> Result<Vec<String>, String> {
+/// `cargo xtask posix-random crypt-break`: relibc's crypt takes the hash of a stored string as
+/// part of the salt (`break-crypt-stored-hash`, a local clone, stafeto#1843), and the probe names
+/// the stored `$7$` and `$8$` hashes that refuse their password.
+pub fn random_crypt_break(machine: &qemu::Machine) -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
+        return Err("posix-random crypt-break needs STAFETO_RELIBC_LOCAL".to_owned());
+    }
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-crypt-stored-hash") };
+    let output = random_boot(machine, false);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
+    let output = output?;
+    for family in ["$7$", "$8$"] {
+        let refused = format!("posix-random: crypt refused the right password of {family}");
+        qemu::expect_marker(&output, &refused)?;
+    }
+    qemu::expect_marker(&output, "init: posix-random ended: exit code 20")?;
+    println!("posix-random crypt-break: break-crypt-stored-hash is caught");
+    Ok(())
+}
+
+/// One boot of the probe's image to the end of the probe.
+fn random_boot(machine: &qemu::Machine, steps: bool) -> Result<qemu::Outcome, String> {
     crate::relibc()?;
     let kernel = build(Variant::KeepPieces)?;
     let programs: &[ImageProgram] = if steps {
@@ -1098,7 +1123,11 @@ fn random_run(machine: &qemu::Machine, steps: bool) -> Result<Vec<String>, Strin
         cmd.args(qemu::ICOUNT);
     }
     const ENDS: &str = "init: posix-random ended: ";
-    let output = run_until(cmd, crate::BOOT_TIMEOUT, Some(ENDS), &kernel.elf)?;
+    run_until(cmd, crate::BOOT_TIMEOUT, Some(ENDS), &kernel.elf)
+}
+
+fn random_run(machine: &qemu::Machine, steps: bool) -> Result<Vec<String>, String> {
+    let output = random_boot(machine, steps)?;
     for line in RANDOM_LINES {
         qemu::expect_marker(&output, line)?;
     }

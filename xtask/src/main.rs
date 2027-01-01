@@ -5462,6 +5462,9 @@ fn main() {
             }),
             Some(_) => Err("input-probe [--hvf]".to_owned()),
         },
+        Some("posix-random") if args[1..] == ["crypt-break"] => {
+            entropy::random_crypt_break(&qemu::VIRT)
+        }
         Some("posix-random") => entropy::random_probe(&qemu::VIRT),
         Some("posix-random-steps") => entropy::random_steps(),
         Some("posix-random-restart") => entropy::random_restart(),
