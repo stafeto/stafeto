@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! `cargo xtask layer-slow-disk [late|never|restart|breaks]` (stafeto#1839): the full layered image of EC2
+//! `cargo xtask layer-slow-disk [late|never|restart|breaks|breaks restart]` (stafeto#1839): the full layered image of EC2
 //! beside a data disk that takes long. Through the whole wait no service is taken for silent, the
 //! machine does not reset, and the shell comes up.
 //!
@@ -21,11 +21,11 @@
 //!   the services that wait connect to the new instance and use the volume.
 //! * `breaks`: the layer service, then the host key service, makes the call that the search holds
 //!   first (`break-layerd-call-first`, `break-datakey-call-first`) beside the failing disk: it is
-//!   silent, and the run must say so. Then each does not connect again
-//!   (`break-layerd-no-reconnect`, `break-datakey-no-reconnect`) and the boot has no volume.
-//!   The instance of the layer service that follows makes a held call after READY
-//!   (`break-layerd-stray-call`), and a wait after a served root keeps its cap
-//!   (`break-layerd-cap-after-root`, a host test).
+//!   silent, and the run must say so. The instance of the layer service that follows the one which
+//!   gave up makes a held call after READY (`break-layerd-stray-call`).
+//! * `breaks restart`: each of the two does not connect again (`break-layerd-no-reconnect`,
+//!   `break-datakey-no-reconnect`) and the boot has no volume; a wait after a served root keeps its
+//!   cap (`break-layerd-cap-after-root`, a host test).
 
 use crate::net_try::{self, DATA_SERIAL};
 use crate::{ImageProgram, efi, probe_kernel, qemu};
@@ -357,6 +357,14 @@ fn breaks() -> Result<(), String> {
         let e = crate::caught::probe(result, feature, &format!("init: {name} went silent"))?;
         println!("layer-slow-disk breaks: {feature} is caught ({e})");
     }
+    let stray =
+        with_disk(|dir, data| never(dir, data, &[("layerd", &["break-layerd-stray-call"])]));
+    let e = crate::caught::probe(stray, "break-layerd-stray-call", "init: layerd went silent")?;
+    println!("layer-slow-disk breaks: break-layerd-stray-call is caught ({e})");
+    Ok(())
+}
+
+fn breaks_restart() -> Result<(), String> {
     for (package, feature, words) in [
         (
             "layerd",
@@ -374,10 +382,6 @@ fn breaks() -> Result<(), String> {
         let e = crate::caught::probe(result, feature, words)?;
         println!("layer-slow-disk breaks: {feature} is caught ({e})");
     }
-    let stray =
-        with_disk(|dir, data| never(dir, data, &[("layerd", &["break-layerd-stray-call"])]));
-    let e = crate::caught::probe(stray, "break-layerd-stray-call", "init: layerd went silent")?;
-    println!("layer-slow-disk breaks: break-layerd-stray-call is caught ({e})");
     crate::caught::host_break(
         &[
             "-p",
@@ -413,6 +417,7 @@ pub fn command(arg: Option<&str>) -> Result<(), String> {
             "a data file service that ends in its start is waited for again"
         }
         Some("breaks") => return breaks(),
+        Some("breaks restart") => return breaks_restart(),
         Some(other) => return Err(format!("layer-slow-disk: unknown argument {other:?}")),
     };
     println!("layer-slow-disk: {said}: ok");

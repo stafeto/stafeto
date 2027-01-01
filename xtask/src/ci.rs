@@ -475,7 +475,7 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 38] = [
+const NET_NAMED: [&str; 33] = [
     "debug-probe ends",
     "debug-probe lldb",
     "debug-probe refusals",
@@ -484,11 +484,6 @@ const NET_NAMED: [&str; 38] = [
     "debug-serial",
     "layer-cli",
     "layer-cli breaks",
-    "layer-slow-disk",
-    "layer-slow-disk late",
-    "layer-slow-disk never",
-    "layer-slow-disk restart",
-    "layer-slow-disk breaks",
     "posix-net",
     "posix-net steps",
     "fstack-probe",
@@ -770,11 +765,12 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-names-probe", 28),
     ("layer-names-probe steps", 18),
     ("layer-names-probe breaks", 79),
-    ("layer-slow-disk", 190),
-    ("layer-slow-disk late", 70),
-    ("layer-slow-disk never", 100),
-    ("layer-slow-disk restart", 40),
-    ("layer-slow-disk breaks", 160),
+    ("layer-slow-disk", 200),
+    ("layer-slow-disk late", 140),
+    ("layer-slow-disk never", 130),
+    ("layer-slow-disk restart", 95),
+    ("layer-slow-disk breaks", 270),
+    ("layer-slow-disk breaks restart", 85),
     ("layer-steps", 217),
     ("layer-steps walk", 111),
     ("layer-steps walk break posix-walking-no-retry", 90),
@@ -3435,11 +3431,6 @@ mod tests {
         assert_eq!(
             net,
             [
-                "layer-slow-disk",
-                "layer-slow-disk late",
-                "layer-slow-disk never",
-                "layer-slow-disk restart",
-                "layer-slow-disk breaks",
                 "layer-cli",
                 "layer-cli breaks",
                 "net-probe",
