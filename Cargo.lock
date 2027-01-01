@@ -2894,6 +2894,7 @@ dependencies = [
  "proto-clock",
  "proto-entropy",
  "proto-process",
+ "proto-wire",
  "rt",
 ]
 

@@ -19,8 +19,8 @@
 //!
 //! `cargo xtask user-flood` boots the flood. `cargo xtask user-flood timer` boots the rest: the
 //! lateness of a timer with no thread at 40; the process and clock services hung from a timer of
-//! their own; and an allowance of 4 (`break-init-allowance-four`), which must be passed. The end
-//! of an aborted exec under a flood has no boot yet (stafeto#1855).
+//! their own; an allowance of 4 (`break-init-allowance-four`), which must be passed; and the end
+//! of an aborted exec under a flood (`abort`, stafeto#1855).
 
 use std::time::Duration;
 
@@ -38,8 +38,11 @@ const UNBOUND_IMAGE: &str = "boot-user-flood-unbound.img";
 const CLEANUP_IMAGE: &str = "boot-user-flood-cleanup-level.img";
 const HUNG_IMAGE: &str = "boot-user-flood-hung.img";
 const HUNG_BREAK_IMAGE: &str = "boot-user-flood-hung-unbound.img";
+const ABORT_IMAGE: &str = "boot-user-flood-abort.img";
+const ABORT_KEPT_IMAGE: &str = "boot-user-flood-abort-no-kill.img";
+const ABORT_LEVEL_IMAGE: &str = "boot-user-flood-abort-at-level.img";
 /// The boot images of the probe, which get the files of the board's shell image.
-pub const IMAGES: [&str; 7] = [
+pub const IMAGES: [&str; 10] = [
     IMAGE,
     BREAK_IMAGE,
     TIMER_IMAGE,
@@ -47,6 +50,9 @@ pub const IMAGES: [&str; 7] = [
     CLEANUP_IMAGE,
     HUNG_IMAGE,
     HUNG_BREAK_IMAGE,
+    ABORT_IMAGE,
+    ABORT_KEPT_IMAGE,
+    ABORT_LEVEL_IMAGE,
 ];
 const TIMEOUT: Duration = Duration::from_secs(400);
 const OVER: &str = "user-flood: victim done";
@@ -394,7 +400,128 @@ pub fn timer() -> Result<(), String> {
     crate::bash_build()?;
     timer_boots()?;
     hung_boot()?;
-    allowance_break()
+    allowance_break()?;
+    abort_row()
+}
+
+/// The end of an aborted exec under the flood, in us after ExecAbort: at most this many times
+/// what it takes on the quiet machine, and at least this long. The teardown shares level 32 with
+/// the cleanup of the flood, so it is slow there (0.65 s against 7 ms when the row was made); a
+/// teardown below that level waits for the end of the flood, 7 s.
+const ABORT_QUIET_TIMES: u64 = 200;
+const ABORT_FLOOR_US: u64 = 2_000_000;
+
+/// The boot of the role `abort` of tests/user-flood on a process service with `posix`: its
+/// lines, with the steps of the service, which say how each wait for pages ended.
+fn abort_lines(name: &'static str, posix: &[&'static str]) -> Result<Vec<String>, String> {
+    let mut programs = programs().to_vec();
+    programs[0].3 = &["table-pi5", "pi5-qemu", "pi5-user-abort"];
+    for p in &mut programs {
+        if p.1 == "posix-process-service" {
+            let mut own = p.3.to_vec();
+            own.push("steps");
+            own.extend_from_slice(posix);
+            p.3 = own.leak();
+        }
+    }
+    let programs: &'static [ImageProgram] = programs.leak();
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let outcome = qemu::on_cpus(CPUS, || {
+        let mut cmd = qemu::command(&qemu::VIRT_V3, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        qemu::run_until(cmd, TIMEOUT, Some("user-flood: abort over"))
+    })?;
+    Ok(outcome.lines)
+}
+
+/// The verdict of the role `abort`: the channel of the new process's loader says PEER_CLOSED
+/// within the limit taken from the quiet run, while the flood goes on, and no wait for the pages
+/// of an ended process gave up.
+fn aborted(lines: &[String]) -> Result<String, String> {
+    if let Some(late) = lines.iter().find(|l| l.contains("ended by deadline")) {
+        return Err(format!("a wait for pages gave up: {late}"));
+    }
+    let said = lines
+        .iter()
+        .find(|l| l.contains("user-flood: aborted exec: "))
+        .ok_or("no line of the aborted exec")?;
+    let words: Vec<&str> = said.split_whitespace().collect();
+    let [
+        _,
+        _,
+        _,
+        _,
+        _,
+        quiet,
+        "us",
+        "quiet,",
+        flood,
+        "us",
+        "under",
+        "the",
+        "flood,",
+        left,
+        "ms",
+        "of",
+        "the",
+        "flood",
+        "left",
+    ] = words[..]
+    else {
+        return Err(format!("a line of another form: {said:?}"));
+    };
+    let number = |w| number(w).ok_or_else(|| format!("no number in {said:?}"));
+    let (quiet, flood, left) = (number(quiet)?, number(flood)?, number(left)?);
+    let limit = quiet.saturating_mul(ABORT_QUIET_TIMES).max(ABORT_FLOOR_US);
+    if quiet == u64::MAX {
+        return Err("the aborted exec did not end on the quiet machine".to_owned());
+    }
+    if flood > limit || left == 0 {
+        return Err(format!(
+            "the aborted exec did not end under the flood within {limit} us: {said}"
+        ));
+    }
+    Ok(format!(
+        "the aborted exec ended in {flood} us under the flood ({quiet} us quiet, at most {limit} us)"
+    ))
+}
+
+/// `cargo xtask user-flood abort`, part of `timer`.
+pub fn abort_row() -> Result<(), String> {
+    crate::relibc()?;
+    crate::busybox_build()?;
+    crate::nano_build()?;
+    crate::bash_build()?;
+    let lines = abort_lines(ABORT_IMAGE, &[])?;
+    let said =
+        aborted(&lines).map_err(|e| format!("{TIMING_MARK}user-flood {ABORT_IMAGE}: {e}"))?;
+    println!("user-flood: {said}");
+    Ok(())
+}
+
+/// The deliberate breaks of the end of an aborted exec, part of `breaks`: the new process is not
+/// killed (the channel never closes, on the quiet machine too), or killed at the level of the
+/// process (it closes on the quiet machine alone).
+pub fn abort_breaks() -> Result<(), String> {
+    crate::relibc()?;
+    for (image, feature) in [
+        (ABORT_KEPT_IMAGE, "break-abort-no-kill"),
+        (ABORT_LEVEL_IMAGE, "break-abort-kill-at-level"),
+    ] {
+        let lines = abort_lines(image, &[feature])?;
+        match aborted(&lines) {
+            Err(e) if e.contains("did not end") => {
+                println!("user-flood: {image} failed as it must: {e}");
+            }
+            other => {
+                return Err(format!(
+                    "{TIMING_MARK}user-flood: {feature} was not caught: {other:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A boot of the breaks: its image, the features its programs add, the kernel when it is not
@@ -536,7 +663,8 @@ pub fn breaks() -> Result<(), String> {
             );
         }
     }
-    hung_break()
+    hung_break()?;
+    abort_breaks()
 }
 
 /// The time between two feeds at most after a service hangs, in ms, and the time the feed must

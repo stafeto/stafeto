@@ -4931,6 +4931,8 @@ fn main() {
             None => user_flood::run(&args[1..]),
             Some("breaks") => user_flood::breaks(),
             Some("timer") => user_flood::timer(),
+            Some("abort") => user_flood::abort_row(),
+            Some("abort-breaks") => user_flood::abort_breaks(),
             Some(other) => Err(format!("user-flood: unknown argument {other:?}")),
         },
         Some("watch-slow") => match args.get(1).map(String::as_str) {

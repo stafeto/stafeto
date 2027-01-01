@@ -1979,7 +1979,7 @@ impl Processes {
             }
             proto_process::IMAGE_DETACH if r.handles.is_empty() => {
                 self.images.detach(&key, child);
-                self.reap_images(child, false);
+                self.reap_images(child, self.payer(child), false);
                 self.wake_loaders();
                 Answer::Status(Status::Ok)
             }
@@ -4630,6 +4630,7 @@ impl Processes {
         record.base_ticks = 0;
         record.base_kernel = 0;
         let level = record.level;
+        let replaced = record.label.raw_at(record.image);
         record.image = image;
         record.image_pages = image_pages;
         record.process_quota = record.quota;
@@ -4650,7 +4651,7 @@ impl Processes {
         // The entries of the image it replaced it uses no more; those of
         // the new image it joined are its own now.
         self.images.commit(index);
-        self.reap_images(index, false);
+        self.reap_images(index, replaced, false);
         self.wake_sharers();
         self.timers.clear(index as u8, false);
         if let Some(page) = self.pages.page(index) {
@@ -4796,8 +4797,10 @@ impl Processes {
     fn abort_load(&mut self, child: usize, status: Status) {
         // What the load joined in the table of images, and the object it
         // made, go with it.
+        // Their pages are charged to the new process of an exec, and to the
+        // record's process of any other load.
         self.images.abort(child);
-        self.reap_images(child, false);
+        self.reap_images(child, self.payer(child), false);
         self.wake_loaders();
         #[cfg(feature = "image-probe")]
         let place = self.free_observed_loader(child, Terminal::Aborted);
@@ -4811,7 +4814,15 @@ impl Processes {
             // An exec's new process goes, at the service's level of cleanup: its quota comes
             // from the same pool as a child's, and the record keeps its old one.
             if let Some(incoming) = place.held.incoming {
-                let _ = sys::process_kill(&incoming);
+                // Deliberate breakages (`cargo xtask user-flood abort-breaks`,
+                // stafeto#1855): the new process is left as it is, or its teardown
+                // runs at the level of the process and starves under a flood.
+                if cfg!(feature = "break-abort-kill-at-level") {
+                    let level = self.records.get(child).map_or(1, |r| r.level);
+                    let _ = sys::process_kill_at(&incoming, level);
+                } else if !cfg!(feature = "break-abort-no-kill") {
+                    let _ = sys::process_kill(&incoming);
+                }
                 return;
             }
         }
@@ -5125,7 +5136,7 @@ impl Processes {
             .map_or(0, |place| place.image_pages);
         if !fork {
             self.images.commit(child);
-            self.reap_images(child, false);
+            self.reap_images(child, self.payer(child), false);
             self.wake_loaders();
         }
         if !fork {
@@ -5751,9 +5762,8 @@ impl Service<0> for Processes {
         // reaper, and its end waits for them (`reaped`); with none to close
         // the end goes on at once.
         self.images.drop_user(index);
-        let handed = self.reap_images(index, true);
+        let handed = self.reap_images(index, self.payer(index), true);
         if handed > 0 {
-            self.reaping[index] = handed as u8;
             self.reaping_image[index] = image;
             return;
         }
@@ -5777,25 +5787,43 @@ impl Processes {
         }
     }
 
+    /// The number of the process that pays for the objects of the load or the
+    /// image of the record in `index`, never used again: the new process of an
+    /// exec in flight, or else the record's own.
+    fn payer(&self, index: usize) -> u64 {
+        let Some(record) = self.records.get(index) else {
+            return 0;
+        };
+        let image = self
+            .loaders
+            .of(index)
+            .and_then(|slot| self.loaders.get(slot))
+            .filter(|place| place.held.incoming.is_some())
+            .map_or(record.image, |place| place.image);
+        record.label.raw_at(image)
+    }
+
     /// The objects of the images that went out of the table (`Images::
-    /// take_freed`) go to the reaper at the base level of the record in
-    /// `index`; the loop closes one itself when the thread has no place or
-    /// did not start. Gives the count handed over, which is `exit` when the
-    /// record's end waits for them.
-    fn reap_images(&mut self, index: usize, exit: bool) -> usize {
+    /// take_freed`) go to the reaper, named by the number `payer` of the
+    /// process that pays for them; the loop closes one itself when the thread
+    /// has no place or did not start. Gives the count of the objects the end of
+    /// the record waits for, which `exit` starts.
+    fn reap_images(&mut self, index: usize, payer: u64, exit: bool) -> usize {
         let (level, child) = self.records.get(index).map_or((1, 0), |r| {
             (r.level, if exit { r.process.raw().0 } else { 0 })
         });
-        let mut handed = 0;
         while let Some(memory) = self.images.take_freed() {
             let Some(wake) = self.reaper_wake.as_ref() else {
                 continue;
             };
-            if reaper::give(wake, memory, child, level, index, exit).is_ok() {
-                handed += 1;
-            }
+            // A refused object is closed here, by its drop.
+            let _ = reaper::give(wake, memory, payer, child, level, index, exit);
         }
-        handed
+        // An object of the same process given before joins the end.
+        if exit || self.reaping[index] > 0 {
+            self.reaping[index] = reaper::exits(index) as u8;
+        }
+        usize::from(self.reaping[index])
     }
 
     /// The thread of the reaper ended: no more objects go to it, the loop closes

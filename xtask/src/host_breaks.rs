@@ -1411,6 +1411,10 @@ pub(crate) fn nvme_breaks() -> Result<(), String> {
     Ok(())
 }
 
+/// The deliberate breaks of the wait of the process service for the pages of an ended process
+/// (stafeto#1860), run beside the breaks of `Method::Debug` on the same package.
+const REAPER_BREAKS: [&str; 2] = ["break-reaper-number-zero", "break-reaper-wait-exit-only"];
+
 /// The deliberate breaks of the rules of `Method::Debug` (`cargo xtask debug-rule-breaks`): each
 /// leaves out one rule of `posix_process_service::debug`. Each row: the feature, the test that
 /// must fail, words of its failure.
@@ -1530,6 +1534,12 @@ pub(crate) fn debug_rule_breaks() -> Result<(), String> {
     for (feature, test, words) in DEBUG_RULE_BREAKS {
         let args = ["-p", PACKAGE, "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;
+        println!("debug-rule-breaks: {feature} is caught by {test}");
+    }
+    for feature in REAPER_BREAKS {
+        let test = "reaping::tests::the_last_object_of_a_process_waits_once_any_was_for_its_end";
+        let args = ["-p", PACKAGE, "--lib", "--features", feature];
+        caught::host_break(&args, test, "failed")?;
         println!("debug-rule-breaks: {feature} is caught by {test}");
     }
     for (package, feature, test) in SERIAL_BREAKS {

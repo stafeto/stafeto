@@ -91,27 +91,34 @@ pub fn start(
     Ok(wake)
 }
 
-/// Gives the thread `memory` to close, freed by a process of `level`, for the
-/// record `record`
-/// (`exit`: its end waits for it, and `child` is the handle of its process,
-/// whose memory account the thread watches until the pages are back). The
-/// object comes back when no place is free or the thread could not be told.
+/// Gives the thread `memory` to close, freed by a process of `level` and
+/// charged to the process of `number`, for the record `record` (`exit`: its
+/// end waits for it, and `child` is the handle of its process, whose memory
+/// account the thread watches until the pages are back). The object comes back
+/// when no place is free or the thread could not be told.
+#[allow(clippy::too_many_arguments)]
 pub fn give(
     wake: &Handle<Channel>,
     memory: Handle<Memory>,
+    number: u64,
     child: u64,
     level: u8,
     record: usize,
     exit: bool,
 ) -> Result<(), Handle<Memory>> {
     let raw = memory.into_raw().0;
-    let Some(place) = PLACES.give(raw, child, level, record, exit) else {
+    let Some(place) = PLACES.give(raw, number, child, level, record, exit) else {
         return Err(Handle::from_raw(abi::Handle(raw)));
     };
     if sys::notify(wake, 1 << place).is_err() {
         return Err(Handle::from_raw(abi::Handle(PLACES.undo(place))));
     }
     Ok(())
+}
+
+/// The objects not taken yet that the end of the record waits for.
+pub fn exits(record: usize) -> usize {
+    PLACES.exits(record)
 }
 
 /// A place the thread is done with: the record it was given for and whether
@@ -204,9 +211,10 @@ fn close(place: usize, nap: Option<&Nap>, waits: &Handle<Channel>, told: &mut u6
     }
     // Only the last object of a process waits for its pages: the account of
     // the process holds the others' pages until they are closed too.
-    let more = PLACES.another_open(place, work.child);
-    if let (Some(nap), true, false) = (nap, work.child != 0, more) {
-        settle(nap, place, work.child, waits, told);
+    let more = PLACES.another_open(place);
+    let child = PLACES.child(place);
+    if let (Some(nap), true, false) = (nap, child != 0, more) {
+        settle(nap, place, child, waits, told);
     }
     PLACES.finish(place);
     if cfg!(feature = "break-reaper-level-by-process") {
@@ -248,7 +256,7 @@ fn settle(nap: &Nap, place: usize, process: u64, waits: &Handle<Channel>, told: 
             why = "drained";
             break;
         }
-        if PLACES.another_open(place, process) {
+        if PLACES.another_open(place) {
             why = "another";
             break;
         }

@@ -158,6 +158,8 @@ break-init-allowance-four = []
 # image of the Raspberry Pi 5 on QEMU with the flood program and its victim.
 pi5-user-timer = ["pi5-user-flood"]
 pi5-user-flood = []
+# The program of the flood ends an exec of its own under a flood (xtask user-flood timer).
+pi5-user-abort = ["pi5-user-flood"]
 # The probe of the policy for a silent service on the image kind of AWS (xtask never-policy).
 table-never-policy = []
 table-cycle = []
