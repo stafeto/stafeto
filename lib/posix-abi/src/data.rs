@@ -83,7 +83,9 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 pub use posix_fs::data::RawIov;
 use posix_fs::data::{self as pure, errno_of};
-use posix_fs::written::{CloseReply, Written, close_reply, close_result, may_stay_open};
+use posix_fs::written::{
+    Change, CloseReply, Mark, Written, close_reply, close_result, may_stay_open,
+};
 use posix_fs::{DataTarget, FsError, Target};
 use proto_data as p;
 use proto_wire::{HEADER_LEN, Reader, Status, Writer};
@@ -716,33 +718,23 @@ fn release_held(
     }
 }
 
-/// A request that changes a file or makes its writes durable.
-#[derive(Clone, Copy, PartialEq)]
-enum Change {
-    Sync,
-    Truncate,
-    /// A part of a large write with more to come: not durable when it answers, O_SYNC or not.
-    Part,
-    /// A request that ends a write: with O_SYNC its good answer says the file is durable.
-    End,
-}
-
 /// What `request` changes, and the handle, the word after the header.
-fn change_of(request: &[u8]) -> Option<(Change, u32)> {
+fn change_of(request: &[u8]) -> Option<(Change, u32, bool)> {
     use p::Method as M;
     let word = |at: usize| Some(u32::from_le_bytes(*request.get(at..)?.first_chunk()?));
     let method = u16::from_le_bytes(*request.first_chunk()?);
     // The flags of a part: after the handle, the count and, at a position, the offset.
     let part = |at: usize| match word(HEADER_LEN + at) {
-        Some(flags) if flags & p::MORE != 0 => Change::Part,
-        _ => Change::End,
+        Some(flags) if flags & p::MORE != 0 => (Change::Part, true),
+        _ => (Change::End, true),
     };
-    let change = if method == M::Fsync.number() {
-        Change::Sync
+    // Whether the request is a part of a large write, whose answer has flags.
+    let (change, parted) = if method == M::Fsync.number() {
+        (Change::Sync, false)
     } else if method == M::Truncate.number() {
-        Change::Truncate
+        (Change::Truncate, false)
     } else if method == M::Write.number() || method == M::Pwrite.number() {
-        Change::End
+        (Change::End, false)
     } else if method == M::WriteFrom.number() {
         part(12)
     } else if method == M::PwriteFrom.number() {
@@ -750,68 +742,29 @@ fn change_of(request: &[u8]) -> Option<(Change, u32)> {
     } else {
         return None;
     };
-    Some((change, word(HEADER_LEN)?))
+    Some((change, word(HEADER_LEN)?, parted))
 }
 
-/// The mark of a request that changes a file or makes its writes durable, while it is under way
-/// (`posix_fs::written`). The mark is set again when it goes, with no look at the answer, unless
-/// the request ended otherwise: on the stack a few bytes, where an answer holds a whole message.
-struct Marked {
-    handle: u32,
-    change: Change,
-    /// A write set the mark itself.
-    set: bool,
-    /// The mark is to be set at the end.
-    again: bool,
+/// The mark of `request` while it is under way (`posix_fs::written::Mark`), and whether it is a
+/// part of a large write.
+fn mark_of(request: &[u8]) -> Option<(Mark<'static>, bool)> {
+    let (change, handle, parted) = change_of(request)?;
+    if ((cfg!(feature = "break-posix-truncate-synced") && change == Change::Truncate)
+        || (cfg!(feature = "break-posix-part-synced") && change == Change::Part))
+        && WRITTEN.synchronous(handle)
+    {
+        return None;
+    }
+    Some((Mark::before(&WRITTEN, change, handle), parted))
 }
 
-impl Marked {
-    fn before(request: &[u8]) -> Option<Marked> {
-        let (change, handle) = change_of(request)?;
-        if ((cfg!(feature = "break-posix-truncate-synced") && change == Change::Truncate)
-            || (cfg!(feature = "break-posix-part-synced") && change == Change::Part))
-            && WRITTEN.synchronous(handle)
-        {
-            return None;
-        }
-        let sync = change == Change::Sync;
-        // A sync that fails gives back the mark it took.
-        let again = sync && WRITTEN.syncing(handle);
-        let set = !sync && WRITTEN.wrote(handle);
-        Some(Marked {
-            handle,
-            change,
-            set,
-            again,
-        })
-    }
-
-    fn answered(&mut self) {
-        self.again = match self.change {
-            Change::Sync => false,
-            Change::End if WRITTEN.synchronous(self.handle) => {
-                WRITTEN.syncing(self.handle);
-                false
-            }
-            _ => true,
-        };
-    }
-
-    /// A description of an instance before: a write changed nothing. Any other failure may have
-    /// changed a part of the file.
-    fn stale(&mut self) {
-        if self.set {
-            WRITTEN.syncing(self.handle);
-        }
-    }
-}
-
-impl Drop for Marked {
-    fn drop(&mut self) {
-        if self.again {
-            WRITTEN.wrote(self.handle);
-        }
-    }
+/// Whether the answer of a part (the count, then the flags) says that its lease had lapsed.
+fn lapsed(answer: &Answer) -> bool {
+    answer
+        .bytes
+        .get(4..)
+        .and_then(|rest| rest.first_chunk())
+        .is_some_and(|flags| u32::from_le_bytes(*flags) & p::LAPSED != 0)
 }
 
 /// `call_status` for a part of a large call. With `held`, the entries of signal handlers are
@@ -833,7 +786,7 @@ fn call_held(
     let mut reborn = false;
     let mut tries = 0;
     let mut last_walk_wait: Option<u64> = None;
-    let mut mark = Marked::before(request);
+    let mut mark = mark_of(request);
     let closing = request.starts_with(&p::Method::Close.number().to_le_bytes());
     // An operation with no EINTR in POSIX waits for a service to its end at any handler.
     let firm = !p::has_eintr(request);
@@ -920,8 +873,8 @@ fn call_held(
                 len: bytes.len() - 4,
             };
             answer.bytes[..bytes.len() - 4].copy_from_slice(&bytes[4..]);
-            if let Some(mark) = &mut mark {
-                mark.answered();
+            if let Some((mark, parted)) = &mut mark {
+                mark.answered(*parted && lapsed(&answer));
             }
             return Ok(answer);
         }
@@ -935,8 +888,10 @@ fn call_held(
             continue;
         }
         // A program cannot call `close` again, so a CLOSE waits for the busy service with no
-        // count; SIGKILL and the end of the session release it.
-        if status == busy_code() && (tries < BUSY_TRIES || closing) {
+        // count; SIGKILL and the end of the session release it. A close inside a critical section
+        // (`truncate` of a path, the current directory at an exec) holds signals back, drops the
+        // answer and keeps the count.
+        if status == busy_code() && (tries < BUSY_TRIES || (closing && !posix_sync::critical())) {
             tries = tries.saturating_add(1);
             pause_for(1_000_000, firm).map_err(Failed::local)?;
             continue;
@@ -956,7 +911,7 @@ fn call_held(
             return Err(Failed::local(crate::FILE_SIZE_REFUSAL));
         }
         if status == p::STALE
-            && let Some(mark) = &mut mark
+            && let Some((mark, _)) = &mut mark
         {
             mark.stale();
         }
@@ -1296,12 +1251,6 @@ fn insert_description(target: DataTarget, flags: c_int) -> Result<c_int, i32> {
 
 /// The descriptions with writes that no sync followed.
 static WRITTEN: Written = Written::new();
-
-/// An `open` with O_TRUNC changed the file of the description `handle`, which the layered root
-/// made from a pass (`adopt`).
-pub fn truncated_by_open(handle: u32) {
-    WRITTEN.wrote(handle);
-}
 
 /// CLOSE of the description `handle`: the last descriptor of it in this process went, and the
 /// description is closed in every case. The error is the one `close` reports (stafeto#1861): the
@@ -2258,7 +2207,16 @@ pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
 /// ADOPT of a pass of the data file service received in an SCM_RIGHTS message: the description
 /// becomes a descriptor of this process (the lowest free one), with its rights as they were. The
 /// pass is spent, or closes with the error.
-pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_int, i32> {
+///
+/// `truncated`, for a pass the layer service made for an `open` of the program (None for a
+/// description another process passed): whether that open had O_TRUNC. The marks of the new
+/// description are set before its descriptor is there, so no other thread closes it with none.
+pub fn adopt(
+    pass: Handle<Channel>,
+    cloexec: bool,
+    clofork: bool,
+    truncated: Option<bool>,
+) -> Result<c_int, i32> {
     let mut w = Writer::new();
     p::adopt(&mut w).map_err(|_| EIO)?;
     let session = ensure(false)?;
@@ -2299,6 +2257,12 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
         handle: answer.0,
         directory: answer.1 == p::KIND_DIRECTORY,
     };
+    if let Some(truncated) = truncated {
+        WRITTEN.opened(target.handle, false);
+        if truncated && !cfg!(feature = "break-posix-adopt-unmarked") {
+            WRITTEN.wrote(target.handle);
+        }
+    }
     let flags = crate::descriptor_flags(
         if cloexec { O_CLOEXEC } else { 0 } | if clofork { O_CLOFORK } else { 0 },
     );
@@ -2623,7 +2587,10 @@ pub fn session_for_exec() -> Option<rt::abi::Handle> {
     let old = CWD_HANDLE.swap(NONE, Ordering::AcqRel);
     CWD_CHECKED.store(false, Ordering::Release);
     if old != NONE {
+        // The other threads are stopped: the close keeps the count of a busy service.
+        posix_sync::enter();
         let _ = close_description(old);
+        posix_sync::leave();
     }
     // A close that failed left a description in the session with no descriptor: the new image
     // takes a session of its own.

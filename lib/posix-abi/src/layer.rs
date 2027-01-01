@@ -1984,12 +1984,14 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
     match n::OpenAnswer::read(got.raw.bytes()).map_err(|_| EIO)? {
         n::OpenAnswer::Pass => {
             let pass = got.handle.ok_or(EIO)?;
-            let fd = crate::data::adopt(pass, flags & O_CLOEXEC != 0, flags & O_CLOFORK != 0)?;
+            let fd = crate::data::adopt(
+                pass,
+                flags & O_CLOEXEC != 0,
+                flags & O_CLOFORK != 0,
+                Some(flags & O_TRUNC != 0),
+            )?;
             // The file is of the root's device (`fstat` of it says so, as `stat` of its path).
             if let Some(data) = crate::data::data_target(fd) {
-                if flags & O_TRUNC != 0 {
-                    crate::data::truncated_by_open(data.handle);
-                }
                 pure::mark_data(data.handle);
             }
             Ok(fd)

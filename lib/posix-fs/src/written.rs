@@ -192,6 +192,96 @@ pub enum CloseReply {
     Failed(i32),
 }
 
+/// A request that changes a file or makes its writes durable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Change {
+    Sync,
+    Truncate,
+    /// A part of a large write with more to come: not durable when it answers, O_SYNC or not.
+    Part,
+    /// A request that ends a write: with O_SYNC its good answer says the file is durable.
+    End,
+}
+
+/// The mark of a request that changes a file or makes its writes durable, while it is under way.
+/// A request that makes the file durable (FSYNC, and the end of a write with O_SYNC) takes the
+/// mark before it is sent and gives it back when it fails: a change another thread makes while
+/// the request is under way keeps its own mark. Any other request marks the file before it is
+/// sent and again when it has answered.
+pub struct Mark<'a> {
+    table: &'a Written,
+    handle: u32,
+    change: Change,
+    /// The end of a write to a description with O_SYNC.
+    ends_synced: bool,
+    /// The mark was there, or was set, before the request went.
+    held: bool,
+    /// The mark is to be set when the request is over.
+    again: bool,
+}
+
+impl<'a> Mark<'a> {
+    #[inline(never)]
+    pub fn before(table: &'a Written, change: Change, handle: u32) -> Mark<'a> {
+        let ends_synced = change == Change::End && table.synchronous(handle);
+        let takes = change == Change::Sync
+            || (ends_synced && !cfg!(feature = "break-posix-sync-clears-after"));
+        let held = if takes {
+            table.syncing(handle)
+        } else {
+            table.wrote(handle)
+        };
+        Mark {
+            table,
+            handle,
+            change,
+            ends_synced,
+            held,
+            // A sync that fails gives back what it took; a failed end of a write may have
+            // changed a part of the file.
+            again: takes && (ends_synced || held),
+        }
+    }
+
+    /// The request succeeded. `lapsed`: the answer says that the part found its lease lapsed, so
+    /// nothing of it was written and no sync followed.
+    #[inline(never)]
+    pub fn answered(&mut self, lapsed: bool) {
+        let lapsed = lapsed && !cfg!(feature = "break-posix-lapse-clears");
+        self.again = match self.change {
+            Change::Sync => false,
+            // O_SYNC taken away while the request went leaves the write unsynced.
+            Change::End if self.ends_synced => lapsed || !self.table.synchronous(self.handle),
+            _ => true,
+        };
+        if cfg!(feature = "break-posix-sync-clears-after") && self.ends_synced {
+            self.table.syncing(self.handle);
+            self.again = false;
+        }
+    }
+
+    /// A description of an instance before: nothing was changed.
+    pub fn stale(&mut self) {
+        match self.change {
+            Change::Sync => {}
+            _ if self.ends_synced => self.again = self.held,
+            _ => {
+                if self.held {
+                    self.table.syncing(self.handle);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        if self.again {
+            self.table.wrote(self.handle);
+        }
+    }
+}
+
 /// The statuses of a CLOSE the service did not carry out: a request it has no room for, and one
 /// that came while it stops.
 fn unran(status: u32) -> bool {
@@ -300,6 +390,59 @@ mod tests {
         assert!(!may_stay_open(full));
         let reply = close_reply(full, crate::data::errno::ENOSPC);
         assert_eq!(close_result(reply, false), Err(FsError::NoSpace));
+    }
+
+    fn synced(table: &Written) {
+        table.opened(7, true);
+    }
+
+    #[test]
+    fn a_synced_write_leaves_a_mark_another_thread_set_while_it_went() {
+        let table = Written::new();
+        synced(&table);
+        let mut write = Mark::before(&table, Change::End, 7);
+        let mut truncate = Mark::before(&table, Change::Truncate, 7);
+        truncate.answered(false);
+        drop(truncate);
+        write.answered(false);
+        drop(write);
+        assert!(table.closed(7), "the truncation is not durable");
+    }
+
+    #[test]
+    fn a_synced_write_takes_the_mark_and_gives_it_back_when_it_fails() {
+        let table = Written::new();
+        synced(&table);
+        Mark::before(&table, Change::Truncate, 7).answered(false);
+        let mut write = Mark::before(&table, Change::End, 7);
+        write.answered(false);
+        drop(write);
+        assert!(!table.closed(7));
+        synced(&table);
+        drop(Mark::before(&table, Change::End, 7));
+        assert!(table.closed(7), "a failed write may have changed the file");
+        synced(&table);
+        let mut stale = Mark::before(&table, Change::End, 7);
+        stale.stale();
+        drop(stale);
+        assert!(!table.closed(7));
+        synced(&table);
+        Mark::before(&table, Change::Truncate, 7).answered(false);
+        let mut stale = Mark::before(&table, Change::End, 7);
+        stale.stale();
+        drop(stale);
+        assert!(table.closed(7), "what was taken is given back");
+    }
+
+    #[test]
+    fn a_part_that_found_its_lease_lapsed_keeps_the_file_marked() {
+        let table = Written::new();
+        synced(&table);
+        Mark::before(&table, Change::Part, 7).answered(false);
+        let mut last = Mark::before(&table, Change::End, 7);
+        last.answered(true);
+        drop(last);
+        assert!(table.closed(7), "the sync at the lapse may have failed");
     }
 
     #[test]

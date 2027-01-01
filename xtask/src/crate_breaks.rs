@@ -566,6 +566,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "written::tests::a_close_the_service_did_not_run_says_what_the_marks_say",
         "WouldBlock",
     ),
+    (
+        "posix-fs/break-posix-sync-clears-after",
+        "written::tests::a_synced_write_leaves_a_mark_another_thread_set_while_it_went",
+        "the truncation is not durable",
+    ),
+    (
+        "posix-fs/break-posix-lapse-clears",
+        "written::tests::a_part_that_found_its_lease_lapsed_keeps_the_file_marked",
+        "the sync at the lapse may have failed",
+    ),
     // posix-map
     (
         "posix-map/break-sendfile-early",
