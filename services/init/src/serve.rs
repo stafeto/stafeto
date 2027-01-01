@@ -1447,6 +1447,8 @@ impl Init {
         if let Some(own) = self.stopping.as_mut() {
             own.notice(wave);
         }
+        // Before any record of the wave is settled and its teardown given.
+        self.publish_drives();
         let now = now();
         let over = stopping.over(now);
         for place in 0..table::table().len() {
@@ -1484,6 +1486,32 @@ impl Init {
                 self.kill_stopping(place, what);
             }
         }
+    }
+
+    /// Tells the worker how the drives of the wave that stops stand (`worker::drives`).
+    fn publish_drives(&self) {
+        let (mut to_end, mut ended) = (0, 0);
+        if let Some(stopping) = self.stopping {
+            for (place, record) in table::table().iter().enumerate() {
+                if stopping.wave & (1 << place) == 0 || !init::device::names_shutdown(record) {
+                    continue;
+                }
+                match &self.entries[place].held {
+                    Held::Running(_) => to_end |= 1 << place,
+                    // A process that is still to be killed has its device yet.
+                    Held::Gone(instance)
+                        if matches!(
+                            sys::process_state(instance.process()),
+                            Ok(ProcessState::Exited { .. } | ProcessState::Fault { .. })
+                        ) =>
+                    {
+                        ended |= 1 << place
+                    }
+                    _ => {}
+                }
+            }
+        }
+        worker::drives(to_end, ended);
     }
 
     /// The stop notice (proto_init::STOP_NOTICE) to the service at `place`:
@@ -1862,6 +1890,8 @@ impl Init {
                     None => continue,
                 },
             };
+            // A drive whose teardown is given is asked for nothing more.
+            self.publish_drives();
             let level = self.jobs.start(job);
             let _ = self.worker.set_level(level);
             // The worker's channel lives as long as init.
@@ -2746,6 +2776,8 @@ impl Init {
             entry.held = Held::Gone(instance);
         }
         entry.watch = None;
+        self.publish_drives();
+        let entry = &mut self.entries[place];
         entry.adopting = false;
         entry.offered = false;
         let mut dropped = [const { None }; WAITING_MAX];

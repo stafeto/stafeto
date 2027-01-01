@@ -200,7 +200,7 @@ pub const MEMBLK: Record = Record {
 pub const QEMU_NVME_ID: u32 = 0x1b36_0010;
 /// The bytes of BAR 0 the NVMe service maps: the registers and the doorbells, the MSI-X table
 /// and its pending bits lie in the first 16 KiB on EBS and on QEMU.
-const NVME_BAR_LEN: u64 = 4 * PAGE;
+pub(super) const NVME_BAR_LEN: u64 = 4 * PAGE;
 /// `CC` and `CSTS` of the controller (NVM Express Base Specification, the controller
 /// properties) and the bits the stop uses.
 const NVME_CC: u64 = 0x14;
@@ -1535,6 +1535,84 @@ mod tests {
         let mut stopping = SlowShutdown::new(4 * SECOND, 0, 30 * SECOND);
         assert!(!crate::device::stop(&NVME_QEMU_DATA, &mut stopping));
         assert!(stopping.released() < 3 * SECOND, "{}", stopping.released());
+    }
+
+    /// The drives of the data volume and of the system, each complete its own time after the
+    /// first write that asks it for its shutdown, on one clock, in a stop that ends after 30 s.
+    struct TwoDrives {
+        takes: [u64; 2],
+        at: core::cell::Cell<u64>,
+        /// When each was asked first.
+        asked: [Option<u64>; 2],
+        /// The drive of the confirmation at hand.
+        drive: usize,
+    }
+
+    impl TwoDrives {
+        /// The worker's teardown of both, the data volume's first, with the other asked ahead.
+        fn stop(takes: [u64; 2]) -> [bool; 2] {
+            let mut drives = TwoDrives {
+                takes,
+                at: core::cell::Cell::new(0),
+                asked: [None; 2],
+                drive: 0,
+            };
+            assert_eq!(
+                crate::device::announce(&NVME_QEMU_BLK, &mut drives),
+                !cfg!(feature = "break-init-drives-in-turn")
+            );
+            [&NVME_QEMU_DATA, &NVME_QEMU_BLK].map(|record| crate::device::stop(record, &mut drives))
+        }
+    }
+
+    impl crate::device::Regs for TwoDrives {
+        fn write(&mut self, record: &Record, q: &Write) -> bool {
+            self.drive = usize::from(record.name != NVME_QEMU_DATA.name);
+            if q.confirm.is_some_and(|c| c.named) {
+                self.asked[self.drive].get_or_insert(self.at.get());
+            }
+            true
+        }
+
+        fn confirmed(&mut self, _: &Record, c: Confirm) -> bool {
+            let at = &self.at;
+            let takes = self.takes[self.drive];
+            let done = self.asked[self.drive].expect("asked").saturating_add(takes);
+            // The time the controller names: its own, 30 s for one that hangs.
+            let named_us = (takes.min(30 * SECOND) / 1_000) as u32;
+            crate::device::wait_confirm(
+                c,
+                named_us,
+                || {
+                    if !c.named || at.get() >= done {
+                        c.value
+                    } else {
+                        NVME_RDY
+                    }
+                },
+                || {
+                    at.set(at.get() + 10_000_000);
+                    at.get()
+                },
+                || 30 * SECOND,
+                || {},
+            )
+        }
+
+        fn gate_open(&mut self, _: &Record, _: Gate) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn two_slow_drives_of_one_wave_both_confirm() {
+        assert!(crate::device::names_shutdown(&NVME_QEMU_DATA));
+        assert!(!crate::device::names_shutdown(&SD_BLK));
+        let slow = TwoDrives::stop([23 * SECOND, 20 * SECOND]);
+        assert_eq!(slow, [true, true], "the second drive was cut off");
+        // A drive that hangs to the end of the stop leaves the other one done.
+        let hung = TwoDrives::stop([u64::MAX, 4 * SECOND]);
+        assert_eq!(hung, [false, true], "the second drive was cut off");
     }
 
     /// A controller whose CSTS always shows `csts`, on a clock of its own.

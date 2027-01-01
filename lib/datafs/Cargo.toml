@@ -34,6 +34,19 @@ break-datafs-walk-unsynced = []
 break-datafs-close-unsynced = []
 # `break-datafs-close-answer`: CLOSE answers success whatever the last sync did.
 break-datafs-close-answer = []
+# `break-datafs-convert-mark-early`: the conversion writes the mark 4 at its first step.
+break-datafs-convert-mark-early = []
+# `break-datafs-convert-passes-errors`: the conversion passes over an entry at any error.
+break-datafs-convert-passes-errors = []
+# `break-datafs-convert-ends-at-error`: an error of one entry ends the conversion job.
+break-datafs-convert-ends-at-error = []
+# `break-datafs-convert-marks-after-removal`: a removal or a rename during the conversion leaves the
+# mark to be written.
+break-datafs-convert-marks-after-removal = []
+# `break-datafs-convert-gone-dir-ends`: a directory removed under the conversion walk ends the job.
+break-datafs-convert-gone-dir-ends = []
+# `break-datafs-convert-full-unbounded`: the conversion of a full volume tries every entry.
+break-datafs-convert-full-unbounded = []
 # `break-datafs-flush-goes-on`: after a failed flush of the disk the volume takes changes still;
 # `tests_flush` catches it.
 break-datafs-flush-goes-on = []
@@ -145,6 +158,10 @@ break-datafs-watch-jobs = []
 # `break-datafs-lease-progress`: a part may start before the end of the part before it and short parts have no
 # limit, so a client that reads one place again and again holds its lease without a bound (issue 1134).
 break-datafs-lease-progress = []
+# `break-datafs-connect-counts-silent`: a CONNECT that init holds counts as silence of the worker.
+break-datafs-connect-counts-silent = []
+# `break-datafs-connect-unbounded`: a CONNECT in the making counts as progress without an end.
+break-datafs-connect-unbounded = []
 # `break-datafs-lease-turns`: a part of a holder takes its borrowed place at every choice, with
 # no turn for the jobs beside its lease.
 break-datafs-lease-turns = []

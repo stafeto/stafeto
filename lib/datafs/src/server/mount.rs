@@ -72,6 +72,9 @@ pub struct StartWork {
 /// letter), so no entry lies deeper than this. The walk keeps one directory open and one counter for
 /// each level, which is under 2 KiB; it never stops short of an entry.
 const CONVERT_DEPTH: usize = MAX_PATH / 2 + 1;
+/// The entries that may find no block before the conversion ends until the next mount: each of
+/// them makes littlefs look through the whole volume for a free block, and a request waits for it.
+const CONVERT_NO_SPACE: usize = 8;
 
 /// The conversion job, one entry a step: the records of every entry that has none and the move-out
 /// of every inline file, in a walk of the tree that keeps the iterator of the directory it is in open
@@ -87,6 +90,14 @@ pub(super) struct Conversion {
     done: [usize; CONVERT_DEPTH],
     dir: Option<Dir>,
     root_done: bool,
+    /// An entry may be without its record or still inline: one failed, or a name was removed or
+    /// renamed during the job (the walk finds its place in a parent directory by a count of
+    /// entries). The walk goes on to its end and the mark 4 stays unwritten, so the next mount
+    /// goes over the volume again.
+    incomplete: bool,
+    /// The entries that failed, and those of them that found no block.
+    left: usize,
+    no_space: usize,
     pub(super) converted: usize,
     pub(super) moved: usize,
 }
@@ -103,6 +114,9 @@ impl Conversion {
             done: [0; CONVERT_DEPTH],
             dir: None,
             root_done: false,
+            incomplete: false,
+            left: 0,
+            no_space: 0,
             converted: 0,
             moved: 0,
         }
@@ -116,6 +130,14 @@ pub enum Step {
     More,
     /// The walk ended and the mark 4 is written: the records given and the files moved out.
     Done { converted: usize, moved: usize },
+    /// The job ended with no mark (`Conversion::incomplete`): `left` entries failed. `whole` when
+    /// the walk went to its end, false when `CONVERT_NO_SPACE` entries found no block before it.
+    Left {
+        converted: usize,
+        moved: usize,
+        left: usize,
+        whole: bool,
+    },
 }
 
 impl Server {
@@ -216,10 +238,40 @@ impl Server {
             });
         };
         match self.convert_one(fs, &mut c) {
+            Ok(Some(_)) if c.incomplete => {
+                self.pairs.known = None;
+                Ok(Step::Left {
+                    converted: c.converted,
+                    moved: c.moved,
+                    left: c.left,
+                    whole: true,
+                })
+            }
+            // Deliberate break (host test `a_full_volume_in_the_conversion_leaves_no_mark`).
+            Ok(None)
+                if c.no_space >= CONVERT_NO_SPACE
+                    && !cfg!(feature = "break-datafs-convert-full-unbounded") =>
+            {
+                if let Some(dir) = c.dir.take() {
+                    let _ = fs.closedir(dir);
+                }
+                self.pairs.known = None;
+                Ok(Step::Left {
+                    converted: c.converted,
+                    moved: c.moved,
+                    left: c.left,
+                    whole: false,
+                })
+            }
             Ok(Some(done)) => {
                 // The job is over: the mark says every entry has its record and no file is inline.
                 match fs.setattr(b"/", ATTR_FORMAT_TYPE, &VOLUME_FORMAT.to_le_bytes()) {
-                    Ok(()) => Ok(done),
+                    Ok(()) => {
+                        // The records may have added pairs past the count of the mount: the next
+                        // creation counts them.
+                        self.pairs.known = None;
+                        Ok(done)
+                    }
                     Err(e) => {
                         self.conversion = Some(c);
                         Err(e)
@@ -257,6 +309,18 @@ impl Server {
         Ok(())
     }
 
+    /// A name is about to be removed or renamed: the conversion job, if one is on, ends with no
+    /// mark.
+    pub(super) fn conversion_disturbed(&mut self) {
+        // Deliberate break (host test `a_removal_during_the_conversion_leaves_no_mark`).
+        if cfg!(feature = "break-datafs-convert-marks-after-removal") {
+            return;
+        }
+        if let Some(c) = &mut self.conversion {
+            c.incomplete = true;
+        }
+    }
+
     /// The work of one step: Some when the walk has ended.
     fn convert_one<D: Device>(
         &mut self,
@@ -266,21 +330,31 @@ impl Server {
         // The root's record first.
         if !c.root_done {
             c.root_done = true;
-            if c.records
-                && let Ok(root) = entry_of(fs, b"/", Kind::Directory)
-                && root.standing == Standing::Missing
-            {
-                let a = default_attr(Kind::Directory, b"/");
-                fs.setattr(b"/", ATTR_TYPE, &a.to_bytes())?;
-                c.converted += 1;
+            // Deliberate break (host test `each_flush_of_the_conversion_that_fails_leaves_no_mark`).
+            if cfg!(feature = "break-datafs-convert-mark-early") {
+                fs.setattr(b"/", ATTR_FORMAT_TYPE, &VOLUME_FORMAT.to_le_bytes())?;
             }
+            let done = record_root(fs, c);
+            account(fs, c, done)?;
             return Ok(None);
         }
         let dir = match c.dir {
             Some(dir) => dir,
             None => {
-                // The directory is opened again past the entries the walk did in it.
-                let dir = fs.opendir(&c.path[..c.len])?;
+                // The directory is opened again past the entries the walk did in it. One that a
+                // client removed since is passed over.
+                let dir = match fs.opendir(&c.path[..c.len]) {
+                    Ok(dir) => dir,
+                    // Deliberate break (host test `a_directory_removed_between_steps_is_passed_over`).
+                    Err(Error::NoEntry)
+                        if c.depth > 0 && !cfg!(feature = "break-datafs-convert-gone-dir-ends") =>
+                    {
+                        c.incomplete = true;
+                        up(c);
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(e),
+                };
                 let mut skip = c.done[c.depth];
                 while skip > 0 {
                     match fs.readdir(dir) {
@@ -290,6 +364,10 @@ impl Server {
                             }
                         }
                         Ok(None) => break,
+                        Err(Error::NoEntry) => {
+                            c.incomplete = true;
+                            break;
+                        }
                         Err(e) => {
                             let _ = fs.closedir(dir);
                             return Err(e);
@@ -311,12 +389,14 @@ impl Server {
                         moved: c.moved,
                     }));
                 }
-                // Up: drop the last name of the path.
-                c.depth -= 1;
-                c.len = c.path[..c.len]
-                    .iter()
-                    .rposition(|&b| b == b'/')
-                    .map_or(1, |i| i.max(1));
+                up(c);
+                return Ok(None);
+            }
+            Err(Error::NoEntry) if c.depth > 0 => {
+                let _ = fs.closedir(dir);
+                c.dir = None;
+                c.incomplete = true;
+                up(c);
                 return Ok(None);
             }
             Err(e) => {
@@ -343,21 +423,19 @@ impl Server {
         child[n..n + name.len()].copy_from_slice(name);
         n += name.len();
         let child_path = &child[..n];
-        // An entry a client removed or renamed since the walk read its name is passed over.
-        let Ok(rec) = entry_of(fs, child_path, entry.kind) else {
-            return Ok(None);
+        // An error of one entry leaves the walk going; an entry a client removed or renamed since
+        // the walk read its name is passed over.
+        #[cfg(test)]
+        let failed = self.fail_convert == Some(child_path);
+        #[cfg(not(test))]
+        let failed = false;
+        let done = if failed {
+            Err(Error::Io)
+        } else {
+            convert_entry(fs, c, child_path, entry.kind)
         };
-        if c.records && rec.standing == Standing::Missing {
-            // The record is what the entry already shows (the closed default and the number its path
-            // gives), written down.
-            let a = default_attr(entry.kind, child_path);
-            if fs.setattr(child_path, ATTR_TYPE, &a.to_bytes()).is_ok() {
-                c.converted += 1;
-            }
-        }
-        if entry.kind == Kind::File && fs.outline(child_path, true).unwrap_or(false) {
-            fs.outline(child_path, false)?;
-            c.moved += 1;
+        if !account(fs, c, done)? {
+            return Ok(None);
         }
         if entry.kind == Kind::Directory && c.depth + 1 < CONVERT_DEPTH {
             fs.closedir(dir)?;
@@ -368,6 +446,103 @@ impl Server {
             c.done[c.depth] = 0;
         }
         Ok(None)
+    }
+}
+
+/// Up to the parent: the last name of the path is dropped.
+fn up(c: &mut Conversion) {
+    c.depth -= 1;
+    c.len = c.path[..c.len]
+        .iter()
+        .rposition(|&b| b == b'/')
+        .map_or(1, |i| i.max(1));
+}
+
+/// What the work on one entry gave: whether the entry is there. An error of the entry is counted
+/// and the job goes on; after a refused commit nothing more can be written, and the job ends.
+fn account<D: Device>(
+    fs: &Fs<'_, D>,
+    c: &mut Conversion,
+    done: Result<bool, Error>,
+) -> Result<bool, Error> {
+    match done {
+        Ok(there) => Ok(there),
+        // Deliberate break (host test `a_failing_entry_in_the_conversion_holds_up_no_other`).
+        Err(e) if fs.commit_failed() || cfg!(feature = "break-datafs-convert-ends-at-error") => {
+            Err(e)
+        }
+        Err(e) => {
+            // Deliberate break (host test `a_full_volume_in_the_conversion_leaves_no_mark`).
+            if !cfg!(feature = "break-datafs-convert-passes-errors") {
+                c.incomplete = true;
+                c.left += 1;
+                c.no_space += usize::from(e == Error::NoSpace);
+            }
+            Ok(true)
+        }
+    }
+}
+
+/// The record of the root, when it has none.
+fn record_root<D: Device>(fs: &mut Fs<'_, D>, c: &mut Conversion) -> Result<bool, Error> {
+    if c.records && standing(fs, b"/", Kind::Directory)? == Some(Standing::Missing) {
+        let a = default_attr(Kind::Directory, b"/");
+        fs.setattr(b"/", ATTR_TYPE, &a.to_bytes())?;
+        c.converted += 1;
+    }
+    Ok(true)
+}
+
+/// The record of the entry at `path` written when it has none, and an inline file moved out; false
+/// when the entry is gone.
+fn convert_entry<D: Device>(
+    fs: &mut Fs<'_, D>,
+    c: &mut Conversion,
+    path: &[u8],
+    kind: Kind,
+) -> Result<bool, Error> {
+    let Some(found) = standing(fs, path, kind)? else {
+        return Ok(false);
+    };
+    if c.records && found == Standing::Missing {
+        // The record is what the entry already shows (the closed default and the number its path
+        // gives), written down.
+        let a = default_attr(kind, path);
+        if present(fs.setattr(path, ATTR_TYPE, &a.to_bytes()))?.is_some() {
+            c.converted += 1;
+        }
+    }
+    if kind == Kind::File
+        && present(fs.outline(path, true))? == Some(true)
+        && present(fs.outline(path, false))?.is_some()
+    {
+        c.moved += 1;
+    }
+    Ok(true)
+}
+
+/// What a call of the walk of the conversion gave for its entry: None when the entry is gone.
+fn present<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::NoEntry) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// How the record of the entry at `path` stands: None when the entry is gone.
+fn standing<D: Device>(
+    fs: &mut Fs<'_, D>,
+    path: &[u8],
+    kind: Kind,
+) -> Result<Option<Standing>, Error> {
+    let mut buf = [0u8; 64];
+    match fs.getattr(path, ATTR_TYPE, &mut buf) {
+        Ok(n) => Ok(Some(
+            read_entry(kind, path, Some(&buf[..n.min(64)])).standing,
+        )),
+        Err(Error::NoAttr) => Ok(Some(Standing::Missing)),
+        Err(e) => present(Err(e)),
     }
 }
 

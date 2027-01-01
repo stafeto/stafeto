@@ -406,6 +406,7 @@ impl Datafs {
     /// and no disk call and no job has completed for `STUCK_NS`, the service ends, and init starts a new one.
     fn watch_worker(&mut self) {
         let now = now_ns();
+        // A stop looks at the disk calls alone.
         let progress = PROGRESS.last();
         // While the service stops the check is another: each heartbeat gives it more time at init, so it
         // ends by itself once the disk is silent, during the mount too (a stuck exit outside a stop is unchanged).
@@ -420,6 +421,7 @@ impl Datafs {
         if STARTING.load(Acquire) {
             return;
         }
+        let progress = PROGRESS.seen(now);
         if self.since == 0 {
             self.since = now;
         }

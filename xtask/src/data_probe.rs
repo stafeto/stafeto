@@ -1541,6 +1541,39 @@ const PROGRAMS_NAMED_SHUTDOWN_BROKEN: [ImageProgram; 5] = cache_programs(
     ],
     INIT_CACHE,
 );
+const PROGRAMS_HELD: [ImageProgram; 5] =
+    cache_programs(&["probe-cache-crash", "probe-slow-reconnect"], INIT_CACHE);
+const PROGRAMS_HELD_BROKEN: [ImageProgram; 5] = held_broken();
+const fn held_broken() -> [ImageProgram; 5] {
+    let mut programs = nvme_programs(
+        &[
+            "steps",
+            "probe-restart",
+            "break-datafs-connect-counts-silent",
+        ],
+        &["probe-cache-crash", "probe-slow-reconnect"],
+    );
+    programs[0].3 = INIT_CACHE;
+    programs
+}
+/// The line of a data service that ends for a stuck worker.
+const STUCK: &str = "datafs: no disk call and no job completed in 20 s with a job waiting";
+
+/// Whether the data service outlives a CONNECT to its disk that init holds for 25 s, with the
+/// call of a second client in its queue.
+/// The second of the two results: the line of a data service that ended for a stuck worker was
+/// there, which is what the broken run has to show.
+fn held_connect(programs: &'static [ImageProgram], tag: &str) -> Result<(bool, bool), String> {
+    let lines = nvme_boot_mode(programs, tag, "held", &[], ENDS, BOOT_TIMEOUT * 6)?;
+    let has = |what: &str| lines.iter().any(|l| l.contains(what));
+    let holds = has("nvme: probe: ready late")
+        && !has(STUCK)
+        && has("datafs: connected to the disk service again")
+        && has("data-probe: lost: a write after it is synced")
+        && has(ENDED);
+    Ok((holds, has("nvme: probe: ready late") && has(STUCK)))
+}
+
 /// The line of init for a controller that names 8 s for its shutdown.
 const NAMED: &str = "init: datadisk: its shutdown may take 8000 ms, as the controller names it";
 
@@ -1608,11 +1641,29 @@ const CACHE_ROWS: [CacheRow; 5] = [
     ),
 ];
 
+/// The strike of a cache row is meant to meet a converted volume: "conversion ended" comes
+/// before the marker is written.
+fn converted_first(lines: &[String]) -> Result<(), String> {
+    let at = |what: &str| lines.iter().position(|l| l.contains(what));
+    match (
+        at("datafs: conversion ended"),
+        at("nvme: probe: the marker is written"),
+    ) {
+        (Some(converted), Some(marker)) if converted < marker => Ok(()),
+        (_, None) => Ok(()),
+        _ => Err(
+            "data-probe reconnect: the strike may meet the conversion of the volume: \"conversion ended\" does not come before \"the marker is written\""
+                .into(),
+        ),
+    }
+}
+
 /// One boot of a cache row, and whether it holds: the strike, the answer of FSYNC, the error
 /// carried or not, and a write after it that is synced.
 fn cache_row(row: CacheRow, programs: &'static [ImageProgram], tag: &str) -> Result<bool, String> {
     let (_, _, strike, fsync, carried) = row;
     let lines = nvme_boot_mode(programs, tag, "lost", &[], ENDS, BOOT_TIMEOUT * 6)?;
+    converted_first(&lines)?;
     let has = |what: &str| lines.iter().any(|l| l.contains(what));
     let holds = has(strike)
         && has(fsync)
@@ -1645,6 +1696,10 @@ fn cache_rows() -> Result<(), String> {
         return Err("data-probe reconnect: init did not learn the time of the shutdown".into());
     }
     println!("data-probe reconnect: named-shutdown: ok");
+    if !held_connect(&PROGRAMS_HELD, "held-connect")?.0 {
+        return Err("data-probe reconnect: the row held-connect fails".into());
+    }
+    println!("data-probe reconnect: held-connect: ok");
     Ok(())
 }
 
@@ -1681,6 +1736,14 @@ fn cache_breaks() -> Result<(), String> {
         return Err("data-probe reconnect breaks: break-nvme-shutdown-unsaid is not caught".into());
     }
     println!("data-probe reconnect breaks: break-nvme-shutdown-unsaid is caught by named-shutdown");
+    if !held_connect(&PROGRAMS_HELD_BROKEN, "held-connect-silent")?.1 {
+        return Err(
+            "data-probe reconnect breaks: break-datafs-connect-counts-silent is not caught".into(),
+        );
+    }
+    println!(
+        "data-probe reconnect breaks: break-datafs-connect-counts-silent is caught by held-connect"
+    );
     Ok(())
 }
 
@@ -1723,7 +1786,7 @@ fn nvme_boot_mode(
 ) -> Result<Vec<String>, String> {
     // The probe of a loss waits for the data service to convert the fresh volume: the cache
     // probes strike at a FLUSH, and one of the conversion would end it with its disk gone.
-    let wait = if mode == "lost" {
+    let wait = if mode == "lost" || mode == "held" {
         VERIFY_WAIT_S.to_string()
     } else {
         "0".to_owned()
@@ -2567,5 +2630,20 @@ mod tests {
         let (first, second) = lost.split_at(5);
         assert!(steps_verdict(first, second).is_ok());
         assert!(steps_verdict(first, &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cache_order_tests {
+    #[test]
+    fn a_strike_before_the_end_of_the_conversion_is_told() {
+        let lines = |l: &[&str]| l.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let (ended, marker) = (
+            "datafs: conversion ended after 5 ms",
+            "nvme: probe: the marker is written",
+        );
+        assert!(super::converted_first(&lines(&[ended, marker])).is_ok());
+        assert!(super::converted_first(&lines(&[marker, ended])).is_err());
+        assert!(super::converted_first(&lines(&[marker])).is_err());
     }
 }

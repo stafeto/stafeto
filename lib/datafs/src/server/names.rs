@@ -501,6 +501,7 @@ impl Server {
             (_, Kind::File) if rmdir || trailing_slash => return Err(p::code(p::NOT_DIRECTORY)),
             _ => {}
         }
+        self.conversion_disturbed();
         if info.kind == Kind::Directory {
             if self.dir_in_use(path) {
                 return Err(p::code(p::BUSY));
@@ -601,6 +602,7 @@ impl Server {
         if adds_pair {
             self.room_for_pair(fs)?;
         }
+        self.conversion_disturbed();
         if source.kind == Kind::Directory {
             if self.dir_in_use(from) || self.dir_in_use(to) {
                 return Err(p::code(p::BUSY));

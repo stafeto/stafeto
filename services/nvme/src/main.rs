@@ -106,6 +106,10 @@ const BRINGUP_TICK_NS: u64 = 200_000;
 const BRINGUP_LIMIT_NS: u64 = 60_000_000_000;
 #[cfg(feature = "probe-slow-disk")]
 const SLOW_DISK_NS: u64 = 12_000_000_000;
+/// How late the second instance is ready with `probe-slow-reconnect`: past the 20 s the data
+/// service waits for a disk call or a job.
+#[cfg(feature = "probe-slow-reconnect")]
+const SLOW_RECONNECT_NS: u64 = 25_000_000_000;
 const BEAT_NS: u64 = 200_000_000;
 /// How long the ITS may take to run the commands of an event before the table is written.
 const MAPPED_LIMIT_NS: u64 = 2_000_000_000;
@@ -622,6 +626,11 @@ fn main(_: u64) -> u64 {
     if !refused {
         wait_beating(SLOW_DISK_NS, &s.parent, &sleeper);
     }
+    #[cfg(feature = "probe-slow-reconnect")]
+    if args.is_some_and(|a| a.instance == 1) {
+        rt::println!("nvme: probe: ready late");
+        wait_beating(SLOW_RECONNECT_NS, &s.parent, &sleeper);
+    }
     // The identity is checked and the loop serves next: a client init held back for it goes on.
     if rt::service::ready(&s.parent).is_err() {
         return NOT_REGISTERED;
@@ -1082,7 +1091,7 @@ impl Disk {
         }
         // The debt is told to the client of the disk alone: the session that gave the buffer.
         let label = r.label();
-        if self.buffer != Some(label) {
+        if self.buffer != Some(label) && !cfg!(feature = "break-nvme-flush-without-buffer") {
             return self.refuse(Refusal::NoBuffer);
         }
         if self.debt.take() {

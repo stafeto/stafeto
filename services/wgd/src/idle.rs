@@ -23,8 +23,12 @@ pub struct Idle {
     next: u64,
     overruns: u64,
     /// The overruns that came while a report was written: a line on the console takes more
-    /// than the budget, and the loop that ships writes none.
+    /// than the budget, and the loop that ships writes none. The kernel counts an overrun when the
+    /// last of the budget goes, which can be after the line, in the rest of its pass or in the next
+    /// one, so the count is taken two periods of the budget later.
     reports: u64,
+    /// The count before the last line and the time to take the next one.
+    settling: Option<(u64, u64)>,
     wakes: u64,
 }
 
@@ -38,6 +42,7 @@ impl Idle {
             next: time::ticks_to_ns(now) + REPORT_NS,
             overruns: 0,
             reports: 0,
+            settling: None,
             wakes: 0,
         }
     }
@@ -60,6 +65,12 @@ impl Idle {
     pub fn end(&mut self, data: &rt::Handle<Budget>, thread: &rt::Handle<rt::handle::Thread>) {
         let now = time::now();
         self.max[5] = self.max[5].max(now - self.begin);
+        if let Some((counted, at)) = self.settling
+            && time::ticks_to_ns(now) >= at
+        {
+            self.reports += sys::budget_info(data).map_or(0, |i| i.overruns - counted);
+            self.settling = None;
+        }
         if time::ticks_to_ns(now) < self.next {
             return;
         }
@@ -91,7 +102,8 @@ impl Idle {
             NAMES[5],
             ns(self.max[5]),
         );
-        self.reports += sys::budget_info(data).map_or(0, |i| i.overruns - counted);
+        let period = info.map_or(0, |i| ns(i.period));
+        self.settling = Some((counted, ns(time::now()) + 2 * period));
         self.overruns = overruns;
         self.max = [0; PIECES];
         if ns(now) / 1_000_000_000 >= END_S {

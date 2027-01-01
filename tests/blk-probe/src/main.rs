@@ -413,6 +413,16 @@ impl Probe<'_> {
             before == Err(code(proto_blk::NO_BUFFER)),
             "a READ before BUFFER was not refused",
         )?;
+        // The NVMe service asks for the buffer before a FLUSH too; the Virtio service does not.
+        if cfg!(feature = "flush-needs-buffer") {
+            check(
+                self.start_flush() == Err(code(proto_blk::NO_BUFFER)),
+                "a FLUSH before BUFFER was not refused",
+            )?;
+            if print {
+                rt::println!("blk-probe: FLUSH before BUFFER is NO_BUFFER");
+            }
+        }
         self.load_info()?;
         let info = self.info()?;
         if print {

@@ -92,6 +92,8 @@ probe-stop-silent = ["probe-stop-slow"]
 # `break-datafs-cell-kept`: a cell stays mapped in the service after its job.
 break-datafs-lease-hold = ["datafs/break-datafs-lease-hold"]
 break-datafs-lease-progress = ["datafs/break-datafs-lease-progress"]
+break-datafs-connect-counts-silent = ["datafs/break-datafs-connect-counts-silent"]
+break-datafs-connect-unbounded = ["datafs/break-datafs-connect-unbounded"]
 break-datafs-lease-turns = ["datafs/break-datafs-lease-turns"]
 break-datafs-short-pick = ["datafs/break-datafs-short-pick"]
 break-datafs-copy-tail = ["datafs/break-datafs-copy-tail"]
@@ -124,6 +126,12 @@ break-datafs-walk-unsynced = ["datafs/break-datafs-walk-unsynced"]
 break-datafs-close-unsynced = ["datafs/break-datafs-close-unsynced"]
 # The row of `cp` of `vi-dialog`: CLOSE answers success when the last sync of the file failed.
 break-datafs-close-answer = ["datafs/break-datafs-close-answer"]
+break-datafs-convert-mark-early = ["datafs/break-datafs-convert-mark-early"]
+break-datafs-convert-passes-errors = ["datafs/break-datafs-convert-passes-errors"]
+break-datafs-convert-ends-at-error = ["datafs/break-datafs-convert-ends-at-error"]
+break-datafs-convert-marks-after-removal = ["datafs/break-datafs-convert-marks-after-removal"]
+break-datafs-convert-gone-dir-ends = ["datafs/break-datafs-convert-gone-dir-ends"]
+break-datafs-convert-full-unbounded = ["datafs/break-datafs-convert-full-unbounded"]
 # No FLUSH before the volume is opened: the IO a restarted disk service may owe meets the open
 # (`cargo xtask data-posix walk breaks`).
 break-datafs-open-flush = []

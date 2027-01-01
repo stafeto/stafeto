@@ -178,6 +178,12 @@ To start the count again, let the system run for more than 10 minutes and restar
 
 A failure that comes less often than once in 10 minutes is never counted. A clock that does not move over a pause makes that start number 1. Without a time from the firmware, with a variable of another shape, or with a store that refuses the write, the start is a normal one. A machine that boots the kernel directly (`-kernel`, the Raspberry Pi 5) has no count. `cargo xtask efi-ladder` runs the ladder under edk2 with a short window and short pauses, and `cargo xtask efi-ladder break` checks that each planted break is caught.
 
+## The digests of the files on the ESP
+
+Before the start the loader checks the bytes of `\stafeto\Image` and `\stafeto\boot.img` against `\stafeto\sha256`, which the builder of the disk writes beside them in the form of `sha256sum`. A read of the firmware can answer with success and wrong bytes (stafeto#1849, stafeto#1874). At the first file that differs, or a list with no line for it, the loader connects the drivers of the volume again and reads all three files once more: a stall of the disk can leave a stale page of the firmware's cache with no error. The second failure refuses the start with a line that names the file: `efi-loader: refused: stafeto\boot.img: its SHA-256 differs from the line in stafeto\sha256`. A file changed by hand needs its line written again: `sha256sum Image boot.img > sha256` in that directory. The check is against accidents: whoever can write the ESP writes the list too.
+
+Nothing checks `\EFI\BOOT\BOOTAA64.EFI` itself, which the firmware reads through the same cache. A refused start comes before the count of the starts, so the boot counter leaves it out.
+
 ## A service is reported silent
 
 Init keeps a watchdog for each service: the service sends HEARTBEAT every period of its record, and init finds it silent when two expiries in a row (one window apart) pass with no heartbeat. The watchdog counts from the start of the service until its REGISTER, and from the REGISTER on. The line `init: NAME silent service at T ms, ...` says what init knew at that moment. Its fields:

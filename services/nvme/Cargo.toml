@@ -26,6 +26,9 @@ steps = ["rt/step-stats"]
 # `crash`: the method CRASH of proto_blk, for the restart probe over NVMe.
 crash = []
 break-nvme-write-offset = []
+# `break-nvme-flush-without-buffer`: a FLUSH of a session that gave no buffer is taken, which
+# `cargo xtask nvme-persist blk-probe` must catch.
+break-nvme-flush-without-buffer = []
 break-nvme-identity = []
 # `probe-controller-down`: the service treats its controller as failed at the first FLUSH after its
 # name was asked (the volume of a client is open), for the row of the failure with a volatile cache.
@@ -63,6 +66,8 @@ probe-cache-down = []
 # `probe-named-shutdown`: the service leaves init 8 s as the time of its shutdown, whatever the
 # controller names (QEMU names none). `break-nvme-shutdown-unsaid`: it leaves no time.
 probe-named-shutdown = []
+# `probe-slow-reconnect`: the second instance is ready 25 s late.
+probe-slow-reconnect = []
 break-nvme-shutdown-unsaid = []
 
 [dependencies]

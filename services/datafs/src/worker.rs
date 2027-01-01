@@ -451,9 +451,26 @@ impl Link for Disk {
     /// CONNECT through init, which makes the call wait while the service starts again and refuses
     /// one that broke; the old session goes.
     fn connect(&mut self) -> Result<Identity, Connect> {
-        // The call of the disk before this one has returned: the CONNECT that follows may be held
-        // for init's whole pause and the service's start.
-        PROGRESS.disk_call(self.now_ns());
+        // Init may hold the CONNECT while it stops the device and starts the service again, and
+        // the new instance answers its first request after its controller came up.
+        PROGRESS.connect_sent(self.now_ns());
+        let found = self.connect_disk_anew();
+        PROGRESS.connect_answered(self.now_ns());
+        found
+    }
+
+    fn accepted(&mut self) {
+        rt::println!("datafs: connected to the disk service again");
+    }
+
+    fn pause(&mut self) {
+        self.sleep(DISK_PAUSE_NS);
+    }
+}
+
+impl Disk {
+    /// CONNECT, the buffer handed over and the disk asked what it is.
+    fn connect_disk_anew(&mut self) -> Result<Identity, Connect> {
         let parent = view::<Channel>(PARENT);
         let session = rt::service::connect(&parent, "datadisk").map_err(|status| {
             if status == Status::Kernel(abi::Error::LimitReached) {
@@ -464,19 +481,8 @@ impl Link for Disk {
         })?;
         let old = core::mem::replace(&mut self.session, core::mem::ManuallyDrop::new(session));
         drop(core::mem::ManuallyDrop::into_inner(old));
-        PROGRESS.disk_call(self.now_ns());
         self.hand_buffer().map_err(ended)?;
-        let found = self.describe()?;
-        PROGRESS.disk_call(self.now_ns());
-        Ok(found)
-    }
-
-    fn accepted(&mut self) {
-        rt::println!("datafs: connected to the disk service again");
-    }
-
-    fn pause(&mut self) {
-        self.sleep(DISK_PAUSE_NS);
+        self.describe()
     }
 }
 
@@ -2071,12 +2077,31 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         "datafs: conversion ended after {ms} ms, {converted} entries got attributes, {moved} inline files moved out; the job read {reads} blocks, made {writes} writes and {flushes} flushes"
                     );
                 }
+                Ok(datafs::server::Step::Left {
+                    converted,
+                    moved,
+                    left,
+                    whole,
+                }) => {
+                    let why = match (whole, left) {
+                        (true, 0) => "names were removed or renamed during it",
+                        (true, _) => "entries failed",
+                        (false, _) => "the volume is full, more entries may be left",
+                    };
+                    rt::println!(
+                        "datafs: conversion ended with no mark, {why}: {left} entries failed, {converted} got attributes, {moved} inline files moved out; the next mount goes over the volume again"
+                    );
+                }
                 Err(_) => {
                     rt::println!(
-                        "datafs: the conversion of the volume failed: the mark stays and the next mount starts again"
+                        "datafs: the conversion of the volume failed: the next mount looks at the mark and goes on from there"
                     );
                     server.abandon_conversion(fs);
                 }
+            }
+            // A lost disk fails every entry: the job ends now.
+            if DISK_LOST.load(Acquire) {
+                server.abandon_conversion(fs);
             }
             tell_pairs();
             continue;

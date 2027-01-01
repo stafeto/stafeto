@@ -3,7 +3,8 @@
 
 //! The UEFI application that boots stafeto (stafeto-design tasks/2026-11-12-aws-efi-loader.md). The firmware runs
 //! it as `\EFI\BOOT\BOOTAA64.EFI` from the ESP. It reads `\stafeto\Image` and
-//! `\stafeto\boot.img` from the same volume, builds the device tree from the
+//! `\stafeto\boot.img` from the same volume, checks both against the digests of
+//! `\stafeto\sha256` (`digest`), builds the device tree from the
 //! ACPI tables and the EFI memory map (`firmware-tree`), checks the tree with
 //! the kernel's own code, leaves the boot services and enters `head.S` the
 //! way U-Boot's `booti` does: x0 = the tree, the MMU and the data cache off.
@@ -18,6 +19,7 @@ extern crate alloc;
 
 mod arena;
 mod cpu;
+mod digest;
 #[cfg(feature = "vpn-identity")]
 mod identity;
 mod ladder;
@@ -53,6 +55,7 @@ static HEAP: arena::Bump = arena::Bump::new();
 const PAGE: u64 = 4096;
 const KERNEL_PATH: &CStr16 = cstr16!("stafeto\\Image");
 const BOOT_IMAGE_PATH: &CStr16 = cstr16!("stafeto\\boot.img");
+const DIGESTS_PATH: &CStr16 = cstr16!("stafeto\\sha256");
 /// The boot page tables map the GiBs 1..511 (the note, 2.1 item 6).
 const BELOW_512_GIB: u64 = 512 << 30;
 
@@ -207,7 +210,27 @@ impl Volume {
         injected_reconnect_failure()?;
         // SAFETY: as in `of_the_loader`.
         self.files = Some(unsafe { open_beside::<SimpleFileSystem>(self.device) }?);
+        RECONNECTED.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// `reconnect` with a line and a repeat for a volume that does not come back, up to
+    /// `TIME_OUT_REPEATS` repeats.
+    fn reconnect_or_refuse(&mut self) {
+        for repeats in 0.. {
+            match self.reconnect() {
+                Ok(()) => return,
+                Err(back) => {
+                    ensure!(
+                        repeats < TIME_OUT_REPEATS,
+                        "the volume did not come back: {back}"
+                    );
+                    say(&format!(
+                        "efi-loader: the volume did not come back: {back}\n"
+                    ));
+                }
+            }
+        }
     }
 
     /// Opens `path` from a root of its own and runs `use_it` on the file. Both handles are
@@ -258,6 +281,9 @@ impl Volume {
                 say(&format!(
                     "efi-loader: cannot {what} {path}: {e}: repeat {repeats} of {TIME_OUT_REPEATS}\n"
                 ));
+                if cfg!(feature = "break-no-reconnect") {
+                    break;
+                }
                 match self.reconnect() {
                     Ok(()) => break,
                     Err(back) => say(&format!(
@@ -293,6 +319,7 @@ impl Volume {
             Ok(done)
         });
         ensure!(done == dest.len(), "{path} is shorter than its size");
+        injected_stale_page(path, dest);
     }
 }
 
@@ -324,6 +351,21 @@ fn injected_reconnect_failure() -> uefi::Result {
     Ok(())
 }
 
+/// Whether the drivers of the volume were connected again since the start.
+static RECONNECTED: AtomicBool = AtomicBool::new(false);
+
+/// A page of boot.img that the firmware's FAT driver holds with the bytes of another one, with no
+/// error of the read: `probe-stale-page` gives the first byte changed until the drivers are
+/// connected again.
+fn injected_stale_page(path: &CStr16, dest: &mut [u8]) {
+    if cfg!(feature = "probe-stale-page")
+        && path == BOOT_IMAGE_PATH
+        && !RECONNECTED.load(Ordering::Relaxed)
+    {
+        dest[0] ^= 1;
+    }
+}
+
 /// The read's side of `injected_open_time_out`: half of the file is read into `dest` and then
 /// overwritten with other bytes, so a system that starts shows that the repeat wrote them all.
 fn injected_read_time_out(file: &mut RegularFile, dest: &mut [u8]) -> uefi::Result {
@@ -337,6 +379,47 @@ fn injected_read_time_out(file: &mut RegularFile, dest: &mut [u8]) -> uefi::Resu
         return Status::TIMEOUT.to_result();
     }
     Ok(())
+}
+
+/// Reads `DIGESTS_PATH` and compares the digests of `kernel` and `image` with its lines. At the
+/// first file that differs or has no line the drivers of the volume are connected again and all
+/// three files are read again: a stall of the disk before the loader or during its reads leaves a
+/// stale page of the firmware's cache with no error. The second failure refuses the start.
+/// Returns the list.
+fn check_digests(volume: &mut Volume, kernel: &mut [u8], image: &mut [u8]) -> Vec<u8> {
+    let mut first = !cfg!(feature = "break-no-second-look");
+    loop {
+        let length = volume.size(DIGESTS_PATH);
+        ensure!(length <= PAGE, "{DIGESTS_PATH} is {length} bytes");
+        let mut list = alloc::vec![0; length as usize];
+        volume.read(DIGESTS_PATH, &mut list);
+        let failed = difference(&list, KERNEL_PATH, "Image", kernel)
+            .or_else(|| difference(&list, BOOT_IMAGE_PATH, "boot.img", image));
+        let Some(why) = failed else {
+            return list;
+        };
+        if !first {
+            refuse(&why);
+        }
+        first = false;
+        say(&format!("efi-loader: {why}: reading the files again\n"));
+        if !cfg!(feature = "break-no-reconnect") {
+            volume.reconnect_or_refuse();
+        }
+        volume.read(KERNEL_PATH, kernel);
+        volume.read(BOOT_IMAGE_PATH, image);
+    }
+}
+
+/// What is wrong with the file `path` as read, by its line `name` of `list`.
+fn difference(list: &[u8], path: &CStr16, name: &str, bytes: &[u8]) -> Option<String> {
+    match digest::matches(list, name, bytes) {
+        Some(same) if same || cfg!(feature = "break-no-digest") => None,
+        Some(_) => Some(format!(
+            "{path}: its SHA-256 differs from the line in {DIGESTS_PATH}"
+        )),
+        None => Some(format!("{DIGESTS_PATH} has no line for {path}")),
+    }
 }
 
 // ---- the memory map ---------------------------------------------------------
@@ -793,9 +876,21 @@ fn main() -> Status {
     // after the map could take the slot's pages.
     let buf = pages(16);
     let kernel_buf = pages(kernel_len.div_ceil(PAGE) as usize);
-    volume.read(KERNEL_PATH, &mut kernel_buf[..kernel_len as usize]);
-    let image_size =
-        check::image_size(&kernel_buf[..kernel_len as usize]).unwrap_or_else(|e| refuse(&e));
+    let kernel = &mut kernel_buf[..kernel_len as usize];
+    volume.read(KERNEL_PATH, kernel);
+    // The boot image. Both files are checked before anything of theirs is parsed.
+    let image_ptr = boot::allocate_pages(
+        AllocateType::MaxAddress(BELOW_512_GIB - PAGE),
+        MemoryType::LOADER_DATA,
+        (image_len / PAGE) as usize,
+    )
+    .unwrap_or_else(|e| refuse(&format!("cannot take memory for boot.img: {e}")));
+    // SAFETY: the pages were just allocated for the image.
+    let image_buf =
+        unsafe { core::slice::from_raw_parts_mut(image_ptr.as_ptr(), image_len as usize) };
+    volume.read(BOOT_IMAGE_PATH, image_buf);
+    let list = check_digests(&mut volume, kernel, image_buf);
+    let image_size = check::image_size(kernel).unwrap_or_else(|e| refuse(&e));
     let first = snapshot(buf);
     if cfg!(feature = "dump") {
         dump(&mut volume.root(), &tables, &first.descs);
@@ -812,8 +907,12 @@ fn main() -> Status {
     .unwrap_or_else(|e| refuse(&format!("cannot take {slot:#x} for the kernel: {e}")));
     // SAFETY: the slot was just allocated for the kernel and the tree.
     let place = unsafe { core::slice::from_raw_parts_mut(slot as *mut u8, slot_len as usize) };
-    place[..kernel_len as usize].copy_from_slice(&kernel_buf[..kernel_len as usize]);
-    place[kernel_len as usize..].fill(0);
+    place[..kernel.len()].copy_from_slice(kernel);
+    place[kernel.len()..].fill(0);
+    // The kernel once more, where it will run: this covers the copy.
+    if let Some(why) = difference(&list, KERNEL_PATH, "Image", &place[..kernel.len()]) {
+        refuse(&why);
+    }
 
     // The tree's address: after the image in the slot (the break puts it across a GiB boundary).
     let tree_base = efimap::tree_base(slot, image_size);
@@ -826,17 +925,6 @@ fn main() -> Status {
         .unwrap_or_else(|e| refuse(&format!("cannot take {tree_base:#x} for the tree: {e}")));
     }
 
-    // The boot image.
-    let image_ptr = boot::allocate_pages(
-        AllocateType::MaxAddress(BELOW_512_GIB - PAGE),
-        MemoryType::LOADER_DATA,
-        (image_len / PAGE) as usize,
-    )
-    .unwrap_or_else(|e| refuse(&format!("cannot take memory for boot.img: {e}")));
-    // SAFETY: the pages were just allocated for the image.
-    let image_buf =
-        unsafe { core::slice::from_raw_parts_mut(image_ptr.as_ptr(), image_len as usize) };
-    volume.read(BOOT_IMAGE_PATH, image_buf);
     // The ladder first: it may pause, and the time of the start is read after it.
     ladder::start(image_buf);
     stamp_time(image_buf);

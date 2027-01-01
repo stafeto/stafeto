@@ -612,7 +612,7 @@ mod tests {
     const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host core \
         boot-key-no-home carry-test debug debug-probe debug-serial deqp deqp-reference deqp-src desk-probe-fail device-tree \
         dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw efi-disk-smp-speedup.raw net-try-cores efi-disk-identity.raw image-variants \
-        efi-disk-ladder.raw efi-disk-ladder-break.raw efi-disk-layer-time.raw efi-disk-net-try-beside-sound.raw efi-disk-net-try-beside-broken.raw efi-disk-net-try-rt-lend-sound.raw efi-disk-net-try-rt-lend-broken.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
+        efi-disk-breaks-nbd.raw efi-disk-ladder.raw efi-disk-ladder-break.raw efi-disk-layer-time.raw efi-disk-net-try-beside-sound.raw efi-disk-net-try-beside-broken.raw efi-disk-net-try-rt-lend-sound.raw efi-disk-net-try-rt-lend-broken.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
         efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
         efi-disk-nvme-shutdown.raw efi-disk-sched-load.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
         efi-identity-tpm efi-identity-tpm-break efi-ring.bin efi-tpm efi-vars-ladder-break.fd efi-vars-ladder-kept.fd efi-vars-ladder.fd \
