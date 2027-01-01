@@ -275,13 +275,25 @@ mod tests {
                     datafs::server::DESCRIPTIONS as u64,
                 ),
                 (
+                    "Descriptions of one user other than 0 in the data file service",
+                    datafs::admit::USER_DESCRIPTIONS as u64,
+                ),
+                (
                     "Descriptions one session of the data file service holds",
                     datafs::server::HELD_MAX as u64,
                 ),
                 ("Files of the volume open at once", datafs::FILES as u64),
                 (
+                    "Files of the volume that one user other than 0 holds open",
+                    datafs::admit::USER_FILES as u64,
+                ),
+                (
                     "Directories of the volume open at once",
                     datafs::DIRS as u64,
+                ),
+                (
+                    "Directories of the volume that one user other than 0 holds open for reading",
+                    datafs::admit::USER_DIRS as u64,
                 ),
                 (
                     "Clones of one client of init in the data file service",
@@ -477,12 +489,24 @@ mod tests {
                     datafs::server::DESCRIPTIONS as u64,
                 ),
                 (
+                    "Descriptions of one real user ID other than 0",
+                    datafs::admit::USER_DESCRIPTIONS as u64,
+                ),
+                (
                     "Files of the volume open at once (shared by the descriptions of one path)",
                     datafs::FILES as u64,
                 ),
                 (
+                    "Files of the volume that one real user ID other than 0 holds open",
+                    datafs::admit::USER_FILES as u64,
+                ),
+                (
                     "Directories of the volume open at once",
                     datafs::DIRS as u64,
+                ),
+                (
+                    "Directories of the volume that one real user ID other than 0 holds open for reading",
+                    datafs::admit::USER_DIRS as u64,
                 ),
                 (
                     "Clones of a process tree (`fork`, `posix_spawn`)",

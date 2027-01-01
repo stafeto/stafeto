@@ -918,6 +918,7 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-nginx-probe-steps.img"
         | "boot-nginx-cache.img"
         | "boot-nginx-cache-off.img"
+        | "boot-nginx-cache-files-24.img"
         | "boot-fast-probe.img"
         | "boot-fast-probe-steps.img"
         | "boot-fstack-device.img"

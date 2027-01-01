@@ -1844,8 +1844,14 @@ fn the_cap_holds_when_every_directory_place_is_held_and_after_a_create_with_trun
     let device = rig.fs.into_device();
     // A new instance: no count is remembered. Sixteen descriptions of directories hold every place.
     let mut rig = Rig::on(device);
+    // Two sessions of the superuser, whom no share of a user holds.
+    rig.bind(201, user(0, 0, &[]));
+    rig.bind(202, user(0, 0, &[]));
     let held: Vec<u32> = (0..crate::DIRS)
-        .map(|_| rig.open(OTHER, b"/", p::READ | p::DIRECTORY, 0).unwrap())
+        .map(|i| {
+            let who = if i < 16 { 201 } else { 202 };
+            rig.open(who, b"/", p::READ | p::DIRECTORY, 0).unwrap()
+        })
         .collect();
     let refused = rig.open(ROOT, b"/d/extra", p::WRITE | p::CREATE, 0o644);
     assert_eq!(
@@ -1853,8 +1859,8 @@ fn the_cap_holds_when_every_directory_place_is_held_and_after_a_create_with_trun
         Err(p::code(p::TABLE_FULL)),
         "not let through unchecked"
     );
-    for h in held {
-        rig.close(OTHER, h);
+    for (i, h) in held.into_iter().enumerate() {
+        rig.close(if i < 16 { 201 } else { 202 }, h);
     }
     assert_eq!(
         rig.open(ROOT, b"/d/extra", p::WRITE | p::CREATE, 0o644),
@@ -1871,6 +1877,115 @@ fn the_cap_holds_when_every_directory_place_is_held_and_after_a_create_with_trun
         Err(p::code(p::NO_SPACE))
     );
     rig.close(ROOT, h);
+}
+
+#[test]
+fn open_descriptions_count_for_the_user_that_opened_them() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/d", 0o777).unwrap();
+    let (one, two, root) = (user(5000, 500, &[]), user(6000, 600, &[]), user(0, 0, &[]));
+    let mut next = 100;
+    let mut session = |rig: &mut Rig, who| {
+        next += 1;
+        rig.server.bind_new(next, who).unwrap();
+        next
+    };
+    let file = |i: usize| std::format!("/d/f{i}").into_bytes();
+    // One user opens files without end, through one session after another.
+    let mine = session(&mut rig, one);
+    for i in 0..crate::server::HELD_MAX {
+        rig.open(mine, &file(i), p::CREATE | p::READ | p::WRITE, 0o644)
+            .unwrap();
+    }
+    let more = session(&mut rig, one);
+    for i in crate::server::HELD_MAX..crate::admit::USER_FILES {
+        rig.open(more, &file(i), p::CREATE | p::READ | p::WRITE, 0o644)
+            .unwrap();
+    }
+    // The files of its share are full: a file it holds may be opened again.
+    assert_eq!(
+        rig.open(more, b"/d/new", p::CREATE | p::WRITE, 0o644),
+        Err(p::code(p::TABLE_FULL)),
+        "a file past the share of the user"
+    );
+    for _ in crate::admit::USER_FILES..crate::admit::USER_DESCRIPTIONS {
+        rig.open(more, &file(0), p::READ, 0).unwrap();
+    }
+    let third = session(&mut rig, one);
+    assert_eq!(
+        rig.open(third, &file(0), p::READ, 0),
+        Err(p::code(p::TABLE_FULL)),
+        "a description past the share of the user"
+    );
+    // The refused open made nothing, and the others open: a second user and the superuser.
+    let other = session(&mut rig, two);
+    assert_eq!(
+        rig.open(other, b"/d/new", p::READ, 0),
+        Err(p::code(p::NO_ENTRY))
+    );
+    rig.open(other, b"/d/new", p::CREATE | p::WRITE, 0o644)
+        .unwrap();
+    let superuser = session(&mut rig, root);
+    rig.open(superuser, b"/d/root", p::CREATE | p::WRITE, 0o644)
+        .unwrap();
+    // A session that goes gives its user's places back.
+    rig.server.gone(&mut rig.fs, mine);
+    rig.open(third, &file(0), p::READ, 0).unwrap();
+}
+
+#[test]
+fn a_passed_description_keeps_its_payer_and_an_open_for_a_program_counts_for_the_adopter() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/d", 0o777).unwrap();
+    rig.put(ROOT, b"/d/f", 0o666, b"x");
+    let (one, two) = (user(5000, 500, &[]), user(6000, 600, &[]));
+    rig.server.bind_new(101, one).unwrap();
+    rig.server.bind_new(102, one).unwrap();
+    rig.server.bind_new(103, two).unwrap();
+    rig.server.bind_new(104, one).unwrap();
+    // User one takes its whole share, over two sessions.
+    let mut held = Vec::new();
+    for i in 0..crate::admit::USER_DESCRIPTIONS {
+        let who = if i < crate::server::HELD_MAX {
+            101
+        } else {
+            102
+        };
+        held.push(rig.open(who, b"/d/f", p::READ, 0).unwrap());
+    }
+    // A description passed to another user still counts for the one that opened it.
+    let export = |h| move |w: &mut Writer| p::handle_call(p::Method::Export, h, w);
+    with_label(&mut rig, 101, 900, export(held[0])).unwrap();
+    with_label(&mut rig, 103, 900, p::adopt).unwrap();
+    rig.close(101, held[0]);
+    assert_eq!(
+        rig.open(101, b"/d/f", p::READ, 0),
+        Err(p::code(p::TABLE_FULL))
+    );
+    // An open the layered file service makes for a program counts for nobody until taken.
+    let for_program = rig
+        .open(ROOT, b"/d/f", p::READ | p::FOR_PROGRAM, 0)
+        .unwrap();
+    with_label(&mut rig, ROOT, 901, export(for_program)).unwrap();
+    // Past its share the adopter is refused and the pass stays for another session.
+    assert_eq!(
+        with_label(&mut rig, 104, 901, p::adopt),
+        Err(p::code(p::TABLE_FULL))
+    );
+    with_label(&mut rig, 103, 901, p::adopt).unwrap();
+}
+
+/// The request `build` of the client `who`, which comes with the label of a pass.
+fn with_label(
+    rig: &mut Rig,
+    who: u64,
+    label: u64,
+    build: impl FnOnce(&mut Writer) -> Result<(), Status>,
+) -> Result<(), Status> {
+    let mut w = Writer::new();
+    build(&mut w).unwrap();
+    let reply = rig.server.handle(&mut rig.fs, who, label, w.as_bytes());
+    p::reply(reply.as_bytes()).map(|_| ())
 }
 
 #[test]
@@ -2234,10 +2349,13 @@ fn a_directory_opened_for_search_holds_no_place_of_the_volume() {
     }
     assert_eq!(held.len(), 40);
     // The places are all free: a listing opens, and so do as many as the places, and a create works.
-    // (Two clients: one holds at most HELD_MAX descriptions, and ROOT holds ten already.)
+    // (Two sessions of the superuser, whom no share of a user holds: one holds at most HELD_MAX
+    // descriptions, and ROOT holds ten already.)
+    rig.bind(201, user(0, 0, &[]));
+    rig.bind(202, user(0, 0, &[]));
     let listings: Vec<(u64, u32)> = (0..crate::DIRS)
         .map(|i| {
-            let who = if i < 16 { OWNER } else { GROUP };
+            let who = if i < 16 { 201 } else { 202 };
             (
                 who,
                 rig.open(who, b"/d", p::READ | p::DIRECTORY, 0).unwrap(),
@@ -3467,4 +3585,28 @@ fn a_user_at_the_reserve_gets_no_space_without_a_walk_each_time() {
         .open(ROOT, b"/d/more", p::WRITE | p::CREATE, 0o666)
         .unwrap();
     assert_eq!(rig.write(ROOT, more, &[2u8; 900]).unwrap(), 900);
+}
+
+#[test]
+fn every_user_id_pays_for_its_own_opens() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o666, b"x");
+    // The helper derives the pid and the root from the ID, so the ID is set after it.
+    let mut who = user(5000, 500, &[]);
+    (who.uid, who.euid, who.suid) = (u32::MAX - 1, u32::MAX - 1, u32::MAX - 1);
+    rig.server.bind_new(101, who).unwrap();
+    rig.server.bind_new(102, who).unwrap();
+    rig.server.bind_new(103, who).unwrap();
+    for i in 0..crate::admit::USER_DESCRIPTIONS {
+        let session = if i < crate::server::HELD_MAX {
+            101
+        } else {
+            102
+        };
+        rig.open(session, b"/f", p::READ, 0).unwrap();
+    }
+    assert_eq!(
+        rig.open(103, b"/f", p::READ, 0),
+        Err(p::code(p::TABLE_FULL))
+    );
 }

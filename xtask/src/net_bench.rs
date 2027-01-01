@@ -213,10 +213,10 @@ impl Workload {
     }
 
     /// The connections of the criterion run of `wrk` (no error of connect).
-    /// A process of either system has 1 024 descriptors: the 900 files that
-    /// nginx keeps open (`open_file_cache max=1000`) leave room for 100
-    /// connections of one worker and overflow with 200 (the descriptors of
-    /// L1 ran out in the first trial: `accept4() failed (24)`).
+    /// The figures were chosen when nginx kept 900 files open
+    /// (`open_file_cache max=1000`): a process of either system has 1 024
+    /// descriptors, and 200 connections of one worker beside them overflowed
+    /// (`accept4() failed (24)` of L1 in the first trial).
     fn criterion(self) -> u32 {
         match self {
             Workload::W2 => 200,

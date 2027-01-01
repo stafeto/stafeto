@@ -24,13 +24,13 @@ pub const DATA_CACHE_BLOCKS: usize = 256;
 /// (256 pages): the two terms with `CACHE_BLOCKS` and `DATA_CACHE_BLOCKS`. The last term, 8 KiB, is
 /// the labels of both shares (a block number and a stamp of 4 bytes for each slot: 4 KiB for the 512
 /// slots of metadata and 2 KiB for the 256 slots of data) and 2 KiB for the clocks, counters and flags
-/// of the C side. Of the terms in KiB, the 168 are the open files and directories of the limits FILES
-/// 64 and DIRS 32 (about 4.3 KiB for a file: the cache of 4 KiB, the littlefs file, its attribute; the
+/// of the C side. Of the terms in KiB, the 448 are the open files and directories of the limits FILES
+/// 128 and DIRS 32 (about 4.3 KiB for a file: the cache of 4 KiB, the littlefs file, its attribute; the
 /// state of the C side grew by 187,016 bytes with them and the larger tables). The two 128 KiB are the
 /// allocator's window and, for a walk that is stopped (stafeto#683), the second window it keeps while
 /// the walk runs. The last 48 KiB are the map of predecessors of the list of metadata pairs
 /// (`PRED_CELLS` cells of 12 bytes in `csrc/glue.c`).
-pub const STORAGE_BYTES: usize = (56 + 68 + 128 + 128 + 48 + 168 + 48) * 1024
+pub const STORAGE_BYTES: usize = (56 + 68 + 128 + 128 + 48 + 448 + 48) * 1024
     + (CACHE_BLOCKS + DATA_CACHE_BLOCKS) * 4096
     + 8 * 1024;
 

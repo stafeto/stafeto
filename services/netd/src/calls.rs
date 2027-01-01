@@ -12,6 +12,7 @@
 //! step; the call itself never runs the stack, so its length does not grow
 //! with the number of sockets.
 
+use crate::asked::Asked;
 use crate::net::{
     Birth, Client, Conn, Kind, Net, OPEN_MAX, OWN, OpInfo, ROOT_CLONES, SESSIONS, Sock, now_ns,
     op_index,
@@ -47,6 +48,15 @@ fn copied(n: usize) {
 }
 
 type Sess = Session<Client, 0>;
+
+/// A bind that passed its first checks.
+struct Wanted {
+    place: usize,
+    ip: [u8; 4],
+    port: u16,
+    low: bool,
+    sharing: bool,
+}
 
 fn refuse(c: u32) -> Answer {
     Answer::Status(code(c))
@@ -191,6 +201,7 @@ impl Net {
             .place_of(label)
             .and_then(|place| self.births[place].take_if(|b| b.0 == label));
         crate::roots::forget(self.instance, label);
+        self.drop_waits(label);
         self.end_clone(label);
         birth.map(|(_, held, _, _)| held)
     }
@@ -843,6 +854,7 @@ impl Net {
     /// `identity`, as the process service vouches for it; None when the
     /// service refuses it.
     pub fn vouch(&mut self, identity: Handle<Channel>) -> Option<u32> {
+        crate::roots::slow_vouch(self.level);
         let notary = self.notary()?;
         let request = proto_process::Method::Vouch.header().bytes();
         let reply = sys::send_handles(notary, &request, [identity.erase()]).ok()?;
@@ -860,27 +872,87 @@ impl Net {
         d: u32,
         address: Address,
     ) -> Answer {
+        let wanted = match self.bind_wanted(s, d, address) {
+            Ok(wanted) => wanted,
+            Err(refusal) => return refusal,
+        };
+        // The identity session of the request is vouched for once: a port
+        // below 1024 needs the superuser, and a shared port a user to hold it.
+        // The process service is asked beside the loop (`asked`).
+        let uid = if !(wanted.low || wanted.sharing) {
+            None
+        } else if cfg!(feature = "break-net-bind-vouch") {
+            // Deliberate break (`cargo xtask posix-net bind-flood-break`):
+            // the loop itself waits for the process service.
+            self.who(r)
+        } else {
+            let identity = (r.handles.len() == 1)
+                .then(|| r.handles.take::<Channel>(0).ok())
+                .flatten();
+            let Some(identity) = identity else {
+                return refuse(proto_net::NOT_ALLOWED);
+            };
+            let asked = Asked::Bind { d, address };
+            return self.ask_for_right(s, r, identity, asked, proto_net::NO_BUFFERS);
+        };
+        self.bind_as(stack, wanted, uid)
+    }
+
+    /// `bind` once the process service has said who asks (`uid`, None for a
+    /// refusal). The socket may have changed since the request came.
+    pub fn bind_with(
+        &mut self,
+        stack: &mut Stack<'static>,
+        s: &mut Sess,
+        d: u32,
+        address: Address,
+        uid: Option<u32>,
+    ) -> Answer {
+        match self.bind_wanted(s, d, address) {
+            Ok(wanted) => self.bind_as(stack, wanted, uid),
+            Err(refusal) => refusal,
+        }
+    }
+
+    /// What a bind of the description `d` to `address` asks for, or its
+    /// refusal before anybody is asked who it is.
+    fn bind_wanted(&mut self, s: &mut Sess, d: u32, address: Address) -> Result<Wanted, Answer> {
         let Some(place) = self.find(&s.data.held, d) else {
-            return refuse(proto_net::BAD_FD);
+            return Err(refuse(proto_net::BAD_FD));
         };
         let sock = self.socks[place];
         if sock.bound || sock.listening || sock.conn != Conn::None {
-            return refuse(proto_net::INVALID);
+            return Err(refuse(proto_net::INVALID));
         }
         let Some(ip) = address.ipv4() else {
-            return refuse(proto_net::NO_FAMILY);
+            return Err(refuse(proto_net::NO_FAMILY));
         };
         let Ok(port) = u16::try_from(address.port) else {
-            return refuse(proto_net::INVALID);
+            return Err(refuse(proto_net::INVALID));
         };
         if !self.own_address(ip) {
-            return refuse(proto_net::NO_ADDRESS);
+            return Err(refuse(proto_net::NO_ADDRESS));
         }
-        // The identity session of the request is vouched for once: a port
-        // below 1024 needs the superuser, and a shared port a user to hold it.
         let low = (1..1024).contains(&port);
         let sharing = sock.reuseport && sock.proto == Proto::Tcp;
-        let uid = if low || sharing { self.who(r) } else { None };
+        Ok(Wanted {
+            place,
+            ip,
+            port,
+            low,
+            sharing,
+        })
+    }
+
+    fn bind_as(&mut self, stack: &mut Stack<'static>, wanted: Wanted, uid: Option<u32>) -> Answer {
+        let Wanted {
+            place,
+            ip,
+            port,
+            low,
+            sharing,
+        } = wanted;
+        let sock = self.socks[place];
         if low && uid != Some(0) {
             return refuse(proto_net::NOT_ALLOWED);
         }
@@ -2549,6 +2621,22 @@ impl Net {
         }
     }
 
+    /// The user whose places of the queue of identities a request of the
+    /// session of `s` takes; each call counts one request. A session that had
+    /// an answer waits as that user, however old the answer: a client that
+    /// moves its credentials stays in its own places of the queue. One that
+    /// never had an answer waits as its creator's user three times, and then
+    /// as no user.
+    pub fn charge_of(&mut self, s: &mut Sess) -> u32 {
+        let moved_asks = cfg!(feature = "break-net-moved-asks");
+        s.data.asks = s.data.asks.saturating_add(1);
+        match s.data.who {
+            Some(who) if !moved_asks => who.uid,
+            None if !moved_asks && s.data.asks > FIRST_ASKS => proto_wire::clones::UNNAMED,
+            _ => self.user_of(s),
+        }
+    }
+
     /// The user a CLONE of the client of `s` counts for: its real user ID, as the
     /// process service vouched for it, or `UNNAMED` for a client that does not say
     /// that it sends its identity (a program of the 0.11 series). None where the
@@ -2578,17 +2666,7 @@ impl Net {
             && asks
             && let Some(identity) = offered
         {
-            // A session that had an answer waits as that user, however old the answer: a
-            // client that moves its credentials stays in its own places of the queue. One
-            // that never had an answer waits as its creator's user three times, and then
-            // as no user.
-            let moved_asks = cfg!(feature = "break-net-moved-asks");
-            s.data.asks = s.data.asks.saturating_add(1);
-            let charged = match s.data.who {
-                Some(who) if !moved_asks => who.uid,
-                None if !moved_asks && s.data.asks > FIRST_ASKS => proto_wire::clones::UNNAMED,
-                _ => self.user_of(s),
-            };
+            let charged = self.charge_of(s);
             crate::roots::ask(self.instance, s.label(), charged, identity);
         }
         clone_user(vouched.map(|who| who.uid), asks)

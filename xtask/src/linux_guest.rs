@@ -356,12 +356,9 @@ pub fn www_files() -> Vec<(&'static str, &'static [u8])> {
     files
 }
 
-/// The files the Mac fetches over HTTP: every file under `/www`. nginx keeps each file it
-/// served open (`open_file_cache max=1000`), and the RAM service lets a client hold 1 056
-/// numbers (`services/ramfs`), so a worker that has served all of W1 holds 900 files and
-/// answers the next request: the fetch is the check that none is refused with
-/// "Too many open files". The guests also give the hashes of every file under `/www`
-/// (`read_fingerprints`).
+/// The files the Mac fetches over HTTP: every file under `/www`, and the check that none is
+/// refused with "Too many open files". The guests also give the hashes of every file under
+/// `/www` (`read_fingerprints`).
 pub fn fetched_files() -> Vec<(&'static str, &'static [u8])> {
     www_files()
 }

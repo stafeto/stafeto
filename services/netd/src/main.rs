@@ -47,6 +47,7 @@
 #![no_std]
 #![no_main]
 
+mod asked;
 mod budgets;
 mod calls;
 mod cells;
@@ -3626,6 +3627,13 @@ impl Service<0> for Driver<'_> {
 
     fn notification(&mut self, n: Notice) {
         self.handle_notification(n);
+    }
+
+    fn maintenance(&mut self, sessions: &mut [Option<Session<Client, 0>>], notice: Notice) {
+        if matches!(notice.source, Source::Unlabeled) && notice.bits & roots::VOUCHED != 0 {
+            self.rights_answered(sessions, notice.bits & STEP_BITS != 0);
+        }
+        self.expire_waits();
     }
 }
 

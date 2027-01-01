@@ -210,17 +210,26 @@ impl Mode {
 }
 
 /// The checks of the clone-share role.
-const CLONE_SHARE_CHECKS: [&str; 2] = [
+const CLONE_SHARE_CHECKS: [&str; 3] = [
     "root and another user fork while one user floods by CLONE",
     "root and another user fork while one user floods by SESSION",
+    "root and another user open while one user holds all it can",
 ];
 
-/// `cargo xtask data-posix clone-share break`: the data service holds no user to a share
-/// (`break-datafs-clone-share`), one user takes the whole table and the forks of the others fail.
+/// `cargo xtask data-posix clone-share break`: the data service holds no user to a share of the
+/// sessions (`break-datafs-clone-share`, #1837) and counts open descriptions for no user
+/// (`break-datafs-open-share`, #1847). One user takes the whole table of sessions and the forks
+/// of the others fail; the tree of processes is the only bound of the descriptions again, and
+/// the open of root beside one user fails. One boot shows both, each at its own line.
 fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
-    let feature = "break-datafs-clone-share";
-    let (output, seconds) =
-        boot_with(Mode::CloneShare, machine, Boot::default(), &[feature], None)?;
+    let [feature, open] = ["break-datafs-clone-share", "break-datafs-open-share"];
+    let (output, seconds) = boot_with(
+        Mode::CloneShare,
+        machine,
+        Boot::default(),
+        &[feature, open],
+        None,
+    )?;
     for way in ["CLONE", "SESSION"] {
         let fork = format!("posix-data: clone-share: beside {way} a fork of root: ");
         let refused = output
@@ -233,7 +242,15 @@ fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
             ));
         }
     }
-    println!("data-posix clone-share: {feature} is caught in {seconds} s");
+    let line = "posix-data: clone-share: beside the opens an open of root: ";
+    let refused = output
+        .lines
+        .iter()
+        .any(|l| l.contains(line) && !l.contains("an open of root: 0,"));
+    if !refused {
+        return Err(format!("data-posix clone-share: {open} left root its open"));
+    }
+    println!("data-posix clone-share: {feature} and {open} are caught in {seconds} s");
     Ok(())
 }
 
