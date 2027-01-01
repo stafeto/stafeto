@@ -708,16 +708,28 @@ fn ring_panic(a: &Artifacts, feature: &str, text: &str) -> Result<(), String> {
 
 /// The loader's repeats after a time-out of a disk command (stafeto#1849), under edk2 with the
 /// time-out injected by the loader: one of the first open and one of the first read start the
-/// system, and one that stays refuses. Without the repeats the first row refuses.
+/// system, and one that stays refuses. Without the repeats the first row refuses. A volume that
+/// does not come back uses up a repeat: once, the system starts; every time, the loader refuses
+/// with the time-out that began the repeats.
 fn time_outs(a: &Artifacts) -> Result<(), String> {
     const OPEN: &str = r"cannot open stafeto\Image: UEFI Error TIMEOUT";
     const READ: &str = r"cannot read stafeto\Image: UEFI Error TIMEOUT";
-    let rows: [(&[&str], &[&str], bool); 3] = [
+    let rows: [(&[&str], &[&str], bool); 5] = [
         (&["probe-time-out-once"], &[OPEN, READ], true),
         (&["probe-time-out-stays"], &[READ, READ, READ], false),
         (
             &["probe-time-out-once", "break-no-read-repeat"],
             &[OPEN],
+            false,
+        ),
+        (
+            &["probe-time-out-once", "probe-reconnect-fails-once"],
+            &[OPEN, NOT_BACK, OPEN, READ],
+            true,
+        ),
+        (
+            &["probe-time-out-once", "probe-reconnect-fails-stays"],
+            &[OPEN, NOT_BACK, OPEN, NOT_BACK, OPEN],
             false,
         ),
     ];
@@ -738,6 +750,9 @@ fn time_outs(a: &Artifacts) -> Result<(), String> {
     Ok(())
 }
 
+/// What the loader says of a volume that did not come back.
+const NOT_BACK: &str = "the volume did not come back";
+
 /// The lines of the loader that speak of a time-out or end a run must hold the texts of `said`,
 /// one for each and in this order; the system `starts` or the run has no shell and no kernel.
 fn time_out_lines(lines: &[String], said: &[&str], starts: bool) -> Result<(), String> {
@@ -746,6 +761,7 @@ fn time_out_lines(lines: &[String], said: &[&str], starts: bool) -> Result<(), S
         .filter(|l| {
             l.contains("efi-loader: refused:")
                 || (l.contains("efi-loader:") && l.contains("TIMEOUT"))
+                || l.contains(NOT_BACK)
         })
         .collect();
     let alike = found.len() == said.len() && found.iter().zip(said).all(|(l, s)| l.contains(s));

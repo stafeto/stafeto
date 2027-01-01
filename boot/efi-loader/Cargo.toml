@@ -72,5 +72,8 @@ break-seed-in-heap = ["firmware-tree/break-seed-in-heap"]
 # open and the first read time out once, or every read does.
 probe-time-out-once = []
 probe-time-out-stays = []
+# A volume that does not come back after a time-out: the first reconnect fails, or every one.
+probe-reconnect-fails-once = []
+probe-reconnect-fails-stays = []
 # The deliberate break of the repeats after a time-out: none is made.
 break-no-read-repeat = []

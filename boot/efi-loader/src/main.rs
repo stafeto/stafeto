@@ -204,6 +204,7 @@ impl Volume {
         self.files = None;
         boot::disconnect_controller(self.device, None, None)?;
         boot::connect_controller(self.device, &[], None, true)?;
+        injected_reconnect_failure()?;
         // SAFETY: as in `of_the_loader`.
         self.files = Some(unsafe { open_beside::<SimpleFileSystem>(self.device) }?);
         Ok(())
@@ -231,9 +232,10 @@ impl Volume {
     }
 
     /// Runs `ask`, and runs it again on a reconnected volume while it ends in TIMEOUT, up to
-    /// `TIME_OUT_REPEATS` times, with a line for each repeat. Every other status, a time-out
-    /// after the last repeat and a volume that cannot be connected again refuse. An error names
-    /// what could not be done to `path`.
+    /// `TIME_OUT_REPEATS` times, with a line for each repeat. A volume that does not come back
+    /// uses up one repeat too: a stall longer than one command also times out the reads of the
+    /// connect. Every other status of `ask` refuses. An error names what could not be done to
+    /// `path`, and after the last repeat it is the time-out that began them.
     fn again_on_time_out<T>(
         &mut self,
         path: &CStr16,
@@ -241,24 +243,27 @@ impl Volume {
     ) -> T {
         let mut repeats = 0;
         loop {
-            match ask(self.files()) {
+            let (what, e) = match ask(self.files()) {
                 Ok(value) => return value,
-                Err((what, e))
-                    if e.status() == Status::TIMEOUT
-                        && repeats < TIME_OUT_REPEATS
-                        && !cfg!(feature = "break-no-read-repeat") =>
-                {
-                    repeats += 1;
-                    say(&format!(
-                        "efi-loader: cannot {what} {path}: {e}: repeat {repeats} of {TIME_OUT_REPEATS}\n"
-                    ));
-                    if let Err(e) = self.reconnect() {
-                        refuse(&format!(
-                            "cannot connect the drivers of the volume again for {path}: {e}"
-                        ));
-                    }
+                Err(failed) => failed,
+            };
+            if e.status() != Status::TIMEOUT || cfg!(feature = "break-no-read-repeat") {
+                refuse(&format!("cannot {what} {path}: {e}"));
+            }
+            loop {
+                if repeats == TIME_OUT_REPEATS {
+                    refuse(&format!("cannot {what} {path}: {e}"));
                 }
-                Err((what, e)) => refuse(&format!("cannot {what} {path}: {e}")),
+                repeats += 1;
+                say(&format!(
+                    "efi-loader: cannot {what} {path}: {e}: repeat {repeats} of {TIME_OUT_REPEATS}\n"
+                ));
+                match self.reconnect() {
+                    Ok(()) => break,
+                    Err(back) => say(&format!(
+                        "efi-loader: the volume did not come back after the time-out: {back}\n"
+                    )),
+                }
             }
         }
     }
@@ -302,6 +307,19 @@ fn injected_open_time_out() -> uefi::Result {
     static ASKED: AtomicBool = AtomicBool::new(false);
     if cfg!(feature = "probe-time-out-once") && !ASKED.swap(true, Ordering::Relaxed) {
         return Status::TIMEOUT.to_result();
+    }
+    Ok(())
+}
+
+/// A volume that does not come back, as its file system fails to open after a connect that the
+/// firmware answers with success: `probe-reconnect-fails-once` fails the first reconnect,
+/// `probe-reconnect-fails-stays` every one.
+fn injected_reconnect_failure() -> uefi::Result {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if cfg!(feature = "probe-reconnect-fails-stays")
+        || (cfg!(feature = "probe-reconnect-fails-once") && !ASKED.swap(true, Ordering::Relaxed))
+    {
+        return Err(Status::UNSUPPORTED.into());
     }
     Ok(())
 }

@@ -9,6 +9,8 @@
 pub const EFI_LOADER_LINT_FEATURES: &[&str] = &[
     "probe-time-out-once",
     "probe-time-out-stays",
+    "probe-reconnect-fails-once",
+    "probe-reconnect-fails-stays",
     "break-no-read-repeat",
 ];
 
