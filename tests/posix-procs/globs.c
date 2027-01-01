@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -128,9 +129,10 @@ static const char *const glob_dirs[] = {"/tmp/g", "/tmp/g/search", "/tmp/g/searc
                                         "/tmp/g/links",
                                         "/tmp/g/shapes", "/tmp/g/shapes/sub", "/tmp/g/part",
                                         "/tmp/g/part/a", "/tmp/g/part/b", "/tmp/g/mid",
-                                        "/tmp/g/mid/.h", "/tmp/g/mid/v"};
+                                        "/tmp/g/mid/.h", "/tmp/g/mid/v",
+                                        "/tmp/g/one", "/tmp/g/one/a"};
 static const mode_t glob_modes[] = {0755, 0711, 0755, 0755, 0700, 0744, 0755,
-                                   0755,     0755,  0755, 0755, 0700, 0755, 0755, 0755};
+                                   0755,     0755,  0755, 0755, 0700, 0755, 0755, 0755, 0755, 0755};
 static const char *const glob_files[] = {"/tmp/g/search/plain",       "/tmp/g/search/open/a.txt",
                                          "/tmp/g/search/open/b.txt", "/tmp/g/search/open/x\\y",
                                          "/tmp/g/closed/f",          "/tmp/g/listed/f",
@@ -145,6 +147,19 @@ static const char *const glob_links[][2] = {{"/tmp/g/nowhere", "/tmp/g/search/da
                                             {"sub", "/tmp/g/shapes/to-dir"},
                                             {"file", "/tmp/g/shapes/to-file"},
                                             {"nowhere", "/tmp/g/shapes/gone"}};
+
+/* A wildcard component goes on below each of its matches: some 800 of them fit below
+ * PATH_MAX. The walk takes no stack for one, on a thread of the default size either. */
+static void *expect_deep_wildcards(void *unused) {
+    static char deep[8000];
+    strcpy(deep, "/tmp/g/one/");
+    size_t at = strlen(deep);
+    for (int i = 0; i < 900; i++, at += 6) memcpy(deep + at, "a*/../", 6);
+    strcpy(deep + at, "a*");
+    expect_glob(deep, 0, GLOB_NOMATCH, "");
+    expect("errfunc of wildcards past PATH_MAX", glob_refused, ENAMETOOLONG);
+    return unused;
+}
 
 /* Root makes the tree and a user expands patterns in it: /tmp/g/search may
  * be searched and not read, /tmp/g/closed neither, /tmp/g/listed read and
@@ -274,6 +289,10 @@ int main(void) {
         printf("posix-procs: glob stopped a deep pattern at %zu bytes\n", glob_refused_length);
         failures++;
     }
+    expect_deep_wildcards(NULL);
+    pthread_t walker;
+    expect("a thread for glob", pthread_create(&walker, NULL, expect_deep_wildcards, NULL), 0);
+    expect("join of the thread for glob", pthread_join(walker, NULL), 0);
 
     /* No match and a dangling link are no errors. */
     expect_glob_quiet("/tmp/g/shapes/zz*", GLOB_ERR, GLOB_NOMATCH, "");
@@ -295,7 +314,7 @@ int main(void) {
 
     expect("chdir for glob", chdir("/tmp/g/search/open"), 0);
     expect_glob("../../*", 0, 0,
-                "../../closed ../../links ../../listed ../../mid ../../part ../../search "
+                "../../closed ../../links ../../listed ../../mid ../../one ../../part ../../search "
                 "../../shapes ");
 
     expect("chdir for glob", chdir("/tmp/g/search"), 0);
