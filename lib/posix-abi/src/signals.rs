@@ -3017,7 +3017,8 @@ unsafe fn deliver_signal(
     let window = block.cancel_point.swap(0, Ordering::SeqCst);
     // A delivery that interrupts a sigwait takes its mark off for the handlers and puts it back
     // after them; any other pays this one look. The signals the interrupted sigwait waits for are
-    // its to take, not the handlers' (an unblocked signal in the set returns from the wait).
+    // its to take, and the handlers leave them (an unblocked signal in the set returns from the
+    // wait).
     let waiting = block.flags.load(Ordering::SeqCst) & flag::SIGNAL_WAIT != 0;
     let (held, told) = if waiting {
         interrupt_wait(block)
