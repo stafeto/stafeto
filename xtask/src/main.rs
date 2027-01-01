@@ -5067,7 +5067,11 @@ fn main() {
         Some("posix-sync") => posix_sync_probe(),
         Some("layer-names") => layer_c_names(),
         Some("coverage") => coverage::run(&args[1..]),
-        Some("relibc-hello") => relibc_hello_probe(),
+        Some("relibc-hello") => match &args[1..] {
+            [] => relibc_hello_probe(),
+            [smp] if smp == "smp" => qemu::on_cpus(SMP_CPUS, relibc_hello_probe),
+            _ => Err("usage: relibc-hello [smp]".to_owned()),
+        },
         Some("posix-files") if args.len() > 1 => libc_test::run_suite(&args[1..], true),
         Some("posix-files") => posix_files_probe(),
         Some("ramfs-cleanup") => ramfs_cleanup_probe(),
@@ -9869,7 +9873,7 @@ fn relibc_hello_probe() -> Result<(), String> {
     // stand in front of it.
     qemu::expect_line_end(
         &outcome,
-        "end_badly: hello.c:464: Assertion `how == NULL` failed.",
+        "end_badly: hello.c:566: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
     Ok(())
