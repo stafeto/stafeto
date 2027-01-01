@@ -974,6 +974,32 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::repeats_name_the_earlier_line",
         "peer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= 10.8.0.2",
     ),
+    // v3d
+    (
+        "v3d/break-no-empty-table",
+        "model_tests::an_empty_table_stands_between_two_programs",
+        "no empty table stood between two tables",
+    ),
+    (
+        "v3d/break-no-tlb-clear",
+        "model_tests::the_tlb_holds_nothing_of_the_last_program",
+        "a write went through an entry of the last table",
+    ),
+    (
+        "v3d/break-no-flush",
+        "model_tests::a_finished_job_has_its_writes_in_its_own_memory",
+        "writes landed in memory of another",
+    ),
+    (
+        "v3d/break-idle-by-interrupt",
+        "model_tests::a_list_that_runs_past_its_end_ends_in_a_reset_and_writes_nothing_of_the_next_program",
+        "the list of A wrote under the table of B",
+    ),
+    (
+        "v3d/break-faults-kept",
+        "model_tests::a_fault_of_a_program_is_never_charged_to_the_next",
+        "B was reset for the access of A",
+    ),
 ];
 
 /// The rows of the crates `named`, or every row. A name with no row is an error.
