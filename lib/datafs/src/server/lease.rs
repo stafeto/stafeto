@@ -769,6 +769,8 @@ impl Server {
                     _ => return none,
                 }
             } else if method == Method::OpenInto {
+                // Its name, when it has one, is a new name: no file is replaced and no tail of
+                // one is waited for.
                 match p::read_open_into(r) {
                     Ok(into) if into.flags & p::TRUNCATE != 0 => into.path,
                     _ => return none,

@@ -262,3 +262,95 @@ fn the_share_of_files_is_asked_when_a_place_is_filled() {
     // A file the user holds already costs it nothing.
     fill(&mut rig, h, PID, p::READ, b"/n1").unwrap();
 }
+
+/// OPEN_INTO with a name, answered at once: a WALKING is the caller's.
+fn fill_named(
+    rig: &mut Rig,
+    handle: u32,
+    flags: u32,
+    path: &[u8],
+    name: &[u8],
+) -> Result<(), Status> {
+    let request = p::OpenInto {
+        handle,
+        pid: PID,
+        flags,
+        mode: 0o644,
+        path,
+        name,
+    };
+    let mut w = proto_wire::Writer::new();
+    p::open_into(&request, &mut w).unwrap();
+    let reply = rig.server.handle(&mut rig.fs, ROOT, 0, w.as_bytes());
+    p::reply(reply.as_bytes()).map(drop)
+}
+
+#[test]
+fn a_place_takes_no_name_that_exists() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/new", 0o600, b"new bytes");
+    rig.put(ROOT, b"/f", 0o600, b"old bytes");
+    let h = empty(&mut rig, OWNER).unwrap();
+    assert_eq!(
+        fill_named(&mut rig, h, p::READ, b"/new", b"/f"),
+        Err(code(p::EXISTS)),
+        "the name is taken"
+    );
+    // The place is empty still, and both files are where they were.
+    fill(&mut rig, h, PID, p::READ, b"/f").unwrap();
+    assert_eq!(rig.read(OWNER, h, 3).unwrap(), b"old");
+    close(&mut rig, OWNER, h).unwrap();
+    let h = rig.open(ROOT, b"/new", p::READ, 0).unwrap();
+    assert_eq!(rig.read(ROOT, h, 3).unwrap(), b"new");
+}
+
+#[test]
+fn a_steady_stream_of_named_opens_into_places_does_not_keep_the_walk_from_ending() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/a", 0o777).unwrap();
+    rig.mkdir(ROOT, b"/w", 0o777).unwrap();
+    // Files enough for the walk to last through many requests.
+    for k in 0..90 {
+        let h = rig
+            .open(
+                ROOT,
+                format!("/a/keep{k}").as_bytes(),
+                p::WRITE | p::CREATE,
+                0o600,
+            )
+            .unwrap();
+        for _ in 0..5 {
+            rig.write(ROOT, h, &crate::tests_window::pattern(k, 900))
+                .unwrap();
+        }
+        close(&mut rig, ROOT, h).unwrap();
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    let (mut named, mut blocked, mut steps) = (0, 0, 0);
+    let mut n = 0;
+    while rig.fs.walk_is_live() {
+        rig.server.live_step(&mut rig.fs, 4);
+        steps += 1;
+        assert!(steps < 5_000, "the walk never ends");
+        for _ in 0..2 {
+            let h = empty(&mut rig, OWNER).unwrap();
+            let (path, name) = (format!("/w/n{n}"), format!("/a/new{n}"));
+            n += 1;
+            let flags = p::READ | p::WRITE | p::CREATE;
+            match fill_named(&mut rig, h, flags, path.as_bytes(), name.as_bytes()) {
+                Ok(()) => named += 1,
+                Err(s) if s == code(p::WALKING) => blocked += 1,
+                Err(e) => panic!("{e:?}"),
+            }
+            close(&mut rig, OWNER, h).unwrap();
+            // The volume keeps its room: the file of this round goes.
+            let mut w = proto_wire::Writer::new();
+            p::path_call(p::Method::Unlink, name.as_bytes(), &mut w).unwrap();
+            let _ = rig.server.handle(&mut rig.fs, ROOT, 0, w.as_bytes());
+        }
+    }
+    assert!(
+        named >= 2 && blocked >= 1,
+        "{named} named, {blocked} waited"
+    );
+}

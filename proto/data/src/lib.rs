@@ -1502,7 +1502,9 @@ pub struct OpenInto<'a> {
     pub flags: u32,
     pub mode: u32,
     pub path: &'a [u8],
-    /// The name the file takes in the same job, once the place holds it; empty for none.
+    /// The name the file takes in the same job, once the place holds it; empty for none. A name
+    /// that exists is EXISTS with the place empty. A name refused after the open worked (no room
+    /// for it) leaves the place filled with the file under `path`.
     pub name: &'a [u8],
 }
 

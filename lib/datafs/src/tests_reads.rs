@@ -242,6 +242,33 @@ pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
             let h = u32::from_le_bytes(r[..4].try_into().unwrap());
             m.rig.close(ROOT, h);
         });
+    // OPEN_INTO with a name: the open and the rename of one job, each on a deep path.
+    let h = m
+        .rig
+        .call(crate::tests_perm::OWNER, |w| p::header_only(M::Empty, w))
+        .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+        .unwrap();
+    let work = format!("{deep}/work");
+    let made = m
+        .rig
+        .open(ROOT, work.as_bytes(), p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    m.rig.close(ROOT, made);
+    let named = format!("{other}/named");
+    let _ = m
+        .serve(M::OpenInto, "deep work file, deep name", ROOT, |w| {
+            let request = p::OpenInto {
+                handle: h,
+                pid: crate::tests_perm::user(1000, 100, &[]).pid,
+                flags: p::READ | p::WRITE,
+                mode: 0o644,
+                path: work.as_bytes(),
+                name: named.as_bytes(),
+            };
+            p::open_into(&request, w)
+        })
+        .unwrap();
+    m.rig.close(crate::tests_perm::OWNER, h);
     let _ = m.serve(M::Rename, "deep file, deep name", ROOT, |w| {
         p::rename(leaf.as_bytes(), format!("{deep}/g").as_bytes(), w)
     });

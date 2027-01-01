@@ -612,6 +612,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the file took its name",
     ),
     (
+        "datafs/break-datafs-into-unbraked",
+        "tests_place::a_steady_stream_of_named_opens_into_places_does_not_keep_the_walk_from_ending",
+        "the walk never ends",
+    ),
+    (
+        "datafs/break-datafs-into-replaces",
+        "tests_place::a_place_takes_no_name_that_exists",
+        "the name is taken",
+    ),
+    (
         "datafs/break-datafs-place-share",
         "tests_place::the_share_of_files_is_asked_when_a_place_is_filled",
         "the share of files",

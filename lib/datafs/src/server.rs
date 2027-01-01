@@ -710,6 +710,12 @@ fn changes_as_it_fills(r: Reader<'_>) -> bool {
         .is_ok_and(|into| into.flags & (p::CREATE | p::TRUNCATE) != 0 || !into.name.is_empty())
 }
 
+/// Whether the request is an OPEN_INTO that gives its file a name.
+fn names_as_it_fills(request: &[u8]) -> bool {
+    let mut r = Reader::new(request);
+    Header::read(&mut r).is_ok() && p::read_open_into(r).is_ok_and(|into| !into.name.is_empty())
+}
+
 /// The files the walk beside the changes syncs in one step (a sync reads about what a part does).
 pub const PREP_FILES_PER_STEP: usize = 4;
 /// The descriptions a step of the end of a session closes (`Server::gone_step`).
@@ -1648,8 +1654,13 @@ impl Server {
             self.begin_live_walk(fs);
             return Err(p::code(p::WALKING));
         }
-        // A rename after the walk has restarted its pass twice for renames waits for its end.
-        if method == Method::Rename && fs.walk_rename_blocked() {
+        // A rename after the walk has restarted its pass twice for renames waits for its end. An
+        // OPEN_INTO with a name renames as well.
+        let renames = method == Method::Rename
+            || method == Method::OpenInto
+                && !cfg!(feature = "break-datafs-into-unbraked")
+                && names_as_it_fills(request);
+        if renames && fs.walk_rename_blocked() {
             return Err(p::code(p::WALKING));
         }
         let mut path = [0u8; MAX_PATH];
@@ -1714,6 +1725,17 @@ impl Server {
                         m
                     }
                 };
+                // The name is a new one: the job waits for no tail of a file that the name would
+                // replace (`Server::wants`).
+                if named != 0
+                    && !cfg!(feature = "break-datafs-into-replaces")
+                    && self
+                        .lookup(fs, &caller, false, &name[..named])?
+                        .last
+                        .is_some()
+                {
+                    return Err(p::code(p::EXISTS));
+                }
                 self.do_open(
                     fs,
                     owner,
