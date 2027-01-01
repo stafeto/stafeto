@@ -63,7 +63,16 @@ The result is target/mesa/: include/ (EGL, GLES2, GLES3, KHR), lib/libmesa.a,
 NOTICES (the licence texts of the files the library holds and the headers of
 Khronos) and LICENSE (the licence text of the package). `--check` prints the
 stamp the build would write and exits; `--cross-file PATH` writes the cross
-file of meson and exits."""
+file of meson and exits.
+
+`--v3d-test` is a second build, beside the archive and never part of it:
+Mesa's v3d driver over the lower layer of stafeto
+(ports/mesa/stafeto/v3d) with a stub of the graphics processor service, built
+for the host (tried on macOS arm64) in target/mesa-v3d and run. It needs no
+sysroot; meson, ninja, flex and bison come from the host, zlib and expat from
+its SDK. `--break NAME` builds one deliberate break and succeeds when the
+test named for it fails; `--update-sample` writes the sample of command lists
+(ports/mesa/stafeto/v3d/triangle.clif) anew."""
 
 from hashlib import sha256
 from pathlib import Path
@@ -104,6 +113,52 @@ PLATFORM_DIR = Path("src") / "egl" / "drivers" / "dri2"
 # the program links them (the feature `window` of posix-crt), so the archive
 # leaves them undefined.
 WINDOW_LIBRARY = {"stafeto_window_info", "stafeto_window_post", "stafeto_window_wait_free"}
+# The build of `--v3d-test`: its directory, the files of ports/mesa/stafeto/v3d
+# and where they go in the tree of Mesa (v3d_fence.c replaces Mesa's
+# own), its options, and each deliberate break with the test that catches it.
+V3D_WORK = ROOT / "target" / "mesa-v3d"
+V3D_PORT = PORT / "stafeto" / "v3d"
+V3D_DRIVER = Path("src") / "gallium" / "drivers" / "v3d"
+V3D_FILES = {
+    **{name: V3D_DRIVER / "stafeto" / name
+       for name in ("meson.build", "stub.c", "stub.h", "test.c", "v3d_stafeto.c",
+                    "v3d_stafeto.h", "v3d_stafeto_wire.h")},
+    "v3d_fence.c": V3D_DRIVER / "v3d_fence.c",
+    "v3d_stafeto_drm.h": Path("src") / "broadcom" / "common" / "v3d_stafeto_drm.h",
+}
+V3D_BREAK_HEADER = Path("src") / "broadcom" / "common" / "v3d_stafeto_break.h"
+V3D_OPTIONS = {
+    "buildtype": "debugoptimized",
+    "wrap_mode": "nodownload",
+    "gallium-drivers": "v3d",
+    "vulkan-drivers": "",
+    "platforms": "",
+    "egl": "disabled",
+    "gles1": "disabled",
+    "gles2": "disabled",
+    "opengl": "true",
+    "glx": "disabled",
+    "gbm": "disabled",
+    "glvnd": "disabled",
+    "llvm": "disabled",
+    "shader-cache": "disabled",
+    "expat": "enabled",
+    "zlib": "enabled",
+    "zstd": "disabled",
+    "xmlconfig": "disabled",
+    "valgrind": "disabled",
+    "libunwind": "disabled",
+    "video-codecs": "",
+    "tools": "",
+    "build-tests": "false",
+}
+V3D_BREAKS = {
+    "wait_error": "wait_with_a_time_limit",
+    "full_refused": "full_queue_waits",
+    "pool_munmap": "pool_stays_mapped",
+    "early_reuse": "reset_keeps_ranges",
+}
+V3D_TEST = V3D_DRIVER.relative_to("src") / "stafeto" / "v3d_stafeto_test"
 # The Python packages the generators of Mesa import, and meson for a host
 # whose own is older than MESON_MINIMUM: requirements files with the hashes of
 # the wheels (the versions are in them and in the stamp).
@@ -489,11 +544,11 @@ def copy_platform(source: Path, port: Path = PORT) -> None:
         shutil.copy(port / "stafeto" / name, source / PLATFORM_DIR / name)
 
 
-def ensure_venv(files: list[Path], log: Path) -> Path:
+def ensure_venv(files: list[Path], log: Path, work: Path | None = None) -> Path:
     """The bin directory of the venv in target/mesa/venv with exactly what
     the requirements files name, installed by their hashes (made again when
     the files differ from the ones it was made for)."""
-    venv = WORK / "venv"
+    venv = (work or WORK) / "venv"
     record = venv / "requirements.sha256"
     wanted = "\n".join(sha256(f.read_bytes()).hexdigest() for f in files) + "\n"
     if not record.exists() or record.read_text() != wanted:
@@ -579,7 +634,96 @@ def notices(source: Path, libdrm: Path) -> str:
     return "\n\n".join(f"==== {title} ====\n\n{text}\n" for title, text in parts)
 
 
+def v3d_break_header(name: str | None) -> str:
+    """The text of v3d_stafeto_break.h for `--break NAME` (or for none)."""
+    if name is None:
+        return "/* No deliberate break. */\n"
+    if name not in V3D_BREAKS:
+        raise SystemExit(f"no break {name}; one of: {' '.join(sorted(V3D_BREAKS))}")
+    return f"#define V3D_STAFETO_BREAK_{name.upper()}\n"
+
+
+def copy_v3d(source: Path, port: Path = V3D_PORT) -> None:
+    """The lower layer into the tree of Mesa."""
+    for name, place in V3D_FILES.items():
+        (source / place).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(port / name, source / place)
+
+
+def v3d_tree(log: Path) -> Path:
+    """The tree of Mesa with the patches and the lower layer, unpacked again
+    when the script or the port changed."""
+    source = V3D_WORK / "src" / f"mesa-{VERSION}"
+    stamp = V3D_WORK / "stamp"
+    wanted = stamp_text(Path(__file__).read_bytes(), port_bytes(), "-", "-", requirements_digest())
+    if not (stamp.exists() and stamp.read_text() == wanted and source.exists()):
+        shutil.rmtree(V3D_WORK / "src", ignore_errors=True)
+        shutil.rmtree(V3D_WORK / "build", ignore_errors=True)
+        source = unpack(fetch(URL, SHA256, f"mesa-{VERSION}.tar.xz"), V3D_WORK / "src")
+        apply_patches(source, log)
+        copy_platform(source)
+        copy_v3d(source)
+        stamp.write_text(wanted)
+    return source
+
+
+def v3d_test(arguments: list[str]) -> None:
+    """`--v3d-test`: build for the host and run."""
+    broken = None
+    if "--break" in arguments:
+        broken = arguments[arguments.index("--break") + 1]
+    header_text = v3d_break_header(broken)
+    started = time.time()
+    V3D_WORK.mkdir(parents=True, exist_ok=True)
+    log = V3D_WORK / "build.log"
+    log.write_text("")
+    ninja = tool("ninja", "ninja")
+    tool("flex", "flex")
+    bison = tool("bison", "bison")
+    found = shutil.which("meson")
+    meson_ok = found and version_tuple(subprocess.run(
+        [found, "--version"], capture_output=True, text=True).stdout) >= MESON_MINIMUM
+    venv = ensure_venv([REQUIREMENTS] + ([] if meson_ok else [REQUIREMENTS_MESON]), log, V3D_WORK)
+    meson = Path(found) if meson_ok else venv / "meson"
+    path = [str(venv), str(bison.parent), str(ninja.parent), os.environ.get("PATH", "")]
+    env = {**os.environ, "PATH": os.pathsep.join(path)}
+    source = v3d_tree(log)
+    header = source / V3D_BREAK_HEADER
+    if not header.exists() or header.read_text() != header_text:
+        header.write_text(header_text)
+    build = V3D_WORK / "build"
+    if not (build / "build.ninja").exists():
+        libdrm_archive = fetch(LIBDRM_URL, LIBDRM_SHA256, f"libdrm-{LIBDRM_VERSION}.tar.xz")
+        # The headers of libdrm alone: none of its code is built, the layer
+        # answers what the driver asks of it.
+        headers = unpack(libdrm_archive, V3D_WORK / "libdrm")
+        c_args = f"-DV3D_STAFETO -I{headers} -I{headers / 'include' / 'drm'}"
+        options = [f"-D{key}={value}" for key, value in V3D_OPTIONS.items()]
+        run(log, meson, "setup", build, source, *options,
+            f"-Dc_args={c_args}", cwd=V3D_WORK, env=env)
+    run(log, ninja, "-C", build, f"src/{V3D_TEST}", cwd=V3D_WORK, env=env)
+    built = time.time() - started
+    command = [str(build / "src" / V3D_TEST), str(V3D_PORT / "triangle.clif")]
+    if "--update-sample" in arguments:
+        command.append("--update-sample")
+    if broken:
+        command.append(V3D_BREAKS[broken])
+    result = subprocess.run(command, capture_output=True, text=True)
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    print(f"v3d test: built in {built:.0f} s, ran in {time.time() - started - built:.0f} s")
+    if broken:
+        if f"FAILED {V3D_BREAKS[broken]} " not in result.stdout:
+            raise SystemExit(f"the break {broken} was not caught by {V3D_BREAKS[broken]}")
+        print(f"the break {broken} is caught by {V3D_BREAKS[broken]}")
+    elif result.returncode:
+        raise SystemExit("the v3d tests failed")
+
+
 def main() -> None:
+    if "--v3d-test" in sys.argv[1:]:
+        v3d_test(sys.argv[1:])
+        return
     script = Path(__file__).read_bytes()
     relibc_stamp = stamp_of(ROOT / "target" / "relibc" / "stamp", "relibc", "cargo xtask relibc")
     libcxx_stamp = stamp_of(LIBCXX / "stamp", "libc++", "cargo xtask libcxx")
