@@ -476,6 +476,8 @@ impl Watched {
         self.late = 0;
         self.busy = 0;
         self.held_us = 0;
+        // A beat, a REGISTER and an answered CONNECT are words of the service: its silence is over.
+        self.silent_since = 0;
         self.deadline
     }
 
@@ -1172,6 +1174,30 @@ mod tests {
             w.silence(Image::Aws, true, false, 1000 * T + RESET_AFTER_NS),
             Response::Kill
         );
+    }
+
+    /// A REGISTER and an answered CONNECT end a silence: the next one counts from them.
+    #[test]
+    fn a_register_or_an_answered_connect_ends_the_silence() {
+        for word in [0, 1] {
+            let mut w = MS_WATCH.arm(0);
+            w.register(1000 * T);
+            w.silence(Image::Aws, true, false, 1100 * T);
+            let at = 20_000 * T;
+            match word {
+                0 => {
+                    w.register(at);
+                }
+                _ => {
+                    w.pause(at - T, 0);
+                    w.resume(at, 0);
+                }
+            }
+            assert!(matches!(
+                w.silence(Image::Aws, true, false, at + 100 * T),
+                Response::Hold { first: true, .. }
+            ));
+        }
     }
 
     #[test]
