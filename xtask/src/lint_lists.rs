@@ -247,6 +247,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/break-stop-count-records",
     "posix-process-service/break-stop-no-wait",
     "posix-process-service/break-child-kept",
+    "posix-process-service/break-level-of-target",
     "posix-process-service/break-fsize-finite",
     "posix-process-service/debug",
     "posix-process-service/probe-hang",

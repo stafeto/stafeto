@@ -7234,6 +7234,10 @@ int main(int argc, char **argv) {
         return failures != 0;
     }
     if (argc > 1 && strcmp(argv[1], "free") == 0) return free_record();
+#if !CHANGE_STEPS
+    if (argc > 1 && strcmp(argv[1], "levels") == 0) return levels_record();
+    if (argc > 1 && strcmp(argv[1], "levels-child") == 0) return levels_child(argc > 2 ? argv[2] : NULL);
+#endif
     if (argc > 2 && strcmp(argv[1], "free-image") == 0) return free_image(argv[2]);
 #if !CHANGE_STEPS
     if (argc > 1 && strcmp(argv[1], "users") == 0) {
