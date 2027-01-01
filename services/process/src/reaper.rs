@@ -182,6 +182,14 @@ fn own_thread() -> core::mem::ManuallyDrop<Handle<Thread>> {
     Handle::<Thread>::borrowed(abi::Handle(THREAD.load(Ordering::Acquire)))
 }
 
+/// Sets the thread's priority, which the break of the level alone does, and
+/// says a refusal on the console.
+fn set_level(level: u8) {
+    if let Err(e) = sys::thread_set_priority(&own_thread(), level, abi::Policy::Fifo) {
+        rt::println!("posix-process: the reaper did not take the level {level} ({e:?})");
+    }
+}
+
 /// Closes the object of `place`, then tells the loop.
 fn close(place: usize, nap: Option<&Nap>, waits: &Handle<Channel>, told: &mut u64) {
     let Some(work) = PLACES.start(place) else {
@@ -192,7 +200,7 @@ fn close(place: usize, nap: Option<&Nap>, waits: &Handle<Channel>, told: &mut u6
     // of the process whose end freed the object. The handle of `self_thread`
     // has no right to set a priority, so the one of the thread's creation does.
     if cfg!(feature = "break-reaper-level-by-process") {
-        let _ = sys::thread_set_priority(&own_thread(), work.level, abi::Policy::Fifo);
+        set_level(work.level);
     }
     #[cfg(feature = "steps")]
     let began = rt::time::now();
@@ -218,7 +226,7 @@ fn close(place: usize, nap: Option<&Nap>, waits: &Handle<Channel>, told: &mut u6
     }
     PLACES.finish(place);
     if cfg!(feature = "break-reaper-level-by-process") {
-        let _ = sys::thread_set_priority(&own_thread(), LEVEL, abi::Policy::Fifo);
+        set_level(LEVEL);
     }
     let tells = Handle::<Channel>::borrowed(abi::Handle(TELLS.load(Ordering::Acquire)));
     let _ = sys::notify(&tells, 1);
