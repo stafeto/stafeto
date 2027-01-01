@@ -1785,6 +1785,100 @@ static int one_user_fills(unsigned way) {
 static int flood_by_clone(void) { return one_user_fills(DATA_BY_CLONE); }
 static int flood_by_session(void) { return one_user_fills(DATA_BY_SESSION); }
 
+/* ---- the shares of the open descriptions (#1847): user 1000 opens all it may, the others open ---- */
+
+/* `admit::USER_FILES`, `admit::USER_DESCRIPTIONS` and `proto_data::HELD_MAX`. */
+enum { OPEN_FILES = 32, OPEN_DESCRIPTIONS = 64, OPEN_HELD = 32, OPEN_HOLDERS = 3 };
+/* The files of the check: each holder looks for files of its own, root and user 1001 for more. */
+enum { OPEN_MADE = OPEN_HOLDERS * OPEN_HELD + 2 };
+
+struct holds {
+    int files, again, refusal;
+};
+
+static const char *open_name(int i) {
+    static char name[32];
+    snprintf(name, sizeof name, "/data/open-%d", i);
+    return name;
+}
+
+/* The holder `h` of user 1000: files of its own until one is refused, then the first file again
+ * until that is refused. It keeps them until `go` closes. */
+static void holds_all(int h, int told, int go) {
+    struct holds got = {0, 0, 0};
+    char byte;
+    if (setgid(100) != 0 || setuid(1000) != 0) _exit(2);
+    while (got.files < OPEN_HELD && open(open_name(h * OPEN_HELD + got.files), O_RDONLY) >= 0)
+        got.files++;
+    if (got.files < OPEN_HELD) {
+        while (got.files + got.again < OPEN_HELD && open(open_name(0), O_RDONLY) >= 0) got.again++;
+    }
+    if (got.files + got.again < OPEN_HELD) got.refusal = errno;
+    if (write(told, &got, sizeof got) != (ssize_t)sizeof got) _exit(3);
+    _exit(read(go, &byte, 1) == 0 ? 0 : 4);
+}
+
+/* 0, or the errno of the open of the file `i` or of the directory of the volume that failed. */
+static int opens(int i) {
+    int fd = open(open_name(i), O_RDONLY);
+    if (fd < 0) return errno;
+    int dir = open("/data", O_RDONLY | O_DIRECTORY);
+    int error = dir < 0 ? errno : 0;
+    if (dir >= 0) close(dir);
+    close(fd);
+    return error;
+}
+
+static int one_user_opens(void) {
+    for (int i = 0; i < OPEN_MADE; i++) {
+        int fd = open(open_name(i), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        DATA_CHECK(fd >= 0 && close(fd) == 0 && chmod(open_name(i), 0644) == 0);
+    }
+    int told[2], go[2];
+    DATA_CHECK(pipe(told) == 0 && pipe(go) == 0);
+    pid_t holder[OPEN_HOLDERS];
+    int files = 0, all = 0, last = 0;
+    for (int h = 0; h < OPEN_HOLDERS; h++) {
+        holder[h] = fork();
+        DATA_CHECK(holder[h] >= 0);
+        if (holder[h] == 0) {
+            close(told[0]);
+            close(go[1]);
+            holds_all(h, told[1], go[0]);
+        }
+        struct holds got = {0, 0, 0};
+        DATA_CHECK(read(told[0], &got, sizeof got) == (ssize_t)sizeof got);
+        printf("posix-data: clone-share: holder %d of user 1000 opened %d files and %d again, then errno %d\n",
+               h, got.files, got.again, got.refusal);
+        files += got.files;
+        all += got.files + got.again;
+        last = got.refusal;
+    }
+    errno = 0;
+    int root = opens(OPEN_MADE - 2);
+    int told_other[2];
+    DATA_CHECK(pipe(told_other) == 0);
+    pid_t pid = fork();
+    DATA_CHECK(pid >= 0);
+    if (pid == 0) {
+        int other = setgid(101) == 0 && setuid(1001) == 0 ? opens(OPEN_MADE - 1) : 1;
+        if (other == 0) other = opens(0);
+        _exit(write(told_other[1], &other, sizeof other) != (ssize_t)sizeof other);
+    }
+    int other = -1;
+    DATA_CHECK(wait_ok(pid) == 0 && read(told_other[0], &other, sizeof other) == (ssize_t)sizeof other);
+    /* The break of the check reads this line. */
+    printf("posix-data: clone-share: beside the opens an open of root: %d, of user 1001: %d\n", root,
+           other);
+    DATA_CHECK(close(go[1]) == 0 && close(go[0]) == 0);
+    for (int h = 0; h < OPEN_HOLDERS; h++) DATA_CHECK(wait_ok(holder[h]) == 0);
+    DATA_CHECK(close(told[0]) == 0 && close(told[1]) == 0);
+    DATA_CHECK(close(told_other[0]) == 0 && close(told_other[1]) == 0);
+    DATA_CHECK(root == 0 && other == 0);
+    DATA_CHECK(files == OPEN_FILES && all == OPEN_DESCRIPTIONS && last == ENFILE);
+    return 0;
+}
+
 static int clone_share_run(void) {
     if (getuid() != 0) {
         printf("posix-data: the probe is not user 0\n");
@@ -1797,6 +1891,7 @@ static int clone_share_run(void) {
     }
     run_check("root and another user fork while one user floods by CLONE", flood_by_clone);
     run_check("root and another user fork while one user floods by SESSION", flood_by_session);
+    run_check("root and another user open while one user holds all it can", one_user_opens);
     if (failures != 0) return 20;
     printf("posix-data: clone-share checks passed\n");
     return 0;

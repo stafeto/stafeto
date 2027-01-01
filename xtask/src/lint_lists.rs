@@ -281,6 +281,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/probe-disk-crash-stop",
     "datafsd/break-datafs-connect-first",
     "datafsd/break-datafs-clone-share",
+    "datafsd/break-datafs-open-share",
     "pkgd/steps",
     "pkgd/crash",
     "pkgd/no-ready",

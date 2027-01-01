@@ -93,6 +93,21 @@ const _: () = assert!(
 );
 // A description is held by every session and pass at most; its count of them is a byte.
 const _: () = assert!(SESSIONS + PASSES <= u8::MAX as usize);
+const _: () = assert!(
+    admit::USER_DESCRIPTIONS + admit::RESERVE_DESCRIPTIONS + proto_wire::clones::OTHER_USERS_MIN
+        <= DESCRIPTIONS
+        && NATIVE_DESCRIPTIONS <= admit::RESERVE_DESCRIPTIONS
+        // (The break `break-datafs-files-24` has a smaller table.)
+        && (crate::FILES < 64
+            || admit::USER_FILES + admit::RESERVE_FILES + proto_wire::clones::OTHER_USERS_MIN
+                <= crate::FILES)
+        && NATIVE_FILES <= admit::RESERVE_FILES
+        && admit::USER_DIRS + admit::RESERVE_DIRS < crate::DIRS,
+    "a user's share and the reserve of each table of open things leave places to the other users"
+);
+/// The payer of a description that a native client opened for a program and that no session has
+/// taken with ADOPT yet: nobody. The session that takes it pays.
+const PASSING: u32 = UNNAMED - 1;
 /// The descriptions open at once (a bit of a session's mask each).
 pub const DESCRIPTIONS: usize = 128;
 /// The longest path the service takes.
@@ -135,6 +150,13 @@ const ATTR_EPOCH: u8 = 0x65;
 /// The bits of the epoch a handle carries (bits 16 to 31).
 pub const EPOCH_BITS: u32 = 16;
 const EPOCH_MASK: u32 = (1 << EPOCH_BITS) - 1;
+
+/// Whether the descriptions of the sessions of `root` are bounded as a tree: a client of init
+/// and its clones. The processes, whose logins are one tree or many, are bounded by their real
+/// user ID (`admit::table_room`).
+fn tree_bounded(root: Root) -> bool {
+    matches!(root, Root::Label(_)) || cfg!(feature = "break-datafs-open-share")
+}
 
 #[derive(Clone, Copy)]
 struct PathBuf {
@@ -180,6 +202,9 @@ struct Description {
     pos: u32,
     /// The sessions that hold it and the passes that name it.
     refs: u8,
+    /// The real user ID it counts for (`admit::table_room`) until its last close: of the session
+    /// that opened it, or `PASSING`.
+    user: u32,
 }
 
 impl Description {
@@ -196,6 +221,7 @@ impl Description {
         seen: 0,
         pos: 0,
         refs: 0,
+        user: 0,
     };
 }
 
@@ -1002,6 +1028,77 @@ impl Server {
             .fold(0, |all, s| all | s.held)
     }
 
+    /// Whether `user` may be charged with one more description of the kind `kind`, which names
+    /// the node or directory slot `object` (None: a new one of its table). `without` is a
+    /// description that is in the table already and is not yet counted for anybody.
+    fn may_charge(
+        &self,
+        user: u32,
+        without: Option<usize>,
+        kind: Kind,
+        object: Option<u8>,
+        searched: bool,
+    ) -> bool {
+        // Deliberate break (`cargo xtask data-posix clone-share break`): the descriptions
+        // are counted for no user, and the tree of processes is the only bound.
+        if cfg!(feature = "break-datafs-open-share") {
+            return true;
+        }
+        let others = || {
+            self.descriptions
+                .iter()
+                .enumerate()
+                .filter(move |&(i, d)| d.used && Some(i) != without)
+                .map(|(_, d)| d)
+        };
+        let held = others().filter(|d| d.user == user).count();
+        let free = DESCRIPTIONS - others().count();
+        if !admit::table_room(
+            user,
+            held,
+            free,
+            admit::USER_DESCRIPTIONS,
+            admit::RESERVE_DESCRIPTIONS,
+        ) {
+            return false;
+        }
+        // A directory open for search alone takes no place of the volume.
+        if searched {
+            return true;
+        }
+        let in_table = |d: &&Description| d.kind == kind && !d.searched;
+        let mut mine = [false; 256];
+        for d in others().filter(in_table).filter(|d| d.user == user) {
+            mine[usize::from(d.object)] = true;
+        }
+        // A file or a slot the user is charged with already costs it nothing more.
+        if object.is_some_and(|o| mine[usize::from(o)]) {
+            return true;
+        }
+        let held = mine.iter().filter(|&&used| used).count();
+        let shared = object.is_some_and(|o| others().filter(in_table).any(|d| d.object == o));
+        let (most, reserve, mut free) = match kind {
+            Kind::File => (
+                admit::USER_FILES,
+                admit::RESERVE_FILES,
+                self.nodes.iter().filter(|n| !n.used).count(),
+            ),
+            Kind::Directory => (
+                admit::USER_DIRS,
+                admit::RESERVE_DIRS,
+                crate::DIRS - others().filter(in_table).count(),
+            ),
+        };
+        if shared {
+            // A file that is open already takes no place of the table: the share alone holds.
+            free = usize::MAX;
+        } else if kind == Kind::File && object.is_some() {
+            // The node of the description that is not counted yet is this one's to count.
+            free += 1;
+        }
+        admit::table_room(user, held, free, most, reserve)
+    }
+
     /// Whether the session `si` may hold the description `di` too: its own limit and its tree's.
     fn may_hold(&self, si: usize, di: usize) -> Res<()> {
         let s = &self.sessions[si];
@@ -1010,7 +1107,9 @@ impl Server {
         }
         let tree = self.root_held(s.root);
         if s.held.count_ones() as usize >= HELD_MAX
-            || (tree & (1 << di) == 0 && tree.count_ones() as usize >= ROOT_DESCRIPTIONS)
+            || (tree_bounded(s.root)
+                && tree & (1 << di) == 0
+                && tree.count_ones() as usize >= ROOT_DESCRIPTIONS)
         {
             return Err(p::code(p::TOO_MANY_OPEN));
         }
@@ -2108,6 +2207,15 @@ impl Server {
                 let di = usize::from(self.passes[pi].description);
                 // A session at its limit leaves the pass unspent, and the caller keeps it.
                 self.may_hold(si, di)?;
+                // A description opened for a program counts for the session that takes it.
+                let d = self.descriptions[di];
+                if d.user == PASSING {
+                    let user = self.clone_user(si);
+                    if !self.may_charge(user, Some(di), d.kind, Some(d.object), d.searched) {
+                        return Err(p::code(p::TABLE_FULL));
+                    }
+                    self.descriptions[di].user = user;
+                }
                 self.passes[pi].used = false;
                 if self.sessions[si].held & (1 << di) != 0 {
                     // The session has it: the reference of the pass goes.
@@ -2965,15 +3073,21 @@ impl Server {
         if flags & !p::FLAGS_ALL != 0 {
             return Err(p::code(p::INVALID));
         }
-        let tree = self.root_held(self.sessions[si].root);
+        let root = self.sessions[si].root;
         if self.sessions[si].held.count_ones() as usize >= HELD_MAX
-            || tree.count_ones() as usize >= ROOT_DESCRIPTIONS
+            || (tree_bounded(root)
+                && self.root_held(root).count_ones() as usize >= ROOT_DESCRIPTIONS)
         {
             return Err(p::code(p::TOO_MANY_OPEN));
         }
         // The last places are kept for the native clients: the layered file service must always be
         // able to open a file, whatever the programs hold. An open a native client makes for a
         // program (`FOR_PROGRAM`) takes from the places of the programs.
+        let user = if native && flags & p::FOR_PROGRAM != 0 {
+            PASSING
+        } else {
+            self.clone_user(si)
+        };
         let native = native && flags & p::FOR_PROGRAM == 0;
         if !native && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS {
             return Err(p::code(p::TABLE_FULL));
@@ -2995,6 +3109,7 @@ impl Server {
             used: true,
             kind,
             refs: 1,
+            user,
             ..Description::EMPTY
         };
         match kind {
@@ -3015,6 +3130,10 @@ impl Server {
                 };
                 if !perm::permits(id, &entry.attr.perm(Kind::Directory), wanted) {
                     return Err(p::code(p::ACCESS));
+                }
+                if user != PASSING && !self.may_charge(user, None, kind, None, flags & p::READ == 0)
+                {
+                    return Err(p::code(p::TABLE_FULL));
                 }
                 if flags & p::READ == 0 {
                     // For search only: the path and no place of the volume.
@@ -3091,6 +3210,11 @@ impl Server {
                         parent_record,
                         self.new_record(fs, caller, &parent_attr, Kind::File, mode, number)?,
                     ));
+                }
+                // Before anything is made: the share of the user that opens.
+                let known = self.node_at(path).map(|ni| ni as u8);
+                if user != PASSING && !self.may_charge(user, None, kind, known, false) {
+                    return Err(p::code(p::TABLE_FULL));
                 }
                 let (ni, fresh) = match self.node_at(path) {
                     Some(ni) => (ni, false),

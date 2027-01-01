@@ -16,6 +16,9 @@ bench = false
 # Deliberate break (`cargo xtask data-posix clone-share break`): the table of sessions holds no
 # user to a share (#1837).
 break-datafs-clone-share = []
+# Deliberate break (`cargo xtask data-posix clone-share break`): open descriptions count for
+# no user (#1847).
+break-datafs-open-share = []
 # The breaks of following a disk service that was started again (`follow`): each fails a host test.
 break-follow-none = ["blk-follow/break-follow-none"]
 break-follow-no-repeat = ["blk-follow/break-follow-no-repeat"]
