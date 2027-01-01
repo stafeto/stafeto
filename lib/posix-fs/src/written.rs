@@ -151,9 +151,8 @@ impl Written {
         }
     }
 
-    /// Takes the mark of `handle` away and says whether it was there: a sync is about to be sent
-    /// (the caller gives the mark back with `wrote` when it fails), or a request that marked
-    /// was refused for a description of an instance before, which changed nothing.
+    /// Takes the mark of `handle` away and says whether it was there: a sync is about to be sent.
+    /// The caller gives the mark back with `wrote` when the sync fails.
     #[inline(never)]
     pub fn syncing(&self, handle: u32) -> bool {
         let mut had = false;

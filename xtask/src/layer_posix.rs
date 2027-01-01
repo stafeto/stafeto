@@ -4627,6 +4627,15 @@ fn sync_break(machine: &qemu::Machine) -> Result<(), String> {
             ));
         }
     }
+    // The flag set by fcntl does not go through the layer service: its file stays, so the volume
+    // was read.
+    let kept = format!("{} ok", SYNC_CHECKS[3]);
+    if !mine.iter().any(|l| *l == kept) {
+        return Err(format!(
+            "layer-cut breaks: {SYNC_BREAK}: {:?} did not pass; the lines: {mine:?}",
+            SYNC_CHECKS[3]
+        ));
+    }
     println!(
         "layer-cut breaks: {SYNC_BREAK} is caught by {:?} after a cut (in {seconds} s)",
         SYNC_CHECKS[0]
