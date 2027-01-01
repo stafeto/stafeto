@@ -324,6 +324,46 @@ static int aio_close_file_handler(void) {
     return 0;
 }
 
+/* Which numbers below 512 are open. */
+static void aio_open_numbers(char *open_at) {
+    for (int n = 0; n < 512; n++)
+        open_at[n] = fcntl(n, F_GETFD) >= 0;
+}
+
+/* The duplicate a running request works on is out of the program's way: no
+ * number below 512 is taken, also with the number 0 free. */
+static int aio_close_high(void) {
+    struct rlimit limit;
+    CHECK(getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur > 520);
+    for (int without_input = 0; without_input < 2; without_input++) {
+        int p[2], saved = -1;
+        CHECK(pipe(p) == 0);
+        long filled = aio_fill(p[1]);
+        if (without_input) {
+            saved = fcntl(0, F_DUPFD, 100);
+            CHECK(saved >= 100 && close(0) == 0);
+        }
+        char before[512], during[512];
+        aio_open_numbers(before);
+        struct aiocb cb;
+        memset(&cb, 0, sizeof cb);
+        cb.aio_fildes = p[1];
+        cb.aio_buf = "AAAA";
+        cb.aio_nbytes = 4;
+        CHECK(aio_write(&cb) == 0);
+        pause_ms(20);
+        CHECK(aio_error(&cb) == EINPROGRESS);
+        aio_open_numbers(during);
+        if (without_input)
+            CHECK(dup2(saved, 0) == 0 && close(saved) == 0);
+        CHECK(aio_drain(p[0], filled) == 0);
+        CHECK(aio_wait_end(&cb) == 0 && aio_return(&cb) == 4);
+        CHECK(close(p[0]) == 0 && close(p[1]) == 0);
+        CHECK(memcmp(before, during, sizeof before) == 0);
+    }
+    return 0;
+}
+
 static volatile int aio_notice_closed = -2;
 static void aio_notice_close(union sigval value) {
     aio_notice_closed = close(value.sival_int);
