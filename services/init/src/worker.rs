@@ -1873,6 +1873,7 @@ pub fn take_stuck(place: usize) -> bool {
 fn stop(place: usize, mut gone: Instance) {
     let record = &table::table()[place];
     let mut skipped = false;
+    ask_other_drives(place);
     let named_us = named_shutdown_us(record, &gone);
     let mut stopped = init::device::stop_noting(record, &mut Hw { named_us }, &mut skipped);
     // The probe of a stop that does not confirm while the record looks for its function.
@@ -1908,6 +1909,47 @@ static STOP_ENDS: AtomicU64 = AtomicU64::new(u64::MAX);
 /// The main thread says when the stop of the system is over.
 pub fn stop_ends(at: u64) {
     STOP_ENDS.store(at, Ordering::Release);
+}
+
+/// The drives of the wave that stops, a bit each by place: those whose service still runs, and
+/// those whose service ended and whose teardown has not been given. The main thread writes them.
+static DRIVES_TO_END: AtomicU64 = AtomicU64::new(0);
+static DRIVES_ENDED: AtomicU64 = AtomicU64::new(0);
+
+/// The longest a teardown waits for the services of the other drives of its wave to end: above
+/// `shutdown::DISK_STOP_NS`, at which the stop kills them.
+const DRIVES_END_NS: u64 = 1_500_000_000;
+
+/// The main thread says how the drives of the wave stand.
+pub fn drives(to_end: u64, ended: u64) {
+    DRIVES_ENDED.store(ended, Ordering::Release);
+    DRIVES_TO_END.store(to_end, Ordering::Release);
+}
+
+/// In a stop of the system, before the teardown of the drive at `place`: once the services of
+/// the other drives of the wave ended, each of those drives is asked for its shutdown
+/// (`init::device::announce`), so that none spends its time behind this one.
+fn ask_other_drives(place: usize) {
+    if STOP_ENDS.load(Ordering::Acquire) == u64::MAX
+        || !init::device::names_shutdown(&table::table()[place])
+    {
+        return;
+    }
+    let others = !(1u64 << place);
+    let began = rt::time::ticks_to_ns(rt::time::now());
+    let mut sleeper = None;
+    while DRIVES_TO_END.load(Ordering::Acquire) & others != 0
+        && rt::time::ticks_to_ns(rt::time::now()).saturating_sub(began) < DRIVES_END_NS
+    {
+        pause_ms(&mut sleeper);
+    }
+    let ended = DRIVES_ENDED.load(Ordering::Acquire) & others;
+    for (other, record) in table::table().iter().enumerate() {
+        if ended & (1 << other) != 0 {
+            rt::println!("init: {} shutdown asked ahead of its teardown", record.name);
+            init::device::announce(record, &mut Hw { named_us: 0 });
+        }
+    }
 }
 
 /// The register access of the worker (init::device::Regs): each access maps the

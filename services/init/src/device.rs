@@ -121,6 +121,31 @@ fn step(record: &Record, regs: &mut impl Regs, q: &Write, skipped: &mut bool) ->
     regs.write(record, q) && q.confirm.is_none_or(|c| regs.confirmed(record, c))
 }
 
+/// Whether the stop of `record` has a shutdown whose time the device names: a drive.
+pub fn names_shutdown(record: &Record) -> bool {
+    record
+        .quiesce
+        .iter()
+        .any(|q| q.confirm.is_some_and(|c| c.named))
+}
+
+/// Asks the drive of `record`, whose service ended, for its shutdown ahead of its teardown, so
+/// that the drives of one stop of the system shut down at the same time: the writes with a named
+/// confirmation and their gates, and no wait. `stop` writes the same again and waits.
+pub fn announce(record: &Record, regs: &mut impl Regs) {
+    // Deliberate break (host test `two_slow_drives_of_one_wave_both_confirm`): each drive is
+    // asked when its turn comes.
+    if cfg!(feature = "break-init-drives-in-turn") {
+        return;
+    }
+    for q in record.quiesce {
+        if q.confirm.is_some_and(|c| c.named) && q.only_if.is_none_or(|g| regs.gate_open(record, g))
+        {
+            let _ = regs.write(record, q);
+        }
+    }
+}
+
 /// Stops the device of `record` once an instance ended: the writes of
 /// `quiesce` in their order up to the first that does not settle or confirm,
 /// then the writes of `release`, each one whatever came before (a device that

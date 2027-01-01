@@ -2473,6 +2473,17 @@ fn nvme_shutdown() -> Result<(), String> {
         ],
     )
     .map_err(|e| format!("nvme-persist shutdown: {e}"))?;
+    // The two drives of the wave: the one stopped later is asked for its shutdown before the
+    // teardown of the first, and both confirm.
+    for wanted in [
+        "shutdown asked ahead of its teardown",
+        "init: blk device stopped and confirmed",
+        "init: espdisk device stopped and confirmed",
+    ] {
+        if !lines.iter().any(|l| l.contains(wanted)) {
+            return Err(format!("nvme-persist shutdown: no line {wanted:?}"));
+        }
+    }
     for wanted in ["power: button", "init: echo stopped: exit code 0"] {
         if !lines.iter().any(|l| l.contains(wanted)) {
             return Err(format!("nvme-persist shutdown: no line {wanted:?}"));
@@ -2499,7 +2510,7 @@ fn nvme_shutdown() -> Result<(), String> {
         }
     }
     println!(
-        "nvme-persist shutdown: the waves in order, the quiet service killed at its deadline, the NVMe controller stopped and confirmed, one line off, no panic, powered off"
+        "nvme-persist shutdown: the waves in order, the quiet service killed at its deadline, the two NVMe controllers stopped and confirmed, one line off, no panic, powered off"
     );
     Ok(())
 }

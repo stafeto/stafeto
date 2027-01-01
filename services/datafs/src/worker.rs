@@ -451,9 +451,26 @@ impl Link for Disk {
     /// CONNECT through init, which makes the call wait while the service starts again and refuses
     /// one that broke; the old session goes.
     fn connect(&mut self) -> Result<Identity, Connect> {
-        // The call of the disk before this one has returned: the CONNECT that follows may be held
-        // for init's whole pause and the service's start.
-        PROGRESS.disk_call(self.now_ns());
+        // Init may hold the CONNECT while it stops the device and starts the service again, and
+        // the new instance answers its first request after its controller came up.
+        PROGRESS.connect_sent();
+        let found = self.connect_disk_anew();
+        PROGRESS.connect_answered(self.now_ns());
+        found
+    }
+
+    fn accepted(&mut self) {
+        rt::println!("datafs: connected to the disk service again");
+    }
+
+    fn pause(&mut self) {
+        self.sleep(DISK_PAUSE_NS);
+    }
+}
+
+impl Disk {
+    /// CONNECT, the buffer handed over and the disk asked what it is.
+    fn connect_disk_anew(&mut self) -> Result<Identity, Connect> {
         let parent = view::<Channel>(PARENT);
         let session = rt::service::connect(&parent, "datadisk").map_err(|status| {
             if status == Status::Kernel(abi::Error::LimitReached) {
@@ -464,19 +481,8 @@ impl Link for Disk {
         })?;
         let old = core::mem::replace(&mut self.session, core::mem::ManuallyDrop::new(session));
         drop(core::mem::ManuallyDrop::into_inner(old));
-        PROGRESS.disk_call(self.now_ns());
         self.hand_buffer().map_err(ended)?;
-        let found = self.describe()?;
-        PROGRESS.disk_call(self.now_ns());
-        Ok(found)
-    }
-
-    fn accepted(&mut self) {
-        rt::println!("datafs: connected to the disk service again");
-    }
-
-    fn pause(&mut self) {
-        self.sleep(DISK_PAUSE_NS);
+        self.describe()
     }
 }
 

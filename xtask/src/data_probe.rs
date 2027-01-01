@@ -1541,6 +1541,36 @@ const PROGRAMS_NAMED_SHUTDOWN_BROKEN: [ImageProgram; 5] = cache_programs(
     ],
     INIT_CACHE,
 );
+const PROGRAMS_HELD: [ImageProgram; 5] =
+    cache_programs(&["probe-cache-crash", "probe-slow-reconnect"], INIT_CACHE);
+const PROGRAMS_HELD_BROKEN: [ImageProgram; 5] = held_broken();
+const fn held_broken() -> [ImageProgram; 5] {
+    let mut programs = nvme_programs(
+        &[
+            "steps",
+            "probe-restart",
+            "break-datafs-connect-counts-silent",
+        ],
+        &["probe-cache-crash", "probe-slow-reconnect"],
+    );
+    programs[0].3 = INIT_CACHE;
+    programs
+}
+/// The line of a data service that ends for a stuck worker.
+const STUCK: &str = "datafs: no disk call and no job completed in 20 s with a job waiting";
+
+/// Whether the data service outlives a CONNECT to its disk that init holds for 25 s, with the
+/// call of a second client in its queue.
+fn held_connect(programs: &'static [ImageProgram], tag: &str) -> Result<bool, String> {
+    let lines = nvme_boot_mode(programs, tag, "held", &[], ENDS, BOOT_TIMEOUT * 6)?;
+    let has = |what: &str| lines.iter().any(|l| l.contains(what));
+    Ok(has("nvme: probe: ready late")
+        && !has(STUCK)
+        && has("datafs: connected to the disk service again")
+        && has("data-probe: lost: a write after it is synced")
+        && has(ENDED))
+}
+
 /// The line of init for a controller that names 8 s for its shutdown.
 const NAMED: &str = "init: datadisk: its shutdown may take 8000 ms, as the controller names it";
 
@@ -1645,6 +1675,10 @@ fn cache_rows() -> Result<(), String> {
         return Err("data-probe reconnect: init did not learn the time of the shutdown".into());
     }
     println!("data-probe reconnect: named-shutdown: ok");
+    if !held_connect(&PROGRAMS_HELD, "held-connect")? {
+        return Err("data-probe reconnect: the row held-connect fails".into());
+    }
+    println!("data-probe reconnect: held-connect: ok");
     Ok(())
 }
 
@@ -1679,6 +1713,14 @@ fn cache_breaks() -> Result<(), String> {
         return Err("data-probe reconnect breaks: break-nvme-shutdown-unsaid is not caught".into());
     }
     println!("data-probe reconnect breaks: break-nvme-shutdown-unsaid is caught by named-shutdown");
+    if held_connect(&PROGRAMS_HELD_BROKEN, "held-connect-silent")? {
+        return Err(
+            "data-probe reconnect breaks: break-datafs-connect-counts-silent is not caught".into(),
+        );
+    }
+    println!(
+        "data-probe reconnect breaks: break-datafs-connect-counts-silent is caught by held-connect"
+    );
     Ok(())
 }
 

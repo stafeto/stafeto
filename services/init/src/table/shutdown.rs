@@ -3,28 +3,67 @@
 
 //! The table of the probe of the stop of the system (feature
 //! `table-shutdown`, `cargo xtask nvme-persist shutdown`): the PL011's driver, the
-//! NVMe disk service of QEMU's machine with edk2 under the name `blk`, two
+//! NVMe disk service of QEMU's machine with edk2 under the name `blk`, another one over the
+//! first controller under `espdisk`, two
 //! test services of tests/svc (`echo`, which ends at init's stop notice, and
 //! `quiet`, which ignores it), and `power`, which opens a session with each
 //! of them and asks init to stop the system. The waves are `power`; `echo`,
-//! `quiet` and `blk`; the console's driver last.
+//! `quiet`, `blk` and `espdisk`; the console's driver last.
 
+use super::pkg::{NVME_BAR_LEN, QEMU_NVME_ID};
 use super::test::{WATCH, echo};
-use super::{Kind, Record, Wait};
+use super::{At, Binding, Kind, Record, Wait, Window};
 use crate::watch::Watch;
 
 const MS: u64 = 1_000_000;
 
+/// A second NVMe service, over the first controller of the machine (the ESP's, which nothing
+/// reads or writes), so that one wave stops two drives.
+const ESPDISK: Record = Record {
+    name: "espdisk",
+    windows: &[
+        Window {
+            name: "bar",
+            base: 0,
+            len: NVME_BAR_LEN,
+            duplicate: false,
+            write_combine: false,
+            at: At::Bar {
+                id: QEMU_NVME_ID,
+                index: 0,
+                bar: 0,
+            },
+        },
+        Window {
+            name: "ecam",
+            base: 0,
+            len: crate::PAGE,
+            duplicate: false,
+            write_combine: false,
+            at: At::Config {
+                id: QEMU_NVME_ID,
+                index: 0,
+            },
+        },
+    ],
+    bindings: &[
+        Binding::msi_of("irq0", QEMU_NVME_ID, 0, 0),
+        Binding::msi_of("irq1", QEMU_NVME_ID, 0, 1),
+    ],
+    ..super::pkg::NVME_QEMU_BLK
+};
+
 pub const TABLE: &[Record] = &[
     super::normal::TABLE[0],
     super::pkg::NVME_QEMU_BLK,
+    ESPDISK,
     echo("echo", 35, WATCH, b"e"),
     echo("quiet", 35, WATCH, b"q"),
     // It asks after it opened its sessions, which waits for the disk
     // service: the watchdog gives it that time.
     Record {
         console: true,
-        connects: &["blk", "echo", "quiet"],
+        connects: &["blk", "espdisk", "echo", "quiet"],
         kind: Kind::Service(Watch {
             period_ns: 20 * MS,
             deadline_ns: 20_000 * MS,
@@ -118,7 +157,7 @@ mod tests {
         };
         assert_eq!(names(first), ["power"]);
         let second = shutdown::wave(TABLE, alive & !first);
-        assert_eq!(names(second), ["blk", "echo", "quiet"]);
+        assert_eq!(names(second), ["blk", "espdisk", "echo", "quiet"]);
         let third = shutdown::wave(TABLE, alive & !first & !second);
         assert_eq!(names(third), ["uart"]);
     }

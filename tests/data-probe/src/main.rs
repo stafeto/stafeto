@@ -41,8 +41,8 @@
 #![no_std]
 #![no_main]
 
-use abi::{Access, MESSAGE_MAX, Rights, Source};
-use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use abi::{Access, MESSAGE_MAX, Policy, Rights, Source};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use proto_data as p;
 use proto_data::Method;
 use proto_wire::{Status, Writer};
@@ -140,6 +140,7 @@ fn main(_: u64) -> u64 {
         "first-write" => first_write(&client, &start),
         "lease" => lease::run(&client, &start),
         "lost" => lost(&client, &start),
+        "held" => held(&client, &start),
         _ => Err("unknown mode"),
     };
     match result {
@@ -395,6 +396,54 @@ impl Client {
 const MARKER: &[u8] = b"STAFETO-PROBE-CACHE";
 /// The tries of a write after the FSYNC: the data service may be mounting the volume again.
 const AGAIN: u32 = 200;
+
+/// The session of the thread of `held`, and its stack.
+static SECOND: AtomicU64 = AtomicU64::new(0);
+#[repr(C, align(16))]
+struct SecondStack([u8; 32 * 1024]);
+static mut SECOND_STACK: SecondStack = SecondStack([0; 32 * 1024]);
+
+/// Asks `stat` again and again, so that a job of its session waits behind the writer's.
+extern "C" fn second(_: u64) -> ! {
+    // The probe owns the handle; this copy is forgotten before the thread ends.
+    let c = Client {
+        session: Handle::from_raw(abi::Handle(SECOND.load(Ordering::Acquire))),
+    };
+    let level = LEVEL.load(Ordering::Relaxed);
+    while stat_of(&c, b"/lost").is_ok() {
+        sleep(level, 100_000_000);
+    }
+    core::mem::forget(c);
+    sys::thread_exit()
+}
+
+/// `lost` with a second client at work (`held-connect` of `data-probe reconnect`): the writer's
+/// call waits in the data service for a disk service that starts late, and the second's call
+/// waits in its queue.
+fn held(c: &Client, start: &rt::startup::Startup) -> Result<(), Fail> {
+    let level = LEVEL.load(Ordering::Relaxed);
+    // The volume is converted by then.
+    sleep(level, 4_000_000_000);
+    c.put(b"/lost", 16, 1).map_err(|_| "held: put")?;
+    let session = rt::service::connect(&start.parent, "datafs").map_err(|_| "held: no session")?;
+    SECOND.store(session.into_raw().0, Ordering::Release);
+    let top = (&raw mut SECOND_STACK).wrapping_add(1) as usize;
+    // SAFETY: the thread has a stack and a message buffer of its own, and runs once.
+    let thread = unsafe {
+        sys::thread_create(
+            &start.process,
+            second,
+            top,
+            0,
+            level,
+            Policy::Fifo,
+            abi::INIT_MSGBUF as usize + 2 * 4096,
+        )
+    }
+    .map_err(|_| "held: no thread")?;
+    sys::thread_start(&thread).map_err(|_| "held: the thread did not start")?;
+    lost(c, start)
+}
 
 /// The writer of the cache rows of `cargo xtask data-probe reconnect` (stafeto#1768): a file
 /// written and synced while the disk service loses its cache or its controller. It says what

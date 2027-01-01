@@ -123,6 +123,8 @@ break-init-shutdown-unbounded = []
 break-init-gone-waits = []
 break-init-cfs-named = []
 break-init-shutdown-short = []
+# The drives of one wave are asked for their shutdown one after the other.
+break-init-drives-in-turn = []
 break-init-debt-dropped = []
 break-master-left = []
 table-test = []
