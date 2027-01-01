@@ -396,6 +396,31 @@ struct Boot<'a> {
     features: &'a [(&'a str, &'a [&'static str])],
     variant: Option<Variant>,
     judged: &'a [&'a str],
+    /// The phase of the same boot that the judged ones are set beside; `None` holds them to
+    /// BROKEN_MAX by themselves.
+    beside: Option<&'a str>,
+}
+
+/// Whether a phase under a break left the victim with `share` per mille of CPU 0 little
+/// enough: BROKEN_MAX at most, or with a phase `beside` it under OF_CONTROL per cent of that
+/// phase, which itself must pass CONTROL_MIN.
+fn broke(share: u64, beside: Option<u64>) -> Result<(), String> {
+    match beside {
+        None if share <= BROKEN_MAX => Ok(()),
+        None => Err(format!(
+            "the thread at 40 kept {share} per mille of CPU 0 under the break (at most \
+             {BROKEN_MAX})"
+        )),
+        Some(control) if control < CONTROL_MIN => Err(format!(
+            "{HOST_MARK}invalid run: the thread at 40 got {control} per mille of CPU 0 with no \
+             flood (at least {CONTROL_MIN})"
+        )),
+        Some(control) if share * 100 < control * OF_CONTROL => Ok(()),
+        Some(control) => Err(format!(
+            "the thread at 40 kept {share} per mille of CPU 0 under the break, against {control} \
+             with no flood (under {OF_CONTROL} per cent of it)"
+        )),
+    }
 }
 
 /// The programs of the short run of a break: the probe's own with its few phases, each of
@@ -420,9 +445,13 @@ fn broken(breaks: &[(&str, &[&'static str])]) -> &'static [ImageProgram] {
 }
 
 /// `cargo xtask user-flood breaks`: under the deliberate breaks the phases that judge them must
-/// leave the victim a tenth of CPU 0 at most. QEMU's TCG alone, in two boots. A record's `free`
-/// level holds a service with no budget at 32 by itself, so the boot that unbinds the three
-/// services passes no `free` either.
+/// take CPU 0 from the victim. With the services unbound it keeps a tenth of the CPU at most.
+/// With the cleanup of a budgeted thread at its own level the close of ramfs files must fail the
+/// bound of the run without the break: less than OF_CONTROL per cent of the phase `quiet` of the
+/// same boot. That cleanup is what the requests buy, so its size follows the speed of the
+/// emulator (17 to 84 per mille on a Mac, 260 to 287 on GitHub's runners). QEMU's TCG alone, in
+/// two boots. A record's `free` level holds a service with no budget at 32 by itself, so the boot
+/// that unbinds the three services passes no `free` either.
 pub fn breaks() -> Result<(), String> {
     crate::relibc()?;
     crate::busybox_build()?;
@@ -441,12 +470,14 @@ pub fn breaks() -> Result<(), String> {
             features: &services,
             variant: None,
             judged: &["posix-4", "clock-4", "entropy-4"],
+            beside: None,
         },
         Boot {
             image: CLEANUP_IMAGE,
             features: &[],
             variant: Some(Variant::CleanupBudgetLevel),
             judged: &["close-ramfs-4"],
+            beside: Some("quiet"),
         },
     ];
     for Boot {
@@ -454,6 +485,7 @@ pub fn breaks() -> Result<(), String> {
         features,
         variant,
         judged,
+        beside,
     } in boots
     {
         let programs = broken(features);
@@ -469,22 +501,26 @@ pub fn breaks() -> Result<(), String> {
         })?;
         let phases = figures(&outcome.lines, &SHORT_PHASES)
             .map_err(|e| format!("user-flood {name}: {e}"))?;
-        for &phase in judged {
-            let p = phases
+        for p in &phases {
+            println!(
+                "user-flood: {name}: {:<15} at 40 {:>4} of 1000",
+                p.name, p.share
+            );
+        }
+        let share = |phase: &str| {
+            phases
                 .iter()
                 .find(|p| p.name == phase)
-                .ok_or_else(|| format!("user-flood {name}: no phase {phase}"))?;
-            if p.share > BROKEN_MAX {
-                return Err(format!(
-                    "{TIMING_MARK}user-flood: {name}: the thread at 40 kept {} per mille of \
-                     CPU 0 in {phase} under the break (at most {BROKEN_MAX})",
-                    p.share
-                ));
-            }
+                .map(|p| p.share)
+                .ok_or_else(|| format!("user-flood {name}: no phase {phase}"))
+        };
+        for &phase in judged {
+            let got = share(phase)?;
+            broke(got, beside.map(share).transpose()?)
+                .map_err(|e| format!("{TIMING_MARK}user-flood: {name}: {phase}: {e}"))?;
             println!(
-                "user-flood: {name} failed as it must: {phase}: the thread at 40 got {} per \
-                 mille of CPU 0",
-                p.share
+                "user-flood: {name} failed as it must: {phase}: the thread at 40 got {got} per \
+                 mille of CPU 0"
             );
         }
     }
@@ -834,5 +870,15 @@ mod tests {
         low[at("entropy-4")].share = 600;
         assert!(names(&low, false).is_empty());
         assert_eq!(names(&low, true), ["posix-4", "clock-4"]);
+    }
+
+    #[test]
+    fn a_break_is_judged_alone_or_beside_the_quiet_phase() {
+        assert!(broke(BROKEN_MAX, None).is_ok());
+        assert!(broke(BROKEN_MAX + 1, None).is_err());
+        assert!(broke(287, Some(950)).is_ok());
+        assert!(broke(570, Some(950)).is_err());
+        let slow = broke(10, Some(CONTROL_MIN - 1)).unwrap_err();
+        assert!(slow.contains(HOST_MARK), "{slow}");
     }
 }
