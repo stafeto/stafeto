@@ -1583,7 +1583,8 @@ fn drop_numbers(left: impl Fn(entries::Frame) -> bool) {
 /// given up meanwhile: a `fork` inside a handler, whose child holds no number of the open.
 fn publish(number: &Number, target: DataTarget, flags: c_int) -> Result<c_int, ()> {
     WRITTEN.opened(target.handle, flags & O_SYNC != 0);
-    if flags & O_TRUNC != 0 {
+    // A file the open emptied has a change with no sync.
+    if flags & O_TRUNC != 0 && !cfg!(feature = "break-posix-adopt-unmarked") {
         WRITTEN.wrote(target.handle);
     }
     let flags_of = crate::descriptor_flags(flags);
@@ -1619,12 +1620,6 @@ fn insert_description(target: DataTarget, flags: c_int) -> Result<c_int, i32> {
             Err(errno)
         }
     }
-}
-
-/// What the `open` behind a pass of the layer service asked for (`adopt`).
-pub struct Opened {
-    pub synchronous: bool,
-    pub truncated: bool,
 }
 
 /// The descriptions with writes that no sync followed.
@@ -2614,17 +2609,8 @@ pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
 /// ADOPT of a pass of the data file service received in an SCM_RIGHTS message: the description
 /// becomes a descriptor of this process (the lowest free one), with its rights as they were. The
 /// pass is spent, or closes with the error.
-///
-/// `opened` is the flags of the `open` of the program the layer service made the pass for (None
-/// for a description another process passed). The marks of the new
-/// description are set before its descriptor is there, so no other thread closes it with none.
 #[inline(never)]
-pub fn adopt(
-    pass: Handle<Channel>,
-    cloexec: bool,
-    clofork: bool,
-    opened: Option<Opened>,
-) -> Result<c_int, i32> {
+pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_int, i32> {
     let mut w = Writer::new();
     p::adopt(&mut w).map_err(|_| EIO)?;
     let session = ensure(false)?;
@@ -2674,12 +2660,6 @@ pub fn adopt(
         handle: answer.0,
         directory: answer.1 == p::KIND_DIRECTORY,
     };
-    if let Some(opened) = opened {
-        WRITTEN.opened(target.handle, opened.synchronous);
-        if opened.truncated && !cfg!(feature = "break-posix-adopt-unmarked") {
-            WRITTEN.wrote(target.handle);
-        }
-    }
     let flags = crate::descriptor_flags(
         if cloexec { O_CLOEXEC } else { 0 } | if clofork { O_CLOFORK } else { 0 },
     );
