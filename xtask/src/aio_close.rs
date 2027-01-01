@@ -2,12 +2,13 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! `cargo xtask posix-ipc-break-aio FEATURE`: the deliberate breaks of
-//! relibc for the queues of aio and the number of a descriptor that changes
-//! hands (tests/posix-ipc/aio_close.c), each caught by its row. They need
+//! relibc for aio: the number of a descriptor that changes hands
+//! (tests/posix-ipc/aio_close.c), and the queues and their notices
+//! (aio_queue.c), each caught by its row. They need
 //! `STAFETO_RELIBC_LOCAL`.
 
-/// The rows of tests/posix-ipc/aio_close.c, in the order they run.
-const ROWS: [&str; 10] = [
+/// The rows of the two files, in the order they run.
+const ROWS: &[&str] = &[
     "aio_close_pipe",
     "aio_close_dup",
     "aio_close_file",
@@ -18,10 +19,11 @@ const ROWS: [&str; 10] = [
     "aio_close_no_number",
     "aio_close_high",
     "aio_close_in_notice",
+    "aio_two_ways",
 ];
 
 /// Each break and the row of the probe that fails with it.
-const BREAKS: [(&str, &str); 8] = [
+const BREAKS: &[(&str, &str)] = &[
     ("break-aio-close-keeps-queue", "aio_close_pipe"),
     ("break-aio-dup-keeps-queue", "aio_close_dup"),
     ("break-aio-close-no-wait", "aio_close_file"),
@@ -30,6 +32,7 @@ const BREAKS: [(&str, &str); 8] = [
     ("break-aio-close-bare-number", "aio_close_no_number"),
     ("break-aio-copy-low", "aio_close_high"),
     ("break-aio-closed-kept", "aio_close_stale"),
+    ("break-aio-one-queue", "aio_two_ways"),
 ];
 
 /// `cargo xtask posix-ipc-break-aio FEATURE`: one break in a run of xtask,

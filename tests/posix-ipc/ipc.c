@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <mqueue.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
@@ -2270,6 +2271,7 @@ static int shared_named_keyed(void) { return shared_keyed(1); }
 static int shared_named_idle(void) { return shared_idle(1); }
 
 #include "aio_close.c"
+#include "aio_queue.c"
 
 int main(int argc, char **argv) {
     (void)argv;
@@ -2291,6 +2293,7 @@ int main(int argc, char **argv) {
     RUN(aio_close_no_number);
     RUN(aio_close_high);
     RUN(aio_close_in_notice);
+    RUN(aio_two_ways);
     RUN(mq_order);
     RUN(mq_blocking);
     RUN(mq_interrupts);
