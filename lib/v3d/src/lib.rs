@@ -13,6 +13,8 @@
 
 #![no_std]
 
+#[cfg(test)]
+mod model_tests;
 pub mod queue;
 pub mod regs;
 pub mod reset;
