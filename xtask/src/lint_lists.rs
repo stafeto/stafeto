@@ -16,6 +16,10 @@ pub const EFI_LOADER_LINT_FEATURES: &[&str] = &[
     "break-no-digest",
     "break-no-reconnect",
     "break-no-second-look",
+    "probe-stale-size",
+    "probe-missing-once",
+    "break-size-kept",
+    "break-third-look",
 ];
 
 /// The packages `ci_lints` checks as one command with `SERVICE_LINT_FEATURES`.
