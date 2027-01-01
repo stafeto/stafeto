@@ -472,11 +472,11 @@ fn account<D: Device>(
             Err(e)
         }
         Err(e) => {
-            c.no_space += usize::from(e == Error::NoSpace);
             // Deliberate break (host test `a_full_volume_in_the_conversion_leaves_no_mark`).
             if !cfg!(feature = "break-datafs-convert-passes-errors") {
                 c.incomplete = true;
                 c.left += 1;
+                c.no_space += usize::from(e == Error::NoSpace);
             }
             Ok(true)
         }
