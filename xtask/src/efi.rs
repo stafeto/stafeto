@@ -706,6 +706,80 @@ fn ring_panic(a: &Artifacts, feature: &str, text: &str) -> Result<(), String> {
     .map_err(|e| format!("{feature}: {e}"))
 }
 
+/// The loader's repeats after a time-out of a disk command (stafeto#1849), under edk2 with the
+/// time-out injected by the loader: one of the first open and one of the first read start the
+/// system, and one that stays refuses. Without the repeats the first row refuses. A volume that
+/// does not come back uses up a repeat: once, the system starts; every time, the loader refuses
+/// with the time-out that began the repeats.
+fn time_outs(a: &Artifacts) -> Result<(), String> {
+    const OPEN: &str = r"cannot open stafeto\Image: UEFI Error TIMEOUT";
+    const READ: &str = r"cannot read stafeto\Image: UEFI Error TIMEOUT";
+    let rows: [(&[&str], &[&str], bool); 5] = [
+        (&["probe-time-out-once"], &[OPEN, READ], true),
+        (&["probe-time-out-stays"], &[READ, READ, READ], false),
+        (
+            &["probe-time-out-once", "break-no-read-repeat"],
+            &[OPEN],
+            false,
+        ),
+        (
+            &["probe-time-out-once", "probe-reconnect-fails-once"],
+            &[OPEN, NOT_BACK, OPEN, READ],
+            true,
+        ),
+        (
+            &["probe-time-out-once", "probe-reconnect-fails-stays"],
+            &[OPEN, NOT_BACK, OPEN, NOT_BACK, OPEN],
+            false,
+        ),
+    ];
+    for (features, said, starts) in rows {
+        let o = loader_run(&EFI, a, features, Duration::from_secs(120))?;
+        time_out_lines(&o.lines, said, starts)
+            .map_err(|e| format!("{}: {e}", features.join("+")))?;
+        println!(
+            "{}: {}",
+            features.join("+"),
+            if starts {
+                "the loader asked again and the system came up"
+            } else {
+                "the loader refused, as it must"
+            }
+        );
+    }
+    Ok(())
+}
+
+/// What the loader says of a volume that did not come back.
+const NOT_BACK: &str = "the volume did not come back";
+
+/// The lines of the loader that speak of a time-out or end a run must hold the texts of `said`,
+/// one for each and in this order; the system `starts` or the run has no shell and no kernel.
+fn time_out_lines(lines: &[String], said: &[&str], starts: bool) -> Result<(), String> {
+    let found: Vec<&String> = lines
+        .iter()
+        .filter(|l| {
+            l.contains("efi-loader: refused:")
+                || (l.contains("efi-loader:") && l.contains("TIMEOUT"))
+                || l.contains(NOT_BACK)
+        })
+        .collect();
+    let alike = found.len() == said.len() && found.iter().zip(said).all(|(l, s)| l.contains(s));
+    let shell = lines.iter().any(|l| l == crate::SHELL_CONNECTED);
+    let booted = lines.iter().any(|l| crate::is_booting(l));
+    // A start ends with no refusal, a refusal has `refused:` on its last line and repeats before.
+    let ends = found
+        .iter()
+        .enumerate()
+        .all(|(i, l)| l.contains("efi-loader: refused:") == (!starts && i + 1 == found.len()));
+    if !alike || !ends || shell != starts || booted != starts {
+        return Err(format!(
+            "the loader said {found:?} for {said:?}, shell {shell}, kernel {booted}"
+        ));
+    }
+    Ok(())
+}
+
 /// `cargo xtask efi-breaks`: every deliberate break fails its test: the host
 /// tests that compare the tree, and the run under edk2 that sees the
 /// loader refuse or the kernel stay silent; the stale key of the exit is
@@ -793,6 +867,7 @@ pub fn breaks() -> Result<(), String> {
         return Err("break-ebs-retry: the loader did not stop on the stale key".into());
     }
     println!("break-ebs-retry: the loader stops on the stale key");
+    time_outs(&a)?;
     println!(
         "break-clean: nothing catches it: TCG models no caches (G18, G38), and under HVF the loader \
          without the clean boots too; the clean is checked by reading the hand-over (cpu::clean_range)"
@@ -824,6 +899,22 @@ mod tests {
             }
         });
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_row_of_time_outs_takes_its_lines_and_no_others() {
+        let lines = |text: &[&str]| -> Vec<String> { text.iter().map(|l| l.to_string()).collect() };
+        let again = "efi-loader: cannot read x: UEFI Error TIMEOUT: (): repeat 1 of 2";
+        let refused = "efi-loader: refused: cannot read x: UEFI Error TIMEOUT: ()";
+        let up = [again, "stafeto 0.12.0 booting", crate::SHELL_CONNECTED];
+        assert_eq!(time_out_lines(&lines(&up), &["read x"], true), Ok(()));
+        let down = [again, refused];
+        let said = ["read x", "read x"];
+        assert_eq!(time_out_lines(&lines(&down), &said, false), Ok(()));
+        // A repeat too few, a refusal where the system must start, a start where it must refuse.
+        assert!(time_out_lines(&lines(&[refused]), &said, false).is_err());
+        assert!(time_out_lines(&lines(&[refused]), &["read x"], true).is_err());
+        assert!(time_out_lines(&lines(&up), &["read x"], false).is_err());
     }
 
     #[test]

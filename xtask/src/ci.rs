@@ -3320,6 +3320,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     lines.extend(retry_summary(&retries, &quarantined_so_far(), &flakes));
     lines.extend(crate::loader_watch::new_boot_summary());
+    lines.extend(crate::loader_watch::repeats_summary());
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
     println!("{text}");

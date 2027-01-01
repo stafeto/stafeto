@@ -20394,7 +20394,8 @@ fn check_its_segment(machine: &str, lines: &[String]) -> Result<(), String> {
 /// rest under an eighth, and at most twice.
 const WINDOW_TURNS: core::ops::RangeInclusive<u64> = 78..=312;
 
-/// The window line of a run of the test init under -icount.
+/// The window line of a run of the test init under -icount, where the first run of the loop
+/// must measure.
 fn check_upcall_window(machine: &str, lines: &[String]) -> Result<(), String> {
     let line = lines
         .iter()
@@ -20407,10 +20408,11 @@ fn check_upcall_window(machine: &str, lines: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("the upcall window line {line:?} has no {name}"))
     };
     let (gaps, least, most) = (row("gaps=")?, row("least=")?, row("greatest=")?);
+    let runs = row("runs=")?;
     println!("upcall window on {machine}: {line}, bounds {WINDOW_TURNS:?}");
-    if gaps < 20 || !WINDOW_TURNS.contains(&least) || !WINDOW_TURNS.contains(&most) {
+    if runs != 1 || gaps < 20 || !WINDOW_TURNS.contains(&least) || !WINDOW_TURNS.contains(&most) {
         return Err(format!(
-            "upcall window: {line:?} is out of bounds: 20 gaps of {WINDOW_TURNS:?} turns"
+            "upcall window: {line:?} is out of bounds: 20 gaps of {WINDOW_TURNS:?} turns in one run"
         ));
     }
     Ok(())
@@ -22468,6 +22470,12 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.lint(
+        cargo()
+            .args(["clippy", "--package", "efi-loader", "--features"])
+            .arg(lint_lists::EFI_LOADER_LINT_FEATURES.join(","))
+            .args(["--target", "aarch64-unknown-uefi", "--", "-D", "warnings"]),
+    );
     // The kernel's code: every unsafe block says why it is sound.
     failed.lint(cargo().args([
         "clippy",

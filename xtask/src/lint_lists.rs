@@ -4,6 +4,16 @@
 //! What `ci_lints` checks the services and their probes with: the packages of one clippy command
 //! and the features of it.
 
+/// The features of the EFI loader `ci_lints` checks it with beside its plain build: the injected
+/// time-outs of `cargo xtask efi-breaks` and the break of the repeats after them.
+pub const EFI_LOADER_LINT_FEATURES: &[&str] = &[
+    "probe-time-out-once",
+    "probe-time-out-stays",
+    "probe-reconnect-fails-once",
+    "probe-reconnect-fails-stays",
+    "break-no-read-repeat",
+];
+
 /// The packages `ci_lints` checks as one command with `SERVICE_LINT_FEATURES`.
 pub const SERVICE_LINT_PACKAGES: &[&str] = &[
     "proto-init",
