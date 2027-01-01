@@ -18,6 +18,9 @@ bench = false
 # boot image was written (`cargo xtask data-crash`): that write is torn at
 # the sector, the line `datafs: crash point N` is printed, and nothing is written again.
 [features]
+# The first instance ends 5 s into its start, while the clients wait for the end of its search
+# (`cargo xtask layer-slow-disk restart`).
+probe-end-once-in-start = []
 break-datafs-clone-share = ["datafs/break-datafs-clone-share"]
 break-datafs-open-share = ["datafs/break-datafs-open-share"]
 steps = ["rt/step-stats", "count"]

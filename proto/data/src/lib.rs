@@ -85,7 +85,7 @@
 //! | WRITERS (45) | the path | `count` u32 |
 //! | READ_ONLY (46) | the path | none |
 //! | READ_WRITE (47) | the path | none |
-//! | STATS (50) | none; every session | `flags` u32 (mounted 1, space known 2, disk 4), then eight u64: the start of this instance (monotonic ns), bytes read, bytes written, read requests, write requests, bytes used, free and reserved |
+//! | STATS (50) | none; every session | `flags` u32 (mounted 1, space known 2, disk 4, starting 8: the search for the volume goes on, and any other request waits for its end), then eight u64: the start of this instance (monotonic ns), bytes read, bytes written, read requests, write requests, bytes used, free and reserved |
 //!
 //! `uid` and `gid` of CHOWN and FCHOWN equal to `UID_KEEP` (u32::MAX) mean "leave as is". `atime`
 //! and `mtime` of UTIMENS and FUTIMENS take `UTIME_NOW` (the present moment, read by the service)
@@ -1334,6 +1334,8 @@ pub struct Stats {
     pub mounted: bool,
     /// `used`, `free` and `reserved` are known.
     pub space: bool,
+    /// The search for the volume goes on: a request that needs the volume is held until it ends.
+    pub starting: bool,
     /// The start of this instance of the service, the monotonic clock: the counts start there.
     pub start_ns: u64,
     /// The bytes and the requests to the disk service that succeeded.
@@ -1350,6 +1352,7 @@ pub struct Stats {
 const STATS_MOUNTED: u32 = 1;
 const STATS_SPACE: u32 = 2;
 const STATS_DISK: u32 = 4;
+const STATS_STARTING: u32 = 8;
 
 impl Stats {
     /// The status OK and the figures.
@@ -1364,6 +1367,9 @@ impl Stats {
         }
         if self.disk {
             flags |= STATS_DISK;
+        }
+        if self.starting {
+            flags |= STATS_STARTING;
         }
         w.u32(flags)?;
         for word in [
@@ -1409,6 +1415,7 @@ impl Stats {
             disk: flags & STATS_DISK != 0,
             mounted: flags & STATS_MOUNTED != 0,
             space: flags & STATS_SPACE != 0,
+            starting: flags & STATS_STARTING != 0,
             start_ns,
             read_bytes,
             write_bytes,
@@ -2168,6 +2175,7 @@ mod tests {
             disk: true,
             mounted: true,
             space: false,
+            starting: true,
             start_ns: 1,
             read_bytes: 2,
             write_bytes: 3,

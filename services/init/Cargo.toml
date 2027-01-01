@@ -107,6 +107,9 @@ break-watch-never-silent = []
 break-no-pause-bound = []
 # The planted fault of the probe `never-policy`: a silent service that is never restarted is killed on every image.
 break-never-policy = []
+# Deliberate breakage (cargo xtask never-policy-breaks): a record that is not essential is kept
+# and resets the machine like an essential one.
+break-essential-ignored = []
 # The probe of the policy of a service that is never restarted on the AWS image (xtask never-policy): the
 # reset comes after 3 s of silence. Never in an image that ships.
 never-policy-probe = []

@@ -896,6 +896,10 @@ pub struct Record {
     pub ssh_key: bool,
     /// The modes of the system the record starts in (`safe.rs`).
     pub safe: Safety,
+    /// The system cannot go on without the record: when it is never restarted and stays silent,
+    /// a release image keeps it and the AWS image resets the machine (`watch::Watched::silence`).
+    /// Any other is kept for the same time and then killed.
+    pub essential: bool,
 }
 
 impl Record {
@@ -921,7 +925,7 @@ pub struct Wait {
 /// The waits of one record at most.
 pub const WAITS_MAX: usize = 3;
 /// The longest deadline of a wait, in milliseconds.
-pub const WAIT_MAX_MS: u32 = 60_000;
+pub const WAIT_MAX_MS: u32 = 210_000;
 
 /// `cpus` cut to the CPUs that are up (the mask `up`): a record whose mask
 /// names none of them gets all that are up, and `false` says that was so.
@@ -1002,6 +1006,7 @@ impl Record {
         band_calls: None,
         mac_alias: None,
         ssh_key: false,
+        essential: true,
     };
 
     /// The watchdog of a service; None for a client.
@@ -3082,6 +3087,24 @@ mod tests {
         tables
     }
 
+    /// A silent service that is never restarted resets the AWS machine only when the record is
+    /// essential: the services whose loss costs one facility are the three below, and every other
+    /// service of every table is essential.
+    #[test]
+    fn the_records_that_are_not_essential_are_the_named_three() {
+        let mut optional = std::collections::BTreeSet::new();
+        for table in all_tables() {
+            for r in table.iter().filter(|r| !r.essential) {
+                optional.insert(r.program);
+            }
+        }
+        // `svc` is the record `spare` of the probe of the policy for a silent service.
+        assert_eq!(
+            optional.into_iter().collect::<Vec<_>>(),
+            ["datakey", "mem-blk", "pkgd", "svc"]
+        );
+    }
+
     /// No two services of one period share a phase window in any table: the first heartbeats of
     /// the records of a period stand at least `PHASE_WINDOW_US` (1 ms) apart. That is all the test
     /// holds: services of different periods can still coincide, and the steps of services 1 ms
@@ -3440,6 +3463,7 @@ mod tests {
             band_calls: None,
             mac_alias: None,
             ssh_key: false,
+            essential: true,
         }
     }
 

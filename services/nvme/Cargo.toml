@@ -37,6 +37,8 @@ probe-controller-down = []
 break-nvme-exit-with-cache = []
 # The service waits 12 s after the name of its volume matched before it says READY.
 probe-slow-disk = []
+# The disk answers 40 s after its start (`cargo xtask layer-slow-disk late`).
+probe-late-disk = []
 # The bring-up of the controller takes 16 s and fails, at every start.
 probe-slow-fail = []
 # On a controller with another name, while init has a further function, the service ends with

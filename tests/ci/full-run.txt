@@ -392,6 +392,12 @@ lane 0: data-probe reconnect
 lane 0: data-probe reconnect breaks
 lane 0: data-probe walk
 lane 0: data-probe walk breaks
+lane 0: layer-slow-disk
+lane 0: layer-slow-disk late
+lane 0: layer-slow-disk never
+lane 0: layer-slow-disk restart
+lane 0: layer-slow-disk breaks
+lane 0: layer-slow-disk breaks restart
 lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect

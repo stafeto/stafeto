@@ -158,6 +158,7 @@ mod layer_probe;
 mod layer_reads;
 mod layer_restart;
 mod layer_seal;
+mod layer_slow_disk;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
@@ -5437,6 +5438,9 @@ fn main() {
         Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
+        Some("layer-slow-disk") => layer_slow_disk::command(
+            (args.len() > 1).then(|| args[1..].join(" ")).as_deref(),
+        ),
         Some("disk-delay") => match &args[1..] {
             [] => nginx_cache::delayed().and_then(|()| net_try::delayed_root()),
             [mode] if mode == "root" => net_try::delayed_root(),
@@ -17429,6 +17433,23 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-probe reconnect breaks", data_probe::reconnect_breaks),
         job("data-probe walk", || data_probe::walk(false)),
         job("data-probe walk breaks", || data_probe::walk(true)),
+        // The layered image beside a data disk that fails or answers late (stafeto#1839).
+        job("layer-slow-disk", || layer_slow_disk::command(None)),
+        job("layer-slow-disk late", || {
+            layer_slow_disk::command(Some("late"))
+        }),
+        job("layer-slow-disk never", || {
+            layer_slow_disk::command(Some("never"))
+        }),
+        job("layer-slow-disk restart", || {
+            layer_slow_disk::command(Some("restart"))
+        }),
+        job("layer-slow-disk breaks", || {
+            layer_slow_disk::command(Some("breaks"))
+        }),
+        job("layer-slow-disk breaks restart", || {
+            layer_slow_disk::command(Some("breaks restart"))
+        }),
         // The service built to stop after a chosen sector of its series, the machine killed there and
         // started again on the same disk: every synced step is there and no file is torn.
         job("data-crash", || data_probe::crash(&[])),

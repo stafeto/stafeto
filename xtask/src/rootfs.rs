@@ -1917,7 +1917,7 @@ fn mode_files() -> [RootFile; 2] {
             ROOT,
             Source::Bytes(
                 "profile",
-                b"if [ -f /run/boot-banner ]; then cat /run/boot-banner; fi\n",
+                b"if [ -f /run/boot-banner ]; then cat /run/boot-banner; fi\nif [ -f /run/no-volume ]; then cat /run/no-volume; fi\n",
             ),
         ),
     ]

@@ -138,6 +138,7 @@ const RAM_BASE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// Standalone RAM probes use an explicit deterministic source.
@@ -201,6 +202,7 @@ pub const TABLE: &[Record] = &[
         band_calls: None,
         mac_alias: None,
         ssh_key: false,
+        essential: true,
     },
 ];
 

@@ -98,6 +98,7 @@ pub const COMPOSITOR: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The compositor of the images that take keys: it asks the input service
@@ -162,6 +163,7 @@ pub const PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The second probe (role `l`): waits for the first one's window to go,
