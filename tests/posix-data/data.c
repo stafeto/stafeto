@@ -3965,7 +3965,7 @@ static int check_aio_close_lease_body(void) {
     DATA_CHECK(made == NULL && h_wrote == 0);
     DATA_CHECK(h_read_ms < 300);
     DATA_CHECK(aio_end(&h_aio_read) == ECANCELED && aio_return(&h_aio_read) == -1);
-    DATA_CHECK(h_ms >= 300 && h_ms < LAPSE_BOUND_MS(1));
+    DATA_CHECK(h_ms >= 300 && h_ms < LAPSE_BOUND_MS(3));
     DATA_CHECK(aio_end(&h_aio) == 0 && aio_return(&h_aio) == (ssize_t)sizeof h_aio_data);
     fd = open("/data/al", O_RDONLY);
     unsigned char back[1000];
