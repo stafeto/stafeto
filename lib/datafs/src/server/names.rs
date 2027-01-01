@@ -537,6 +537,8 @@ impl Server {
         from: &[u8],
         to: &[u8],
         directory_required: bool,
+        // What the caller found at `to`, with no change to the directory of `to` since.
+        to_found: Option<Found>,
     ) -> Res<()> {
         if from == b"/" || to == b"/" {
             return Err(p::code(p::INVALID));
@@ -544,7 +546,10 @@ impl Server {
         visible(from, native)?;
         visible(to, native)?;
         let from_found = self.lookup(fs, caller, false, from)?;
-        let to_found = self.lookup(fs, caller, false, to)?;
+        let to_found = match to_found {
+            Some(found) => found,
+            None => self.lookup(fs, caller, false, to)?,
+        };
         let (from_parent, _) = split(from);
         let (to_parent, _) = split(to);
         let from_record = from_found.parent.ok_or_else(|| p::code(p::NO_ENTRY))?;

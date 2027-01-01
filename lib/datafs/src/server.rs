@@ -1728,13 +1728,15 @@ impl Server {
                     }
                 };
                 // The name is a new one: the job waits for no tail of a file that the name would
-                // replace (`Server::wants`).
-                if named != 0
-                    && !cfg!(feature = "break-datafs-into-replaces")
-                    && self
-                        .lookup(fs, &caller, false, &name[..named])?
-                        .last
-                        .is_some()
+                // replace (`Server::wants`). It is looked for once, here, and the rename takes
+                // what was found: the open below leaves the directory of the name as it is, and
+                // no other request runs between the two.
+                let taken = match named {
+                    0 => None,
+                    m => Some(self.lookup(fs, &caller, false, &name[..m])?),
+                };
+                if !cfg!(feature = "break-datafs-into-replaces")
+                    && taken.as_ref().is_some_and(|found| found.last.is_some())
                 {
                     return Err(p::code(p::EXISTS));
                 }
@@ -1752,7 +1754,15 @@ impl Server {
                     return Ok(());
                 }
                 // A name that is refused leaves the place filled, and its holder closes it.
-                self.do_rename(fs, &caller, native, &path[..n], &name[..named], false)
+                self.do_rename(
+                    fs,
+                    &caller,
+                    native,
+                    &path[..n],
+                    &name[..named],
+                    false,
+                    taken,
+                )
             }
             Method::Close => {
                 let di = self.find_any(si, r.u32()?)?;
@@ -2086,6 +2096,7 @@ impl Server {
                     &path[..n],
                     &other[..m],
                     from.ends_with(b"/") || to.ends_with(b"/"),
+                    None,
                 )
             }
             Method::Readdir => {
