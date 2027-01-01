@@ -93,7 +93,7 @@ A tree of processes is bounded by its share of clones (`ROOT_CLONES` of the serv
 | Name | 255 | ENAMETOOLONG |
 | LINK_MAX of the layered root and of `/data` | 1 | `link` is EMLINK |
 | LINK_MAX of the RAM file service | 384 | the share of names of one account ends first |
-| Pages of a process's quota that the layer client takes | 36 | the tables of the layered images give each process these pages beside its plain quota |
+| Pages of a process's quota that the layer client takes | 38 | the tables of the layered images give each process these pages beside its plain quota |
 
 `<limits.h>` has no LINK_MAX (it varies by path): a program asks `pathconf(path, _PC_LINK_MAX)`.
 

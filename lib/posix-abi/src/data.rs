@@ -83,7 +83,7 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 pub use posix_fs::data::RawIov;
 use posix_fs::data::{self as pure, errno_of};
-use posix_fs::written::{CloseReply, Written, close_result};
+use posix_fs::written::{CloseReply, Written, close_reply, close_result, may_stay_open};
 use posix_fs::{DataTarget, FsError, Target};
 use proto_data as p;
 use proto_wire::{HEADER_LEN, Reader, Status, Writer};
@@ -716,21 +716,41 @@ fn release_held(
     }
 }
 
-/// For a request that changes a file or makes its writes durable: whether it is the sync, and
-/// the handle, the word after the header.
-fn change_of(request: &[u8]) -> Option<(bool, u32)> {
+/// A request that changes a file or makes its writes durable.
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Sync,
+    Truncate,
+    /// A part of a large write with more to come: not durable when it answers, O_SYNC or not.
+    Part,
+    /// A request that ends a write: with O_SYNC its good answer says the file is durable.
+    End,
+}
+
+/// What `request` changes, and the handle, the word after the header.
+fn change_of(request: &[u8]) -> Option<(Change, u32)> {
     use p::Method as M;
-    const CHANGES: [u16; 5] = [
-        M::Write.number(),
-        M::Pwrite.number(),
-        M::WriteFrom.number(),
-        M::PwriteFrom.number(),
-        M::Truncate.number(),
-    ];
+    let word = |at: usize| Some(u32::from_le_bytes(*request.get(at..)?.first_chunk()?));
     let method = u16::from_le_bytes(*request.first_chunk()?);
-    let sync = method == M::Fsync.number();
-    let handle = u32::from_le_bytes(*request.get(HEADER_LEN..)?.first_chunk()?);
-    (sync || CHANGES.contains(&method)).then_some((sync, handle))
+    // The flags of a part: after the handle, the count and, at a position, the offset.
+    let part = |at: usize| match word(HEADER_LEN + at) {
+        Some(flags) if flags & p::MORE != 0 => Change::Part,
+        _ => Change::End,
+    };
+    let change = if method == M::Fsync.number() {
+        Change::Sync
+    } else if method == M::Truncate.number() {
+        Change::Truncate
+    } else if method == M::Write.number() || method == M::Pwrite.number() {
+        Change::End
+    } else if method == M::WriteFrom.number() {
+        part(12)
+    } else if method == M::PwriteFrom.number() {
+        part(20)
+    } else {
+        return None;
+    };
+    Some((change, word(HEADER_LEN)?))
 }
 
 /// The mark of a request that changes a file or makes its writes durable, while it is under way
@@ -738,7 +758,7 @@ fn change_of(request: &[u8]) -> Option<(bool, u32)> {
 /// the request ended otherwise: on the stack a few bytes, where an answer holds a whole message.
 struct Marked {
     handle: u32,
-    sync: bool,
+    change: Change,
     /// A write set the mark itself.
     set: bool,
     /// The mark is to be set at the end.
@@ -747,20 +767,34 @@ struct Marked {
 
 impl Marked {
     fn before(request: &[u8]) -> Option<Marked> {
-        let (sync, handle) = change_of(request)?;
+        let (change, handle) = change_of(request)?;
+        if ((cfg!(feature = "break-posix-truncate-synced") && change == Change::Truncate)
+            || (cfg!(feature = "break-posix-part-synced") && change == Change::Part))
+            && WRITTEN.synchronous(handle)
+        {
+            return None;
+        }
+        let sync = change == Change::Sync;
         // A sync that fails gives back the mark it took.
         let again = sync && WRITTEN.syncing(handle);
         let set = !sync && WRITTEN.wrote(handle);
         Some(Marked {
             handle,
-            sync,
+            change,
             set,
             again,
         })
     }
 
     fn answered(&mut self) {
-        self.again = !self.sync;
+        self.again = match self.change {
+            Change::Sync => false,
+            Change::End if WRITTEN.synchronous(self.handle) => {
+                WRITTEN.syncing(self.handle);
+                false
+            }
+            _ => true,
+        };
     }
 
     /// A description of an instance before: a write changed nothing. Any other failure may have
@@ -800,6 +834,7 @@ fn call_held(
     let mut tries = 0;
     let mut last_walk_wait: Option<u64> = None;
     let mut mark = Marked::before(request);
+    let closing = request.starts_with(&p::Method::Close.number().to_le_bytes());
     // An operation with no EINTR in POSIX waits for a service to its end at any handler.
     let firm = !p::has_eintr(request);
     let mut sweep = posix_fs::session::Sweep::new(take, p::carries_description(request));
@@ -899,8 +934,10 @@ fn call_held(
             bind(session).map_err(Failed::local)?;
             continue;
         }
-        if status == busy_code() && tries < BUSY_TRIES {
-            tries += 1;
+        // A program cannot call `close` again, so a CLOSE waits for the busy service with no
+        // count; SIGKILL and the end of the session release it.
+        if status == busy_code() && (tries < BUSY_TRIES || closing) {
+            tries = tries.saturating_add(1);
             pause_for(1_000_000, firm).map_err(Failed::local)?;
             continue;
         }
@@ -1260,6 +1297,12 @@ fn insert_description(target: DataTarget, flags: c_int) -> Result<c_int, i32> {
 /// The descriptions with writes that no sync followed.
 static WRITTEN: Written = Written::new();
 
+/// An `open` with O_TRUNC changed the file of the description `handle`, which the layered root
+/// made from a pass (`adopt`).
+pub fn truncated_by_open(handle: u32) {
+    WRITTEN.wrote(handle);
+}
+
 /// CLOSE of the description `handle`: the last descriptor of it in this process went, and the
 /// description is closed in every case. The error is the one `close` reports (stafeto#1861): the
 /// service's answer to the last sync, or EIO when nothing says what became of a write with no sync
@@ -1280,12 +1323,10 @@ pub fn close_description(handle: u32) -> Result<(), FsError> {
             Err(failed) => {
                 // The description may stay in the session: an exec must not hand the session to
                 // an image that could read it by guessing the handle (`session_for_exec`).
-                CLOSE_FAILED.store(true, Ordering::Release);
-                if failed.status == 0 || failed.status == p::STALE || failed.errno == EBADF {
-                    CloseReply::Unknown
-                } else {
-                    CloseReply::Failed(failed.errno)
+                if may_stay_open(failed.status) || cfg!(feature = "break-posix-close-handed") {
+                    CLOSE_FAILED.store(true, Ordering::Release);
                 }
+                close_reply(failed.status, failed.errno)
             }
         }
     };
@@ -2056,6 +2097,9 @@ pub fn status_flags(fd: c_int, set: Option<c_int>) -> Result<Option<c_int>, i32>
                 bits |= p::SYNC;
             }
             ask(|w| p::set_flags(target.handle, bits, w))?;
+            if !cfg!(feature = "break-posix-setfl-unmarked") {
+                WRITTEN.set_synchronous(target.handle, bits & p::SYNC != 0);
+            }
             Ok(Some(0))
         }
     }

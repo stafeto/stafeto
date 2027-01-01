@@ -2159,12 +2159,6 @@ static int up_again(const char *path) {
     return 0;
 }
 
-static int end_the_service(void) {
-    pid_t child = fork();
-    if (child == 0) _exit(open("/data/.die", O_WRONLY | O_TRUNC) < 0 ? 0 : 20);
-    return child > 0 && wait_ok(child) == 0;
-}
-
 /* The last close of a file whose sync the disk refuses says so (stafeto#1861): the close of a
  * duplicate before it says nothing, and the number is closed in every case. */
 static int restart_close_of_a_refused_write(void) {
@@ -2182,6 +2176,42 @@ static int restart_close_of_a_refused_write(void) {
     return 0;
 }
 
+/* The image after an exec reads the file of the descriptor it was left. */
+static int read_handed(int fd) {
+    char byte = 0;
+    DATA_CHECK(pread(fd, &byte, 1, 0) == 1 && byte == 'h');
+    return 0;
+}
+
+/* A close the service carried out and answered with ENOSPC leaves nothing in the session: the next
+ * exec of that process passes the session on, and the new image reads the descriptor it
+ * inherited. (A fork forgets a failed close, so the child itself closes and execs.) */
+static int restart_exec_after_a_failed_close(void) {
+    int handed = open("/data/handed", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(handed >= 0 && write(handed, "h", 1) == 1 && fsync(handed) == 0);
+    pid_t child = fork();
+    DATA_CHECK(child >= 0);
+    if (child == 0) {
+        int full = open("/data/full", O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (full < 0 || write(full, "x", 1) != 1) _exit(22);
+        if (open("/data/.full-close", O_RDONLY) != -1 || errno != ENOENT) _exit(23);
+        errno = 0;
+        if (close(full) != -1 || errno != ENOSPC) _exit(24);
+        char number[12];
+        snprintf(number, sizeof number, "%d", handed);
+        char *argv[] = {"posix-data", "read-handed", number, NULL};
+        execv("/bin/posix-data", argv);
+        _exit(21);
+    }
+    DATA_CHECK(wait_ok(child) == 0);
+    DATA_CHECK(close(handed) == 0);
+    return 0;
+}
+
+/* The descriptors the rows of the lost service close. One end of the service serves the four rows:
+ * init gives up a service that fails five times in a minute. */
+static int was_sync = -1, cut = -1, emptied = -1, parts = -1;
+
 /* A descriptor from before a restart answers EIO at its close when it wrote since its last sync;
  * one that wrote nothing, or wrote with O_SYNC, closes with success. `dup2` over a descriptor
  * with a lost write succeeds. */
@@ -2193,13 +2223,52 @@ static int restart_close_after_the_service_went(void) {
     DATA_CHECK(dirty >= 0 && replaced >= 0 && synced >= 0 && reading >= 0);
     DATA_CHECK(write(dirty, "x", 1) == 1 && write(replaced, "x", 1) == 1);
     DATA_CHECK(write(synced, "x", 1) == 1);
-    DATA_CHECK(end_the_service() && up_again("/data/kept"));
+    /* fcntl takes O_SYNC away: the writes after it are as any other's. */
+    was_sync = open("/data/was-sync", O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0644);
+    DATA_CHECK(was_sync >= 0 && write(was_sync, "x", 1) == 1);
+    DATA_CHECK(fcntl(was_sync, F_SETFL, 0) == 0 && write(was_sync, "y", 1) == 1);
+    /* A truncation is not made durable by O_SYNC: by ftruncate, and by open with O_TRUNC. */
+    cut = open("/data/cut", O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0644);
+    DATA_CHECK(cut >= 0 && write(cut, "x", 1) == 1 && ftruncate(cut, 0) == 0);
+    int made = open("/data/reopened", O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0644);
+    DATA_CHECK(made >= 0 && write(made, "x", 1) == 1 && close(made) == 0);
+    emptied = open("/data/reopened", O_WRONLY | O_TRUNC | O_SYNC);
+    DATA_CHECK(emptied >= 0);
+    /* A large write with O_SYNC is synced by its last part: a service that ends between its
+     * parts loses what the parts before wrote. The end of the four rows. */
+    parts = open("/data/parts", O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0644);
+    DATA_CHECK(parts >= 0);
+    DATA_CHECK(open("/data/.die-at-part", O_RDONLY) == -1 && errno == ENOENT);
+    ssize_t wrote = write(parts, big_buf, sizeof big_buf);
+    DATA_CHECK(wrote > 0 && (size_t)wrote < sizeof big_buf);
+    DATA_CHECK(up_again("/data/kept"));
     errno = 0;
     DATA_CHECK(close(dirty) == -1 && errno == EIO);
     DATA_CHECK(dup2(reading, replaced) == replaced);
     DATA_CHECK(close(replaced) == 0);
     DATA_CHECK(close(synced) == 0);
     DATA_CHECK(close(reading) == 0);
+    return 0;
+}
+
+static int close_says_lost(int fd) {
+    errno = 0;
+    return fd >= 0 && close(fd) == -1 && errno == EIO;
+}
+
+static int restart_close_after_setfl(void) {
+    DATA_CHECK(close_says_lost(was_sync));
+    return 0;
+}
+
+static int restart_close_after_a_truncation(void) {
+    DATA_CHECK(close_says_lost(cut));
+    DATA_CHECK(close_says_lost(emptied));
+    return 0;
+}
+
+static int restart_close_after_a_cut_write(void) {
+    DATA_CHECK(close_says_lost(parts));
     return 0;
 }
 
@@ -2212,7 +2281,11 @@ static int restart_run(void) {
     run_check("first write after a stop that was not clean", restart_first_write_unclean);
     run_check("a commit the disk refuses", restart_after_a_refused_commit);
     run_check("close of a write the disk refuses", restart_close_of_a_refused_write);
+    run_check("exec after a close that failed", restart_exec_after_a_failed_close);
     run_check("close after the service went", restart_close_after_the_service_went);
+    run_check("close after fcntl takes O_SYNC away", restart_close_after_setfl);
+    run_check("close after a truncation with O_SYNC", restart_close_after_a_truncation);
+    run_check("close after a write cut between its parts", restart_close_after_a_cut_write);
     if (failures != 0) {
         printf("posix-data: %d checks failed\n", failures);
         return 20;
@@ -4481,6 +4554,7 @@ static int launcher(void) {
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "stack-child") == 0) return 0;
     if (argc > 2 && strcmp(argv[1], "cache-exec") == 0) return cache_exec(atoi(argv[2]));
+    if (argc > 2 && strcmp(argv[1], "read-handed") == 0) return read_handed(atoi(argv[2]));
     if (argc > 2 && strcmp(argv[1], "append-child") == 0) return append_lines("/data/w-append", argv[2][0]);
     if (argc > 2 && strcmp(argv[1], "child-write") == 0) return child_write(argv);
     if (argc > 1 && strcmp(argv[1], "write-run") == 0) return write_run();

@@ -14,17 +14,23 @@
 
 use crate::FsError;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use proto_wire::Status;
+use rt::abi::Error;
 
 /// The places of the table: the descriptions the service holds for all its clients at most.
 pub const PLACES: usize = 128;
 
+/// A description opened with O_SYNC is marked too: a truncation and a part of a large call are
+/// not durable when they answer. The good answer of the request that ends a write takes the mark
+/// away.
+///
 /// The table of the descriptions with writes. The layer client has few pages of a program, so a
 /// place is the handle (0 when it is free: no handle of the service is 0) and two bits.
 pub struct Written {
     handles: [AtomicU32; PLACES],
     /// The description has a write with no sync after it.
     dirty: Bits,
-    /// The description was opened with O_SYNC: every write of it is durable when it answers.
+    /// The description has O_SYNC: the request that ends a write syncs the file.
     synchronous: Bits,
     /// A write found no place: every close from then on counts as one of a written description.
     full: AtomicBool,
@@ -110,13 +116,39 @@ impl Written {
         let mut set = false;
         for at in self.of(handle) {
             found = true;
-            set |= !self.synchronous.get(at) && self.dirty.set(at);
+            set |= self.dirty.set(at);
         }
         if !found && let Some(at) = self.claim(handle) {
             self.dirty.set(at);
             set = true;
         }
         set
+    }
+
+    /// Whether `handle` has O_SYNC, as far as this process knows.
+    #[inline(never)]
+    pub fn synchronous(&self, handle: u32) -> bool {
+        self.of(handle).any(|at| self.synchronous.get(at))
+    }
+
+    /// F_SETFL of `handle` gave the description O_SYNC, or took it away.
+    #[inline(never)]
+    pub fn set_synchronous(&self, handle: u32, synchronous: bool) {
+        let mut found = false;
+        for at in self.of(handle) {
+            found = true;
+            if synchronous {
+                self.synchronous.set(at);
+            } else {
+                self.synchronous.clear(at);
+            }
+        }
+        if !found
+            && synchronous
+            && let Some(at) = self.claim(handle)
+        {
+            self.synchronous.set(at);
+        }
     }
 
     /// Takes the mark of `handle` away and says whether it was there: a sync is about to be sent
@@ -160,6 +192,37 @@ pub enum CloseReply {
     Failed(i32),
 }
 
+/// The statuses of a CLOSE the service did not carry out: a request it has no room for, and one
+/// that came while it stops.
+fn unran(status: u32) -> bool {
+    if cfg!(feature = "break-posix-close-unran") {
+        return false;
+    }
+    [Error::WouldBlock, Error::BadState]
+        .into_iter()
+        .any(|e| status == Status::Kernel(e).code())
+}
+
+/// How a CLOSE that did not succeed ended, by the status of its reply (0 when there was none) and
+/// the errno of it.
+pub fn close_reply(status: u32, errno: i32) -> CloseReply {
+    if status == 0
+        || status == proto_data::STALE
+        || errno == crate::data::errno::EBADF
+        || unran(status)
+    {
+        CloseReply::Unknown
+    } else {
+        CloseReply::Failed(errno)
+    }
+}
+
+/// Whether a CLOSE that did not succeed may have left the description in the session: no reply,
+/// or one of a service that did not carry it out.
+pub fn may_stay_open(status: u32) -> bool {
+    status == 0 || unran(status)
+}
+
 /// What `close` says for a description that ended as `reply`, `dirty` being what `Written::closed`
 /// answered. A failure is ENOSPC where there was no room and EIO for anything else.
 pub fn close_result(reply: CloseReply, dirty: bool) -> Result<(), FsError> {
@@ -193,10 +256,17 @@ mod tests {
     }
 
     #[test]
-    fn a_synchronous_description_is_never_dirty_and_a_new_one_of_its_number_is_fresh() {
+    fn the_bit_of_o_sync_follows_fcntl_and_a_new_description_of_a_number_is_fresh() {
         let table = Written::new();
         table.opened(3, true);
+        assert!(table.synchronous(3) && !table.synchronous(4));
         table.wrote(3);
+        assert!(table.syncing(3));
+        table.set_synchronous(3, false);
+        assert!(!table.synchronous(3));
+        table.set_synchronous(3, true);
+        table.set_synchronous(4, true);
+        assert!(table.synchronous(3) && table.synchronous(4));
         assert!(!table.closed(3));
         table.wrote(3);
         table.opened(3, false);
@@ -212,6 +282,24 @@ mod tests {
         assert!(!table.closed(1000));
         table.wrote(1000);
         assert!(table.closed(1001));
+    }
+
+    #[test]
+    fn a_close_the_service_did_not_run_says_what_the_marks_say() {
+        let eio = crate::data::errno::EIO;
+        for error in [Error::WouldBlock, Error::BadState] {
+            let status = Status::Kernel(error).code();
+            let reply = close_reply(status, eio);
+            assert_eq!(close_result(reply, false), Ok(()), "{error:?}");
+            assert_eq!(close_result(reply, true), Err(FsError::Io));
+            assert!(may_stay_open(status));
+        }
+        assert!(may_stay_open(0));
+        assert!(!may_stay_open(proto_data::STALE));
+        let full = proto_data::code(proto_data::NO_SPACE).code();
+        assert!(!may_stay_open(full));
+        let reply = close_reply(full, crate::data::errno::ENOSPC);
+        assert_eq!(close_result(reply, false), Err(FsError::NoSpace));
     }
 
     #[test]

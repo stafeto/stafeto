@@ -561,6 +561,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "session::tests::a_changing_call_looks_at_the_session_on_every_pass",
         "assertion failed: !sent_on_dead",
     ),
+    (
+        "posix-fs/break-posix-close-unran",
+        "written::tests::a_close_the_service_did_not_run_says_what_the_marks_say",
+        "WouldBlock",
+    ),
     // posix-map
     (
         "posix-map/break-sendfile-early",
