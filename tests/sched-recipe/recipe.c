@@ -311,6 +311,9 @@ static struct loop row(const char *name, int priority, int other, int apart, int
     /* Every thread and program is made before the load begins: main may
      * stand behind it afterwards. */
     long long start = now() + 200000000LL;
+    /* The start of the other program takes 36 to 45 ms of QEMU's own clock on one CPU. On more the clock
+     * is the host's, and a loaded host stretched it to 365 ms. */
+    if (other >= 0 && sysconf(_SC_NPROCESSORS_ONLN) > 1) start += 1800000000LL;
     if (apart) use_cpus(0, 0);
     if (other >= 0) pid = start_other(other, other == SCHED_OTHER ? 0 : 1, start, quiet);
     logger.start = start;
