@@ -1035,8 +1035,15 @@ pub(crate) fn clone_asking(
     })
 }
 
+/// How long a service may go on asking for an identity it was sent, by the monotonic clock, and
+/// the longest pause between two requests. The service asks the process service, whose answer
+/// waits behind the calls of every other program: beside a flood of them on a slow machine it
+/// took longer than 31 ms (#1837).
+const ASK_WAIT: u64 = 1_000_000_000;
+const ASK_PAUSE_MOST: i64 = 16_000_000;
+
 /// The exchange of `clone_asking` around one CLONE that `clone` sends, with the identity or
-/// without it. A service that still asks after the pauses ends it with `need_id`.
+/// without it. A service that still asks after `ASK_WAIT` ends it with `need_id`.
 pub(crate) fn asking<T>(
     sent: &AtomicBool,
     need_id: u32,
@@ -1044,7 +1051,9 @@ pub(crate) fn asking<T>(
     clone: impl Fn(Option<&Handle<Channel>>) -> Result<T, Status>,
 ) -> Result<T, Status> {
     let mut attach = !sent.load(Ordering::Acquire);
-    let mut pause_ms = 1;
+    let now = || rt::time::ticks_to_ns(rt::time::now());
+    let mut pause = 1_000_000;
+    let mut deadline = None;
     loop {
         let result = clone(identity.filter(|_| attach));
         match result {
@@ -1053,14 +1062,15 @@ pub(crate) fn asking<T>(
                 attach = true;
             }
             // The identity went with the request and the service could not have it vouched
-            // for now: the request goes again, with pauses of 1 to 16 ms, and then EAGAIN.
+            // for now: the request goes again, with pauses of 1 to 16 ms, for ASK_WAIT, and
+            // then EAGAIN.
             Err(status) if status.code() == need_id && identity.is_some() => {
-                if pause_ms > 16 {
+                if now() >= *deadline.get_or_insert_with(|| now().saturating_add(ASK_WAIT)) {
                     return Err(status);
                 }
                 // fork has no EINTR: a signal only makes the pause shorter.
-                let _ = crate::threads::sleep::pause(pause_ms * 1_000_000);
-                pause_ms *= 2;
+                let _ = crate::threads::sleep::pause(pause);
+                pause = (pause * 2).min(ASK_PAUSE_MOST);
             }
             Ok(clone) => {
                 if attach && identity.is_some() {
