@@ -50,6 +50,7 @@
 /* setitimer is one of the six ways a signal takes. */
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <semaphore.h>
@@ -1345,14 +1346,19 @@ static pthread_t holder, spinner;
 
 /* The row's thread blocks everything; the holder lets `signal` through and the spinner starts
  * to run above it at the row's first wait. */
-static void hold_start(int signal) {
+static void hold_start_two(int signal, pthread_t *second) {
     block_all();
     own_priority(SENDER);
     held_signal = signal;
     held_action(signal);
     holder = fifo_thread(holder_body, NULL, WAITER);
+    if (second != NULL) *second = fifo_thread(holder_body, NULL, WAITER);
     sleep_ms(5);
     spinner = fifo_thread(spin_body, NULL, SPINNER);
+}
+
+static void hold_start(int signal) {
+    hold_start_two(signal, NULL);
 }
 
 static void hold_end(void) {
@@ -1457,11 +1463,111 @@ static int held_exec_image(void) {
     struct timespec limit = {1, 0}, none = {0, 0};
     CHECK(sigemptyset(&set) == 0 && sigaddset(&set, SIGRTMIN) == 0);
     int got = sigtimedwait(&set, &info, &limit);
-    if (got != SIGRTMIN || info.si_value.sival_int != 1 || info.si_code != SI_QUEUE) {
-        printf("signal: held-exec: sigtimedwait gave %d, value %d\n", got, info.si_value.sival_int);
+    if (got != SIGRTMIN || info.si_value.sival_int != 1 || info.si_code != SI_QUEUE ||
+        info.si_pid != getpid()) {
+        printf("signal: held-exec: sigtimedwait gave %d, value %d, code %d, sender %d\n", got,
+               info.si_value.sival_int, info.si_code, (int)info.si_pid);
         return 1;
     }
     return sigtimedwait(&set, &info, &none) != -1;
+}
+
+/* The calling thread itself holds the signal at exec: both signals are assigned to it at once,
+ * and the handler of SIGUSR2, whose sa_mask holds the other back, calls exec. */
+static void exec_in_handler(int signal) {
+    (void)signal;
+    char *argv[] = {"procs-child", "row", "held-exec-image", NULL};
+    execv("/bin/procs-child", argv);
+    _exit(9);
+}
+
+static int held_exec_self_row(void) {
+    struct sigaction a = {.sa_handler = exec_in_handler};
+    CHECK(sigemptyset(&a.sa_mask) == 0 && sigaddset(&a.sa_mask, SIGRTMIN) == 0);
+    CHECK(sigaction(SIGUSR2, &a, NULL) == 0);
+    block_all();
+    held_action(SIGRTMIN);
+    send_value(SIGUSR2, 0);
+    send_value(SIGRTMIN, 1);
+    sigset_t both;
+    CHECK(sigemptyset(&both) == 0 && sigaddset(&both, SIGRTMIN) == 0 && sigaddset(&both, SIGUSR2) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &both, NULL) == 0);
+    return 1;
+}
+
+/* An exec that fails after the other threads stopped: the signal the holder gave back for it is
+ * delivered in this image still. */
+static int held_exec_failed_row(void) {
+    static const int one[] = {1};
+    int fd = open("/tmp/no-program", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+    CHECK(fd >= 0 && write(fd, "junk", 4) == 4 && close(fd) == 0);
+    hold_start(SIGRTMIN);
+    send_value(SIGRTMIN, 1);
+    char *argv[] = {"no-program", NULL};
+    CHECK(execv("/tmp/no-program", argv) == -1);
+    hold_end();
+    return !held_got("held-exec-failed", 1, one);
+}
+
+/* Two threads hold one number, and a third occurrence waits on the page: a fork takes the two
+ * back, and each of the three is delivered once. Those given back have no order among
+ * themselves. */
+static int held_two_row(void) {
+    pthread_t second;
+    hold_start_two(SIGRTMIN, &second);
+    for (int value = 1; value <= 3; value++) send_value(SIGRTMIN, value);
+    int ok = held_fork_wait("held-two");
+    hold_end();
+    int seen = 0;
+    for (int i = 0; i < held_count && i < HELD_MAX; i++) seen |= 1 << held_values[i];
+    if (held_count != 3 || seen != 0xe) {
+        printf("signal: held-two: %d delivered, values %#x\n", held_count, seen);
+        ok = 0;
+    }
+    holder_quit = 1;
+    CHECK(pthread_join(second, NULL) == 0);
+    return !ok;
+}
+
+/* A program that sends ReturnSignal by hand: it takes 33 places at its own receiver and no more,
+ * charges no sender, and leaves the queue and the returns of others as they were. */
+extern int recipe_raw_return(int signal, int pid, int code, int status, unsigned long long value);
+
+static int forged_row(void) {
+    static const int one[] = {1};
+    int done[2];
+    CHECK(pipe(done) == 0);
+    pid_t victim = getpid(), forger = fork();
+    CHECK(forger >= 0);
+    if (forger == 0) {
+        int taken = 0;
+        block_all();
+        /* The victim's PID as the sender, 600 times. */
+        while (taken < 600 && recipe_raw_return(SIGRTMIN, victim, SI_QUEUE, 1000 + taken, 0) == 0)
+            taken++;
+        CHECK(write(done[1], &taken, sizeof taken) == sizeof taken);
+        for (;;) pause();
+    }
+    int taken = 0;
+    CHECK(read(done[0], &taken, sizeof taken) == sizeof taken);
+    int ok = taken == 33;
+    if (!ok) printf("signal: forged: %d returns were taken\n", taken);
+    hold_start(SIGRTMIN);
+    send_value(SIGRTMIN, 1);
+    /* The sender's limit is whole: 32 wait for it. */
+    union sigval v = {.sival_int = 0};
+    int queued = 0;
+    while (queued < 40 && sigqueue(victim, SIGRTMIN + 1, v) == 0) queued++;
+    if (queued != 32) {
+        printf("signal: forged: %d values queued by the victim\n", queued);
+        ok = 0;
+    }
+    ok = held_fork_wait("forged") && ok;
+    hold_end();
+    ok = held_got("forged", 1, one) && ok;
+    int status = 0;
+    CHECK(kill(forger, SIGKILL) == 0 && waitpid(forger, &status, 0) == forger);
+    return !ok;
 }
 
 /* SIG_IGN set while the signal is held: it goes, and the next one comes once. */
@@ -1558,6 +1664,10 @@ static int run(const char *row) {
     if (strcmp(row, "held-end") == 0) return held_leaves_row(row, 1);
     if (strcmp(row, "held-block") == 0) return held_leaves_row(row, 0);
     if (strcmp(row, "held-exec") == 0) return held_exec_row();
+    if (strcmp(row, "held-exec-self") == 0) return held_exec_self_row();
+    if (strcmp(row, "held-exec-failed") == 0) return held_exec_failed_row();
+    if (strcmp(row, "held-two") == 0) return held_two_row();
+    if (strcmp(row, "forged") == 0) return forged_row();
     if (strcmp(row, "held-exec-image") == 0) return held_exec_image();
     if (strcmp(row, "held-ignored") == 0) return held_ignored_row();
     if (strcmp(row, "held-timer") == 0) return held_timer_row();
@@ -1611,6 +1721,7 @@ int signal_rows(int argc, char **argv) {
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
         "held-fork", "held-later", "held-later-usr1", "held-end", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
+        "held-exec-self", "held-exec-failed", "held-two", "forged",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

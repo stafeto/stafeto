@@ -19,6 +19,13 @@ extern "C" fn recipe_level() -> u32 {
         .map_or(0, |info| u32::from(info.base))
 }
 
+/// Returns a signal the caller never held (the row forged of signal.c); 0 or an error number.
+#[cfg(feature = "signal-rows")]
+#[unsafe(no_mangle)]
+extern "C" fn recipe_raw_return(signal: i32, pid: i32, code: i32, status: i32, value: u64) -> i32 {
+    posix_abi::signals::probe_raw_return(signal, pid, code, status, value)
+}
+
 /// Whether the program runs the rows of signal.c (`cargo xtask sched-recipe signal`).
 #[unsafe(no_mangle)]
 extern "C" fn recipe_signal_rows() -> bool {

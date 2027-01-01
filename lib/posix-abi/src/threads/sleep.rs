@@ -29,8 +29,7 @@ fn now() -> u64 {
 }
 
 /// The monotonic time in nanoseconds, the clock of `pause` (the retries of the layer client and of
-/// the data client read it).
-#[cfg(any(feature = "layer", feature = "data"))]
+/// the data client read it, and the returns of signals).
 pub(crate) fn now_ns() -> u64 {
     now()
 }

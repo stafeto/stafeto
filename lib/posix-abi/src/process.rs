@@ -2259,8 +2259,9 @@ fn exec_selected<'s>(
     let block = crate::threads::own_block();
     // Step 1: every signal of the caller held, the others stopped.
     let mask = block.mask.swap(!0, Ordering::SeqCst);
-    if let Err(error) = crate::signals::prepare_exec_jobs() {
+    if let Err(error) = crate::signals::prepare_exec_signals() {
         block.mask.store(mask, Ordering::SeqCst);
+        crate::signals::route();
         crate::signals::deliver_now();
         return Err(error);
     }
@@ -2271,6 +2272,8 @@ fn exec_selected<'s>(
     // Back from an exec that failed before step 4: all as it was.
     crate::signals::resume_others();
     block.mask.store(mask, Ordering::SeqCst);
+    // The signals returned for the exec leave the page again.
+    crate::signals::route();
     #[cfg(feature = "change-probe")]
     crate::signals::probe_exec_signal(1);
     crate::signals::deliver_now();

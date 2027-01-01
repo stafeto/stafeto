@@ -2173,26 +2173,23 @@ impl Processes {
         let Some(page) = self.pages.page(target) else {
             return true;
         };
-        if info.code == SI_TIMER
-            && signal >= REALTIME_MIN
-            && self.timer_waiting(page, signal, info.status as u32)
-        {
-            return true;
-        }
-        // The sender counts an occurrence of sigqueue again where it waits now, by a serial
-        // number of its own.
-        if info.code == SI_QUEUE {
-            self.sigqueue_serial = self.sigqueue_serial.wrapping_add(1);
-            info.status = self.sigqueue_serial as i32;
+        // The receiver names what it gives back: a mark of another's timer is none, and no
+        // sender is charged for a sigqueue.
+        if info.code == SI_TIMER {
+            let owner = target as u8;
+            let mark = self.timers.own_mark(owner, info.status as u32);
+            info.status = mark as i32;
+            // A later signal of the timer waits: one is enough (XSH timer_settime).
+            if self.timer_waiting(page, signal, mark) {
+                self.timers.merge_returned(owner, mark);
+                return true;
+            }
+        } else if info.code == SI_QUEUE {
+            info.status = 0;
         }
         let by_sigqueue = info.code == SI_QUEUE || signal >= REALTIME_MIN;
         match signals::return_signal(page, signal, 0, info) {
-            Some(Posted::Pending) => {
-                if info.code == SI_QUEUE && self.queued.knows(info.pid) {
-                    self.hold_on_page(target, signal, info);
-                }
-                self.request_router(target);
-            }
+            Some(Posted::Pending) => self.request_router(target),
             Some(Posted::Merged) if by_sigqueue => {
                 if !self.queued.push_front(target, signal, info) {
                     return false;
@@ -2230,10 +2227,11 @@ impl Processes {
     /// the timer) or queued behind.
     fn timer_waiting(&self, page: &Page, signal: u8, mark: u32) -> bool {
         let slot = &page.info[usize::from(signal - 1)];
-        (page.pending.load(Ordering::Acquire) & signals::bit(signal) != 0
+        // Mark 0 is no timer's.
+        let on_page = page.pending.load(Ordering::Acquire) & signals::bit(signal) != 0
             && slot.code.load(Ordering::Acquire) == SI_TIMER
-            && slot.status.load(Ordering::Acquire) as u32 == mark)
-            || self.queued.timer_queued(mark)
+            && slot.status.load(Ordering::Acquire) as u32 == mark;
+        mark != 0 && (on_page || self.queued.timer_queued(mark))
     }
 
     /// The occurrence `info` of sigqueue is on the page of the record
@@ -2264,7 +2262,7 @@ impl Processes {
             && let Some(info) = self.queued.take(target, signal)
             && signals::post(page, signal, info) == Posted::Pending
         {
-            if info.code == SI_QUEUE {
+            if info.code == SI_QUEUE && info.status != 0 {
                 // It moved from the queue to the page: still waiting for its
                 // sender.
                 self.hold_on_page(target, signal, info);
@@ -2346,7 +2344,8 @@ impl Processes {
             if waiting >= proto_process::SIGQUEUE_MAX {
                 return Delivery::Again;
             }
-            self.sigqueue_serial = self.sigqueue_serial.wrapping_add(1);
+            // Serial 0 is that of no sigqueue: a returned one has it.
+            self.sigqueue_serial = self.sigqueue_serial.wrapping_add(1).max(1);
             info.status = self.sigqueue_serial as i32;
         }
         match self.signal(target, signal, info) {

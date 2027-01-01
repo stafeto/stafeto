@@ -794,6 +794,8 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
     // deferral. With the entries masked the send blocks, and the request
     // waits for the end of the deferral.
     let was_masked = guard.as_ref().map(|_| rt::upcall::mask().unwrap_or(true));
+    // The service's limits are waited for once in a call, however many signals it returns.
+    let mut until = None;
     while back != 0 {
         let bit = back.isolate_lowest_one();
         back &= !bit;
@@ -803,24 +805,37 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
         };
         let mut pause = FIRST_PAUSE_NS;
         while let Err(error) = crate::process::return_signal(signal, ticket, &info) {
-            // The service refuses the request itself: asking again changes nothing.
-            if error == EINVAL {
-                panic!("the return of signal {signal} was refused");
-            }
-            // Restore only an empty place. An assignment that arrived while
-            // the RPC waited keeps its first sender; this held copy retries
-            // through the service until it has an acknowledgement.
-            if let Some(_assignment) = AssignmentClaim::try_new(block, bit) {
-                let _guard = INFO_LOCK.lock();
-                if thread_pending(block) & bit == 0 {
-                    keep_taken(block, signal, &info);
-                    if assign(block, signal, ticket, true) {
-                        failure = Some(error);
+            match error {
+                // The service refuses the request itself: asking again changes nothing.
+                EINVAL => panic!("the return of signal {signal} was refused"),
+                // A limit of the moment (the receiver's 32 places, or the pool): it is asked
+                // again for RETURN_WAIT_NS, then the occurrence goes.
+                EAGAIN => {
+                    let now = crate::threads::sleep::now_ns();
+                    if now < *until.get_or_insert(now.saturating_add(RETURN_WAIT_NS)) {
+                        back_off(&mut pause);
+                        continue;
                     }
-                    break;
+                }
+                // ESRCH (the service has no page for the process) and EIO (the send to the
+                // service failed) answer the same to the next try, so there is none. The
+                // thread keeps the assignment where its place is empty still, and a later
+                // return may pass; at the thread's end it goes with the thread.
+                _ => {
+                    if let Some(_assignment) = AssignmentClaim::try_new(block, bit) {
+                        let _guard = INFO_LOCK.lock();
+                        if thread_pending(block) & bit == 0 {
+                            keep_taken(block, signal, &info);
+                            if assign(block, signal, ticket, true) {
+                                failure = Some(error);
+                            }
+                            break;
+                        }
+                    }
                 }
             }
-            back_off(&mut pause);
+            rt::println!("posix-abi: signal {signal} could not be returned and is dropped");
+            break;
         }
     }
     route();
@@ -838,6 +853,9 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
 
 const FIRST_PAUSE_NS: i64 = 100_000;
 
+/// How long `give_back` asks a service that says EAGAIN.
+const RETURN_WAIT_NS: u64 = 1_000_000_000;
+
 /// Sleeps before the next try of a return, twice as long each time up to 100 ms. The threads
 /// that empty the service's queue may be lower than this one, and a yield would starve them.
 fn back_off(pause: &mut i64) {
@@ -845,12 +863,10 @@ fn back_off(pause: &mut i64) {
     *pause = (*pause * 2).min(100_000_000);
 }
 
-/// Thread destruction must not pass an unacknowledged live assignment.
+/// A thread that parks or ends returns what it holds. `give_back` has waited for what can
+/// change, and an error it gives is one that does not (ESRCH, EIO): the thread goes on.
 fn return_before_leaving(block: &Block, bits: u64) {
-    let mut pause = FIRST_PAUSE_NS;
-    while give_back(block, bits).is_err() {
-        back_off(&mut pause);
-    }
+    let _ = give_back(block, bits);
 }
 
 /// Takes the signals that wait on the process's page to threads (spec 2,
@@ -1827,9 +1843,11 @@ unsafe extern "C" {
 /// its mask is set (`take_waiting`).
 static CARRIED: AtomicU64 = AtomicU64::new(0);
 
-/// Return process-origin assignments before exec discards thread-local jobs.
-pub(crate) fn prepare_exec_jobs() -> Result<(), i32> {
-    give_back(own(), proto_process::job::MASK)
+/// Returns the signals of the process that the calling thread holds before exec discards its
+/// own: they wait for the new image with their information. Only the signals sent to the thread
+/// are carried as bits.
+pub(crate) fn prepare_exec_signals() -> Result<(), i32> {
+    give_back(own(), u64::MAX)
 }
 
 /// Keeps ordinary pending signals carried by exec for its main thread.
@@ -3676,6 +3694,21 @@ pub fn probe_return_job_info(signal: i32, ticket: u64, pid: i32, code: i32) -> i
     info.si_pid = pid;
     info.si_code = code;
     crate::process::return_signal(signal, ticket, &info)
+        .err()
+        .unwrap_or(0)
+}
+
+/// A ReturnSignal with information of the caller's choice, as a program that writes the request
+/// by hand sends it (the rows forged-* of sched-recipe signal).
+#[cfg(feature = "router-claim-hook")]
+pub fn probe_raw_return(signal: i32, pid: i32, code: i32, status: i32, value: u64) -> i32 {
+    let mut info = SigInfo::thread(signal);
+    info.si_pid = pid;
+    info.si_uid = 0;
+    info.si_code = code;
+    info.si_status = status;
+    info.si_value = value;
+    crate::process::return_signal(signal, 0, &info)
         .err()
         .unwrap_or(0)
 }

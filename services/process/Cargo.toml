@@ -30,7 +30,8 @@ debug = []
 # user stops the system.
 break-stop-any-user = []
 # Deliberate break of ReturnSignal: the signals past 31 are refused, as before stafeto#1893; a
-# fork while another thread holds a real-time signal then hangs (xtask posix-procs).
+# thread that gives a real-time signal back panics then (xtask sched-recipe signal breaks, the
+# rows held-*).
 break-return-standard-only = []
 # Deliberate breaks of the rules of DEBUG, each caught by a host test of `debug` (xtask
 # debug-rule-breaks): a caller of another UID, a target above the caller, a target between

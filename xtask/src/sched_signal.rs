@@ -128,7 +128,15 @@ const BREAKS: [Break; 10] = [
         image: "boot-sched-signal-return.img",
         programs: &RETURN_PROGRAMS,
         cpus: 1,
-        caught: &["held-fork", "held-later", "held-end", "held-block"],
+        caught: &[
+            "held-fork",
+            "held-later",
+            "held-end",
+            "held-block",
+            "held-exec",
+            "held-timer",
+            "held-full",
+        ],
     },
 ];
 
