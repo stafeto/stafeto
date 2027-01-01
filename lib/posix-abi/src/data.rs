@@ -83,9 +83,12 @@ use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 pub use posix_fs::data::RawIov;
 use posix_fs::data::{self as pure, errno_of};
-use posix_fs::{DataTarget, Target};
+use posix_fs::written::{
+    Change, CloseReply, Mark, Written, close_reply, close_result, may_stay_open,
+};
+use posix_fs::{DataTarget, FsError, Target};
 use proto_data as p;
-use proto_wire::{Reader, Status, Writer};
+use proto_wire::{HEADER_LEN, Reader, Status, Writer};
 use rt::abi::{Error, MESSAGE_MAX, Rights};
 use rt::handle::{Channel, Handle};
 
@@ -715,6 +718,55 @@ fn release_held(
     }
 }
 
+/// What `request` changes, and the handle, the word after the header.
+fn change_of(request: &[u8]) -> Option<(Change, u32, bool)> {
+    use p::Method as M;
+    let word = |at: usize| Some(u32::from_le_bytes(*request.get(at..)?.first_chunk()?));
+    let method = u16::from_le_bytes(*request.first_chunk()?);
+    // The flags of a part: after the handle, the count and, at a position, the offset.
+    let part = |at: usize| match word(HEADER_LEN + at) {
+        Some(flags) if flags & p::MORE != 0 => (Change::Part, true),
+        _ => (Change::End, true),
+    };
+    // Whether the request is a part of a large write, whose answer has flags.
+    let (change, parted) = if method == M::Fsync.number() {
+        (Change::Sync, false)
+    } else if method == M::Truncate.number() {
+        (Change::Truncate, false)
+    } else if method == M::Write.number() || method == M::Pwrite.number() {
+        (Change::End, false)
+    } else if method == M::WriteFrom.number() {
+        part(12)
+    } else if method == M::PwriteFrom.number() {
+        part(20)
+    } else {
+        return None;
+    };
+    Some((change, word(HEADER_LEN)?, parted))
+}
+
+/// The mark of `request` while it is under way (`posix_fs::written::Mark`), and whether it is a
+/// part of a large write.
+fn mark_of(request: &[u8]) -> Option<(Mark<'static>, bool)> {
+    let (change, handle, parted) = change_of(request)?;
+    if ((cfg!(feature = "break-posix-truncate-synced") && change == Change::Truncate)
+        || (cfg!(feature = "break-posix-part-synced") && change == Change::Part))
+        && WRITTEN.synchronous(handle)
+    {
+        return None;
+    }
+    Some((Mark::before(&WRITTEN, change, handle), parted))
+}
+
+/// Whether the answer of a part (the count, then the flags) says that its lease had lapsed.
+fn lapsed(answer: &Answer) -> bool {
+    answer
+        .bytes
+        .get(4..)
+        .and_then(|rest| rest.first_chunk())
+        .is_some_and(|flags| u32::from_le_bytes(*flags) & p::LAPSED != 0)
+}
+
 /// `call_status` for a part of a large call. With `held`, the entries of signal handlers are
 /// deferred from the send to the answer and stay deferred in `held` after an answer that
 /// succeeded: a handler that jumps out then runs only once the caller has recorded the lease of
@@ -734,6 +786,8 @@ fn call_held(
     let mut reborn = false;
     let mut tries = 0;
     let mut last_walk_wait: Option<u64> = None;
+    let mut mark = mark_of(request);
+    let closing = request.starts_with(&p::Method::Close.number().to_le_bytes());
     // An operation with no EINTR in POSIX waits for a service to its end at any handler.
     let firm = !p::has_eintr(request);
     let mut sweep = posix_fs::session::Sweep::new(take, p::carries_description(request));
@@ -819,6 +873,9 @@ fn call_held(
                 len: bytes.len() - 4,
             };
             answer.bytes[..bytes.len() - 4].copy_from_slice(&bytes[4..]);
+            if let Some((mark, parted)) = &mut mark {
+                mark.answered(*parted && lapsed(&answer));
+            }
             return Ok(answer);
         }
         release_held(&mut held);
@@ -830,8 +887,12 @@ fn call_held(
             bind(session).map_err(Failed::local)?;
             continue;
         }
-        if status == busy_code() && tries < BUSY_TRIES {
-            tries += 1;
+        // A program cannot call `close` again, so a CLOSE waits for the busy service with no
+        // count; SIGKILL and the end of the session release it. A close inside a critical section
+        // (`truncate` of a path, the current directory at an exec) holds signals back, drops the
+        // answer and keeps the count.
+        if status == busy_code() && (tries < BUSY_TRIES || (closing && !posix_sync::critical())) {
+            tries = tries.saturating_add(1);
             pause_for(1_000_000, firm).map_err(Failed::local)?;
             continue;
         }
@@ -848,6 +909,11 @@ fn call_held(
         // let go (`finish_file_size` of the call that asked).
         if status == p::FILE_SIZE_LIMIT {
             return Err(Failed::local(crate::FILE_SIZE_REFUSAL));
+        }
+        if status == p::STALE
+            && let Some((mark, _)) = &mut mark
+        {
+            mark.stale();
         }
         return Err(Failed {
             errno: errno_of(status),
@@ -1011,7 +1077,7 @@ static CWD_CHECKED: AtomicBool = AtomicBool::new(false);
 /// OPEN for search only, closed again): ENOTDIR for a file. The current directory is not changed.
 pub fn directory(vol: &Vol, out: &mut [u8; crate::names::MAX_PATH + 1]) -> Result<usize, i32> {
     let handle = open_search(vol.bytes())?;
-    close_description(handle);
+    let _ = close_description(handle);
     join(vol.bytes(), out)
 }
 
@@ -1027,7 +1093,7 @@ pub fn sync_cwd(absolute: &[u8]) -> Result<(), i32> {
     let old = CWD_HANDLE.swap(handle, Ordering::AcqRel);
     CWD_CHECKED.store(true, Ordering::Release);
     if old != NONE {
-        close_description(old);
+        let _ = close_description(old);
     }
     Ok(())
 }
@@ -1037,7 +1103,7 @@ pub fn left() {
     let old = CWD_HANDLE.swap(NONE, Ordering::AcqRel);
     CWD_CHECKED.store(true, Ordering::Release);
     if old != NONE {
-        close_description(old);
+        let _ = close_description(old);
     }
 }
 
@@ -1149,12 +1215,13 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
         // once; the caller's description is the reading one that follows.
         let first = pure::truncating_open(plan);
         let (handle, _) = open_raw(vol, first.flags, first.mode)?;
-        close_description(handle);
+        WRITTEN.wrote(handle);
+        close_description(handle).map_err(crate::error)?;
         plan = pure::reading_open(plan);
     }
     let (handle, directory) = open_raw(vol, plan.flags, plan.mode)?;
     if vol.trailing_slash && !directory {
-        close_description(handle);
+        let _ = close_description(handle);
         return Err(ENOTDIR);
     }
     insert_description(DataTarget { handle, directory }, flags)
@@ -1163,6 +1230,10 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
 /// The lowest free descriptor for the description `target`, with the close-on-exec and
 /// close-on-fork bits of `flags`; the description closes when no descriptor can be made.
 fn insert_description(target: DataTarget, flags: c_int) -> Result<c_int, i32> {
+    WRITTEN.opened(target.handle, flags & O_SYNC != 0);
+    if flags & O_TRUNC != 0 {
+        WRITTEN.wrote(target.handle);
+    }
     let flags_of = crate::descriptor_flags(flags);
     let inserted = crate::shared::growing(|files| {
         files
@@ -1172,28 +1243,46 @@ fn insert_description(target: DataTarget, flags: c_int) -> Result<c_int, i32> {
     match inserted {
         Ok(fd) => Ok(fd as c_int),
         Err(errno) => {
-            close_description(target.handle);
+            let _ = close_description(target.handle);
             Err(errno)
         }
     }
 }
 
-/// CLOSE of the description `handle`: the last descriptor of it went. The answer matters to no one:
-/// a service that went has closed what the session held.
-pub fn close_description(handle: u32) {
+/// The descriptions with writes that no sync followed.
+static WRITTEN: Written = Written::new();
+
+/// CLOSE of the description `handle`: the last descriptor of it in this process went, and the
+/// description is closed in every case. The error is the one `close` reports (stafeto#1861): the
+/// service's answer to the last sync, or EIO when nothing says what became of a write with no sync
+/// after it (`posix_fs::written`).
+pub fn close_description(handle: u32) -> Result<(), FsError> {
+    let dirty = WRITTEN.closed(handle);
     LISTINGS.forget(handle);
     posix_fs::layer::unmark_data(handle);
     // A process with no session (the old one died with its instance) holds nothing the service
-    // knows: the close succeeds with no call, and no session is taken for it.
+    // knows: no call is made and no session is taken for the close.
     let mut w = Writer::new();
-    if p::handle_call(p::Method::Close, handle, &mut w).is_ok()
-        && session().is_some()
-        && call_with(w.as_bytes(), false).is_err()
-    {
-        // The description stays in the session: an exec must not hand the session to an image that
-        // could read it by guessing the handle (`session_for_exec`).
-        CLOSE_FAILED.store(true, Ordering::Release);
+    let built = p::handle_call(p::Method::Close, handle, &mut w).is_ok();
+    let reply = if !built || session().is_none() {
+        CloseReply::Unknown
+    } else {
+        match call_status(w.as_bytes(), false) {
+            Ok(_) => CloseReply::Done,
+            Err(failed) => {
+                // The description may stay in the session: an exec must not hand the session to
+                // an image that could read it by guessing the handle (`session_for_exec`).
+                if may_stay_open(failed.status) || cfg!(feature = "break-posix-close-handed") {
+                    CLOSE_FAILED.store(true, Ordering::Release);
+                }
+                close_reply(failed.status, failed.errno)
+            }
+        }
+    };
+    if cfg!(feature = "break-posix-close-dropped") {
+        return Ok(());
     }
+    close_result(reply, dirty)
 }
 
 /// read of the description at its position: the bytes, 0 at the end of the file. A read of more
@@ -1957,6 +2046,9 @@ pub fn status_flags(fd: c_int, set: Option<c_int>) -> Result<Option<c_int>, i32>
                 bits |= p::SYNC;
             }
             ask(|w| p::set_flags(target.handle, bits, w))?;
+            if !cfg!(feature = "break-posix-setfl-unmarked") {
+                WRITTEN.set_synchronous(target.handle, bits & p::SYNC != 0);
+            }
             Ok(Some(0))
         }
     }
@@ -2115,7 +2207,16 @@ pub fn export(handle: u32) -> Result<Handle<Channel>, i32> {
 /// ADOPT of a pass of the data file service received in an SCM_RIGHTS message: the description
 /// becomes a descriptor of this process (the lowest free one), with its rights as they were. The
 /// pass is spent, or closes with the error.
-pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_int, i32> {
+///
+/// `truncated`, for a pass the layer service made for an `open` of the program (None for a
+/// description another process passed): whether that open had O_TRUNC. The marks of the new
+/// description are set before its descriptor is there, so no other thread closes it with none.
+pub fn adopt(
+    pass: Handle<Channel>,
+    cloexec: bool,
+    clofork: bool,
+    truncated: Option<bool>,
+) -> Result<c_int, i32> {
     let mut w = Writer::new();
     p::adopt(&mut w).map_err(|_| EIO)?;
     let session = ensure(false)?;
@@ -2156,6 +2257,12 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
         handle: answer.0,
         directory: answer.1 == p::KIND_DIRECTORY,
     };
+    if let Some(truncated) = truncated {
+        WRITTEN.opened(target.handle, false);
+        if truncated && !cfg!(feature = "break-posix-adopt-unmarked") {
+            WRITTEN.wrote(target.handle);
+        }
+    }
     let flags = crate::descriptor_flags(
         if cloexec { O_CLOEXEC } else { 0 } | if clofork { O_CLOFORK } else { 0 },
     );
@@ -2167,7 +2274,7 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
     match inserted {
         Ok(fd) => Ok(fd as c_int),
         Err(errno) => {
-            close_description(answer.0);
+            let _ = close_description(answer.0);
             Err(errno)
         }
     }
@@ -2480,7 +2587,10 @@ pub fn session_for_exec() -> Option<rt::abi::Handle> {
     let old = CWD_HANDLE.swap(NONE, Ordering::AcqRel);
     CWD_CHECKED.store(false, Ordering::Release);
     if old != NONE {
-        close_description(old);
+        // The other threads are stopped: the close keeps the count of a busy service.
+        posix_sync::enter();
+        let _ = close_description(old);
+        posix_sync::leave();
     }
     // A close that failed left a description in the session with no descriptor: the new image
     // takes a session of its own.

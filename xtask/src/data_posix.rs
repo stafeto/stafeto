@@ -156,6 +156,12 @@ impl Mode {
                 "first write after a clean stop",
                 "first write after a stop that was not clean",
                 "a commit the disk refuses",
+                "close of a write the disk refuses",
+                "exec after a close that failed",
+                "close after the service went",
+                "close after fcntl takes O_SYNC away",
+                "close after a truncation with O_SYNC",
+                "close after a write cut between its parts",
             ],
             Mode::Throughput => &["dd 64 MiB there and back"],
             Mode::Fast => &[
@@ -873,13 +879,37 @@ fn run(mode: Mode, machine: &qemu::Machine, how: Boot) -> Result<(), String> {
     Ok(())
 }
 
-pub const CACHE_BREAKS: [(&str, &str); 3] = [
+pub const CACHE_BREAKS: [(&str, &str); 9] = [
     (
         "break-posix-cache-skip-live",
         "pread(fd, buf, sizeof buf, 0) == -1 && errno == EIO (errno 0)",
     ),
     ("break-posix-cache-fork", "state[4] == 0 && state[5] == 0"),
     ("break-posix-cache-exec", "generation page retained at exec"),
+    (
+        "break-posix-close-dropped",
+        "close of a write the disk refuses FAILED",
+    ),
+    (
+        "break-posix-close-unmarked",
+        "close after the service went FAILED",
+    ),
+    (
+        "break-posix-setfl-unmarked",
+        "close after fcntl takes O_SYNC away FAILED",
+    ),
+    (
+        "break-posix-truncate-synced",
+        "close after a truncation with O_SYNC FAILED",
+    ),
+    (
+        "break-posix-part-synced",
+        "close after a write cut between its parts FAILED",
+    ),
+    (
+        "break-posix-close-handed",
+        "exec after a close that failed FAILED",
+    ),
 ];
 
 pub fn cache_breaks(machine: &qemu::Machine) -> Result<(), String> {

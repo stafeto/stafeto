@@ -4086,6 +4086,17 @@ static int data_exclusive_create_after_commit(void) {
     return 0;
 }
 
+/* A file of the layer of the user that its open emptied (O_TRUNC) has a change with no sync: the
+ * close after the data file service went says EIO. The descriptor is opened before the service
+ * ends (`data_read_goes_on_once`). */
+static int emptied_by_open = -1;
+
+static void empty_an_upper_file(void) {
+    int made = open("/rs/emptied", O_WRONLY | O_CREAT, 0644);
+    if (made < 0 || write(made, "x", 1) != 1 || close(made) != 0) return;
+    emptied_by_open = open("/rs/emptied", O_WRONLY | O_TRUNC);
+}
+
 static int data_read_goes_on_once(void) {
     struct stat st;
     int made = open("/data/rsd/descfile", O_RDWR | O_CREAT, 0644);
@@ -4094,6 +4105,7 @@ static int data_read_goes_on_once(void) {
     LP_CHECK(stat("/data/rsd", &st) == 0);
     LP_CHECK(stale_start(1, "/data/rsd", "/data/rsd") == 0);
     LP_CHECK(stale_start_kind("desc-child", 2, "/data/rsd/descfile", "/data/rsd") == 0);
+    empty_an_upper_file();
     LP_CHECK(ends_service_by("/data/.die", "/data/rsd") == 0);
     errno = 0;
     LP_CHECK(stat("/data/rsd", &st) == 0 && S_ISDIR(st.st_mode));
@@ -4104,6 +4116,13 @@ static int layer_change_on_a_dead_session(void) {
     int code = stale_finish(0);
     if (code != 0) printf("layer-posix: the process with the dead session ended with %d\n", code);
     LP_CHECK(code == 0);
+    return 0;
+}
+
+static int data_close_of_an_emptied_upper_file(void) {
+    LP_CHECK(emptied_by_open >= 0);
+    errno = 0;
+    LP_CHECK(close(emptied_by_open) == -1 && errno == EIO);
     return 0;
 }
 
@@ -4193,6 +4212,7 @@ static int restart_first(void) {
     run_check("data: a read is sent once to the next instance", data_read_goes_on_once);
     run_check("data: a write on a description of the old session is EIO with no question about the session", data_write_on_a_dead_description);
     run_check("data: a change on a session that died with nothing in flight succeeds", data_change_on_a_dead_session);
+    run_check("data: the close of an upper file its open emptied is EIO after the service went", data_close_of_an_emptied_upper_file);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;

@@ -74,6 +74,21 @@ break-cancel-masks-error = []
 break-posix-cache-skip-live = []
 break-posix-cache-fork = []
 break-posix-cache-exec = []
+# Deliberate breakage (cargo xtask data-posix cache-breaks): `close` of a file of the data volume
+# drops the answer of its last sync.
+break-posix-close-dropped = []
+break-posix-close-unmarked = ["posix-fs/break-posix-close-unmarked"]
+# Deliberate breakage (cargo xtask data-posix cache-breaks), each for a row of `restart`: the
+# O_SYNC that fcntl takes away stays; a truncation, or a part of a large write, of an O_SYNC file
+# is taken to be durable; a close that failed after the service ran it keeps the session from the
+# next exec.
+break-posix-setfl-unmarked = []
+break-posix-truncate-synced = []
+break-posix-part-synced = []
+break-posix-close-handed = []
+# Deliberate breakage (cargo xtask layer-posix restart breaks): the description an open with
+# O_TRUNC of the layered root made gets no mark.
+break-posix-adopt-unmarked = []
 # Deliberate break (`cargo xtask posix-resources breaks`): a spawn or exec refuses arguments and
 # environment above 64 KiB, as before ARG_MAX was 128 KiB.
 break-arg-max-64k = []

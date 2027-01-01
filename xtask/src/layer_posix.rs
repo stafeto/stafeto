@@ -1231,7 +1231,7 @@ const PASSED_RESTART: &str = "layer-posix: restart checks passed";
 /// restart`), in the order the probe runs them. The layer service and the data file service are
 /// built to end after a change of a name `.die-after` (`.data-die-after` for the data file service) and before the answer, and on an open of
 /// `.die` for writing with O_TRUNC.
-pub const RESTART_CHECKS: [&str; 13] = [
+pub const RESTART_CHECKS: [&str; 14] = [
     "layer: a mkdir carried out before the service went is EIO and made once",
     "layer: a mkdir that waits for the new root is not ended by a handler",
     "layer: an rmdir carried out before the service went is EIO and done once",
@@ -1245,13 +1245,14 @@ pub const RESTART_CHECKS: [&str; 13] = [
     "data: a read is sent once to the next instance",
     "data: a write on a description of the old session is EIO with no question about the session",
     "data: a change on a session that died with nothing in flight succeeds",
+    "data: the close of an upper file its open emptied is EIO after the service went",
 ];
 
 /// The deliberate break of the client (a request that changes is sent again) and the checks it
 /// fails: each change a service carried out before it went gets the answer of its second execution
 /// (EEXIST or ENOENT). The client of the data file service waits for the new root as the layer's
 /// client does, so the data checks tell the break too.
-pub const RESTART_BREAKS: [(&str, &[&str]); 4] = [
+pub const RESTART_BREAKS: [(&str, &[&str]); 5] = [
     (
         "break-resend-all",
         &[
@@ -1278,6 +1279,10 @@ pub const RESTART_BREAKS: [(&str, &[&str]); 4] = [
         &[
             "data: a write on a description of the old session is EIO with no question about the session",
         ],
+    ),
+    (
+        "break-posix-adopt-unmarked",
+        &["data: the close of an upper file its open emptied is EIO after the service went"],
     ),
 ];
 

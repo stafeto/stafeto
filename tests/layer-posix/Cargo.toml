@@ -39,6 +39,7 @@ phase-cloneshare = []
 # The row of the chain of instances that end at their first request (`cargo xtask layer-posix diechain`).
 phase-diechain = []
 break-session-description-look = ["posix-crt/break-session-description-look"]
+break-posix-adopt-unmarked = ["posix-crt/break-posix-adopt-unmarked"]
 # The probe of the restarts of the layer service and the data file service in the middle of a call
 # (`cargo xtask layer-posix restart`).
 phase-restart = []

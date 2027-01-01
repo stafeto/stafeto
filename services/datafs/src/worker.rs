@@ -1596,6 +1596,57 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     {
                         REFUSE_FLUSH.store(true, Release);
                     }
+                    // The flush of the next CLOSE fails, for a probe whose program makes commits
+                    // of its own before it closes.
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 12
+                        && u16::from_le_bytes([request[0], request[1]]) == 1
+                        && request.ends_with(b"/.refuse-close")
+                    {
+                        REFUSE_AT_CLOSE.store(true, Release);
+                    }
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 2
+                        && u16::from_le_bytes([request[0], request[1]])
+                            == proto_data::Method::Close.number()
+                        && REFUSE_AT_CLOSE.swap(false, core::sync::atomic::Ordering::AcqRel)
+                    {
+                        REFUSE_FLUSH.store(true, Release);
+                    }
+                    // The service ends between the parts of the next large write: at the second
+                    // part it is asked for.
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 12
+                        && u16::from_le_bytes([request[0], request[1]]) == 1
+                        && request.ends_with(b"/.die-at-part")
+                    {
+                        PARTS_TO_LIVE.store(2, Release);
+                    }
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 2
+                        && [
+                            proto_data::Method::WriteFrom,
+                            proto_data::Method::PwriteFrom,
+                        ]
+                        .iter()
+                        .any(|m| u16::from_le_bytes([request[0], request[1]]) == m.number())
+                        && PARTS_TO_LIVE.fetch_update(
+                            core::sync::atomic::Ordering::AcqRel,
+                            Acquire,
+                            |left| left.checked_sub(1),
+                        ) == Ok(1)
+                    {
+                        rt::println!("datafs: probe-restart: the service ends between two parts");
+                        sys::process_exit(1);
+                    }
+                    // The next CLOSE is carried out and answered NO_SPACE.
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 12
+                        && u16::from_le_bytes([request[0], request[1]]) == 1
+                        && request.ends_with(b"/.full-close")
+                    {
+                        FULL_AT_CLOSE.store(true, Release);
+                    }
                     // The probe of a clean stop: the volume is put away as at the stop of init (the
                     // window is saved and the volume unmounted) and the service ends with the exit
                     // code 1, so that init starts it again.
@@ -1702,6 +1753,16 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     let bytes = reply.as_bytes();
                     job.reply[..bytes.len()].copy_from_slice(bytes);
                     job.reply_len = bytes.len();
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 2
+                        && u16::from_le_bytes([request[0], request[1]])
+                            == proto_data::Method::Close.number()
+                        && FULL_AT_CLOSE.swap(false, core::sync::atomic::Ordering::AcqRel)
+                    {
+                        let full = proto_data::code(proto_data::NO_SPACE).code();
+                        job.reply[..4].copy_from_slice(&full.to_le_bytes());
+                        job.reply_len = 4;
+                    }
                     #[cfg(feature = "read-cost")]
                     readcost::add(readcost::RP_COPY, cost_reply);
                     if let Some(peaks) = server.take_peaks() {
@@ -2646,6 +2707,19 @@ fn stop_decision() -> Drain {
 /// The next flush of the disk fails (`probe-restart`).
 #[cfg(feature = "probe-restart")]
 static REFUSE_FLUSH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The parts of large writes the service still takes before it ends (`probe-restart`), 0 for no
+/// end.
+#[cfg(feature = "probe-restart")]
+static PARTS_TO_LIVE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The next CLOSE is answered NO_SPACE (`probe-restart`).
+#[cfg(feature = "probe-restart")]
+static FULL_AT_CLOSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The flush of the next CLOSE fails (`probe-restart`).
+#[cfg(feature = "probe-restart")]
+static REFUSE_AT_CLOSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The first change of the mount has told its reads (`probe-restart`).
 #[cfg(feature = "probe-restart")]

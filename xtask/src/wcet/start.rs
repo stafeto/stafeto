@@ -16,7 +16,7 @@ const ROOTS: [&str; 4] = ["posix_spawn", "posix_spawnp", "execve", "fork"];
 const SIGNAL: u64 = 1904 + 4096;
 // Direct paths can include mutually exclusive branches. These baselines
 // track code growth. The painted guest stack measures actual use.
-const BASE: [[u64; 4]; 2] = [[71168, 72480, 64304, 25792], [66528, 67840, 56832, 26672]];
+const BASE: [[u64; 4]; 2] = [[71600, 72912, 64768, 25792], [66832, 68144, 57136, 26672]];
 const MARGIN: u64 = 512;
 // The entry of the stack of a core dump (posix_abi::coredump) with the size
 // of that stack: what follows the switch to it is checked against it alone.

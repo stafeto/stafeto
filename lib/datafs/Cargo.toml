@@ -29,6 +29,8 @@ break-follow-starved-lost = ["blk-follow/break-follow-starved-lost"]
 break-datafs-walk-unsynced = []
 # `break-datafs-close-unsynced`: the last close of a file whose sync failed does not sync it again.
 break-datafs-close-unsynced = []
+# `break-datafs-close-answer`: CLOSE answers success whatever the last sync did.
+break-datafs-close-answer = []
 # `break-datafs-flush-goes-on`: after a failed flush of the disk the volume takes changes still;
 # `tests_flush` catches it.
 break-datafs-flush-goes-on = []
