@@ -2396,12 +2396,14 @@ impl Init {
     /// Its later exit notification is skipped (`ended`).
     fn silent(&mut self, place: usize, at: u64, reading: Option<watch::Reading>) {
         let record = &table::table()[place];
-        let never = record.restart == Restart::Never
-            && (record.essential || cfg!(feature = "break-essential-ignored"));
+        let never = record.restart == Restart::Never;
+        let essential = record.essential || cfg!(feature = "break-essential-ignored");
         let response = self.entries[place]
             .watch
             .as_mut()
-            .map_or(Response::Kill, |w| w.silence(table::IMAGE, never, at));
+            .map_or(Response::Kill, |w| {
+                w.silence(table::IMAGE, never, essential, at)
+            });
         // The start of the handling that the next window follows: the lines of a first silence
         // are long and take the port's time, so they are left out of it.
         let mut start = at;

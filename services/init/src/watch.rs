@@ -542,25 +542,46 @@ impl Watched {
     }
 
     /// The silence of the service was found at `now` (`Action::Silent`): what init does with it
-    /// on `image`. A record that is restarted is killed on every image, as is any service on a
-    /// probe image. Else the service is kept: the timer goes one period on, and on the AWS image
-    /// a silence of `RESET_AFTER_NS` in a row resets the machine.
-    pub fn silence(&mut self, image: Image, never: bool, now: u64) -> Response {
+    /// on `image`. A record that is restarted (`never` false) is killed on every image, as is any
+    /// service on a probe image. Else the service is kept: the timer goes one period on. Past a
+    /// silence of `RESET_AFTER_NS` in a row an `essential` service resets the AWS machine and stays
+    /// kept on a release image; any other is killed. The silence of such a record counts from the
+    /// last word of the service, and an essential one from the instant it was found.
+    pub fn silence(&mut self, image: Image, never: bool, essential: bool, now: u64) -> Response {
         if !never || image == Image::Probe || cfg!(feature = "break-never-policy") {
             return Response::Kill;
         }
         let first = self.silent_since == 0;
         if first {
-            self.silent_since = stamp(now);
+            let since = if essential { now } else { self.heard(now) };
+            self.silent_since = stamp(since);
         }
         let silent_ns = now.saturating_sub(ns_of(self.silent_since));
-        if image == Image::Aws && silent_ns >= RESET_AFTER_NS {
-            return Response::Reset { silent_ns };
+        if silent_ns >= RESET_AFTER_NS {
+            if !essential {
+                return Response::Kill;
+            }
+            if image == Image::Aws {
+                return Response::Reset { silent_ns };
+            }
         }
         self.deadline = now.saturating_add(self.watch.period_ns);
         Response::Hold {
             first,
             deadline: self.deadline,
+        }
+    }
+
+    /// The instant of the last word of the service: its last heartbeat, REGISTER or answered
+    /// CONNECT. With none of them it was silent for a deadline at least.
+    fn heard(&self, now: u64) -> u64 {
+        match self
+            .last_beat
+            .max(self.registered)
+            .max(self.connect_answered)
+        {
+            0 => now.saturating_sub(self.watch.deadline_ns),
+            at => ns_of(at),
         }
     }
 
@@ -1088,13 +1109,16 @@ mod tests {
         for image in [Image::Probe, Image::Release, Image::Aws] {
             let mut w = MS_WATCH.arm(0);
             assert_eq!(
-                w.silence(image, false, 1000 * T),
+                w.silence(image, false, true, 1000 * T),
                 Response::Kill,
                 "{image:?}"
             );
         }
         let mut w = MS_WATCH.arm(0);
-        assert_eq!(w.silence(Image::Probe, true, 1000 * T), Response::Kill);
+        assert_eq!(
+            w.silence(Image::Probe, true, true, 1000 * T),
+            Response::Kill
+        );
     }
 
     #[test]
@@ -1102,7 +1126,7 @@ mod tests {
         let mut w = MS_WATCH.arm(0);
         w.expired(100 * T);
         assert_eq!(
-            w.silence(Image::Release, true, 120 * T),
+            w.silence(Image::Release, true, true, 120 * T),
             Response::Hold {
                 first: true,
                 deadline: 140 * T
@@ -1112,7 +1136,7 @@ mod tests {
         // The next expiry of the silence is no first, however long it lasts.
         assert_eq!(w.expired(140 * T), Action::Silent);
         assert_eq!(
-            w.silence(Image::Release, true, 10_000_000 * T),
+            w.silence(Image::Release, true, true, 10_000_000 * T),
             Response::Hold {
                 first: false,
                 deadline: 10_000_020 * T
@@ -1120,13 +1144,43 @@ mod tests {
         );
     }
 
+    /// A record that is not essential has the grace of `RESET_AFTER_NS` of silence, counted from
+    /// its last word, on the AWS and on release images alike, and is killed past it.
+    #[test]
+    fn a_service_that_is_not_essential_is_killed_after_the_grace() {
+        for image in [Image::Aws, Image::Release] {
+            let mut w = MS_WATCH.arm(0);
+            w.register(1000 * T);
+            let found = 1100 * T;
+            assert!(matches!(
+                w.silence(image, true, false, found),
+                Response::Hold { first: true, .. }
+            ));
+            assert!(matches!(
+                w.silence(image, true, false, 1000 * T + RESET_AFTER_NS - T),
+                Response::Hold { first: false, .. }
+            ));
+            assert_eq!(
+                w.silence(image, true, false, 1000 * T + RESET_AFTER_NS),
+                Response::Kill
+            );
+        }
+        // A deadline as long as the grace leaves none: the first silence is the kill.
+        let mut w = MS_WATCH.arm(0);
+        w.register(1000 * T);
+        assert_eq!(
+            w.silence(Image::Aws, true, false, 1000 * T + RESET_AFTER_NS),
+            Response::Kill
+        );
+    }
+
     #[test]
     fn a_beat_ends_the_silence_and_says_how_long_it_was() {
         let mut w = MS_WATCH.arm(0);
         w.expired(100 * T);
-        w.silence(Image::Release, true, 120 * T);
+        w.silence(Image::Release, true, true, 120 * T);
         w.expired(140 * T);
-        w.silence(Image::Release, true, 140 * T);
+        w.silence(Image::Release, true, true, 140 * T);
         assert_eq!(w.recovered(300 * T), Some(180 * T));
         assert_eq!(w.beat(300 * T), 400 * T);
         assert!(!w.suspect());
@@ -1134,7 +1188,7 @@ mod tests {
         // A second silence is a first again.
         w.expired(400 * T);
         assert!(matches!(
-            w.silence(Image::Release, true, 420 * T),
+            w.silence(Image::Release, true, true, 420 * T),
             Response::Hold { first: true, .. }
         ));
     }
@@ -1144,25 +1198,25 @@ mod tests {
         let mut w = MS_WATCH.arm(0);
         let t0 = 1_000_000_000;
         assert!(matches!(
-            w.silence(Image::Aws, true, t0),
+            w.silence(Image::Aws, true, true, t0),
             Response::Hold { first: true, .. }
         ));
         assert!(matches!(
-            w.silence(Image::Aws, true, t0 + RESET_AFTER_NS - T),
+            w.silence(Image::Aws, true, true, t0 + RESET_AFTER_NS - T),
             Response::Hold { first: false, .. }
         ));
         assert_eq!(
-            w.silence(Image::Aws, true, t0 + RESET_AFTER_NS),
+            w.silence(Image::Aws, true, true, t0 + RESET_AFTER_NS),
             Response::Reset {
                 silent_ns: RESET_AFTER_NS
             }
         );
         // A beat in the window ends the count.
         let mut w = MS_WATCH.arm(0);
-        w.silence(Image::Aws, true, t0);
+        w.silence(Image::Aws, true, true, t0);
         w.recovered(t0 + 1000 * T);
         assert!(matches!(
-            w.silence(Image::Aws, true, t0 + RESET_AFTER_NS),
+            w.silence(Image::Aws, true, true, t0 + RESET_AFTER_NS),
             Response::Hold { first: true, .. }
         ));
     }
@@ -1354,7 +1408,7 @@ mod tests {
                 if turn <= 20 {
                     panic!("silent at turn {turn}");
                 }
-                if let Response::Reset { .. } = w.silence(Image::Aws, true, now) {
+                if let Response::Reset { .. } = w.silence(Image::Aws, true, true, now) {
                     let first = silent.unwrap_or(0);
                     assert!(first - at <= HELD_MAX_NS + 6 * window, "{first}");
                     assert!(now - first <= RESET_AFTER_NS + window, "{now}");

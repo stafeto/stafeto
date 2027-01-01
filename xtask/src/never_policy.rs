@@ -12,7 +12,8 @@
 //! * `stuck` is never restarted and never beats: kept, then, after the 3 s, init prints the
 //!   reason, stops the system and resets the machine (the kernel's line of the reset);
 //! * `mortal` is restarted and never beats: killed, as on every image;
-//! * `spare` is never restarted, is not essential and never beats: killed with no reset.
+//! * `spare` is never restarted, is not essential and never beats: kept, then killed after the 3 s
+//!   with no reset.
 //!
 //! The verdict is the order of those lines, and no line that says `napper` or `stuck` went silent
 //! (the kill of the probe images). The image carries `never-policy-probe`, which `ci` keeps out of
@@ -69,13 +70,14 @@ const KILLING: [ImageProgram; 2] = [
 ];
 
 /// The lines of the run, each the start of a line in this order.
-const ORDER: [&str; 9] = [
+const ORDER: [&str; 10] = [
     "init: napper silent service at",
     "init: napper is silent and not restarted: kept",
     "init: stuck is silent and not restarted: kept",
     "init: mortal went silent, killed",
-    "init: spare went silent, killed",
+    "init: spare is silent and not restarted: kept",
     "init: napper recovered after ",
+    "init: spare went silent, killed",
     "init: stuck silent for ",
     "init: stopping the system (reset)",
     qemu::SYSTEM_RESET_LINE,
@@ -147,7 +149,7 @@ pub fn breaks() -> Result<(), String> {
     crate::caught::host_break(
         &["-p", "init", "--lib", "--features", "break-never-policy"],
         "watch::tests::the_aws_image_resets_after_a_long_silence",
-        "assertion failed: matches!(w.silence(Image::Aws, true, t0)",
+        "assertion failed: matches!(w.silence(Image::Aws, true, true, t0)",
     )?;
     println!("never-policy-breaks: break-never-policy fails the host tests of init");
     let result = probe("never-policy-essential.img", &ALL_ESSENTIAL).and_then(|l| verdict(&l));
@@ -170,8 +172,9 @@ mod tests {
             "init: napper is silent and not restarted: kept, its heartbeat is awaited",
             "init: stuck is silent and not restarted: kept, its heartbeat is awaited",
             "init: mortal went silent, killed from level 41; restarts in 100 ms",
-            "init: spare went silent, killed from level 41, not restarted",
+            "init: spare is silent and not restarted: kept, its heartbeat is awaited",
             "init: napper recovered after 450 ms",
+            "init: spare went silent, killed from level 41, not restarted",
             "init: stuck silent for 3000 ms and never restarted: resetting the system",
             "init: stopping the system (reset)",
             qemu::SYSTEM_RESET_LINE,

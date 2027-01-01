@@ -10,7 +10,8 @@
 //!   silent, and `recovered` when it beats.
 //! * `stuck` (`S`, never restarted) stops beating for good: kept, then the reset.
 //! * `mortal` (`M`, restarted) stops beating for good: killed, as on every image.
-//! * `spare` (`M`, never restarted and not essential) stops beating for good: killed.
+//! * `spare` (`M`, never restarted and not essential) stops beating for good: kept for the same
+//!   3 s, then killed.
 
 use super::test::echo;
 use super::{Record, Restart};

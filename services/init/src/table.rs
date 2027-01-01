@@ -898,7 +898,7 @@ pub struct Record {
     pub safe: Safety,
     /// The system cannot go on without the record: when it is never restarted and stays silent,
     /// a release image keeps it and the AWS image resets the machine (`watch::Watched::silence`).
-    /// Any other silent service is killed.
+    /// Any other is kept for the same time and then killed.
     pub essential: bool,
 }
 
