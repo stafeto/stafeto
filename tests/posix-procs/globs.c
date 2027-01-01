@@ -2,9 +2,26 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 /* glob() looks through the directories above a pattern where the right to
- * search them is enough (stafeto#1870). Included by procs.c. */
+ * search them is enough (stafeto#1870). A program of its own, built with the
+ * feature glob-probe: its code and that of glob() stay out of the image of the
+ * large probe, whose processes run near their quotas. */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <glob.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int failures;
+
+static void expect(const char *what, int got, int want) {
+    if (got != want) {
+        printf("posix-procs: %s gave %d (%s), expected %d\n", what, got, strerror(got), want);
+        failures++;
+    }
+}
 
 /* What the last glob told its errfunc: the last error other than ENOENT
  * with its path, and the calls for a dangling link. */
@@ -80,7 +97,7 @@ static const char *const glob_links[][2] = {{"/tmp/g/nowhere", "/tmp/g/search/da
 /* Root makes the tree and a user expands patterns in it: /tmp/g/search may
  * be searched and not read, /tmp/g/closed neither, /tmp/g/listed read and
  * not searched. */
-static int globs_role(void) {
+int main(void) {
     for (size_t i = 0; i < sizeof glob_dirs / sizeof *glob_dirs; i++)
         expect("mkdir for glob", mkdir(glob_dirs[i], 0700), 0);
     for (size_t i = 0; i < sizeof glob_files / sizeof *glob_files; i++) {

@@ -732,6 +732,10 @@ static int vz_child_run(void) {
          * just joined (its frames go back to the quota) and tries again, so
          * that stack counts as remaining too. */
         size_t refused_stack = (size_t)(remaining / 4096 + 1) * 4096;
+        if (refused_stack < STACK_64K)
+            printf("posix-procs: names limit: process %d holds %llu pages of its %llu and may hold "
+                   "%llu at most here: see what grew its image, its bss or its heap\n",
+                   process, used / 4096, quota / 4096, (quota - (STACK_64K - 4096)) / 4096);
         VZ_CHECK(refused_stack >= STACK_64K);
         {
             char line[512];

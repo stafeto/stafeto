@@ -1128,6 +1128,12 @@ const POSIX_MATH_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["math-probe"];
     programs
 };
+/// The probe of glob() (globs.c), a program of its own.
+const POSIX_GLOB_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["glob-probe"];
+    programs
+};
 const POSIX_PARK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5].3 = &["park-probe"];
@@ -12095,6 +12101,28 @@ fn posix_procs_share_caught(
     failed
 }
 
+/// The second boot of `cargo xtask posix-procs`: glob() below directories a user may search and
+/// not read (#1870).
+fn posix_procs_glob(machine: &qemu::Machine) -> Result<(), String> {
+    let kernel = probe_kernel(&POSIX_GLOB_PROGRAMS)?;
+    let image = build_boot_image("boot-posix-glob.img", &POSIX_GLOB_PROGRAMS, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let outcome = run_until(
+        cmd,
+        PROCS_TIMEOUT,
+        Some("init: posix-procs ended:"),
+        &kernel.elf,
+    )?;
+    for marker in [
+        "posix-procs: glob through directories to search",
+        "init: posix-procs ended: exit code 0, not restarted",
+    ] {
+        qemu::expect_marker(&outcome, marker)?;
+    }
+    Ok(())
+}
+
 /// `cargo xtask posix-procs glob-break`: relibc's glob reads the directory above every component
 /// (`break-glob-reads-parents`, a local clone, #1870), and a user's pattern below a directory of
 /// mode 0711 matches nothing.
@@ -12106,8 +12134,8 @@ fn posix_procs_glob_break(machine: &qemu::Machine) -> Result<(), String> {
     unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-glob-reads-parents") };
     let caught = posix_procs_share_caught(
         machine,
-        &POSIX_NAMES_PROGRAMS,
-        "boot-posix-procs.img",
+        &POSIX_GLOB_PROGRAMS,
+        "boot-posix-glob.img",
         &["posix-procs: glob of /tmp/g/search/open/*.txt, flags 0, gave "],
     );
     // SAFETY: as above.
@@ -12411,7 +12439,8 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
             outcome.status
         );
         verdict
-    })
+    })?;
+    posix_procs_glob(machine)
 }
 
 // Scoped host contention for #979. Dropping the senders stops every
@@ -14056,6 +14085,10 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// With the rows of the places of a user (#718) it is 607, measured with `process-steps 7` and
 /// `grid` in the full run of batch 140 (`process-steps 4` gives 606). 612 leaves five pages for
 /// the next rows of the probe, and 28 of the quota of 640 stay above it.
+/// With glob() in a program of its own (#1870), and the stages of `main` and the unwind tables of
+/// procs.c left out of the steps build, it is 590, measured with `process-steps 4`. The tighter
+/// line is the one before the eighth thread of the names volley: the parent may hold 625 pages
+/// there and holds 607.
 const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
