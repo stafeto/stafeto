@@ -745,8 +745,6 @@ pub fn collect() -> bool {
 }
 
 fn collect_pass() -> Collected {
-    #[cfg(feature = "thread-probe")]
-    probe_router_ended();
     let mut deferred = false;
     let mut pinned_any = false;
     let exits = EXITS.load(Ordering::Acquire);
@@ -1367,14 +1365,7 @@ pub fn leaving() {
     #[cfg(feature = "thread-probe")]
     crate::signals::probe_queue_native_primary_after_intent(block);
     let own = current();
-    // The thread no longer counts among the live ones of /proc/<pid>/task.
-    if let Some(index) = usize::try_from(own).ok().and_then(|id| id.checked_sub(1))
-        && index < PLACES
-    {
-        crate::process::page()
-            .threads
-            .fetch_and(!(1 << index), Ordering::AcqRel);
-    }
+    leave_task_list(own);
     if let Some(owner) = owner_token(own) {
         detach_open_owner(owner);
     }
@@ -1384,6 +1375,17 @@ pub fn leaving() {
         // (POSIX: the last thread's pthread_exit), atexit handlers and
         // stdio included.
         end_process();
+    }
+}
+
+/// Thread `own` no longer counts among the live ones of /proc/<pid>/task.
+fn leave_task_list(own: u64) {
+    if let Some(index) = usize::try_from(own).ok().and_then(|id| id.checked_sub(1))
+        && index < PLACES
+    {
+        crate::process::page()
+            .threads
+            .fetch_and(!(1 << index), Ordering::AcqRel);
     }
 }
 
@@ -1453,7 +1455,7 @@ fn leave_table(own: u64) -> bool {
         return false;
     }
     if was_router {
-        hand_over(own, true);
+        hand_over(own);
     }
     true
 }
@@ -1485,9 +1487,8 @@ fn leaving_pending(own: u64) -> bool {
 /// signals. The handoffs of leaving routers go one at a time under
 /// ROUTER_LOCK, each choosing its successor under it, so the last message
 /// the service gets names a thread that does not leave. The service is
-/// told outside TABLE_LOCK. `leaving` is true when the caller is the leaving
-/// thread itself and false when another thread acts for a thread that ended.
-fn hand_over(own: u64, leaving: bool) {
+/// told outside TABLE_LOCK. The caller is the leaving thread itself.
+fn hand_over(own: u64) {
     let _order = ROUTER_LOCK.lock();
     let copy = {
         let _table = TABLE_LOCK.lock();
@@ -1525,9 +1526,7 @@ fn hand_over(own: u64, leaving: bool) {
     // when a signal comes) would interrupt this exchange, also under a
     // deferral of entries, and the handoff would be lost; the mask of
     // the kernel keeps the exchange whole.
-    if leaving {
-        let _ = rt::upcall::mask();
-    }
+    let _ = rt::upcall::mask();
     let sent = crate::process::send_router(copy);
     #[cfg(feature = "thread-probe")]
     if sent.is_err() {
@@ -1575,10 +1574,13 @@ fn successor(own: u64) -> Option<usize> {
     best.map(|(index, _)| index)
 }
 
-/// The exit hook of a native thread (`rt::upcall::set_exit_hook`), run by
+/// The exit hook of a thread of the process (`rt::upcall::set_exit_hook`), run by
 /// `rt::sys::thread_exit` before its call: the way out of `leaving`, steps
-/// 1 to 4, for a thread that ends past the library. When no other thread
+/// 1 to 4, for a thread that ends without pthread_exit. Cleanup handlers and key
+/// destructors do not run and a joiner gets no value. When no other thread
 /// lives the process ends as `exit(0)` ends it (atexit handlers, stdio).
+/// `leaving` removes the hook first, so the end of a thread that went through it
+/// runs nothing here, before its place, stack or TCB can go to another thread.
 pub(crate) fn exit_hook() {
     crate::tls::with_process(|| {
         let block = crate::threads::own_block();
@@ -1587,6 +1589,7 @@ pub(crate) fn exit_hook() {
             return;
         }
         block_signals(block);
+        leave_task_list(own);
         crate::signals::leaving();
         if !leave_table(own) {
             // The last thread of the process ends it as `exit(0)` does
@@ -1636,78 +1639,6 @@ impl Drop for TableHeld {
 pub(crate) fn probe_table_held_by_caller() -> bool {
     let held = TABLE_HELD.load(Ordering::SeqCst);
     held != 0 && held == current()
-}
-
-/// A router whose thread ended past `rt` without the exit hook never named
-/// its successor to the process service: the signals of the process wait on
-/// the page for a thread that looks at it. The probe build says so and
-/// passes the role on in the name of the thread that ended.
-#[cfg(feature = "thread-probe")]
-fn probe_router_ended() {
-    let router = ROUTER.load(Ordering::Acquire);
-    // With the routing thread of the library no thread of the program gets the router's role.
-    // Without it the main thread's role would have gone to a thread that ended past `rt` and
-    // been passed on here, which marks that thread as leaving: it is marked all the same, and
-    // the same line says so.
-    if is_router(router) {
-        // The main thread's role moves on only once the main thread has left.
-        if LEFT.load(Ordering::SeqCst) & 1 == 0 {
-            return;
-        }
-        let mut repaired = false;
-        {
-            let _table = TABLE_LOCK.lock();
-            for (index, place) in TABLE.iter().enumerate() {
-                // SAFETY: a LIVE place's block lives until the place goes, and only `collect`
-                // frees a place, under this lock.
-                let block =
-                    unsafe { (place.block.load(Ordering::Acquire) as *const Block).as_ref() };
-                if let Some(block) = block
-                    && place.state.flags() & LIVE != 0
-                    && block.flags.load(Ordering::SeqCst) & flag::EXITING == 0
-                    && sys::thread_info(&borrowed::<Thread>(place.native.load(Ordering::Acquire)))
-                        .is_ok_and(|info| info.state == ThreadState::Ended)
-                {
-                    block.flags.fetch_or(flag::EXITING, Ordering::SeqCst);
-                    LEFT.fetch_or(1 << index, Ordering::SeqCst);
-                    repaired = true;
-                }
-            }
-        }
-        if repaired {
-            rt::println!("router ended without handoff");
-        }
-        return;
-    }
-    let Some(place) = usize::try_from(router)
-        .ok()
-        .and_then(|id| id.checked_sub(1))
-        .and_then(|index| TABLE.get(index))
-    else {
-        return;
-    };
-    {
-        let _table = TABLE_LOCK.lock();
-        // SAFETY: a LIVE place's block lives until the place goes, and only
-        // `collect` frees a place, under this lock.
-        let Some(block) =
-            (unsafe { (place.block.load(Ordering::Acquire) as *const Block).as_ref() })
-        else {
-            return;
-        };
-        if place.state.flags() & LIVE == 0
-            || block.flags.load(Ordering::SeqCst) & flag::EXITING != 0
-            || !sys::thread_info(&borrowed::<Thread>(place.native.load(Ordering::Acquire)))
-                .is_ok_and(|info| info.state == ThreadState::Ended)
-        {
-            return;
-        }
-        block.flags.fetch_or(flag::EXITING, Ordering::SeqCst);
-    }
-    // The caller does not leave and masks nothing: a request of its entry
-    // may interrupt the exchange. Only the probe build comes here.
-    rt::println!("router ended without handoff");
-    hand_over(router, false);
 }
 
 /// How many threads went on to relibc's exit, for the probes: one.

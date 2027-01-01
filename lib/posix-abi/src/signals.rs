@@ -2475,6 +2475,11 @@ pub(crate) fn attach() -> Result<(), i32> {
     crate::altstack::reinstate()?;
     adopt_nesting().map_err(|_| EIO)?;
     own().flags.fetch_or(flag::SIGNALS_READY, Ordering::SeqCst);
+    // A thread that ends through `rt::sys::thread_exit` without pthread_exit still leaves the
+    // process's table of threads. The hook is in place before an entry can run a handler.
+    if !cfg!(feature = "break-attach-no-exit-hook") {
+        upcall::set_exit_hook(Some(crate::relibc::exit_hook));
+    }
     unsafe { upcall::enable() }.map_err(|_| EIO)?;
     // A thread whose start ends while another stops the process parks
     // now: the stopper waits for it (`stop_others`).

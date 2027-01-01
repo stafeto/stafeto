@@ -290,6 +290,9 @@ break-router-default = []
 break-router-handlers-open = ["thread-probe"]
 # The same command: the routing thread on the CPU after that of the first thread of real time.
 break-router-cpu = []
+# Deliberate break (`cargo xtask sched-recipe signal breaks`): a thread of pthread_create has no exit
+# hook, so its end by `rt::sys::thread_exit` leaves it in the table of threads.
+break-attach-no-exit-hook = []
 # A hook of the rows of `cargo xtask sched-recipe signal` in the routing thread.
 router-claim-hook = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the

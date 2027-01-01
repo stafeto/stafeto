@@ -8888,8 +8888,7 @@ fn stock_thread_boot(
             &output,
             "priority-probe: alone at main's level, at the ceiling above main from the second thread, no helper thread",
         )?;
-        qemu::expect_marker(&output, "posix-process: adoption refusals ok")?;
-        native_scopes::check_ended_routers(&output.lines, 1)
+        qemu::expect_marker(&output, "posix-process: adoption refusals ok")
     });
     if vz {
         vz::stop_hint(checked)?;
@@ -8916,8 +8915,7 @@ fn native_scope_probe(vz: bool) -> Result<(), String> {
     const ENDED: &str = "init: posix-procs ended: exit code 0, not restarted";
     let output = run_until(cmd, boot_timeout(), Some(ENDED), &kernel.elf)?;
     let checked = qemu::expect_stopped_on(&output, ENDED)
-        .and_then(|()| native_scopes::check_markers(&output.lines))
-        .and_then(|()| native_scopes::check_ended_routers(&output.lines, 1));
+        .and_then(|()| native_scopes::check_markers(&output.lines));
     if vz { vz::stop_hint(checked) } else { checked }
 }
 

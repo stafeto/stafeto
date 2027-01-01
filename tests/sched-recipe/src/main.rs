@@ -19,6 +19,12 @@ extern "C" fn recipe_level() -> u32 {
         .map_or(0, |info| u32::from(info.base))
 }
 
+/// Ends the calling thread by the call of `rt`, without pthread_exit (the rows past-* of signal.c).
+#[unsafe(no_mangle)]
+extern "C" fn recipe_end_thread() -> ! {
+    rt::sys::thread_exit()
+}
+
 /// Whether the program runs the rows of signal.c (`cargo xtask sched-recipe signal`).
 #[unsafe(no_mangle)]
 extern "C" fn recipe_signal_rows() -> bool {

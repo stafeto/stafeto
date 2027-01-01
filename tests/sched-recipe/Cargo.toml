@@ -43,3 +43,5 @@ break-sigwait-first = ["posix-abi/break-sigwait-first"]
 break-router-default = ["posix-abi/break-router-default"]
 # The same command: posix-abi/break-router-cpu.
 break-router-cpu = ["posix-abi/break-router-cpu"]
+# The same command: posix-abi/break-attach-no-exit-hook.
+break-attach-no-exit-hook = ["posix-abi/break-attach-no-exit-hook"]

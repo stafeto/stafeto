@@ -10,9 +10,8 @@
 //!   of a program stays in a scope of the layer and gets the signal.
 //! - R2: two native threads; the first becomes the router and ends through
 //!   `rt::sys::thread_exit`; the second gets the signal.
-//! - R5: as R2, but the first thread ends past the contract of `rt` (no exit
-//!   hook); the probe build notices it when the second thread collects the
-//!   table, says so and passes the role on in the name of the first.
+//! - R5: as R2, and the second thread collects the table while it waits for
+//!   the first to end: the role stays where the first passed it.
 //! - R6: the last two threads leave at once; relibc's exit is called once.
 //! - R7: the main thread leaves while a new thread, live in the table but
 //!   without an entry, would be chosen first; the signal still arrives.
@@ -32,7 +31,7 @@
 //!   the signal.
 use super::*;
 use crate::layer::signals::{self as api, SigAction};
-use rt::{Stack, abi::Policy, handle::Channel as Chan, upcall, wait::Waiter};
+use rt::{Stack, abi::Policy, handle::Channel as Chan, wait::Waiter};
 
 static STACK_A: Stack<16384> = Stack::new();
 static STACK_B: Stack<16384> = Stack::new();
@@ -192,10 +191,6 @@ extern "C" fn first(_: u64) -> ! {
             end_child(12);
         }
     });
-    if VARIANT.load(Ordering::SeqCst) == 5 {
-        // A program that ends its thread past the contract of `rt`.
-        upcall::set_exit_hook(None);
-    }
     sys::thread_exit()
 }
 
@@ -204,11 +199,9 @@ extern "C" fn second(_: u64) -> ! {
     let sleeper = Sleeper::new();
     tls::with_process(|| {
         ATTACHED.fetch_add(1, Ordering::SeqCst);
-        let probe = VARIANT.load(Ordering::SeqCst) == 5;
+        let collects = VARIANT.load(Ordering::SeqCst) == 5;
         if !sleeper.until(2000, || {
-            if probe {
-                // The probe build notices a router that ended without a
-                // handoff when the table is collected.
+            if collects {
                 abi::relibc::collect();
             }
             main_ended() && ended(&FIRST_ENDED)
