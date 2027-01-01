@@ -101,7 +101,7 @@ pub const BLOCK_SECTORS: u64 = (BLOCK / SECTOR) as u64;
 pub const FILES: usize = if cfg!(feature = "break-datafs-files-24") {
     24
 } else {
-    64
+    128
 };
 pub const DIRS: usize = 32;
 /// The longest name of one component, in bytes.

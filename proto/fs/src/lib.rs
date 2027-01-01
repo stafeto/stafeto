@@ -315,6 +315,9 @@ pub const EXCLUSIVE: u32 = 32;
 pub const TRUNCATE: u32 = 64;
 pub const APPEND: u32 = 128;
 pub const NO_FOLLOW: u32 = 256;
+/// O_SYNC or O_DSYNC, in an OPEN of the layer service: every write of the description the open
+/// makes is on the medium when it returns.
+pub const SYNC: u32 = 512;
 /// The third word of the reply to an OPEN of a random device.
 pub const RANDOM_DEVICE: u32 = 1;
 /// Commit, Finish and FinishedQuery encode a captured Random description in fd bit31.

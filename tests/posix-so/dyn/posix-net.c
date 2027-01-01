@@ -4335,6 +4335,335 @@ static void flood_fork(void)
 	REQUIRE(failed == 0);
 }
 
+/* ---------------------------------------------------------------- a flood of binds (#1848):
+ * user 1000 binds sockets with SO_REUSEPORT without a pause from several processes, each of
+ * which asks the process service whom the port is for. The image of this check has a network
+ * service that takes 50 ms to learn a right to a port. Beside the binds the superuser measures a call of that
+ * service that asks nobody, and binds a shared port itself. */
+enum { BINDERS = 4, BIND_SAMPLES = 100, BIND_LATE_US = 25000, BIND_LATE_MOST = BIND_SAMPLES / 20 };
+
+static void binder(int told, int refusals, int port)
+{
+	struct sockaddr_in a = at(LOOPBACK, port);
+	int one = 1, said = 0;
+	for (;;) {
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0)
+			_exit(2);
+		if (bind(fd, (struct sockaddr *)&a, sizeof a) == 0) {
+			if (!said++ && write(told, "b", 1) != 1)
+				_exit(3);
+		} else if (errno == ENOBUFS) {
+			/* A byte each, as many as the pipe takes. */
+			(void)!write(refusals, "e", 1);
+		} else {
+			printf("posix-net: bind-flood failed: a binder's bind errno %d\n", errno);
+			fflush(stdout);
+			_exit(4);
+		}
+		close(fd);
+	}
+}
+
+static int by_value(const void *a, const void *b)
+{
+	long long x = *(const long long *)a, y = *(const long long *)b;
+	return x < y ? -1 : x > y;
+}
+
+static void bind_flood(void)
+{
+	int up[2], refusals[2];
+	REQUIRE(pipe(up) == 0 && pipe(refusals) == 0);
+	nonblock(refusals[0]);
+	nonblock(refusals[1]);
+	pid_t children[BINDERS];
+	for (int i = 0; i < BINDERS; i++) {
+		children[i] = fork();
+		REQUIRE(children[i] >= 0);
+		if (children[i] == 0) {
+			close(up[0]);
+			if (setuid(1000) != 0)
+				_exit(3);
+			close(refusals[0]);
+			binder(up[1], refusals[1], 7600 + i);
+		}
+	}
+	close(up[1]);
+	/* A byte of each binder that has bound once. */
+	for (int i = 0; i < BINDERS; i++) {
+		char byte;
+		REQUIRE(read(up[0], &byte, 1) == 1);
+	}
+	close(up[0]);
+	int own = socket(AF_INET, SOCK_STREAM, 0);
+	REQUIRE(own >= 0);
+	static long long us[BIND_SAMPLES];
+	int late = 0;
+	for (int i = 0; i < BIND_SAMPLES; i++) {
+		struct timespec pause = { 0, 2000000 }, a, b;
+		nanosleep(&pause, NULL);
+		struct sockaddr_in name;
+		socklen_t len = sizeof name;
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		REQUIRE(getsockname(own, (struct sockaddr *)&name, &len) == 0);
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		us[i] = ((b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec)) / 1000;
+		late += us[i] > BIND_LATE_US;
+	}
+	/* The superuser binds a shared port beside the flood of one user. */
+	int one = 1;
+	struct sockaddr_in a = at(LOOPBACK, 7700);
+	REQUIRE(setsockopt(own, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) == 0);
+	REQUIRE(bind(own, (struct sockaddr *)&a, sizeof a) == 0);
+	close(own);
+	for (int i = 0; i < BINDERS; i++) {
+		int status = 0;
+		/* Each is alive still: a binder that met another error has ended. */
+		REQUIRE(waitpid(children[i], &status, WNOHANG) == 0);
+		REQUIRE(kill(children[i], SIGKILL) == 0);
+		REQUIRE(waitpid(children[i], &status, 0) == children[i] && WIFSIGNALED(status));
+	}
+	close(refusals[1]);
+	long refused = 0;
+	char said[256];
+	for (ssize_t got; (got = read(refusals[0], said, sizeof said)) > 0;)
+		refused += got;
+	close(refusals[0]);
+	printf("posix-net: bind-flood note: the binders met ENOBUFS %ld times\n", refused);
+	qsort(us, BIND_SAMPLES, sizeof us[0], by_value);
+	printf("posix-net: bind-flood note: getsockname beside the binds: median %lld us, p99 %lld us, most %lld us, %d of %d above %d us\n",
+	       us[BIND_SAMPLES / 2], us[BIND_SAMPLES * 99 / 100], us[BIND_SAMPLES - 1], late,
+	       BIND_SAMPLES, BIND_LATE_US);
+	fflush(stdout);
+	REQUIRE(late <= BIND_LATE_MOST);
+}
+
+/* The threads of `bind-repeat`, which bind one shared port at once: more than the places a
+ * user has among those that wait for the process service. */
+#define REPEATERS 16
+
+static pthread_barrier_t bind_gate;
+
+static void *repeat_binder(void *arg)
+{
+	struct sockaddr_in a = at(LOOPBACK, 7800);
+	int one = 1, fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0)
+		return (void *)1000;
+	pthread_barrier_wait(&bind_gate);
+	int error = bind(fd, (struct sockaddr *)&a, sizeof a) == 0 ? 0 : errno;
+	*(int *)arg = fd;
+	return (void *)(intptr_t)error;
+}
+
+struct waiting_bind {
+	int fd, error;
+};
+
+static void *bind_and_say(void *arg)
+{
+	struct waiting_bind *w = arg;
+	struct sockaddr_in a = at(LOOPBACK, 7801);
+	w->error = bind(w->fd, (struct sockaddr *)&a, sizeof a) == 0 ? 0 : errno;
+	return NULL;
+}
+
+static int shared_bind(int port)
+{
+	struct sockaddr_in a = at(LOOPBACK, port);
+	int one = 1, fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0)
+		return -1;
+	if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+		int error = errno;
+		close(fd);
+		errno = error;
+		return -1;
+	}
+	return fd;
+}
+
+/* The body of `bind-repeat`, run by user 1000. */
+static int bind_repeat_as_user(void)
+{
+	/* 16 threads bind one port at once: every bind succeeds. */
+	pthread_t threads[REPEATERS];
+	int fds[REPEATERS], failed = 0, first = 0;
+	if (pthread_barrier_init(&bind_gate, NULL, REPEATERS) != 0)
+		return 2;
+	for (int i = 0; i < REPEATERS; i++)
+		if (pthread_create(&threads[i], NULL, repeat_binder, &fds[i]) != 0)
+			return 3;
+	for (int i = 0; i < REPEATERS; i++) {
+		void *said;
+		if (pthread_join(threads[i], &said) != 0)
+			return 4;
+		if (said != NULL && failed++ == 0)
+			first = (int)(intptr_t)said;
+	}
+	printf("posix-net: bind-repeat note: %d of %d binds at once refused, the first with errno %d\n",
+	       failed, REPEATERS, first);
+	fflush(stdout);
+	if (failed != 0)
+		return 5;
+	for (int i = 0; i < REPEATERS; i++)
+		close(fds[i]);
+	/* A thread closes the socket while its bind waits: the port stays free. */
+	struct waiting_bind w = { socket(AF_INET, SOCK_STREAM, 0), 0 };
+	int one = 1;
+	if (w.fd < 0 || setsockopt(w.fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0)
+		return 6;
+	pthread_t binding;
+	struct timespec pause = { 0, 10000000 };
+	if (pthread_create(&binding, NULL, bind_and_say, &w) != 0)
+		return 7;
+	nanosleep(&pause, NULL);
+	if (close(w.fd) != 0 || pthread_join(binding, NULL) != 0)
+		return 8;
+	printf("posix-net: bind-repeat note: the bind of the closed socket said errno %d\n", w.error);
+	fflush(stdout);
+	int again = shared_bind(7801);
+	if (again < 0)
+		return 9;
+	close(again);
+	/* A process is killed while its bind waits: the port stays free. */
+	pid_t child = fork();
+	if (child < 0)
+		return 10;
+	if (child == 0) {
+		(void)shared_bind(7802);
+		_exit(0);
+	}
+	nanosleep(&pause, NULL);
+	int status = 0;
+	if (kill(child, SIGKILL) != 0 || waitpid(child, &status, 0) != child || !WIFSIGNALED(status))
+		return 11;
+	again = shared_bind(7802);
+	if (again < 0)
+		return 12;
+	close(again);
+	return 0;
+}
+
+static void bind_repeat(void)
+{
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		if (setuid(1000) != 0)
+			_exit(1);
+		_exit(bind_repeat_as_user());
+	}
+	int status = 0;
+	REQUIRE(waitpid(child, &status, 0) == child);
+	printf("posix-net: bind-repeat note: the child ended with status %d\n", status);
+	fflush(stdout);
+	REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* `bind-silent`, in an image whose netd never gets its session with the process service: a bind
+ * that has to ask it ends with an error. */
+static void bind_silent(void)
+{
+	struct timespec a, b;
+	alarm(30);
+	clock_gettime(CLOCK_MONOTONIC, &a);
+	int fd = shared_bind(7803);
+	int error = errno;
+	clock_gettime(CLOCK_MONOTONIC, &b);
+	alarm(0);
+	printf("posix-net: bind-silent note: the bind answered errno %d after %lld s\n", error,
+	       (long long)(b.tv_sec - a.tv_sec));
+	fflush(stdout);
+	REQUIRE(fd == -1 && error == EACCES);
+	REQUIRE(b.tv_sec - a.tv_sec < 20);
+}
+
+/* `bind-late`, in an image whose netd gets that session once a bind has waited its whole time:
+ * a second thread binds 2 s after the first, and its bind is answered when the session comes. */
+static void *bind_later(void *arg)
+{
+	sleep(2);
+	int fd = shared_bind(7805);
+	*(int *)arg = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	return NULL;
+}
+
+static void bind_late(void)
+{
+	alarm(30);
+	pthread_t second;
+	int later = -1;
+	REQUIRE(pthread_create(&second, NULL, bind_later, &later) == 0);
+	int fd = shared_bind(7804);
+	int error = errno;
+	REQUIRE(fd == -1 && error == EACCES);
+	REQUIRE(pthread_join(second, NULL) == 0);
+	printf("posix-net: bind-late note: the second bind answered errno %d\n", later);
+	fflush(stdout);
+	REQUIRE(later == 0);
+}
+
+/* `fork-stall`, in an image whose netd takes 300 ms to learn the identity of a CLONE: a second
+ * thread counts time while the first forks with a socket open. */
+static volatile int stall_stop;
+static long long stall_most_us;
+
+static long long now_us(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+
+static void *stall_watch(void *arg)
+{
+	(void)arg;
+	long long last = now_us();
+	pthread_barrier_wait(&bind_gate);
+	while (!stall_stop) {
+		long long at_now = now_us();
+		if (at_now - last > stall_most_us)
+			stall_most_us = at_now - last;
+		last = at_now;
+		struct timespec pause = { 0, 1000000 };
+		nanosleep(&pause, NULL);
+	}
+	return NULL;
+}
+
+static void fork_stall(void)
+{
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	REQUIRE(fd >= 0);
+	pthread_t watch;
+	REQUIRE(pthread_barrier_init(&bind_gate, NULL, 2) == 0);
+	REQUIRE(pthread_create(&watch, NULL, stall_watch, NULL) == 0);
+	pthread_barrier_wait(&bind_gate);
+	struct timespec pause = { 0, 20000000 };
+	nanosleep(&pause, NULL);
+	pid_t child = fork();
+	int error = child < 0 ? errno : 0;
+	if (child == 0)
+		_exit(0);
+	nanosleep(&pause, NULL);
+	stall_stop = 1;
+	REQUIRE(pthread_join(watch, NULL) == 0);
+	if (child > 0) {
+		int status = 0;
+		REQUIRE(waitpid(child, &status, 0) == child);
+	}
+	printf("posix-net: fork-stall note: the fork said errno %d, the other thread stood %lld us at the most\n",
+	       error, stall_most_us);
+	fflush(stdout);
+	REQUIRE(error == 0 || error == EAGAIN);
+	REQUIRE(stall_most_us <= 100000);
+	close(fd);
+}
+
 /* Checks that run alone, in a process that has made no socket yet (named on the line). */
 static const struct {
 	const char *name;
@@ -4342,6 +4671,11 @@ static const struct {
 } SOLO[] = {
 	{ "instances", instances },
 	{ "flood-fork", flood_fork },
+	{ "bind-flood", bind_flood },
+	{ "bind-repeat", bind_repeat },
+	{ "bind-silent", bind_silent },
+	{ "bind-late", bind_late },
+	{ "fork-stall", fork_stall },
 };
 
 /* xtask takes each limit from the ABI or the service that owns it. */

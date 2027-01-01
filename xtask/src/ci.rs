@@ -41,7 +41,7 @@ pub mod shares;
 pub mod weights;
 
 /// Groups of the guest probes, balanced by expected time.
-const GUEST_GROUPS: usize = 6;
+const GUEST_GROUPS: usize = 7;
 const NET_GROUPS: usize = 2;
 /// Whether a probe is one of the long boots of a cold walk, which have the group `layer-walk`.
 fn is_walk(name: &str) -> bool {
@@ -475,7 +475,7 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 32] = [
+const NET_NAMED: [&str; 33] = [
     "debug-probe ends",
     "debug-probe lldb",
     "debug-probe refusals",
@@ -496,6 +496,7 @@ const NET_NAMED: [&str; 32] = [
     "fast-nginx-crash",
     "fast-nginx-steps",
     "nginx-probe cache",
+    "nginx-probe cache files",
     "nginx-probe cache break",
     "fast-scale",
     "fast-scale limit",
@@ -852,7 +853,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-cut squash", 242),
     ("layer-cut remove", 182),
     ("layer-cut copy", 217),
-    ("layer-cut breaks", 47),
+    ("layer-cut sync", 20),
+    ("layer-cut breaks", 67),
     ("layer-posix ash", 20),
     ("layer-posix script", 36),
     ("layer-posix script breaks", 30),
@@ -952,6 +954,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("efi EFI_EL2", 17),
     ("fast-nginx-steps", 40),
     ("nginx-probe cache", 75),
+    ("nginx-probe cache files", 200),
     ("nginx-probe cache break", 77),
     ("fast-switch-steps", 29),
     ("fast-switch-share", 13),
@@ -1036,6 +1039,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-net stale-asks break", 30),
     ("posix-net moved-asks break", 30),
     ("posix-net flood-fork smp 4", 30),
+    ("posix-net bind-flood", 60),
+    ("posix-net bind-flood break", 150),
     ("posix-random-rejoin-steps", 36),
     ("power button seen break", 21),
     ("random breaks", 37),
@@ -3315,6 +3320,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     lines.extend(retry_summary(&retries, &quarantined_so_far(), &flakes));
     lines.extend(crate::loader_watch::new_boot_summary());
+    lines.extend(crate::loader_watch::repeats_summary());
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
     println!("{text}");
@@ -3482,6 +3488,7 @@ mod tests {
                 "fast-nginx-crash",
                 "fast-nginx-steps",
                 "nginx-probe cache",
+                "nginx-probe cache files",
                 "nginx-probe cache break",
                 "fast-scale",
                 "fast-scale limit",

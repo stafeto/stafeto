@@ -32,6 +32,8 @@ pub const IDC_MN: usize = 24;
 pub const IDC_FR: usize = 64;
 pub const IDC_MDTS: usize = 77;
 pub const IDC_VER: usize = 80;
+/// RTD3 Entry Latency, microseconds.
+pub const IDC_RTD3E: usize = 88;
 pub const IDC_NN: usize = 516;
 pub const IDC_VWC: usize = 525;
 /// The vendor specific area: EBS puts the name of the block device here.

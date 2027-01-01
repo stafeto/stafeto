@@ -1952,7 +1952,7 @@ Transfer/sec:    207.52MB
             "output_buffers 2 32k;",
             "sendfile off;",
             "tcp_nodelay on;",
-            "open_file_cache max=1000 inactive=60s;",
+            "open_file_cache max=10 inactive=10s;",
         ] {
             assert!(host.contains(kept), "{kept}");
         }

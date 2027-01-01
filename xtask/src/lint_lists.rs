@@ -4,6 +4,16 @@
 //! What `ci_lints` checks the services and their probes with: the packages of one clippy command
 //! and the features of it.
 
+/// The features of the EFI loader `ci_lints` checks it with beside its plain build: the injected
+/// time-outs of `cargo xtask efi-breaks` and the break of the repeats after them.
+pub const EFI_LOADER_LINT_FEATURES: &[&str] = &[
+    "probe-time-out-once",
+    "probe-time-out-stays",
+    "probe-reconnect-fails-once",
+    "probe-reconnect-fails-stays",
+    "break-no-read-repeat",
+];
+
 /// The packages `ci_lints` checks as one command with `SERVICE_LINT_FEATURES`.
 pub const SERVICE_LINT_PACKAGES: &[&str] = &[
     "proto-init",
@@ -166,6 +176,13 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-msix-not-opened",
     "netd/break-idle-no-fence",
     "netd/break-net-clone-share",
+    "netd/break-net-bind-vouch",
+    "netd/probe-slow-vouch",
+    "netd/probe-no-notary",
+    "netd/probe-slow-clone-vouch",
+    "netd/break-net-silent-wait",
+    "netd/probe-late-notary",
+    "netd/break-net-silent-forgets-all",
     "netd/break-net-stale-asks",
     "netd/break-net-moved-asks",
     "netd/break-gem-no-held",
@@ -224,6 +241,9 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-proc-dot-dot",
     "posix-abi/break-proc-access",
     "posix-abi/break-proc-leaving",
+    "posix-abi/break-adopt-unbound",
+    "posix-abi/break-bind-no-repeat",
+    "posix-abi/break-fork-threads-full-wait",
     "posix-abi/break-layer-proc-link",
     "ramfs/break-ramfs-proc-link",
     "posix-abi/rtbench",
@@ -289,6 +309,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/probe-disk-crash-stop",
     "datafsd/break-datafs-connect-first",
     "datafsd/break-datafs-clone-share",
+    "datafsd/break-datafs-open-share",
     "pkgd/steps",
     "pkgd/crash",
     "pkgd/no-ready",
@@ -301,6 +322,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/steps",
     "layerd/probe-restart",
     "layerd/hold-lines",
+    "layerd/break-layerd-sync",
     "layerd/break-layerd-hasher-below-programs",
     "layerd/probe-line-pile",
     "layerd/break-layerd-lines-in-one-step",
@@ -377,7 +399,13 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-walk-whole-tree",
     "datafsd/break-datafs-walk-unsynced",
     "datafsd/break-datafs-close-unsynced",
+    "datafsd/break-datafs-close-answer",
     "init/break-init-skip-silent",
+    "init/break-init-shutdown-fixed",
+    "init/break-init-shutdown-unbounded",
+    "init/break-init-gone-waits",
+    "init/break-init-cfs-named",
+    "init/break-init-shutdown-short",
     "init/break-init-debt-dropped",
     "nvme-blk/break-nvme-reset-forgets",
     "nvme-blk/break-nvme-told-still-owed",
@@ -385,6 +413,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "nvme-blk/probe-cache-unready",
     "nvme-blk/probe-cache-crash",
     "nvme-blk/probe-cache-down",
+    "nvme-blk/probe-named-shutdown",
+    "nvme-blk/break-nvme-shutdown-unsaid",
     "nvme-blk/break-nvme-told-before-heard",
     "nvme-blk/break-nvme-carried-needs-cache",
     "nvme-blk/break-nvme-vwc-kept",

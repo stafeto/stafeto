@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The identity a CLONE is counted for (#1837): what the process service
-//! vouched for, and who may wait in the queue of the thread that asks it.
+//! The identity a CLONE is counted for (#1837) and a right to a port is
+//! checked by (#1848): what the process service vouched for, and who may wait
+//! in the queue of the thread that asks it.
 //! The queue is in `roots.rs`; the rule of its places and the states of one
 //! are here.
 
@@ -134,6 +135,8 @@ pub const ASKS_OF_A_USER: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Who {
     pub uid: u32,
+    /// The effective user ID, which the right to a port goes by.
+    pub euid: u32,
     pub index: u32,
     pub generation: u64,
     /// The identity is a loader's: it serves one request.
@@ -147,16 +150,24 @@ pub struct Waiting {
     pub instance: u8,
     pub label: u64,
     pub charged: u32,
+    /// A CLONE: its client repeats it, so a session holds one place for it. A
+    /// request that waits for its reply (a bind) holds one for each thread
+    /// that is in it.
+    pub once: bool,
 }
 
 /// Whether the session `asking` may take a place of the queue beside
-/// `waiting`: one request of a session at a time, `ASKS_OF_A_USER` of the
+/// `waiting`: one CLONE of a session at a time, `ASKS_OF_A_USER` of the
 /// sessions charged to one user, and the last `ASKS_FOR_ROOT` places for the
 /// sessions charged to user 0 or to none.
 pub fn may_wait(waiting: impl Iterator<Item = Waiting>, asking: Waiting) -> bool {
     let (mut all, mut users, mut same) = (0, 0, 0);
     for other in waiting {
-        if other.instance == asking.instance && other.label == asking.label {
+        if other.once
+            && asking.once
+            && other.instance == asking.instance
+            && other.label == asking.label
+        {
             return false;
         }
         all += 1;
@@ -178,7 +189,21 @@ mod tests {
             instance: 0,
             label,
             charged,
+            once: true,
         }
+    }
+
+    #[test]
+    fn a_session_may_wait_in_two_binds_within_the_share_of_its_user() {
+        let bind = |label, charged| Waiting {
+            once: false,
+            ..session(label, charged)
+        };
+        assert!(may_wait([bind(1, 1000)].into_iter(), bind(1, 1000)));
+        assert!(may_wait([session(1, 1000)].into_iter(), bind(1, 1000)));
+        assert!(may_wait([bind(1, 1000)].into_iter(), session(1, 1000)));
+        let four = [1, 1, 1, 1].map(|l| bind(l, 1000));
+        assert!(!may_wait(four.into_iter(), bind(1, 1000)));
     }
 
     #[test]

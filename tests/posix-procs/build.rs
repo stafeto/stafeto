@@ -15,6 +15,7 @@ fn run(cmd: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=procs.c");
+    println!("cargo:rerun-if-changed=globs.c");
     println!("cargo:rerun-if-changed=free.c");
     println!("cargo:rerun-if-changed=math.c");
     println!("cargo:rerun-if-changed=fifo.c");
@@ -85,6 +86,11 @@ fn main() {
     let mut compiler = Command::new(tools.join("clang"));
     if math {
         compiler.args(["-frounding-math", "-ffp-contract=off"]);
+    }
+    // Process 0 of the names volley pays for every page of the steps image and runs near its
+    // quota: the unwind tables of procs.c, which nothing reads, stay out of that image.
+    if env::var_os("CARGO_FEATURE_CHANGE_STEPS").is_some() {
+        compiler.args(["-fno-unwind-tables", "-fno-asynchronous-unwind-tables"]);
     }
     run(compiler
         .arg(format!(
@@ -202,6 +208,8 @@ fn main() {
                 "image-gates.c"
             } else if env::var_os("CARGO_FEATURE_AUTH_PROBE").is_some() {
                 "cleanup.c"
+            } else if env::var_os("CARGO_FEATURE_GLOB_PROBE").is_some() {
+                "globs.c"
             } else if env::var_os("CARGO_FEATURE_FILES").is_some() {
                 "files.c"
             } else {

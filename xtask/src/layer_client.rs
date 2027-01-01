@@ -29,12 +29,16 @@ pub fn lists(nm: &str) -> bool {
 /// The modules whose symbols are the layer client in a program: the client of the layer service, the
 /// data client under it with the window of its large calls, and the parts of the protocol crates that
 /// they carry.
-const CLIENT_MODULES: [&str; 8] = [
+const CLIENT_MODULES: [&str; 10] = [
     "posix_abi::layer::",
     "posix_abi::data::",
     "posix_abi::datawin::",
     "posix_fs::layer",
     "posix_fs::data",
+    // The marks of written files: free functions, and methods, which `llvm-nm -C` writes with
+    // the type in angle brackets.
+    "posix_fs::written",
+    "<posix_fs::written::",
     "proto_fs::names",
     "proto_data",
     "proto_layer",
@@ -129,8 +133,9 @@ mod tests {
                   0000000000000100 0000000000009488 d posix_abi::layer::DIRS\n\
                   0000000000000200 0000000000004288 d posix_abi::data::LISTINGS\n\
                   0000000000000300 0000000000000100 t posix_abi::sockets::send\n\
-                  0000000000000400 0000000000000010 t posix_fs::layer::Listing::new\n";
-        assert_eq!(client_bytes(nm), 0x9488 + 0x4288 + 0x10);
+                  0000000000000400 0000000000000010 t posix_fs::layer::Listing::new\n\
+                  0000000000000500 0000000000000001 t <posix_fs::written::Written>::wrote\n";
+        assert_eq!(client_bytes(nm), 0x9488 + 0x4288 + 0x10 + 1);
         assert_eq!(client_pages(nm), 14);
         assert_eq!(client_bytes(""), 0);
         assert_eq!(client_bytes("garbage\n"), 0);

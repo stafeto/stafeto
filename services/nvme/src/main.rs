@@ -475,6 +475,16 @@ fn main(_: u64) -> u64 {
     let Some(found) = controller.info().copied() else {
         return NO_DEVICE;
     };
+    // The time the controller names for its shutdown, which init reads when it stops the device.
+    let named_us = if cfg!(feature = "break-nvme-shutdown-unsaid") {
+        0
+    } else if cfg!(feature = "probe-named-shutdown") {
+        8_000_000
+    } else {
+        found.rtd3e_us
+    };
+    // SAFETY: the word lies beside the debt's word, in a page the library leaves alone.
+    unsafe { rt::mmio::write32(NVME_AT + cache_debt::SHUTDOWN_US_AT, named_us) };
     // What an earlier instance left, which init seeded in the queues' object.
     // SAFETY: the word lies in the object mapped at NVME_AT, in a page the library leaves alone
     // (`nvme::OWNER_AT`); init wrote it before this service ran.

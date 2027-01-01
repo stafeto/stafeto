@@ -571,9 +571,12 @@ mod served {
             t.call(2, 0, |w| p::clone_more(birth, &[other], w)),
             Err(p::code(p::BAD_HANDLE))
         );
+        for more in held[crate::server::CLONE_MAX..].chunks(crate::server::CLONE_MAX) {
+            t.call(1, 0, |w| p::clone_more(birth, more, w)).unwrap();
+        }
         t.close(1, held[0]).unwrap();
         assert!(t.try_open(1, b"/more", RW).is_ok());
-        // The child holds all six still: it cannot open one either.
+        // The child holds them all still: it cannot open one either.
         assert_eq!(
             t.try_open(500, b"/child", RW),
             Err(p::code(p::TOO_MANY_OPEN))

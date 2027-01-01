@@ -2576,6 +2576,7 @@ pub const IMAGES: &[&str] = &[
     "boot-nginx-probe-steps.img",
     "boot-nginx-cache.img",
     "boot-nginx-cache-off.img",
+    "boot-nginx-cache-files-24.img",
     "boot-nginx-bench.img",
     "boot-nginx-bench-nobuf.img",
     "boot-nginx-bench-vz.img",
@@ -2665,6 +2666,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-sync.img",
     "boot-posix-math.img",
     "boot-posix-park.img",
+    "boot-posix-glob.img",
     "boot-posix-fifo.img",
     "boot-posix-fifo-steps.img",
     "boot-posix-fifo-break.img",
@@ -3594,6 +3596,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-sync.img"
         | "boot-posix-math.img"
         | "boot-posix-park.img"
+        | "boot-posix-glob.img"
         | "boot-posix-fifo.img"
         | "boot-posix-fifo-steps.img"
         | "boot-posix-fifo-break.img"
@@ -5093,6 +5096,7 @@ mod tests {
                 "boot-nginx-probe-steps.img" => crate::nginx_probe::steps_programs(),
                 "boot-nginx-cache.img" => crate::nginx_cache::programs(false),
                 "boot-nginx-cache-off.img" => crate::nginx_cache::programs(true),
+                "boot-nginx-cache-files-24.img" => crate::nginx_cache::files_break_programs(),
                 "boot-nginx-bench.img" | "boot-nginx-bench-nobuf.img" => {
                     crate::nginx_bench::programs(false)
                 }
@@ -5133,6 +5137,7 @@ mod tests {
                 "boot-sched-recipe-break.img" => &crate::SCHED_RECIPE_BREAK_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
+                "boot-posix-glob.img" => &crate::POSIX_GLOB_PROGRAMS,
                 "boot-posix-fifo.img" => &crate::POSIX_FIFO_PROGRAMS,
                 "boot-posix-fifo-steps.img" => &crate::POSIX_FIFO_STEPS_PROGRAMS,
                 "boot-posix-fifo-break.img" => &crate::POSIX_FIFO_BREAK_PROGRAMS,

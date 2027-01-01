@@ -7242,6 +7242,10 @@ int main(int argc, char **argv) {
     }
 #endif
     if (argc > 1) return role(argv[1]);
+    /* The steps image starts this program by a role (`steps`, `bounds-fill`). The stages below
+     * stay out of its binary: process 0 of the names volley pays for every page of the image,
+     * and it runs near its quota (#1870). */
+    if (CHANGE_STEPS) return 2;
     if (JOB_CONTROL_PROBE) {
         pid_t child = -1;
         expect("spawn job-control probe", spawn(&child, "jobcontrol", NULL, NULL), 0);

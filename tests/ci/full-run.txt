@@ -491,6 +491,7 @@ lane 0: layer-cut rollback
 lane 0: layer-cut squash
 lane 0: layer-cut remove
 lane 0: layer-cut copy
+lane 0: layer-cut sync
 lane 0: layer-cut breaks
 lane 0: layer-posix ash
 lane 0: layer-posix script
@@ -594,6 +595,8 @@ lane 0: posix-net clone-share break
 lane 0: posix-net stale-asks break
 lane 0: posix-net moved-asks break
 lane 0: posix-net flood-fork smp 4
+lane 0: posix-net bind-flood
+lane 0: posix-net bind-flood break
 lane 0: fstack-probe
 lane 0: fast-probe
 lane 0: fast-probe break-look
@@ -604,6 +607,7 @@ lane 0: fast-nginx
 lane 0: fast-nginx-crash
 lane 0: fast-nginx-steps
 lane 0: nginx-probe cache
+lane 0: nginx-probe cache files
 lane 0: nginx-probe cache break
 lane 1: fast-scale
 lane 1: fast-scale limit

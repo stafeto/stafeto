@@ -893,7 +893,7 @@ mod tests {
     /// network and the budgets.
     #[test]
     fn a_run_takes_the_retries_of_its_groups() {
-        assert_eq!(retry_limit(&all_areas()), MAX_RETRIES * 11);
+        assert_eq!(retry_limit(&all_areas()), MAX_RETRIES * 12);
         assert_eq!(retry_limit(&["host".to_owned()]), MAX_RETRIES);
     }
 

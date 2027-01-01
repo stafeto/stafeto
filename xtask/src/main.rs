@@ -1128,6 +1128,12 @@ const POSIX_MATH_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["math-probe"];
     programs
 };
+/// The probe of glob() (globs.c), a program of its own.
+const POSIX_GLOB_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["glob-probe"];
+    programs
+};
 const POSIX_PARK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5].3 = &["park-probe"];
@@ -1582,7 +1588,8 @@ const SHELL_SERVICES_LAST: [ImageProgram; 4] = [
     (
         "ash-launcher",
         "ash-launcher",
-        POSIX_STACK_SIZE,
+        // Above the static bound of posix_spawn, 71,600 bytes (`cargo xtask start-stack`).
+        128 * 1024,
         &["interactive"],
     ),
     ("tty", "tty", TTY_STACK_SIZE, &[]),
@@ -4112,6 +4119,8 @@ commands:
                            section, under a fork
   posix-procs cwd-break    the probe on a layer that takes no directory of /proc for
                            fchdir and no .. out of one (must be caught)
+  posix-procs glob-break   relibc's glob that reads the directories above a pattern, needs
+                           STAFETO_RELIBC_LOCAL (must be caught)
   posix-procs users        the share of one user of the process service beside the
                            superuser, on a pool past its records (2 GiB)
   posix-procs user-records-break | user-loaders-break | user-loaders-each-break
@@ -4508,6 +4517,8 @@ commands:
   start-stack          check the direct call paths of spawn, exec and fork
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
   posix-net clone-share-smp   the users' shares of netd's clones on two CPUs
+  posix-net bind-flood        the network measured beside a flood of slow binds
+  posix-net bind-flood-break  netd waiting for the process service at a bind: it must fail
   posix-net clone-share-break netd with no share of a user: `clone-share` must fail
   posix-net stale-asks-break  netd keeps unread answers: `stale-asks` must fail
   posix-net moved-asks        sessions that keep asking with moved credentials do not stop a fork
@@ -4583,7 +4594,7 @@ commands:
   layer-reads the reads of the device the build of the layer index takes on the volume of the scale probe, in memory (the host cost of a build; the gate is 5,000)
   layer-steps run the steps of the layer service at the scale of its limits under -icount on one CPU (a volume of 8,192 names in the live layer: a chain of 246 directories with a file at its end, a path of 253 components, a merged listing of 1,024 names): the probe passes and no step of the service is over 0.9 B, while a lower file of 64 MiB is copied up meanwhile (the reads of the copy in the RAM file service are under the gate too); with the argument breaks [FEATURE]: the service that walks the whole layer in one step, the one that copies in its own step and the one that hashes the seal of a layer in its own step (or the one named), which the gate must fail
   layer-cut copy [N] the power cut during a copy up and between the steps of the rename of a lower file: the layer service built with the feature probe-cut stops at each of six points (the file in work/ made, its first cell written, the file whole and closed, the copy renamed into the layer, the old name of the rename marked, the volume with the new name) and the machine is killed on the line; the same disk is started again and a probe must find the copied file whole with the lower attributes, the renamed file under the old name or the new and never both and never torn, the cut rename done again, and work/ cleared at the start (held where the cut left a file in it); with the argument breaks: the layer service that makes the copy at its final name, which the probe after a cut in the middle of the copy must catch
-  layer-cut seal [N] the power cut during the seal of a frozen layer: the layer service built with the feature probe-cut stops in the middle of the seal (point 7: the second file of the layer is hashed) and between the renames of the MANIFEST and INODES and the COMPOSITION that says the layer is sealed (point 8) and the machine is killed on the line; the same disk is started again and the layer must end sealed with the root the host computed with code of its own for the same files, and work/ must be empty
+  layer-cut sync   the power cut after writes with O_SYNC to files of the layer of the user (a new file, a lower file copied up, an upper file, a file given the flag by fcntl): the machine is killed once the writes have returned, the same disk is started again and each file must hold its write, which shows that the write left the data file service and reached the disk of the machine (the cache of the host survives the end of QEMU); `layer-cut breaks` also boots the layer service that drops O_SYNC\n  layer-cut seal [N] the power cut during the seal of a frozen layer: the layer service built with the feature probe-cut stops in the middle of the seal (point 7: the second file of the layer is hashed) and between the renames of the MANIFEST and INODES and the COMPOSITION that says the layer is sealed (point 8) and the machine is killed on the line; the same disk is started again and the layer must end sealed with the root the host computed with code of its own for the same files, and work/ must be empty
   layer-cut freeze|rollback|squash|remove [N] the power cut during an operation on the layers: the layer service built with the feature probe-cut stops at a point of the write of COMPOSITION (written and synced, renamed), of the list of a squash, of its moves or of the removal of the files of a layer, and the machine is killed on the line; the same disk is started again and the names must be one of the two views whole (before the operation or after it), the operation must end by itself, and no line of COMPOSITION may say squash or removing and work/ must be empty
   layer-tamper [breaks] the check and the start from the MANIFEST of a sealed layer, on a disk the host changes between three boots: one byte of a file of the second layer (the check names the file, LIST shows the layer damaged, the root stays) and one byte of its MANIFEST (the start raises the root, STATUS says degraded, the names of that layer are gone and the layer below reads the same); with the argument breaks: the service whose check skips the sums, which the probe must catch
   layer-restart run the probe of the restarts of the layer service and the data file service (the layer service ends on an OPEN of /.die and after the data file service ended, both come back: the old session is dead, a description of the old instance answers STALE, a file the data file service holds is read on, a new session lists and reads as before); with the argument breaks: the layer service whose instances all carry one epoch, which the probe must fail
@@ -5062,7 +5073,11 @@ fn main() {
         Some("posix-sync") => posix_sync_probe(),
         Some("layer-names") => layer_c_names(),
         Some("coverage") => coverage::run(&args[1..]),
-        Some("relibc-hello") => relibc_hello_probe(),
+        Some("relibc-hello") => match &args[1..] {
+            [] => relibc_hello_probe(),
+            [smp] if smp == "smp" => qemu::on_cpus(SMP_CPUS, relibc_hello_probe),
+            _ => Err("usage: relibc-hello [smp]".to_owned()),
+        },
         Some("posix-files") if args.len() > 1 => libc_test::run_suite(&args[1..], true),
         Some("posix-files") => posix_files_probe(),
         Some("ramfs-cleanup") => ramfs_cleanup_probe(),
@@ -5091,6 +5106,9 @@ fn main() {
         Some("posix-procs") => {
             let named = std::env::var("STAFETO_MACHINE").ok();
             qemu::machine(named.as_ref()).and_then(|machine| {
+                if args[1..] == ["glob-break"] {
+                    return posix_procs_glob_break(machine);
+                }
                 if args[1..] == ["cwd-break"] {
                     return posix_procs_cwd_break(machine);
                 }
@@ -9861,7 +9879,7 @@ fn relibc_hello_probe() -> Result<(), String> {
     // stand in front of it.
     qemu::expect_line_end(
         &outcome,
-        "end_badly: hello.c:464: Assertion `how == NULL` failed.",
+        "end_badly: hello.c:566: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
     Ok(())
@@ -11881,7 +11899,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-wait-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-wait-break | user-pool-break | cwd-break | glob-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -12081,6 +12099,50 @@ fn posix_procs_share_caught(
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed
+}
+
+/// The second boot of `cargo xtask posix-procs`: glob() below directories a user may search and
+/// not read (#1870).
+fn posix_procs_glob(machine: &qemu::Machine) -> Result<(), String> {
+    let kernel = probe_kernel(&POSIX_GLOB_PROGRAMS)?;
+    let image = build_boot_image("boot-posix-glob.img", &POSIX_GLOB_PROGRAMS, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let outcome = run_until(
+        cmd,
+        PROCS_TIMEOUT,
+        Some("init: posix-procs ended:"),
+        &kernel.elf,
+    )?;
+    for marker in [
+        "posix-procs: glob through directories to search",
+        "init: posix-procs ended: exit code 0, not restarted",
+    ] {
+        qemu::expect_marker(&outcome, marker)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask posix-procs glob-break`: relibc's glob reads the directory above every component
+/// (`break-glob-reads-parents`, a local clone, #1870), and a user's pattern below a directory of
+/// mode 0711 matches nothing.
+fn posix_procs_glob_break(machine: &qemu::Machine) -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
+        return Err("posix-procs glob-break needs STAFETO_RELIBC_LOCAL".to_owned());
+    }
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-glob-reads-parents") };
+    let caught = posix_procs_share_caught(
+        machine,
+        &POSIX_GLOB_PROGRAMS,
+        "boot-posix-glob.img",
+        &["posix-procs: glob of /tmp/g/search/open/*.txt, flags 0, gave "],
+    );
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
+    caught?;
+    println!("posix-procs glob-break: break-glob-reads-parents is caught");
+    Ok(())
 }
 
 /// `cargo xtask posix-procs cwd-break`: the probe's checks of the current directory below /proc
@@ -12377,7 +12439,8 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
             outcome.status
         );
         verdict
-    })
+    })?;
+    posix_procs_glob(machine)
 }
 
 // Scoped host contention for #979. Dropping the senders stops every
@@ -14022,6 +14085,10 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// With the rows of the places of a user (#718) it is 607, measured with `process-steps 7` and
 /// `grid` in the full run of batch 140 (`process-steps 4` gives 606). 612 leaves five pages for
 /// the next rows of the probe, and 28 of the quota of 640 stay above it.
+/// With glob() in a program of its own (#1870), and the stages of `main` and the unwind tables of
+/// procs.c left out of the steps build, it is 590, measured with `process-steps 4`. The tighter
+/// line is the one before the eighth thread of the names volley: the parent may hold 625 pages
+/// there and holds 607.
 const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
@@ -17644,6 +17711,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-cut copy", || {
             layer_posix::cut(&["copy".to_owned()], &qemu::VIRT)
         }),
+        job("layer-cut sync", || {
+            layer_posix::cut(&["sync".to_owned()], &qemu::VIRT)
+        }),
         job("layer-cut breaks", || {
             layer_posix::cut(&["breaks".to_owned()], &qemu::VIRT)
         }),
@@ -17987,6 +18057,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // A second user forks beside a flood of the process service, whose budget (#1825) netd's
         // question about the user goes through.
         job("posix-net flood-fork smp 4", posix_net::flood_fork_smp),
+        job("posix-net bind-flood", posix_net::bind_flood),
+        job("posix-net bind-flood break", posix_net::bind_flood_break),
         // The TCP/IP stack of FreeBSD 15 (F-Stack) in a process, on its own
         // loopback: 16 MiB, 1 000 connections, its clock. Also in the group
         // `net`.
@@ -18038,6 +18110,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // of the data file service), the same page from the RAM files as the row of reference. With
         // the service built to leave the cache unused the probe must see 2 or more reads a request.
         job("nginx-probe cache", || nginx_cache::command(&[])),
+        job("nginx-probe cache files", || {
+            nginx_cache::command(&["files".to_owned()])
+        }),
         job("nginx-probe cache break", || {
             nginx_cache::command(&["break".to_owned()])
         }),
@@ -20383,7 +20458,8 @@ fn check_its_segment(machine: &str, lines: &[String]) -> Result<(), String> {
 /// rest under an eighth, and at most twice.
 const WINDOW_TURNS: core::ops::RangeInclusive<u64> = 78..=312;
 
-/// The window line of a run of the test init under -icount.
+/// The window line of a run of the test init under -icount, where the first run of the loop
+/// must measure.
 fn check_upcall_window(machine: &str, lines: &[String]) -> Result<(), String> {
     let line = lines
         .iter()
@@ -20396,10 +20472,11 @@ fn check_upcall_window(machine: &str, lines: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("the upcall window line {line:?} has no {name}"))
     };
     let (gaps, least, most) = (row("gaps=")?, row("least=")?, row("greatest=")?);
+    let runs = row("runs=")?;
     println!("upcall window on {machine}: {line}, bounds {WINDOW_TURNS:?}");
-    if gaps < 20 || !WINDOW_TURNS.contains(&least) || !WINDOW_TURNS.contains(&most) {
+    if runs != 1 || gaps < 20 || !WINDOW_TURNS.contains(&least) || !WINDOW_TURNS.contains(&most) {
         return Err(format!(
-            "upcall window: {line:?} is out of bounds: 20 gaps of {WINDOW_TURNS:?} turns"
+            "upcall window: {line:?} is out of bounds: 20 gaps of {WINDOW_TURNS:?} turns in one run"
         ));
     }
     Ok(())
@@ -22457,6 +22534,12 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.lint(
+        cargo()
+            .args(["clippy", "--package", "efi-loader", "--features"])
+            .arg(lint_lists::EFI_LOADER_LINT_FEATURES.join(","))
+            .args(["--target", "aarch64-unknown-uefi", "--", "-D", "warnings"]),
+    );
     // The kernel's code: every unsafe block says why it is sound.
     failed.lint(cargo().args([
         "clippy",

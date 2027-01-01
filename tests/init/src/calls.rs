@@ -1302,7 +1302,11 @@ fn loops_split_the_time() -> Result<(bool, bool), &'static str> {
     // The loops are compared by the kernel time per tick of the counter
     // they ran (a loop of calls overshoots its 4 ms by up to a batch, more
     // on a slow host): the share of the loop of calls that stay on the CPU
-    // is above 1/16, and 50 times the share of the loop with no call. Most
+    // is above 1/64, and 10 times the share of the loop with no call. The
+    // way into the kernel and out of it is outside the stamps, and on a host
+    // with three times more work than CPUs it left a share of 1/50 to 1/26,
+    // 40 to 126 times that of the loop with no call. A kernel that drops the
+    // calls leaves both loops with one share. Most
     // of a yield is its switch, which is the system's, and the cost of a
     // switch beside the cost of an entry is the host's: the loop of yields
     // grew 2 to 15 per cent of its ticks on the runners of ci. Its share is
@@ -1312,7 +1316,7 @@ fn loops_split_the_time() -> Result<(bool, bool), &'static str> {
     let (spin_share, call_share) = (spin_kernel * call_elapsed, call_kernel * spin_elapsed);
     let yield_share = yield_kernel * spin_elapsed;
     let spin_share_y = spin_kernel * yield_elapsed;
-    let calls_grew = call_kernel * 16 > call_elapsed && call_share > 50 * spin_share;
+    let calls_grew = call_kernel * 64 > call_elapsed && call_share > 10 * spin_share;
     let yields_grew = yield_share > 10 * spin_share_y;
     if !(calls_grew && yields_grew) {
         println!(

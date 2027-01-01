@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include <aio.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <assert.h>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -266,12 +267,92 @@ static int memory_streams(void) {
 static volatile int aio_told;
 static void aio_tell(union sigval value) { aio_told = (int)(intptr_t)value.sival_ptr; }
 
+static atomic_int aio_notices;
+static void aio_count(union sigval value) {
+    (void)value;
+    atomic_fetch_add(&aio_notices, 1);
+}
+
+/* Waits up to 2 s for the notices of `count` requests. */
+static int wait_notices(int count) {
+    for (int i = 0; i < 2000 && atomic_load(&aio_notices) < count; i++) {
+        struct timespec nap = {0, 1000000};
+        nanosleep(&nap, NULL);
+    }
+    int came = atomic_load(&aio_notices);
+    if (came != count)
+        printf("relibc-hello: %d of %d notices came\n", came, count);
+    return came == count;
+}
+
+#define AIO_QUEUED 100
+#define AIO_TOLD 12 /* on one CPU the threads of 16 notices fill the quota of the program */
+struct aio_watch {
+    int fd;
+    struct aiocb *first, *last;
+    int answer, error;
+};
+
+/* Waits for the end of the first cancelled request and asks for the last one at once. */
+static void *aio_watcher(void *arg) {
+    struct aio_watch *watch = arg;
+    while (aio_error(watch->first) == EINPROGRESS)
+        sched_yield();
+    watch->answer = aio_cancel(watch->fd, watch->last);
+    watch->error = aio_error(watch->last);
+    return NULL;
+}
+
 static int wait_aio(struct aiocb *cb) {
     for (int i = 0; i < 2000 && aio_error(cb) == EINPROGRESS; i++) {
         struct timespec nap = {0, 1000000};
         nanosleep(&nap, NULL);
     }
     return aio_error(cb);
+}
+
+/* aio_cancel of a whole descriptor ends its queued requests in one step: a second
+ * thread that sees one of them cancelled finds the last one cancelled too. The last
+ * AIO_TOLD have notices, each of which makes a thread. Eight rounds count; one whose
+ * requests ran before they were cancelled shows nothing and is done again. */
+static int cancel_in_one_step(int fd, void *bytes, size_t size) {
+    static struct aiocb queued[AIO_QUEUED];
+    int rounds = 0;
+    for (int tries = 0; tries < 40 && rounds < 8; tries++) {
+        atomic_store(&aio_notices, 0);
+        memset(queued, 0, sizeof queued);
+        for (int i = 0; i < AIO_QUEUED; i++) {
+            queued[i].aio_fildes = fd;
+            queued[i].aio_buf = bytes;
+            queued[i].aio_nbytes = size;
+            queued[i].aio_sigevent.sigev_notify = SIGEV_NONE;
+            if (i >= AIO_QUEUED - AIO_TOLD) {
+                queued[i].aio_sigevent.sigev_notify = SIGEV_THREAD;
+                queued[i].aio_sigevent.sigev_notify_function = aio_count;
+            }
+            CHECK(aio_write(&queued[i]) == 0);
+        }
+        struct aio_watch watch = {fd, &queued[AIO_QUEUED - AIO_TOLD], &queued[AIO_QUEUED - 1], -1, -1};
+        pthread_t watcher;
+        CHECK(pthread_create(&watcher, NULL, aio_watcher, &watch) == 0);
+        sched_yield();
+        CHECK(aio_cancel(fd, NULL) != -1);
+        CHECK(pthread_join(watcher, NULL) == 0);
+        CHECK(wait_notices(AIO_TOLD));
+        int shown = aio_error(watch.first) == ECANCELED;
+        if (shown && (watch.answer != AIO_ALLDONE || watch.error != ECANCELED))
+            printf("relibc-hello: the last of a cancelled queue: aio_cancel %d, aio_error %d\n", watch.answer,
+                   watch.error);
+        CHECK(!shown || (watch.answer == AIO_ALLDONE && watch.error == ECANCELED));
+        for (int i = 0; i < AIO_QUEUED; i++) {
+            int error = wait_aio(&queued[i]);
+            CHECK(error == 0 || error == ECANCELED);
+            CHECK(aio_return(&queued[i]) == (error == 0 ? (ssize_t)size : -1));
+        }
+        rounds += shown;
+    }
+    CHECK(rounds == 8);
+    return 0;
 }
 
 /* Reads and writes of a file take all that is asked, whatever the size of
@@ -321,6 +402,27 @@ static int long_transfers_and_aio(void) {
     }
     CHECK(aio_told == 42);
     CHECK(aio_cancel(fd, &cb) == AIO_ALLDONE && aio_cancel(fd, NULL) == AIO_ALLDONE);
+    /* A request that aio_error calls ended is no longer one that runs, also
+     * while the thread of its notice is being made: no wait between the two
+     * calls. On several CPUs this loop meets that moment. Each round waits for
+     * its notice, so the threads of the notices do not pile up. */
+    atomic_store(&aio_notices, 0);
+    cb.aio_sigevent.sigev_notify_function = aio_count;
+    for (int i = 0; i < 64; i++) {
+        CHECK(aio_write(&cb) == 0);
+        while (aio_error(&cb) == EINPROGRESS)
+            sched_yield();
+        int all = aio_cancel(fd, NULL);
+        int one = aio_cancel(fd, &cb);
+        if (all != AIO_ALLDONE || one != AIO_ALLDONE)
+            printf("relibc-hello: round %d: aio_cancel after the end: %d for all, %d for the one\n", i, all, one);
+        CHECK(all == AIO_ALLDONE && one == AIO_ALLDONE);
+        CHECK(aio_return(&cb) == 2500);
+        CHECK(wait_notices(i + 1));
+    }
+    int step = cancel_in_one_step(fd, pattern, sizeof pattern);
+    if (step != 0)
+        return step;
 
     memset(back, 0, sizeof back);
     struct aiocb rd;
