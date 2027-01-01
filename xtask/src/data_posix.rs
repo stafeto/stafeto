@@ -2669,9 +2669,15 @@ mod tests {
     }
 
     #[test]
-    fn the_breaks_of_the_atomic_probe_name_a_check_of_the_probe_and_a_feature_of_the_service() {
-        let manifest = include_str!("../../services/datafs/Cargo.toml");
+    fn the_breaks_of_the_atomic_probe_name_a_check_of_the_probe_and_a_feature_of_their_program() {
+        let service = include_str!("../../services/datafs/Cargo.toml");
+        let probe = include_str!("../../tests/posix-data/Cargo.toml");
         for (feature, check) in BREAKS {
+            let manifest = if feature.starts_with("break-posix-") {
+                probe
+            } else {
+                service
+            };
             assert!(ATOMIC_CHECKS.contains(&check), "{check}");
             assert!(manifest.contains(&format!("{feature} = [")), "{feature}");
         }
