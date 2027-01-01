@@ -1962,6 +1962,9 @@ fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
                     crate::data::mark_opened(fd);
                     return Ok(Opened::Fd(fd));
                 }
+                // The session of the place lost its identity between EMPTY and OPEN_INTO: after a
+                // `setuid` the data service asks for it again, and the process service may give no
+                // answer (no room for the copy of the identity session). BIND again, once.
                 n::OpenAnswer::Lapsed if !lapsed => {
                     lapsed = true;
                     crate::data::bind_again()?;

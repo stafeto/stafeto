@@ -7,6 +7,7 @@
 use crate::admit;
 use crate::server::HELD_MAX;
 use crate::tests_perm::{OTHER, OWNER, ROOT, Rig, user};
+use crate::vouching::{before_job, looked_at};
 use proto_data as p;
 use proto_wire::Status;
 use std::format;
@@ -115,6 +116,42 @@ fn only_a_client_of_the_service_fills_the_place_of_the_process_it_names() {
     );
     assert_eq!(rig.stat(ROOT, b"/f").unwrap().size, 5);
     assert_eq!(rig.server.place_owner(h), Some(OWNER));
+}
+
+/// The layer service is a client with no identity of its own: the binding that counts before its
+/// OPEN_INTO is the one of the program that holds the place. A look that the process service does not
+/// answer ends that binding, and the place waits for BIND.
+#[test]
+fn an_open_into_looks_at_the_session_of_the_place_first() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o666, b"x");
+    let h = empty(&mut rig, OWNER).unwrap();
+    let mut w = proto_wire::Writer::new();
+    let into = p::OpenInto {
+        handle: h,
+        pid: PID,
+        flags: p::READ,
+        mode: 0,
+        path: b"/f",
+    };
+    p::open_into(&into, &mut w).unwrap();
+    let looked = looked_at(&rig.server, ROOT, w.as_bytes());
+    assert_eq!(
+        looked,
+        [Some(ROOT), Some(OWNER)],
+        "the session of the place"
+    );
+    // The generation of the program's record moved (a `setuid`), and Vouch has no answer.
+    for owner in looked.into_iter().flatten() {
+        before_job(&mut rig.server, owner, |_| 2, || None);
+    }
+    assert_eq!(
+        fill(&mut rig, h, PID, p::READ, b"/f"),
+        Err(code(p::PLACE_LAPSED))
+    );
+    rig.server.bind(OWNER, user(1000, 100, &[])).unwrap();
+    fill(&mut rig, h, PID, p::READ, b"/f").unwrap();
+    assert_eq!(rig.read(OWNER, h, 1).unwrap(), b"x");
 }
 
 #[test]

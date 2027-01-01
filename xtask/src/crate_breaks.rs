@@ -602,6 +602,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the place of another process",
     ),
     (
+        "datafs/break-datafs-place-unlooked",
+        "tests_place::an_open_into_looks_at_the_session_of_the_place_first",
+        "the session of the place",
+    ),
+    (
         "datafs/break-datafs-place-share",
         "tests_place::the_share_of_files_is_asked_when_a_place_is_filled",
         "the share of files",

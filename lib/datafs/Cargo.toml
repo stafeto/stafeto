@@ -128,6 +128,9 @@ break-datafs-place-open = []
 break-datafs-place-pid = []
 # `break-datafs-place-share`: OPEN_INTO asks no share of files of the user that owns the place.
 break-datafs-place-share = []
+# `break-datafs-place-unlooked`: the binding of the session of the place is not looked at before
+# OPEN_INTO.
+break-datafs-place-unlooked = []
 break-datafs-lapse-sync-dropped = []
 # `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
 break-datafs-copy-tail = []
