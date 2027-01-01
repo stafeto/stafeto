@@ -1983,7 +1983,7 @@ static int walk_verify(void) {
 
 /* ---- the restart role: the service ends in the middle and init starts it again ---- */
 
-static int restart_checks_done;
+static int restart_checks_done, stale_clean;
 extern void stafeto_probe_file_cache(unsigned long long *out);
 
 static int cache_child(int fd, unsigned char saved) {
@@ -2044,6 +2044,8 @@ static int restart_stale_descriptor(void) {
     DATA_CHECK(pread(fd, buf, sizeof buf, 0) == sizeof buf);
     stafeto_probe_file_cache(after);
     DATA_CHECK(after[0] == before[0] + 1);
+    stale_clean = open("/data/rst", O_RDONLY);
+    DATA_CHECK(stale_clean >= 0);
     /* Keep the parent's session parked on the dead instance until its next pread. */
     pid_t child = fork();
     DATA_CHECK(child >= 0);
@@ -2067,9 +2069,14 @@ static int restart_stale_descriptor(void) {
     return 0;
 }
 
+/* Of two descriptors from before the restart, the one that only read closes with success; the one
+ * whose write was refused closes with EIO, since the client cannot tell that write from one the
+ * service lost. */
 static int restart_close_of_a_stale_descriptor(void) {
     DATA_CHECK(restart_checks_done > 0);
-    DATA_CHECK(close(restart_checks_done) == 0);
+    DATA_CHECK(close(stale_clean) == 0);
+    errno = 0;
+    DATA_CHECK(close(restart_checks_done) == -1 && errno == EIO);
     return 0;
 }
 

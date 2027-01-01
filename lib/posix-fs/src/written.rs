@@ -214,7 +214,7 @@ pub struct Mark<'a> {
     change: Change,
     /// The end of a write to a description with O_SYNC.
     ends_synced: bool,
-    /// The mark was there, or was set, before the request went.
+    /// A sync: it took a mark that was there.
     held: bool,
     /// The mark is to be set when the request is over.
     again: bool,
@@ -226,20 +226,21 @@ impl<'a> Mark<'a> {
         let ends_synced = change == Change::End && table.synchronous(handle);
         let takes = change == Change::Sync
             || (ends_synced && !cfg!(feature = "break-posix-sync-clears-after"));
-        let held = if takes {
-            table.syncing(handle)
-        } else {
-            table.wrote(handle)
-        };
+        let held = takes && table.syncing(handle);
+        if !takes {
+            table.wrote(handle);
+        }
         Mark {
             table,
             handle,
             change,
             ends_synced,
             held,
-            // A sync that fails gives back what it took; a failed end of a write may have
-            // changed a part of the file.
-            again: takes && (ends_synced || held),
+            // A change that gets no good answer may have reached the file, whatever another
+            // thread's FSYNC cleared meanwhile. A sync that fails gives back what it took.
+            again: ends_synced
+                || held
+                || (!takes && !cfg!(feature = "break-posix-unanswered-unmarked")),
         }
     }
 
@@ -260,16 +261,15 @@ impl<'a> Mark<'a> {
         }
     }
 
-    /// A description of an instance before: nothing was changed.
+    /// A description of an instance before: nothing was changed by this request. The end of a
+    /// synced write gives back what it took. Any other mark stays, since the lost write of
+    /// another thread may stand behind it.
     pub fn stale(&mut self) {
-        match self.change {
-            Change::Sync => {}
-            _ if self.ends_synced => self.again = self.held,
-            _ => {
-                if self.held {
-                    self.table.syncing(self.handle);
-                }
-            }
+        if self.ends_synced {
+            self.again = self.held;
+        } else if cfg!(feature = "break-posix-stale-clears") && self.change != Change::Sync {
+            self.table.syncing(self.handle);
+            self.again = false;
         }
     }
 }
@@ -432,6 +432,27 @@ mod tests {
         stale.stale();
         drop(stale);
         assert!(table.closed(7), "what was taken is given back");
+    }
+
+    #[test]
+    fn a_request_told_stale_leaves_the_mark_of_a_lost_write() {
+        let table = Written::new();
+        Mark::before(&table, Change::End, 7).answered(false);
+        let mut second = Mark::before(&table, Change::Truncate, 7);
+        second.stale();
+        drop(second);
+        assert!(table.closed(7), "the write before it is lost");
+    }
+
+    #[test]
+    fn a_change_with_no_answer_is_marked_over_a_sync_of_another_thread() {
+        let table = Written::new();
+        for change in [Change::Truncate, Change::Part, Change::End] {
+            let going = Mark::before(&table, change, 7);
+            Mark::before(&table, Change::Sync, 7).answered(false);
+            drop(going);
+            assert!(table.closed(7), "the change may have come after the sync");
+        }
     }
 
     #[test]

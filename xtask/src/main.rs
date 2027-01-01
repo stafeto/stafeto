@@ -1531,7 +1531,8 @@ const SHELL_SERVICES_LAST: [ImageProgram; 4] = [
     (
         "ash-launcher",
         "ash-launcher",
-        POSIX_STACK_SIZE,
+        // Above the static bound of posix_spawn, 71,600 bytes (`cargo xtask start-stack`).
+        128 * 1024,
         &["interactive"],
     ),
     ("tty", "tty", TTY_STACK_SIZE, &[]),
