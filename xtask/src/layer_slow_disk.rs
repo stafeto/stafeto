@@ -338,6 +338,7 @@ fn with_disk(job: impl FnOnce(&Path, &Path) -> Result<(), String>) -> Result<(),
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::net_build()?;
+    crate::probe_ca::ensure(false)?;
     let tag = format!("layer-slow-disk-{}", crate::unique_id());
     let dir = crate::target_dir().join(&tag);
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;

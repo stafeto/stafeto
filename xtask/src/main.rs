@@ -14123,7 +14123,11 @@ const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
 /// takes one page of its own data, 281.
-const SNAPSHOT_SHARED_CODE_PAGES: u64 = 281;
+/// It is 284, measured with `process-steps 4` and `7` against 280 before: each thread's place in
+/// the table of the handlers that wait for an open (`posix_abi::handlers::ROWS`, 8,840 bytes,
+/// #1864) and the table of the aio requests of relibc (4,096 bytes, #1882) are data of every
+/// program.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 284;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {

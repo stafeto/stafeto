@@ -1578,8 +1578,10 @@ pub const LAYER_POSIX_TABLE: &[Record] = &[
         connects: &["ramfs", "pipe", "clock", "posix", "entropy"],
         root: true,
         // The fourteen threads of `copy race` were one page short of 832 once the static probe
-        // linked what its checks of statvfs and /proc/mounts call (#1678): 15 pages to spare.
-        quota: PROCS_QUOTA + 16 * PAGE,
+        // linked what its checks of statvfs and /proc/mounts call (#1678): 15 pages to spare. The
+        // checks of an open beside a fork and a signal (#1864) and the tables of the layer and of
+        // relibc took them, and the thirteenth thread got EAGAIN.
+        quota: PROCS_QUOTA + 48 * PAGE,
         waits: &[super::Wait {
             service: "layerd",
             deadline_ms: super::base::LAYERD_READY_MS,
