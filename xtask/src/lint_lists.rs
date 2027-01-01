@@ -17,6 +17,7 @@ pub const EFI_LOADER_LINT_FEATURES: &[&str] = &[
     "break-no-reconnect",
     "break-no-second-look",
     "probe-stale-size",
+    "probe-large-size",
     "probe-missing-once",
     "break-size-kept",
     "break-third-look",

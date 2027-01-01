@@ -241,7 +241,7 @@ impl Volume {
         path: &CStr16,
         use_it: &mut dyn FnMut(&mut RegularFile) -> uefi::Result<T>,
     ) -> Look<T> {
-        self.again_on_time_out(path, |files| {
+        let done = self.again_on_time_out(path, |files| {
             let mut root = files.open_volume().map_err(|e| ("open the volume of", e))?;
             injected_open_time_out().map_err(|e| ("open", e))?;
             injected_missing(path).map_err(|e| ("open", e))?;
@@ -249,10 +249,11 @@ impl Volume {
                 .open(path, FileMode::Read, FileAttribute::empty())
                 .map_err(|e| ("open", e))?;
             match handle.into_type().map_err(|e| ("open", e))? {
-                FileType::Regular(mut file) => use_it(&mut file).map_err(|e| ("read", e)),
-                FileType::Dir(_) => refuse(&format!("{path} is not a file")),
+                FileType::Regular(mut file) => use_it(&mut file).map(Some).map_err(|e| ("read", e)),
+                FileType::Dir(_) => Ok(None),
             }
-        })
+        })?;
+        done.ok_or_else(|| format!("{path} is not a file"))
     }
 
     /// Runs `ask`, and runs it again on a reconnected volume while it ends in TIMEOUT, up to
@@ -375,16 +376,19 @@ fn injected_stale_page(path: &CStr16, dest: &mut [u8]) {
     }
 }
 
-/// A size of boot.img that a stale page of the directory gives, one page short, with no error:
-/// `probe-stale-size` gives it until the drivers are connected again.
+/// A size of boot.img that a stale page of the directory gives, with no error, until the drivers
+/// are connected again: `probe-stale-size` gives one page less, `probe-large-size` one page more.
 fn injected_stale_size(path: &CStr16, size: u64) -> u64 {
-    if cfg!(feature = "probe-stale-size")
-        && path == BOOT_IMAGE_PATH
-        && !RECONNECTED.load(Ordering::Relaxed)
-    {
-        return size.saturating_sub(PAGE);
+    if path != BOOT_IMAGE_PATH || RECONNECTED.load(Ordering::Relaxed) {
+        return size;
     }
-    size
+    if cfg!(feature = "probe-stale-size") {
+        size.saturating_sub(PAGE)
+    } else if cfg!(feature = "probe-large-size") {
+        size + PAGE
+    } else {
+        size
+    }
 }
 
 /// boot.img not found until the drivers are connected again (`probe-missing-once`).
@@ -431,10 +435,10 @@ impl Buffer {
         let pages = len.div_ceil(PAGE) as usize;
         if pages != self.pages {
             if let Some(old) = self.at.take() {
+                let held = core::mem::take(&mut self.pages);
                 // SAFETY: the buffer's own pages; the slice of the look that used them is gone.
-                unsafe { boot::free_pages(old, self.pages) }
+                unsafe { boot::free_pages(old, held) }
                     .map_err(|e| format!("cannot free the memory of {name}: {e}"))?;
-                self.pages = 0;
             }
             let at = boot::allocate_pages(place, MemoryType::LOADER_DATA, pages)
                 .map_err(|e| format!("cannot take memory for {name}: {e}"))?;
@@ -515,7 +519,12 @@ fn read_files(volume: &mut Volume) -> Read {
     let mut looks = 1;
     loop {
         let why = match look(volume, &mut kernel, &mut image, &mut sizes) {
-            Ok(read) => return read,
+            Ok(read) => {
+                if looks > 1 {
+                    say("efi-loader: the files are right at the second look\n");
+                }
+                return read;
+            }
             Err(why) => why,
         };
         if looks == LOOKS {
