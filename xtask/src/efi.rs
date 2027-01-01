@@ -10,6 +10,8 @@
 use crate::qemu::{self, Machine};
 use crate::{Artifacts, Variant, build, copy_whole, efi_disk, probe_kernel};
 use std::path::{Path, PathBuf};
+
+mod nbd;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -125,30 +127,95 @@ pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
 /// The disk with the loader as the removable-media default, the kernel and
 /// the boot image of `a`.
 pub fn make_disk(loader: &Path, a: &Artifacts, out: &Path) -> Result<(), String> {
+    make_disk_with(loader, a, out, Layout::Plain)
+}
+
+/// What a row does to the disk of `make_disk`.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    Plain,
+    /// One byte of the file is changed after the digests were taken: the last one.
+    Changed(&'static str),
+    /// The disk of the row of a stalled read (`nbd`): boot.img is 4 MiB long and starts 2 MiB
+    /// after Image.
+    Stalled,
+}
+
+/// The list of `\stafeto\sha256`: the lines `sha256sum` writes in that directory.
+fn digest_list(kernel: &[u8], image: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    [("Image", kernel), ("boot.img", image)]
+        .iter()
+        .map(|(name, bytes)| {
+            let hex: String = Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            format!("{hex}  {name}\n")
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn make_disk_with(loader: &Path, a: &Artifacts, out: &Path, layout: Layout) -> Result<(), String> {
     if crate::armed::arms(&a.boot_image) {
         crate::armed::record(out);
     } else {
         crate::armed::reboots(out);
     }
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-    let (loader, kernel, image) = (read(loader)?, read(&a.image)?, read(&a.boot_image)?);
-    efi_disk::build(
-        out,
-        &[
+    let (loader, mut kernel, mut image) = (read(loader)?, read(&a.image)?, read(&a.boot_image)?);
+    // The file between Image and boot.img, on the stalled disk alone.
+    let mut gap = None;
+    if layout == Layout::Stalled {
+        if image.len() > nbd::IMAGE_BYTES {
+            return Err("boot.img is longer than that of the stalled disk".into());
+        }
+        image.resize(nbd::IMAGE_BYTES, 0x5a);
+        let filled = kernel.len().next_multiple_of(4096);
+        let length = nbd::DISTANCE
+            .checked_sub(filled)
+            .ok_or("Image is longer than the distance of the stalled disk")?;
+        gap = Some(vec![0x33; length]);
+    }
+    let list = digest_list(&kernel, &image);
+    if let Layout::Changed(file) = layout {
+        let bytes = if file == "Image" {
+            &mut kernel
+        } else {
+            &mut image
+        };
+        *bytes.last_mut().ok_or("an empty file")? ^= 1;
+    }
+    let mut files = vec![
+        efi_disk::EspFile {
+            path: "EFI/BOOT/BOOTAA64.EFI",
+            bytes: &loader,
+        },
+        efi_disk::EspFile {
+            path: "stafeto/Image",
+            bytes: &kernel,
+        },
+        efi_disk::EspFile {
+            path: "stafeto/boot.img",
+            bytes: &image,
+        },
+        efi_disk::EspFile {
+            path: "stafeto/sha256",
+            bytes: &list,
+        },
+    ];
+    if let Some(gap) = &gap {
+        // Before boot.img on the disk.
+        files.insert(
+            2,
             efi_disk::EspFile {
-                path: "EFI/BOOT/BOOTAA64.EFI",
-                bytes: &loader,
+                path: "stafeto/gap",
+                bytes: gap,
             },
-            efi_disk::EspFile {
-                path: "stafeto/Image",
-                bytes: &kernel,
-            },
-            efi_disk::EspFile {
-                path: "stafeto/boot.img",
-                bytes: &image,
-            },
-        ],
-    )
+        );
+    }
+    efi_disk::build(out, &files)
 }
 
 /// QEMU on `disk` under edk2: the firmware's code read-only, a fresh copy of
@@ -182,6 +249,21 @@ pub fn command_with_entropy(
     name: &str,
     entropy: bool,
 ) -> Result<Command, String> {
+    let source = disk.display().to_string();
+    command_from(m, fw, disk, &source, snapshot, name, entropy)
+}
+
+/// `command_with_entropy` with the bytes of the drive at `source`, a path or a URL of QEMU;
+/// `disk` names the files of the run.
+fn command_from(
+    m: &Machine,
+    fw: &Firmware,
+    disk: &Path,
+    source: &str,
+    snapshot: bool,
+    name: &str,
+    entropy: bool,
+) -> Result<Command, String> {
     let vars = vars_of(disk, name);
     std::fs::copy(&fw.vars, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
     let mut c = Command::new("qemu-system-aarch64");
@@ -202,8 +284,7 @@ pub fn command_with_entropy(
         vars.display()
     ));
     c.arg("-drive").arg(format!(
-        "file={},if=none,format=raw,id=esp{}",
-        disk.display(),
+        "file={source},if=none,format=raw,id=esp{}",
         if snapshot { ",snapshot=on" } else { "" }
     ));
     c.args(["-device", "nvme,drive=esp,serial=stafeto-esp,bootindex=0"]);
@@ -670,14 +751,102 @@ fn loader_run(
     features: &[&str],
     limit: Duration,
 ) -> Result<qemu::Outcome, String> {
+    loader_run_on(m, a, features, limit, Layout::Plain)
+}
+
+/// `loader_run` on a disk of `layout`.
+fn loader_run_on(
+    m: &Machine,
+    a: &Artifacts,
+    features: &[&str],
+    limit: Duration,
+    layout: Layout,
+) -> Result<qemu::Outcome, String> {
     let fw = firmware()?;
     let loader = build_loader(features)?;
     // A name of the breaks' own: the boot of `m` itself is another job of `ci`.
     let disk = crate::row_lock::own(&format!("efi-disk-breaks-{}.raw", m.name))?;
-    make_disk(&loader, a, &disk)?;
+    make_disk_with(&loader, a, &disk, layout)?;
     wait_for_quiet_mac()?;
     let cmd = command(m, &fw, &disk, true, m.name)?;
     qemu::run_until(cmd, limit, Some(crate::SHELL_CONNECTED))
+}
+
+/// What the loader says before it reads the three files again.
+const AGAIN: &str = "reading the files again";
+
+/// A changed byte in either file refuses the start with a line that names the file, after a second
+/// read of the files, and the loader that ignores the digests starts with the changed byte of
+/// boot.img.
+fn changed_bytes(a: &Artifacts) -> Result<(), String> {
+    let limit = Duration::from_secs(120);
+    for file in ["Image", "boot.img"] {
+        let o = loader_run_on(&EFI, a, &[], limit, Layout::Changed(file))?;
+        let differs = format!(r"stafeto\{file}: its SHA-256 differs");
+        let refused = format!("efi-loader: refused: {differs}");
+        if o.lines.iter().any(|l| l == crate::SHELL_CONNECTED)
+            || !o
+                .lines
+                .iter()
+                .any(|l| l.contains(&differs) && l.contains(AGAIN))
+            || !o.lines.iter().any(|l| l.contains(&refused))
+        {
+            return Err(format!(
+                "a changed byte of {file}: the loader did not read again and then refuse with {refused:?}"
+            ));
+        }
+        println!("a changed byte of {file}: the loader reads again, refuses and names the file");
+    }
+    let o = loader_run_on(
+        &EFI,
+        a,
+        &["break-no-digest"],
+        limit,
+        Layout::Changed("boot.img"),
+    )?;
+    if !o.lines.iter().any(|l| l == crate::SHELL_CONNECTED) {
+        return Err(
+            "break-no-digest: the loader that ignores the digests did not start the system".into(),
+        );
+    }
+    println!("break-no-digest: the system starts with a changed byte of boot.img");
+    Ok(())
+}
+
+/// A page that reads wrong with no error until the drivers are connected again: the second look
+/// starts the system, and it refuses without the second look or without its reconnect.
+fn stale_page(a: &Artifacts) -> Result<(), String> {
+    let rows: [(&[&str], bool); 3] = [
+        (&["probe-stale-page"], true),
+        (&["probe-stale-page", "break-no-second-look"], false),
+        (&["probe-stale-page", "break-no-reconnect"], false),
+    ];
+    for (features, starts) in rows {
+        let o = loader_run(&EFI, a, features, Duration::from_secs(120))?;
+        let shell = o.lines.iter().any(|l| l == crate::SHELL_CONNECTED);
+        let refused = o
+            .lines
+            .iter()
+            .any(|l| l.contains(r"efi-loader: refused: stafeto\boot.img: its SHA-256 differs"));
+        let again = o.lines.iter().any(|l| l.contains(AGAIN));
+        let looked = !features.contains(&"break-no-second-look");
+        if shell != starts || refused == starts || again != looked {
+            return Err(format!(
+                "{}: shell {shell}, refused {refused}, read again {again}",
+                features.join("+")
+            ));
+        }
+        println!(
+            "{}: {}",
+            features.join("+"),
+            if starts {
+                "the second read is right and the system comes up"
+            } else {
+                "the loader refused, as it must"
+            }
+        );
+    }
+    Ok(())
 }
 
 /// The loader built with `feature` on `EFI_2G`, with a monitor: the kernel's
@@ -868,6 +1037,9 @@ pub fn breaks() -> Result<(), String> {
     }
     println!("break-ebs-retry: the loader stops on the stale key");
     time_outs(&a)?;
+    stale_page(&a)?;
+    changed_bytes(&a)?;
+    nbd::rows(&a)?;
     println!(
         "break-clean: nothing catches it: TCG models no caches (G18, G38), and under HVF the loader \
          without the clean boots too; the clean is checked by reading the hand-over (cpu::clean_range)"
@@ -878,6 +1050,33 @@ pub fn breaks() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ESP of a shipped disk holds the loader, the two files it starts and their digests.
+    #[test]
+    fn a_shipped_disk_holds_the_loader_the_two_files_and_their_digests() {
+        let dir = std::env::temp_dir().join(format!("stafeto-shipped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let loader = file("loader.efi", b"MZ");
+        let a = Artifacts {
+            elf: dir.join("stafeto.elf"),
+            image: file("stafeto.img", b"kernel"),
+            boot_image: file("boot.img", b"programs"),
+        };
+        let disk = dir.join("disk.raw");
+        make_disk(&loader, &a, &disk).unwrap();
+        let names = |folder: &str| -> Vec<String> {
+            let files = efi_disk::read_dir(&disk, folder).unwrap();
+            files.into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(names("stafeto"), ["Image", "boot.img", "sha256"]);
+        assert_eq!(names("EFI/BOOT"), ["BOOTAA64.EFI"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_reader_never_finds_a_part_of_a_file_that_is_copied_again() {

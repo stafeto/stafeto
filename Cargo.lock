@@ -564,6 +564,7 @@ dependencies = [
  "kboot",
  "posix-random",
  "rtc",
+ "sha2",
  "tpm-wire",
  "uefi",
  "uefi-raw",
