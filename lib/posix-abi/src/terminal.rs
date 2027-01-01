@@ -12,6 +12,7 @@
 //! stops it after some bytes.
 
 use crate::constants::*;
+use core::sync::atomic::AtomicBool;
 use posix_fs::Transport;
 use proto_tty::{
     CONSOLE, Cancel, Control, Drain, MAX_READ, MAX_WRITE, Method, QUEUE_BOTH, Read, SetAttr,
@@ -105,6 +106,10 @@ pub(crate) fn abandon(terminal: rt::abi::Handle) {
     while rt::sys::send(&session, &request) == Err(rt::abi::Error::Interrupted) {}
 }
 
+/// Whether the session with the terminal service has been given the identity session of this
+/// image for its clones (a child of fork, whose session is new, starts over).
+pub(crate) static IDENTITY_SENT: AtomicBool = AtomicBool::new(false);
+
 /// Clone all descriptions, for diagnostic clients of the layer.
 pub(crate) fn clone(terminal: rt::abi::Handle) -> Result<Handle<Channel>, i32> {
     clone_kept(terminal, None)
@@ -114,19 +119,22 @@ pub(crate) fn clone_kept(
     terminal: rt::abi::Handle,
     ids: Option<&[u32]>,
 ) -> Result<Handle<Channel>, i32> {
-    let mut request = Writer::new();
-    Method::Clone
-        .header()
-        .write(&mut request)
-        .map_err(|_| EIO)?;
-    if let Some(ids) = ids {
-        request.u32(ids.len() as u32).map_err(|_| EIO)?;
-        for &id in ids {
-            request.u32(id).map_err(|_| EIO)?;
-        }
-    }
-    rt::service::clone_session(&Handle::<Channel>::borrowed(terminal), request.as_bytes())
-        .map_err(crate::fork::clone_errno)
+    let session = Handle::<Channel>::borrowed(terminal);
+    let Some(ids) = ids else {
+        let request = Method::Clone.header().bytes();
+        return rt::service::clone_session(&session, &request).map_err(crate::fork::clone_errno);
+    };
+    crate::fork::clone_asking(
+        &session,
+        &IDENTITY_SENT,
+        proto_tty::NO_IDENTITY,
+        |asks, request| {
+            Method::Clone.header().write(request).map_err(|_| EIO)?;
+            request.u32(ids.len() as u32 | asks).map_err(|_| EIO)?;
+            ids.iter()
+                .try_for_each(|&id| request.u32(id).map_err(|_| EIO))
+        },
+    )
 }
 
 // Internal retry result: the service posted TTIN/TTOU before any effect.

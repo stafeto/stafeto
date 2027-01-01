@@ -87,6 +87,16 @@ pub extern "C" fn lp_session() -> i32 {
     i32::from(posix_abi::layer::session().is_some())
 }
 
+/// The probe of the users' shares: `posix_abi::layer::probe_fill`.
+///
+/// # Safety
+/// `refusal` points at an int the caller owns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lp_fill(kind: u32, refusal: *mut i32) -> i32 {
+    // SAFETY: the caller's promise.
+    posix_abi::loader_probe::layer_fill::probe_fill(kind, unsafe { &mut *refusal })
+}
+
 /// The next call that routes a path of the layer raises SIGUSR1 in its own thread, inside the call and
 /// outside any wait (the feature `probe-signal-in-route`; no more than a call of nothing without it).
 #[unsafe(no_mangle)]

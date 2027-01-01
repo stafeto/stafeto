@@ -85,6 +85,8 @@ const ASKED: u32 = 2;
 /// placement sets it with `SO_STAFETO_COUNT`) and how many were.
 static HOME_CPU: AtomicU32 = AtomicU32::new(u32::MAX);
 static COUNTING: AtomicBool = AtomicBool::new(false);
+/// Whether a CLONE of this image has shown the service the identity of the process.
+static IDENTITY_SENT: AtomicBool = AtomicBool::new(false);
 static REMOTE: AtomicU32 = AtomicU32::new(0);
 
 /// The process's session with the network service, which the start gives
@@ -119,6 +121,8 @@ pub unsafe fn after_fork(session: Option<Handle<Channel>>) {
     // stays in the home its clone of the session stands in.
     let _ = HOMING.compare_exchange(ASKING, ASKED, Ordering::AcqRel, Ordering::Acquire);
     // TODO(#615 P3): a child that holds only listening sockets chooses a home of its own.
+    // The child's session is new: the service does not have the identity of this process.
+    IDENTITY_SENT.store(false, Ordering::Release);
     // The clone has no shared buffer: the child asks for its own.
     netbuf::after_fork();
 }
@@ -628,10 +632,23 @@ pub(crate) fn clone_kept(
     let service = Handle::<Channel>::borrowed(raw);
     let mut items = [0u32; CLONE_MAX];
     let (count, mut more) = portion(&mut items)?;
-    let list = List::new(&items[..count]).ok_or(EIO)?;
+    let mut list = List::new(&items[..count]).ok_or(EIO)?;
+    // The service counts the clone for the real user of the process (#1837).
+    let identity = crate::process::identity();
+    list.asks = identity.is_some();
     let mut w = Writer::new();
     Request::Clone(list).write(&mut w).map_err(|_| EIO)?;
-    let (clone, birth) = match rt::service::clone_session_word(&service, w.as_bytes()) {
+    let made =
+        crate::fork::asking(
+            &IDENTITY_SENT,
+            proto_net::NEED_ID,
+            identity,
+            |identity| match identity {
+                Some(identity) => crate::fork::clone_word_with(&service, w.as_bytes(), identity),
+                None => rt::service::clone_session_word(&service, w.as_bytes()),
+            },
+        );
+    let (clone, birth) = match made {
         Ok(made) => made,
         Err(Status::Kernel(Error::PeerClosed)) => {
             // A child that carries a socket cannot have its description from a
@@ -647,6 +664,7 @@ pub(crate) fn clone_kept(
             }
             return Ok(dead_copy(&service));
         }
+        Err(status) if status.code() == proto_net::NEED_ID => return Err(EAGAIN),
         Err(status) => return Err(crate::process::clone_errno(status)),
     };
     while more {

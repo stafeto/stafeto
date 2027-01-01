@@ -426,7 +426,8 @@ some math cases print `X` for tolerated differences. The build rejects
 empty tables because upstream omits some long-double vectors on binary128.
 The suite excludes API compilation probes and the remaining regressions.
 
-`cargo xtask busybox-tests` runs in `nightly-boots`. A fresh shell image
+`cargo xtask busybox-tests` is a step of the full `cargo xtask ci`, and
+`nightly-boots` runs it too. A fresh shell image
 expands `testsuite/runtest`, `testing.sh`, the utilities build's `.config`
 and the 50 old-style cases in `tools/busybox-pass.txt` into `/tmp/bb`.
 Guest ash runs the upstream harness against `/bin/busybox`. This image
@@ -606,12 +607,15 @@ gdb on the host talks to `gdbstub` over SSH. It has to know AArch64: `gdb-multia
 ```
 (gdb) set remotetimeout 60
 (gdb) set sysroot /nonexistent
+(gdb) set substitute-path /stafeto .
 (gdb) file target/libc-so/programs/busybox-utils
 (gdb) add-symbol-file target/libc-so/libc.so -o 0
 (gdb) target remote | ssh stafeto doas gdbstub PID
 ```
 
 A thread that waits in a system call (a `sleep`, a shell that waits for its command) shows its registers as they were at the call. gdb cannot write them: `set $pc = ...` answers `remote failure reply '01'`. `stepi`, `next` and `step` of such a thread return when the call does; Ctrl-C gets the prompt back. To step or to write a register, set a breakpoint, `continue` and do it there.
+
+What is built for the target names the tree `/stafeto`, the registry of crates `/cargo` and the toolchain `/rust` (`tools/build_paths.py`), so that no release holds a directory of the machine that built it. `set substitute-path /stafeto .` in the root of the tree lets gdb find the sources (in lldb: `settings set target.source-map /stafeto .`), and `cargo xtask debug` sets it itself. The backtraces that xtask symbolizes name the files under `/stafeto` too.
 
 `file` names the file with symbols of the program that runs, under `target/libc-so/programs`; the commands of BusyBox (`sh`, `sleep`, `ls`) are all in `busybox-utils`. `add-symbol-file` adds `libc.so`, which is linked at the address it runs at, and asks `(y or n)` first. `set sysroot` keeps gdb from reading a file of your machine that has the path of the program in the guest. `detach` leaves the program running, and so does the end of `gdbstub` for any reason. The SSH server of the debug image asks a silent client for an answer and ends the connection after three questions, 15 seconds apart.
 

@@ -22,6 +22,7 @@
 //! commits; the old target carries a mark (a token that its name spells, and its home name) from
 //! before the first, so that a mount puts it back when the cut came between them (`recover_orphans`).
 
+use crate::admit;
 use crate::attr::{
     ATTR_COUNTER_TYPE, ATTR_FORMAT_TYPE, ATTR_TYPE, Attr, Entry as Record, INO_BLOCK,
     RESERVE_BLOCKS, Standing, VOLUME_FORMAT, default_attr, read_entry,
@@ -32,6 +33,7 @@ use crate::{BLOCK, DIRS, Device, FILES};
 use posix_perm::{self as perm, Denial, TimesRequest};
 use proto_data as p;
 use proto_data::Method;
+use proto_wire::clones::UNNAMED;
 use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
 
 mod deep;
@@ -82,7 +84,15 @@ pub fn part_of(request: &[u8]) -> Option<(Method, u32, u32)> {
 }
 
 /// The sessions of the table: the loop of the service holds as many.
-pub const SESSIONS: usize = 64;
+pub const SESSIONS: usize = 128;
+const _: () = assert!(
+    admit::USER_MOST + admit::UNNAMED_MOST + admit::RESERVE + proto_wire::clones::OTHER_USERS_MIN
+        <= SESSIONS
+        && admit::SERVICE_SESSIONS <= admit::RESERVE,
+    "a user's share, the unnamed and the reserve leave places to the other users"
+);
+// A description is held by every session and pass at most; its count of them is a byte.
+const _: () = assert!(SESSIONS + PASSES <= u8::MAX as usize);
 /// The descriptions open at once (a bit of a session's mask each).
 pub const DESCRIPTIONS: usize = 128;
 /// The longest path the service takes.
@@ -268,6 +278,8 @@ struct Session {
     /// client of init, the root of the expenditure for a session made by SESSION): the limits of a
     /// process tree count by it.
     root: Root,
+    /// The real user ID the session counts for (`admit::user_room`), 0 for user 0 or for nobody.
+    user: u32,
     /// The session gave the service a window (WINDOW): the worker holds its handle. Parts with a
     /// cell are served only while this is set.
     window: bool,
@@ -282,6 +294,7 @@ impl Session {
         parent: 0,
         birth: 0,
         root: Root::Label(0),
+        user: 0,
         window: false,
     };
 }
@@ -931,6 +944,27 @@ impl Server {
             return Binding::Service;
         }
         Binding::Unbound
+    }
+
+    /// Whether `user` may have one more session (`admit::user_room`).
+    fn has_room(&self, user: u32) -> bool {
+        let (mut held, mut free) = (0, 0);
+        for s in &self.sessions {
+            held += usize::from(s.used && s.user == user);
+            free += usize::from(!s.used);
+        }
+        cfg!(feature = "break-datafs-clone-share") || admit::user_room(user, held, free)
+    }
+
+    /// The user a clone of the session `si` counts for: the real user ID bound to it now, else the
+    /// one its place counts for, `UNNAMED` when that is user 0 or nobody.
+    fn clone_user(&self, si: usize) -> u32 {
+        let s = &self.sessions[si];
+        match (s.binding, s.root) {
+            (Binding::Bound(v), _) => v.uid,
+            (_, Root::Expense(_)) if s.user == 0 => UNNAMED,
+            _ => s.user,
+        }
     }
 
     fn free_session(&self) -> Res<usize> {
@@ -1953,10 +1987,15 @@ impl Server {
                 if aux == 0 || self.sessions.iter().any(|s| s.used && s.label == aux) {
                     return Err(p::code(p::INVALID));
                 }
-                // A process tree has a few clones alive at once, so that one client cannot fill the
-                // table of sessions for every other.
+                // A client of init and its clones have a few sessions alive at once. The processes,
+                // whose logins are one tree or many, count by their real user ID.
                 let root = self.sessions[si].root;
-                if self.tree_sessions(root) >= ROOT_CLONES {
+                let user = self.clone_user(si);
+                let room = match root {
+                    Root::Label(_) => self.tree_sessions(root) < ROOT_CLONES,
+                    Root::Expense(_) => self.has_room(user),
+                };
+                if !room {
                     return Err(p::code(p::TOO_MANY_OPEN));
                 }
                 let ci = self.free_session()?;
@@ -1970,6 +2009,7 @@ impl Server {
                     parent: owner,
                     birth: self.birth_seq,
                     root,
+                    user,
                     window: false,
                 };
                 self.add_refs(mask);
@@ -3101,6 +3141,9 @@ impl Server {
             return Err(p::code(p::INVALID));
         }
         self.sessions[si].binding = Binding::Bound(vouched);
+        // A clone counted for the user that made it until now: from here on it is the child's,
+        // whatever share that fills.
+        self.sessions[si].user = vouched.uid;
         // The child has sent its first request: CLONE_MORE of the parent is over.
         self.sessions[si].birth = 0;
         Ok(())
@@ -3108,17 +3151,18 @@ impl Server {
 
     /// Makes the session of SESSION: a new session with the label `label` that is bound from its
     /// birth (rule 15), counted under the root of the expenditure the vouching names. TABLE_FULL
-    /// when no session is free; TOO_MANY_OPEN past `ROOT_CLONES` of that root.
+    /// when no session is free; TOO_MANY_OPEN past the share of its real user ID.
     pub fn bind_new(&mut self, label: u64, vouched: Vouched) -> Result<(), Status> {
         if label == 0 || self.sessions.iter().any(|s| s.used && s.label == label) {
             return Err(p::code(p::INVALID));
         }
         let root = Root::Expense(vouched.root);
-        if self.tree_sessions(root) >= ROOT_CLONES {
+        if !self.has_room(vouched.uid) {
             return Err(p::code(p::TOO_MANY_OPEN));
         }
         let si = self.free_session()?;
         self.sessions[si] = Session {
+            user: vouched.uid,
             used: true,
             label,
             root,
@@ -3144,6 +3188,9 @@ impl Server {
             .find(|s| s.used && s.label == label)
         {
             s.binding = binding;
+            if let Binding::Bound(v) = binding {
+                s.user = v.uid;
+            }
         }
     }
 

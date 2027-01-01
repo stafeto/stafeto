@@ -80,7 +80,8 @@
 //! reply waits for the loader's Boot: status u32, the child's PID u32 and
 //! one handle, the parent's copy of the loader's start channel C. AGAIN
 //! while a spawn of the record waits, past CHILDREN_MAX children or the
-//! 16 places of loaders; INVALID for a flag past SPAWN_FLAGS; PERMISSION
+//! user's share of records; AGAIN_PLACE with no place of the loaders free
+//! for the caller (ForkStart and ExecStart too); INVALID for a flag past SPAWN_FLAGS; PERMISSION
 //! for a group setpgid would refuse; NOT_FOUND without a loader in the
 //! boot image or a session of the loaders. SpawnCommit, body the child's
 //! PID u32: the LOADING child of the caller is alive, with the set-ID of
@@ -128,8 +129,8 @@
 //! service's quota left for the children past its reserve, what a probe
 //! reads to see that ended loads gave their quota back; then REFUSALS u64,
 //! the counts of the starts a child the service refused, by reason
-//! (REFUSED_*), for the probe that tells which limit a refused fork or
-//! spawn met.
+//! (REFUSED_*; the share of a user counts refused execs too), for the probe
+//! that tells which limit a refused fork or spawn met.
 //!
 //! Replace, through the channel with no label, from the service's own
 //! thread that tells init of an exec (replace.rs): body the session label
@@ -271,6 +272,10 @@ pub const NO_PROCESS: u32 = 504;
 pub const NO_CHILD: u32 = 505;
 /// EAGAIN: a limit of the moment.
 pub const AGAIN: u32 = 506;
+/// EAGAIN of SpawnStart, ForkStart and ExecStart: no place of the loaders is free for the
+/// caller. A place comes back when a load ends, so the client may ask again. A client that
+/// does not know the code reads EAGAIN. Added inside the open series 0.12.
+pub const AGAIN_PLACE: u32 = 512;
 /// EACCES.
 pub const ACCESS: u32 = 507;
 /// ENOENT: no program of that name.
@@ -1802,8 +1807,13 @@ pub const REFUSED_GENERATIONS: usize = 3;
 pub const REFUSED_POOL: usize = 4;
 pub const REFUSED_CREATE: usize = 5;
 pub const REFUSED_PIECE: usize = 6;
+/// The share of a user other than 0 (#719): its records, its places of the loaders, and the
+/// room in the pool it leaves for user 0. The last two count refused execs too.
+pub const REFUSED_USER: usize = 7;
+pub const REFUSED_USER_LOADERS: usize = 8;
+pub const REFUSED_USER_POOL: usize = 9;
 /// The number of reasons.
-pub const REFUSALS: usize = 7;
+pub const REFUSALS: usize = 10;
 
 /// The memory the process service has to give to processes: its quota, and
 /// the part of it that no process holds. The tail of a List reply.

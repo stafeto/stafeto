@@ -298,6 +298,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
             walking_breaks(machine, Some(args[2].as_str()))
         }
         Some("restartloop") if args.len() == 1 => restartloop(machine),
+        Some("clone-share") if args.len() == 1 => clone_share(machine),
+        Some("clone-share") if args.len() == 2 && args[1] == "break" => clone_share_break(machine),
         Some("poison") if args.len() == 1 => poison(machine),
         Some("poison") if args.len() == 2 && args[1] == "breaks" => poison_breaks(machine),
         Some("diechain") if args.len() == 1 => diechain(machine),
@@ -332,7 +334,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break] | late [break]] | walking [breaks] | lend-lock [breaks] | lend-walk [breaks] | lend-kill [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break] | late [break]] | walking [breaks] | lend-lock [breaks] | lend-walk [breaks] | lend-kill [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | clone-share [break] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1229,13 +1231,14 @@ const PASSED_RESTART: &str = "layer-posix: restart checks passed";
 /// restart`), in the order the probe runs them. The layer service and the data file service are
 /// built to end after a change of a name `.die-after` (`.data-die-after` for the data file service) and before the answer, and on an open of
 /// `.die` for writing with O_TRUNC.
-pub const RESTART_CHECKS: [&str; 12] = [
+pub const RESTART_CHECKS: [&str; 13] = [
     "layer: a mkdir carried out before the service went is EIO and made once",
     "layer: a mkdir that waits for the new root is not ended by a handler",
     "layer: an rmdir carried out before the service went is EIO and done once",
     "layer: a stat that waits for the new root goes on at a handler with SA_RESTART",
     "layer: a read is sent once to the next instance",
     "layer: a change on a session that died with nothing in flight succeeds",
+    "layer: the resolver reads the resolv.conf written after the restart",
     "data: a mkdir carried out before the service went is EIO and made once",
     "data: an rmdir carried out before the service went is EIO and done once",
     "data: an exclusive create carried out before the service went is EIO and made once",
@@ -1785,6 +1788,75 @@ pub fn diechain(machine: &qemu::Machine) -> Result<(), String> {
         "layer-posix diechain on {}: no call failed across three instances that ended at their first request (in {seconds} s): ok",
         machine.name
     );
+    Ok(())
+}
+
+/// The checks of the clone-share role.
+#[cfg(test)]
+const CLONE_SHARE_CHECKS: [&str; 2] = [
+    "a user that clones leaves the others their forks",
+    "a user that takes sessions leaves the others their forks",
+];
+
+const PASSED_CLONE_SHARE: &str = "layer-posix: clone share checks passed";
+
+/// Boots the probe of the users' shares of the layer service's sessions.
+fn clone_share_boot(
+    machine: &qemu::Machine,
+    layerd: &'static [&'static str],
+) -> Result<(qemu::Outcome, u64), String> {
+    let (output, seconds) = boot_with(
+        machine,
+        Build {
+            probe: &["phase-cloneshare"],
+            layerd,
+            ..Build::default()
+        },
+        &new_disk()?,
+        Vec::new(),
+        LIMIT,
+    )?;
+    for l in output.lines.iter().filter(|l| l.contains("clone-share:")) {
+        println!("{l}");
+    }
+    Ok((output, seconds))
+}
+
+/// `layer-posix clone-share`: a user that takes every session the layer service gives it, by
+/// CLONE and by SESSION, leaves the superuser and another user their forks (#1837).
+pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = clone_share_boot(machine, &[])?;
+    if !output.lines.iter().any(|l| l.contains(PASSED_CLONE_SHARE)) {
+        return Err(format!(
+            "layer-posix clone-share: a check failed; last lines: {:?}",
+            &output.lines[output.lines.len().saturating_sub(20)..]
+        ));
+    }
+    println!(
+        "layer-posix clone-share on {}: in {seconds} s: ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// `layer-posix clone-share break`: with no share of a user (`break-layerd-clone-share`) the
+/// superuser's fork beside the clones fails.
+pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = clone_share_boot(machine, &["break-layerd-clone-share"])?;
+    for half in ["clones", "sessions"] {
+        let line = format!("beside the {half} a fork of the superuser: errno ");
+        let superuser_refused = output
+            .lines
+            .iter()
+            .any(|l| l.contains(&line) && !l.contains("a fork of the superuser: errno 0,"));
+        if !superuser_refused {
+            return Err(format!(
+                "layer-posix clone-share break: the superuser still forked beside the {half}; last lines: {:?}",
+                &output.lines[output.lines.len().saturating_sub(20)..]
+            ));
+        }
+    }
+    println!("layer-posix clone-share break: caught in {seconds} s");
     Ok(())
 }
 
@@ -4819,6 +4891,7 @@ mod tests {
             .chain(&crate::layer_cut_ops::CUT_OPS_CHECKS)
             .chain(&crate::layer_tamper::TAMPER_CHECKS)
             .chain(&GROWTH_CHECKS)
+            .chain(&CLONE_SHARE_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
             assert_eq!(source.matches(&quoted).count(), 1, "{check}");
@@ -4830,6 +4903,7 @@ mod tests {
                 + BUILDING_CHECKS.len()
                 + WALKING_CHECKS.len()
                 + GROWTH_CHECKS.len()
+                + CLONE_SHARE_CHECKS.len()
                 + SEAL_FIRST_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()

@@ -36,7 +36,7 @@ impl Bar {
             unsafe {
                 core::arch::asm!(
                     "ldar {v:w}, [{a}]",
-                    "nop",
+                "nop",
                     a = in(reg) addr,
                     v = out(reg) value,
                     options(nostack, preserves_flags)
@@ -59,7 +59,7 @@ impl Bar {
         unsafe {
             core::arch::asm!(
                 "str {v:w}, [{a}]",
-                    "nop",
+                "nop",
                 a = in(reg) addr,
                 v = in(reg) value,
                 options(nostack, preserves_flags)

@@ -51,6 +51,9 @@ import time
 from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests load this file by its path
+import build_paths  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target" / "libc-so"
 SYSROOT = OUT / "sysroot"
@@ -127,7 +130,9 @@ ENTRY_NAMES = ["stafeto_start"]
 # The hooks of the probes in the layer. probe/libc.so exports them, libc.so keeps them local; both
 # are linked from the same two archives.
 PROBE_HOOKS = ["stafeto_fast_probe_crash", "stafeto_probe_heap", "stafeto_probe_image",
-               "stafeto_probe_native_thread", "stafeto_probe_watch_builds",
+               "stafeto_probe_clones_fill", "stafeto_probe_native_thread", "stafeto_probe_net_askers_make",
+               "stafeto_probe_net_askers_ask",
+               "stafeto_probe_watch_builds",
                "stafeto_window_hints_sent"]
 # No name of this shape leaves libc.so, whatever put it on the list.
 PROBE_NAME = re.compile(r"stafeto_(\w+_)?probe_")
@@ -413,9 +418,8 @@ def build_layer() -> Path:
     # No path of this machine in libc.so: the workspace, the toolchain's
     # library sources and CARGO_HOME get fixed names (as tools/build-relibc.py).
     sysroot = run("rustup", "run", TOOLCHAIN, "rustc", "--print", "sysroot", capture=True).stdout.strip()
-    cargo_home = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
     remap = " ".join(f"--remap-path-prefix={path}={name}" for path, name in
-                     ((ROOT, "/stafeto"), (sysroot, "/rust"), (cargo_home, "/cargo")))
+                     build_paths.rust_maps(sysroot))
     env["RUSTFLAGS"] = f"{LAYER_RUSTFLAGS} {remap}"
     env["CARGO_TARGET_DIR"] = str(OUT / "layer")
     # The precompiled core of the stable toolchain is static (ABS64 against
@@ -442,9 +446,8 @@ def build_vnet() -> Path:
     for name in ("RUSTUP_TOOLCHAIN", "RUSTC", "CARGO_ENCODED_RUSTFLAGS"):
         env.pop(name, None)
     sysroot = run("rustup", "run", TOOLCHAIN, "rustc", "--print", "sysroot", capture=True).stdout.strip()
-    cargo_home = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
     remap = " ".join(f"--remap-path-prefix={path}={name}" for path, name in
-                     ((ROOT, "/stafeto"), (sysroot, "/rust"), (cargo_home, "/cargo")))
+                     build_paths.rust_maps(sysroot))
     env["RUSTFLAGS"] = f"-C target-feature=+fix-cortex-a53-835769 {remap}"
     env["CARGO_TARGET_DIR"] = str(OUT / "vnet")
     run("cargo", f"+{TOOLCHAIN}", "rustc", "--release", "--locked", "-p", "virtio-net",
@@ -966,13 +969,12 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
         env.pop(variable, None)
     nightly = run("rustup", "run", TOOLCHAIN, "rustc", "--print", "sysroot",
                   capture=True).stdout.strip()
-    cargo_home = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
         "-Ctarget-feature=-crt-static,+fix-cortex-a53-835769", "-Crelocation-model=pic",
         "-Crelro-level=off", "-Clink-self-contained=no", "-Clinker-flavor=ld",
         f"-Clinker={linker}", f"-Lnative={work}", *(f"-Clink-arg={a}" for a in args),
         *(f"--remap-path-prefix={path}={fixed}" for path, fixed in
-          ((ROOT, "/stafeto"), (nightly, "/rust"), (cargo_home, "/cargo")))])
+          build_paths.rust_maps(nightly))])
     env["CARGO_TARGET_DIR"] = str(OUT / "rust")
     run("cargo", f"+{TOOLCHAIN}", "build", "--release", "--target", RUST_TARGET,
         "-Zbuild-std=std,panic_abort", "-Zbuild-std-features=", "--manifest-path",

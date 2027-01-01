@@ -13,7 +13,7 @@ that exports `main` alone, which tools/build-libc-so.py programs links
 against libc.so. The loader of the system opens one library, libc.so, so
 OpenSSL has no shared library of its own: each program links what it uses.
 
-The compiler is a small wrapper script, target/openssl/cc, that holds the
+The compiler is a small wrapper script, target/openssl/target-cc, that holds the
 target and the flags of every C program of the image; `Configure` takes it
 from CC and runs it for its own checks. OpenSSL's AArch64 assembly is built:
 the C library declares no __GLIBC__, so crypto/armcap.c learns the
@@ -33,6 +33,7 @@ import subprocess
 import tarfile
 import time
 
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -126,12 +127,13 @@ def compiler(clang: Path) -> str:
     """The wrapper script that Configure and make run as CC."""
     flags = ("--target=aarch64-linux-gnu", "-nostdinc", "-isystem", str(RELIBC / "include"),
              "-idirafter", str(COMPAT), "-mno-outline-atomics", "-fstack-protector-strong",
-             "-ffunction-sections", "-fdata-sections", A53_ERRATA, *UNWIND_CFLAGS)
+             "-ffunction-sections", "-fdata-sections", A53_ERRATA, *UNWIND_CFLAGS,
+             *build_paths.c_flags())
     return "#!/bin/sh\nexec " + " ".join((str(clang), *flags)) + ' "$@"\n'
 
 
 def main() -> None:
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     libc = RELIBC / "lib" / "libc.a"
     if not (RELIBC / "include" / "stdio.h").exists() or not libc.exists():
         raise SystemExit("build relibc with cargo xtask relibc first")
@@ -156,7 +158,7 @@ def main() -> None:
     with tarfile.open(archive) as members:
         members.extractall(WORK, filter="data")
     source = WORK / f"openssl-{VERSION}"
-    cc = WORK / "cc"
+    cc = WORK / "target-cc"
     cc.write_text(wrapper)
     cc.chmod(0o755)
     # The target's libraries (-ldl, -pthread) are in libc.a: empty archives
@@ -165,7 +167,9 @@ def main() -> None:
     stubs.mkdir()
     for name in ("libdl.a", "libpthread.a"):
         run(log, ar, "rcs", stubs / name)
-    env = dict(os.environ, CC=str(cc), AR=str(ar), RANLIB=str(ranlib), CROSS_COMPILE="")
+    env = dict(os.environ, AR=str(ar), RANLIB=str(ranlib), CROSS_COMPILE="")
+    # OpenSSL writes $(CC) into the program.
+    env["CC"] = build_paths.bare_compiler(WORK, cc.name, env)
     for key in ("CFLAGS", "CPPFLAGS", "LDFLAGS", "LIBS"):
         env.pop(key, None)
     run(log, "perl", "Configure", *CONFIGURE, *(("no-asm",) if NO_ASM else ()),

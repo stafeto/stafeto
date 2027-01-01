@@ -23,6 +23,19 @@ pub fn script() -> &'static [u8] {
         .expect("prepare BusyBox tests before the image")
 }
 
+/// `runtest` with a link in its directory of links for each applet it was asked to test. As
+/// upstream writes it, it links every applet of the program: each link is a file of the RAM file
+/// system, and with the unpacked suite they took almost the whole share of files of one account
+/// (`INODE_SHARE`), so the cases that make two files failed with "No space left on device"
+/// (stafeto#1830).
+fn link_the_asked_applets(runtest: &str) -> Result<String, String> {
+    const EVERY: &str = "for i in $implemented; do";
+    if runtest.matches(EVERY).count() != 1 {
+        return Err(format!("runtest has no single line `{EVERY}`"));
+    }
+    Ok(runtest.replace(EVERY, "for i in $applets; do"))
+}
+
 fn prepare() -> Result<Vec<u8>, String> {
     let source = crate::target_dir().join("busybox-utils/source");
     let mut applets = BTreeSet::new();
@@ -59,8 +72,11 @@ fn prepare() -> Result<Vec<u8>, String> {
         .chain(CASES.lines().map(|s| format!("testsuite/{s}")))
     {
         let path = source.join(&file);
-        let text =
+        let mut text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if file == "testsuite/runtest" {
+            text = link_the_asked_applets(&text)?;
+        }
         if text.lines().any(|l| l == "BB_END") {
             return Err(format!("delimiter in {file}"));
         }
@@ -465,4 +481,12 @@ fn partial_applet_may_fail_cases_outside_its_list() {
     assert!(check_new("sed", 2, &lines).is_ok());
     lines.remove(0);
     assert!(check_new("sed", 2, &lines).is_err());
+}
+
+#[test]
+fn runtest_links_the_applets_it_was_asked_to_test() {
+    let upstream = "mkdir \"$LINKSDIR\"\nfor i in $implemented; do\n\tln -s x y\ndone\n";
+    let ours = link_the_asked_applets(upstream).unwrap();
+    assert!(ours.contains("for i in $applets; do") && !ours.contains("$implemented"));
+    assert!(link_the_asked_applets("for applet in $applets; do").is_err());
 }

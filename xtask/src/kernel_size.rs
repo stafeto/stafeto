@@ -67,6 +67,9 @@ fn boot_only(symbol: &str) -> bool {
 /// The row of a source path: the path inside the workspace, or the library.
 /// `None` for a path that is neither (a crate from the registry).
 fn row_of(path: &str, root: &str) -> Option<String> {
+    if let Some(rest) = crate::build_paths::in_tree(path) {
+        return Some(rest.to_owned());
+    }
     if let Some(rest) = path.strip_prefix(root) {
         return Some(rest.trim_start_matches('/').to_owned());
     }

@@ -831,7 +831,7 @@ tick (the counter of a run under -icount, 62.5 MHz). On HVF and on a board `cap_
 does not match the wall.
 
 Each STATS tells the phases of the first late frame of the count that it has not told yet (of the
-first four kept), as one line on the console (a line is about 7 000 ticks of the step, so one is
+first thirteen kept), as one line on the console (a line is about 7 000 ticks of the step, so one is
 told a step; a STATS with RESET tells none, so the line of a phase comes just before the counters
 the conductor prints):
 `compositor: late frame period K take A us compose B us device C us frame D us (the longest: P)`.
@@ -847,17 +847,23 @@ longer than the model's and is the longest phase of a late frame that is late fo
 `cargo xtask frame-probe` excuses such frames, with a narrow rule. In a phase with the CPU load
 (cpu, files, net, direct) the late frames are excused, and reported as `late N (the device's, ...
 ms: emulator main loop, excused)`, when all of these hold: every late frame has a line the
-compositor told (at most LATE_LOG, 4, lines are kept); the longest phase of each is the device,
+compositor told (at most LATE_LOG, 13, lines are kept); the longest phase of each is the device,
 and its take plus compose is at most the bound less the kernel path, the display driver's term and
 a step; the skipped periods are at most the periods those frames cover (the time of each over
-16 667 us, less one); the window of the client took one buffer for each release, and the releases
+16 667 us, less one), with those of one frame taken before the count began and shown in it: that
+frame is late in no count and has no line, and the figures show it when the longest frame of the
+phase is over the longest take, compose and wait for the device of the count together, the device
+the longer part of it; the window of the client took one buffer for each release, and the releases
 are at most the frames plus one (the frame in work at the read took its buffer in the count and is
 shown after it); the window's late plus missed is at most the frames shown within POST_US (1 240
 us) of the end of their period, counted from the histogram of the phase from bucket 14 up (a
 bucket is a sixteenth of the period), and its misses are at most the frames longer than 2T less
 POST_US; and no step of kinds 6 and 65 of the display driver was longer than the driver's term
 (13 596 ticks). A late frame in any other phase (idle, full), a late frame with no line, or a
-frame that fails any of the conditions fails the probe as before.
+frame that fails any of the conditions fails the probe. One case ends as an invalid run of the
+host: a phase with the CPU load that counts more than LATE_LOG late frames (over 5 % of its 240
+periods), with the thirteen told all the device's and the longest take and compose of the count
+under the same limit.
 
 An expiry of the timer that arrives before the time the timer is armed for is
 `Fire::Early`: the kernel delivers the expiry of an earlier deadline that `timer_set`

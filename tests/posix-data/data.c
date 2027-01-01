@@ -1700,6 +1700,108 @@ static int write_run(void) {
 }
 
 
+/* ---- the clone-share role: one user takes all the sessions it may, the others still fork (#1837) ---- */
+
+extern int stafeto_probe_clones_fill(unsigned service, int identified, int *refusal);
+
+#define DATA_BY_CLONE 4
+#define DATA_BY_SESSION 5
+/* The sessions of one user (`admit::USER_MOST`), its own among them. */
+#define SHARE_MOST 64
+#define SHARED "/data/clone-share"
+
+static int reads_shared(int fd) {
+    unsigned char buf[8];
+    return pread(fd, buf, sizeof buf, 0) == (ssize_t)sizeof buf && memcmp(buf, "for all\n", 8) == 0;
+}
+
+/* A fork of a process with a file of /data open (a CLONE of its session); the child reads it. */
+static int fork_reads(int fd) {
+    pid_t pid = fork();
+    DATA_CHECK(pid >= 0);
+    if (pid == 0) _exit(reads_shared(fd) ? 0 : 1);
+    DATA_CHECK(wait_ok(pid) == 0);
+    return 0;
+}
+
+static int second_user_forks(void) {
+    pid_t pid = fork();
+    DATA_CHECK(pid >= 0);
+    if (pid == 0) {
+        DATA_CHECK(setgid(101) == 0 && setuid(1001) == 0);
+        int fd = open(SHARED, O_RDONLY);
+        DATA_CHECK(fd >= 0 && reads_shared(fd));
+        _exit(fork_reads(fd));
+    }
+    DATA_CHECK(wait_ok(pid) == 0);
+    return 0;
+}
+
+struct took {
+    int made, refusal;
+};
+
+/* While user 1000 holds what it took by `way`, root and another user fork. */
+static int one_user_fills(unsigned way) {
+    int told[2], go[2];
+    DATA_CHECK(pipe(told) == 0 && pipe(go) == 0);
+    pid_t holder = fork();
+    DATA_CHECK(holder >= 0);
+    if (holder == 0) {
+        struct took took = {0, 0};
+        char byte;
+        DATA_CHECK(setgid(100) == 0 && setuid(1000) == 0);
+        int fd = open(SHARED, O_RDONLY);
+        DATA_CHECK(fd >= 0);
+        took.made = stafeto_probe_clones_fill(way, 1, &took.refusal);
+        DATA_CHECK(write(told[1], &took, sizeof took) == (ssize_t)sizeof took);
+        DATA_CHECK(close(go[1]) == 0 && read(go[0], &byte, 1) == 0);
+        _exit(0);
+    }
+    DATA_CHECK(close(go[0]) == 0 && close(told[1]) == 0);
+    struct took took = {0, 0};
+    DATA_CHECK(read(told[0], &took, sizeof took) == (ssize_t)sizeof took);
+    printf("posix-data: user 1000 took %d sessions by %s, then errno %d\n", took.made,
+           way == DATA_BY_CLONE ? "CLONE" : "SESSION", took.refusal);
+    int fd = open(SHARED, O_RDONLY);
+    DATA_CHECK(fd >= 0);
+    errno = 0;
+    int root = fork_reads(fd);
+    int other = second_user_forks();
+    /* The break of the check reads this line. */
+    printf("posix-data: clone-share: beside %s a fork of root: %d, of user 1001: %d\n",
+           way == DATA_BY_CLONE ? "CLONE" : "SESSION", root, other);
+    DATA_CHECK(close(fd) == 0);
+    DATA_CHECK(close(go[1]) == 0 && close(told[0]) == 0);
+    DATA_CHECK(wait_ok(holder) == 0);
+    /* The sessions of the holder go after the service hears of each. */
+    struct timespec pause = {0, 300 * 1000 * 1000};
+    nanosleep(&pause, NULL);
+    DATA_CHECK(root == 0 && other == 0);
+    DATA_CHECK(took.made == SHARE_MOST - 1 && took.refusal != 0);
+    return 0;
+}
+
+static int flood_by_clone(void) { return one_user_fills(DATA_BY_CLONE); }
+static int flood_by_session(void) { return one_user_fills(DATA_BY_SESSION); }
+
+static int clone_share_run(void) {
+    if (getuid() != 0) {
+        printf("posix-data: the probe is not user 0\n");
+        return 20;
+    }
+    int fd = open(SHARED, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || write(fd, "for all\n", 8) != 8 || close(fd) != 0 || chmod(SHARED, 0644) != 0) {
+        printf("posix-data: the shared file was not made (errno %d)\n", errno);
+        return 20;
+    }
+    run_check("root and another user fork while one user floods by CLONE", flood_by_clone);
+    run_check("root and another user fork while one user floods by SESSION", flood_by_session);
+    if (failures != 0) return 20;
+    printf("posix-data: clone-share checks passed\n");
+    return 0;
+}
+
 /* ---- the crash role and its verifier: files written and synced, a file renamed over another ---- */
 
 #define CRASH_FILES 4
@@ -4327,6 +4429,7 @@ int main(int argc, char **argv) {
     if (argc > 2 && strcmp(argv[1], "child-write") == 0) return child_write(argv);
     if (argc > 1 && strcmp(argv[1], "write-run") == 0) return write_run();
     if (argc > 1 && strcmp(argv[1], "cap-run") == 0) return cap_run();
+    if (argc > 1 && strcmp(argv[1], "clone-share-run") == 0) return clone_share_run();
     if (argc > 1 && strcmp(argv[1], "throughput-run") == 0) return throughput_run();
     if (argc > 1 && strcmp(argv[1], "fast-run") == 0) return fast_run();
     if (argc > 1 && strcmp(argv[1], "atomic-run") == 0) return atomic_run();

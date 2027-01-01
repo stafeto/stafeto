@@ -52,6 +52,28 @@ pub const WAITING_MAX: usize = 32;
 /// higher number here.
 pub const SERVICE_SESSIONS: usize = 4;
 
+/// The sessions of process trees that one user other than 0 holds at most, by the real user ID
+/// that the process service vouched for (#1837).
+pub const USER_MOST: usize = 64;
+
+/// The places of the table that the users other than 0 leave free; `SERVICE_SESSIONS` are among
+/// them.
+pub const RESERVE: usize = 24;
+
+/// The clones of sessions that no identity was bound to, made for user 0 or for nobody, at most:
+/// they count for `UNNAMED` (a program of the 0.11 series clones before it binds).
+pub const UNNAMED_MOST: usize = 16;
+
+/// Whether `user`, who holds `held` sessions, may have another when `free` places are free.
+pub fn user_room(user: u32, held: usize, free: usize) -> bool {
+    let most = match user {
+        0 => return true,
+        proto_wire::clones::UNNAMED => UNNAMED_MOST,
+        _ => USER_MOST,
+    };
+    free > RESERVE && held < most
+}
+
 /// What the table of jobs looks like to a request of one session.
 #[derive(Clone, Copy, Debug)]
 pub struct Load {
@@ -759,5 +781,18 @@ mod tests {
         assert_eq!(lent_level([(false, 33)]), 0);
         // A job with no client lends nothing.
         assert_eq!(lent_level([(true, 0)]), 0);
+    }
+
+    /// A user other than 0 stops at its share and at the reserve, the unnamed at theirs.
+    #[test]
+    fn a_user_stops_at_its_share_and_at_the_reserve() {
+        use proto_wire::clones::UNNAMED;
+        assert!(user_room(1000, USER_MOST - 1, 64));
+        assert!(!user_room(1000, USER_MOST, 64));
+        assert!(user_room(UNNAMED, UNNAMED_MOST - 1, 64));
+        assert!(!user_room(UNNAMED, UNNAMED_MOST, 64));
+        assert!(!user_room(1001, 0, RESERVE));
+        assert!(user_room(1001, 0, RESERVE + 1));
+        assert!(user_room(0, 1000, 1));
     }
 }

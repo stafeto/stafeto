@@ -137,9 +137,11 @@ pub const NETD: Record = Record {
     // still the stage's earlier worst case (the pages of `.bss` and the stack
     // and a reserve) until it is cut to the check's need.
     quota: 4897 * PAGE,
-    // 128 operations' handles of notification, the notary session, the page
-    // of generations, and a reserve.
-    handle_limit: 192,
+    // 128 operations' handles of notification, the notary sessions (the
+    // instances' and the one of the thread that asks for identities), the page
+    // of generations, the 16 identity sessions that wait in its queue and the
+    // one it asks about (#1837), and a reserve.
+    handle_limit: 192 + 17,
     restart: Restart::Always,
     console: true,
     log: false,
@@ -746,10 +748,14 @@ pub const NET_COMMAND_QUOTA: u64 = 4096 * PAGE;
 /// once beside the shell, the launcher and `posix-net`. A worker's quota is
 /// the command's less nginx's image, so the nine processes of nginx take
 /// 4 096 + 8 x 3 293 = 30 440 of the 65 536 pages of the sixteen quotas.
+/// Two more quotas are the room a start by a user other than 0 leaves for
+/// user 0 (posix_process_service::loaders::USER_RESERVE_QUOTAS, #719): the
+/// users' sessions have the sixteen (`net-ssh` asks seven sessions with a
+/// terminal of a user; without the two it got six).
 pub const NET_PROCESS_SERVICE: Record = Record {
     quota: super::ramfs::POSIX_ABI_TABLE[1].quota
         + super::ramfs::BUSYBOX_DIALOG_POOL
-        + 16 * NET_COMMAND_QUOTA,
+        + (16 + 2) * NET_COMMAND_QUOTA,
     ..super::ramfs::BUSYBOX_DIALOG_TABLE[2]
 };
 

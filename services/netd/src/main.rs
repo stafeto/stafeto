@@ -2395,7 +2395,8 @@ impl Driver<'_> {
             return stays(s, r, here);
         };
         let mut w = Writer::new();
-        if proto_net::write_home_make(s.data.root, &mut w).is_err() {
+        let user = self.inst.net.user_of(s);
+        if proto_net::write_home_make(s.data.root, user, &mut w).is_err() {
             return Answer::Status(Status::BadSize);
         }
         // The home answers at once (it makes a label and a handle); the first instance waits

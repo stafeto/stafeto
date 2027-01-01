@@ -113,8 +113,10 @@ impl Drop for Swtpm {
 
 pub(crate) fn start_swtpm(dir: &Path, sock: &Path) -> Result<Swtpm, String> {
     let _ = std::fs::remove_file(sock);
+    // swtpm stays when its QEMU goes: the new boot after a time-out of the firmware
+    // (`loader_watch`) connects to the same one. `Swtpm` ends it.
     let child = Command::new("swtpm")
-        .args(["socket", "--tpm2", "--terminate", "--tpmstate"])
+        .args(["socket", "--tpm2", "--tpmstate"])
         .arg(format!("dir={}", dir.display()))
         .arg("--ctrl")
         .arg(format!("type=unixio,path={}", sock.display()))

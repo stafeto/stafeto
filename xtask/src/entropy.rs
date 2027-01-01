@@ -139,6 +139,33 @@ const ENTROPY_STEP_KINDS: [(usize, &str); 4] = [
 const CLONES_FULL: &str =
     "entropy-probe: the service refuses the clones of one tree at its share: 255 clones";
 
+/// The line of the probe's role `y` (QEMU): after the seed the clones share one session, so
+/// more of them than one tree may hold places are made, and a key comes through the last.
+const CLONES_AFTER: &str =
+    "entropy-probe: 300 clones after the seed, none refused, and a key through the last";
+
+/// `cargo xtask entropy clones-break`: a service that gives each clone a place after the seed
+/// too (`break-entropy-own-clones`) refuses role `y` at the share of its tree.
+pub fn clones_break(machine: &qemu::Machine) -> Result<(), String> {
+    const REFUSED: &str = "entropy-probe: failed: a refusal of CLONE after the seed";
+    static BROKEN: [ImageProgram; 4] = {
+        let mut programs = PROGRAMS;
+        programs[3].3 = &["slow-start", "break-entropy-own-clones"];
+        programs
+    };
+    let kernel = build(Variant::KeepPieces)?;
+    let image = build_boot_image("boot-entropy-clones-break.img", &BROKEN, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args(qemu::ICOUNT);
+    let output = run_until(cmd, crate::BOOT_TIMEOUT, Some(B_ENDS), &kernel.elf)?;
+    if !output.lines.iter().any(|l| l == REFUSED) {
+        return Err("entropy clones-break: break-entropy-own-clones was not caught".to_owned());
+    }
+    println!("entropy clones-break: break-entropy-own-clones is caught");
+    Ok(())
+}
+
 /// What a run of the probe printed, judged: the driver started twice, each
 /// time with the device's status 0 (`driver`), the fills came before and
 /// after the restart; the service was seeded once and gave the two
@@ -171,6 +198,7 @@ pub fn verdict(lines: &[String], driver: &str, reseed: bool) -> Result<(), Strin
         wanted.push((LATER, 1));
         wanted.push((WAITED, 2));
         wanted.push((CLONES_FULL, 1));
+        wanted.push((CLONES_AFTER, 1));
     }
     for (marker, n) in wanted {
         if count(marker) != n {
@@ -1098,7 +1126,7 @@ mod tests {
     const B: &str =
         "entropy-probe: key 0202020202020202020202020202020202020202020202020202020202020202";
 
-    const GOOD: [&str; 21] = [
+    const GOOD: [&str; 22] = [
         DRIVER_LINE,
         SEEDED,
         WAITED,
@@ -1118,6 +1146,7 @@ mod tests {
         "entropy: reseeded from the device (1)",
         LATER,
         CLONES_FULL,
+        CLONES_AFTER,
         OK,
         ENDED_B,
     ];
@@ -1128,7 +1157,7 @@ mod tests {
         // On VZ the second client takes no key after the reseed.
         let vz: Vec<_> = GOOD
             .iter()
-            .filter(|l| **l != LATER && **l != WAITED && **l != CLONES_FULL)
+            .filter(|l| ![LATER, WAITED, CLONES_FULL, CLONES_AFTER].contains(l))
             .copied()
             .collect();
         assert_eq!(verdict(&lines(&vz), DRIVER_LINE, false), Ok(()));

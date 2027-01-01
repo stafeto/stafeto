@@ -131,6 +131,10 @@ impl Vol {
 
 /// The session with the data file service, 0 for none.
 static SESSION: AtomicU64 = AtomicU64::new(0);
+/// Whether the service is known to have bound the session to an identity: SESSION answers a bound
+/// one, BIND binds it. A CLONE of an unbound session counts for the unnamed (#1837), so the layer
+/// binds before it clones.
+static BOUND: AtomicBool = AtomicBool::new(false);
 
 /// The process's session with the data file service, which the start gives in the slot Data.
 ///
@@ -152,6 +156,7 @@ pub unsafe fn init(session: Option<Handle<Channel>>) {
 /// The child's only thread, before anything else of the layer runs.
 pub unsafe fn after_fork(session: Option<Handle<Channel>>) {
     SESSION.store(session.map_or(0, |s| s.into_raw().0), Ordering::Release);
+    BOUND.store(false, Ordering::Release);
     // The child's session is the clone: the parent's failed close is not its own.
     CLOSE_FAILED.store(false, Ordering::Release);
     if SESSION.load(Ordering::Acquire) == 0 {
@@ -173,7 +178,7 @@ pub fn session() -> Option<rt::abi::Handle> {
 }
 
 /// Why a try to take the session did not end it.
-enum Attempt {
+pub(crate) enum Attempt {
     /// Not yet: the process service has no root (UNREGISTERED) or the service is busy.
     Retry,
     /// The root is of an instance that ended: init starts a new one, which registers its own root
@@ -189,7 +194,7 @@ enum Attempt {
 }
 
 /// The root of the service from the process service (TakeRoot).
-fn take_root() -> Result<Handle<Channel>, Attempt> {
+pub(crate) fn take_root() -> Result<Handle<Channel>, Attempt> {
     let mut request = Writer::new();
     proto_process::take_root(proto_process::ROOT_DATA, &mut request)
         .map_err(|_| Attempt::Failed(EIO))?;
@@ -239,7 +244,7 @@ pub(crate) fn identity_copy() -> Result<rt::handle::Handle<rt::handle::Any>, i32
 
 /// A session from the root: SESSION with a copy of the identity session, which the service vouches
 /// for before it answers. One try.
-fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
+pub(crate) fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
     let request = p::Method::Session.header().bytes();
     let copy = identity_copy().map_err(Attempt::Failed)?;
     let mut reply = match rt::sys::send_handles(root, &request, [copy]) {
@@ -340,6 +345,7 @@ fn obtain(firm: bool) -> Result<rt::abi::Handle, Missing> {
             match take_root().and_then(|root| take_session(&root)) {
                 Ok(session) => {
                     let raw = session.into_raw();
+                    BOUND.store(true, Ordering::Release);
                     SESSION.store(raw.0, Ordering::Release);
                     GONE_SINCE.store(0, Ordering::Release);
                     return Ok(raw);
@@ -427,6 +433,7 @@ pub(crate) fn forget(raw: rt::abi::Handle) {
         // (the next path call opens it again from the string) and the listings.
         CWD_HANDLE.store(NONE, Ordering::Release);
         CWD_CHECKED.store(false, Ordering::Release);
+        BOUND.store(false, Ordering::Release);
         // A close that failed was a call on the session that is gone.
         CLOSE_FAILED.store(false, Ordering::Release);
         LISTINGS.forget_all();
@@ -644,8 +651,10 @@ pub(crate) fn bind(session: rt::abi::Handle) -> Result<(), i32> {
         };
         let mut buffer = [0; MESSAGE_MAX];
         match Reader::new(reply.bytes(&mut buffer)).u32() {
-            Ok(0) => return Ok(()),
-            Ok(p::INVALID) => return Ok(()),
+            Ok(0 | p::INVALID) => {
+                BOUND.store(true, Ordering::Release);
+                return Ok(());
+            }
             Ok(status) if status == busy_code() && tries < BUSY_TRIES => {
                 tries += 1;
                 pause()?;
@@ -2365,6 +2374,11 @@ pub fn clone_for_child(
         return Ok(None);
     }
     let session = session().ok_or(EIO)?;
+    if !BOUND.load(Ordering::Acquire) {
+        // A BIND that fails leaves the clone to the share of the unnamed; the CLONE says what
+        // is wrong with the service.
+        let _ = bind(session);
+    }
     let channel = Handle::<Channel>::borrowed(session);
     let mut messages = plan.messages();
     let first = messages.next().ok_or(EIO)?;

@@ -423,7 +423,7 @@ fn a_cut_between_the_steps_of_a_copy_leaves_the_old_file_or_the_new() {
     let run = |cut: Option<u64>, survive: Survive| -> (Vec<u8>, Vec<u8>, u64) {
         let state: &'static mut Storage = crate::tests_storage::take();
         let mut rig = Rig {
-            server: crate::server::Server::with_epoch(1),
+            server: Box::new(crate::server::Server::with_epoch(1)),
             fs: Fs::new(MemDevice::new(4_096), state).unwrap(),
         };
         rig.fs.format().unwrap();

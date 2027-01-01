@@ -1,0 +1,5 @@
+Copyright (c) 1988, Julian Onions <jpo@cs.nott.ac.uk>
+Nottingham University 1987.
+
+This source may be freely distributed, however I would be interested
+in any changes that are made.

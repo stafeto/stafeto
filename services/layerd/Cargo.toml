@@ -30,6 +30,9 @@ bench = false
 # `break-layerd-one-step`: the build of the index walks the whole layer in one step of the loop, so
 # the longest step grows with the layer (`cargo xtask layer-steps breaks`).
 [features]
+# Deliberate break of `cargo xtask layer-posix clone-share`: the table of sessions holds a process
+# to its share and no user (#1837).
+break-layerd-clone-share = []
 steps = ["rt/step-stats"]
 # `stamps`: the sections of the longest steps of the loop in ticks (#910).
 stamps = ["steps"]

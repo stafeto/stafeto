@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import tarfile
 
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -85,7 +86,7 @@ def engine_files(source: Path) -> list[str]:
 
 
 def main() -> None:
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     port = sha256(b"".join(p.read_bytes() for p in PORT + PORT_HEADERS)).hexdigest()
     libc = RELIBC / "lib" / "libc.a"
     if not (RELIBC / "include" / "stdio.h").exists() or not libc.exists():
@@ -110,7 +111,7 @@ def main() -> None:
           "-isystem", str(RELIBC / "include"), "-mno-outline-atomics",
           "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
           A53_ERRATA, "-fPIC", "-O2", *UNWIND_CFLAGS, *ENGINE_CFLAGS,
-          f"-I{source}", f"-I{PORT_DIR}")
+          f"-I{source}", f"-I{PORT_DIR}", *build_paths.c_flags())
     objects = []
     (WORK / "obj").mkdir()
     for path in [source / name for name in engine_files(source)] + PORT:

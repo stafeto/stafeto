@@ -118,7 +118,7 @@ fn tell_timing(phase: Phase, timing: &mut [[u32; 3]], margin_min: i64) {
 }
 
 /// The size of the compositor's log of late frames (compositor::frame::LATE_LOG).
-const LATE_LOG_SIZE: u64 = 4;
+const LATE_LOG_SIZE: u64 = 13;
 const WAIT_NS: u64 = 60_000_000_000;
 /// How long after the last phase the conductor says `done`.
 const DONE_AFTER_NS: u64 = 2_000_000_000;
