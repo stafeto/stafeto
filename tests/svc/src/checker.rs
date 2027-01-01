@@ -613,11 +613,23 @@ fn helpers_done(c: &Checker, want: u64, late: &'static str) -> Outcome {
     Ok(())
 }
 
+/// Keeps the checker's polls of init within its allowance of requests (320 a second): spins
+/// until 4 ms passed since the last one. The checker spins and keeps its CPU, so that nothing
+/// below it runs while it polls, as the tests of the levels of init's worker need.
+fn pace() {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    while now_ns() < NEXT.load(Relaxed) {
+        core::hint::spin_loop();
+    }
+    NEXT.store(now_ns() + 4 * MS, Relaxed);
+}
+
 /// The page of LIST from the record `first`.
 fn list(c: &Checker, first: u16) -> Result<ListReply, &'static str> {
     let mut w = Writer::new();
     let _ = ListRequest { first }.write(&mut w);
     let mut buffer = [0; MESSAGE_MAX];
+    pace();
     let bytes = call(&c.s.parent, w.as_bytes(), &mut buffer).map_err(|_| "LIST was refused")?;
     ListReply::read(bytes).map_err(|_| "LIST gave no page")
 }
@@ -730,6 +742,7 @@ fn list_counts_the_handles_and_memory_of_an_instance(c: &Checker) -> Outcome {
 fn stats(c: &Checker) -> Result<Stats, &'static str> {
     let mut buffer = [0; MESSAGE_MAX];
     let request = Method::Stats.header().bytes();
+    pace();
     let bytes = call(&c.s.parent, &request, &mut buffer).map_err(|_| "STATS was refused")?;
     Stats::read(bytes).map_err(|_| "STATS gave no counts")
 }

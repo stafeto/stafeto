@@ -77,6 +77,8 @@ const PASSWORD: u32 = 0x5a00_0000;
 const FEED: u32 = PASSWORD | (15 << 16);
 /// The file whose existence asks for the reset, and the file with the limit in seconds.
 const REBOOT_FILE: &[u8] = b"/run/reboot";
+/// When the probe of a long stop asks for the reset (`probe-ask-reset`), from the boot.
+const ASK_NS: u64 = 30_000_000_000;
 const LIMIT_FILE: &[u8] = b"/etc/wdog-limit";
 /// The codes of a start that failed: no start data, REGISTER or the window, the map.
 const NO_START_DATA: u64 = 1;
@@ -495,7 +497,11 @@ extern "C" fn poller(parent: u64) -> ! {
             let _ = sys::receive(&channel);
         }
         tell_temperature();
-        let look = look(files);
+        let look = if cfg!(feature = "probe-ask-reset") && since_boot() >= ASK_NS {
+            Look::Found
+        } else {
+            look(files)
+        };
         let now = since_boot();
         LAST_LOOK.store(now, Ordering::Relaxed);
         // The first loan only: a line at level 45 every 5 s would itself be a delay.

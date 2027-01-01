@@ -2701,9 +2701,9 @@ pub fn unglued(lines: &[String], marker: &str) -> Vec<String> {
 /// The starts of the lines that a service or init prints on its own while another program's
 /// long line goes out in several writes from another CPU: the timing lines of lib/rt
 /// (`service step:`, `service table:`, `service heartbeat:`, `service wait:`, `service wait cut:`,
-/// `service step cpu lost:`, `service gap:`, `service preempt:`, `service beats:`), the lines of the compositor's bands
+/// `service step cpu lost:`, `service gap:`, `service gap spent:`, `service preempt:`, `service beats:`), the lines of the compositor's bands
 /// (`service band`), the audit and profile lines of ramfs, and the lines of init.
-const INTRUDERS: [&str; 13] = [
+const INTRUDERS: [&str; 14] = [
     "service step: ",
     "service step cpu lost: ",
     "service table: ",
@@ -2711,6 +2711,7 @@ const INTRUDERS: [&str; 13] = [
     "service wait: ",
     "service wait cut: ",
     "service gap: ",
+    "service gap spent: ",
     "service preempt: ",
     "service beats: ",
     "service band",

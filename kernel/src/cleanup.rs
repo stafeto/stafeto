@@ -7,9 +7,11 @@
 //! (sched::resume). A portion never takes another object apart inside
 //! itself: what it releases is queued in turn, so the kernel stack does
 //! not grow with how deep objects hold each other. Each item stands at a
-//! level of 1-63, the level of its cause: the effective priority of the
-//! thread whose call let the last reference go, or the level of the item
-//! whose portion let it go. The scheduler treats the queue as one more
+//! level of 1-63, the level of its cause: the cleanup level of the thread
+//! whose call let the last reference go, or the level of the item whose
+//! portion let it go. The cleanup level of a thread is its effective
+//! priority; of a thread with a budget it is the higher of its base and
+//! its effective priority, at most 32 (kcore::sched::Node::cleanup_level). The scheduler treats the queue as one more
 //! thread at the queue's top level (kcore::sched::Scheduler::pick), so
 //! cleanup never delays work above its cause and never starves: in idle
 //! every level runs. Neither the interrupt code nor the cleanup takes a

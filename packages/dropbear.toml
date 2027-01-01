@@ -16,6 +16,7 @@ sha256 = "931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36"
 license = "MIT AND BSD-2-Clause"
 license_file = "LICENSE"
 needs = ["net"]
+changes = ["tools/dropbear/session-start.patch"]
 build = "tools/build-dropbear.py"
 program = "dropbear"
 # The host key is made at boot by /etc/rc.d/dropbear (`dropbearkey`): the

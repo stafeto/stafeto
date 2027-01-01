@@ -1,0 +1,26 @@
+[package]
+name = "user-flood"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "An ordinary user's threads that send requests to posix, clock and entropy without a pause"
+build = "build.rs"
+
+[[bin]]
+name = "user-flood"
+test = false
+bench = false
+
+[dependencies]
+posix-abi = { path = "../../lib/posix-abi" }
+posix-crt = { path = "../../lib/posix-crt" }
+proto-clock = { path = "../../proto/clock" }
+proto-entropy = { path = "../../proto/entropy" }
+proto-process = { path = "../../proto/process" }
+rt = { path = "../../lib/rt" }
+
+[features]
+# The phases the deliberate breaks are judged by, and no other (xtask user-flood breaks).
+short = []

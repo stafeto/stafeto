@@ -27,6 +27,22 @@ const SESSIONS: usize = 320;
 /// has no battery clock (a program that reads zero seconds finds no time).
 const START_SECONDS: i64 = 1_767_225_600;
 
+/// The label of the timer at which the loop hangs (`probe-hang`, xtask user-flood): 20 s of the
+/// machine's time, whatever the clients do; past it the loop answers nothing, its heartbeat
+/// included.
+const HANG: u64 = 1 << 62 | 0xFFF7;
+const HANG_AT_NS: u64 = 20_000_000_000;
+
+/// Arms the hang on a copy of the loop's channel. The timer and the copy live as long as the
+/// service.
+fn arm_hang(channel: &Handle<Channel>, level: u8) -> Result<(), rt::abi::Error> {
+    let notice = sys::handle_label(channel, rt::abi::Rights::RECEIVE, HANG, level)?;
+    let timer = sys::timer_create(&notice, level)?;
+    sys::timer_set(&timer, HANG_AT_NS)?;
+    core::mem::forget((notice, timer));
+    Ok(())
+}
+
 /// Where the service maps the window over the PL031 and the boot image.
 const RTC_AT: usize = 0x10_0000_0000;
 const IMAGE_AT: usize = 0x11_0000_0000;
@@ -68,6 +84,12 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = start.take::<Resource>("console") {
         rt::console::set(console);
     }
+    // The kernel time budget of the request thread (init's table).
+    let serve = if cfg!(feature = "break-budget-unbound") {
+        None
+    } else {
+        rt::budget::take(&mut start, rt::budget::SERVE)
+    };
     let period_ns = ServiceArgs::read(start.args())
         .ok()
         .map_or(0, |a| a.period_ns);
@@ -75,6 +97,11 @@ fn main(_: u64) -> u64 {
     let Ok(channel) = sys::channel_create(1) else {
         return 2;
     };
+    // The loop is this thread: it works under its budget before the service takes a request,
+    // and a budget the kernel refuses is a start error.
+    if rt::budget::bind("clock", "serve", serve, &start.thread).is_err() {
+        return 8;
+    }
     let Ok(mut registered) = rt::service::register(&start.parent, &channel) else {
         return 3;
     };
@@ -92,6 +119,9 @@ fn main(_: u64) -> u64 {
     if page.publish(None, |_| Some(clock.place())).is_none() {
         return 7;
     }
+    if cfg!(feature = "probe-hang") && arm_hang(&channel, level).is_err() {
+        return 9;
+    }
     let config = Config {
         issued: 0,
         heartbeat: Some(Heartbeat {
@@ -106,6 +136,8 @@ fn main(_: u64) -> u64 {
         }
         None => rt::println!("clock: ready (unsynchronized start)"),
     }
+    #[cfg(feature = "rate-stats")]
+    rt::service::rate_name("clock");
     // The one handle every Clone copies; the service holds it for its life.
     let rights = rt::abi::Rights::SEND | rt::abi::Rights::TRANSFER | rt::abi::Rights::DUPLICATE;
     let Ok(shared) = sys::handle_label(&channel, rights, SHARED, level) else {
@@ -657,6 +689,13 @@ impl Service<0> for Clocks {
             }
             Some(Method::Watch | Method::Clone | Method::VerifySession) | None => {
                 Answer::Status(Status::UnknownMethod)
+            }
+        }
+    }
+    fn notification(&mut self, n: rt::service::Notice) {
+        if cfg!(feature = "probe-hang") && n.label == HANG {
+            loop {
+                core::hint::spin_loop();
             }
         }
     }

@@ -5,6 +5,12 @@
 //! of its methods, which never change once given, and their bodies.
 //! Every number goes low byte first.
 //!
+//! The reply to any method may come late, or be LIMIT_REACHED with the request not run: init
+//! takes 32 requests of a record at once and then 320 a second (services/init, `allowance`), and
+//! a request past that waits for its turn. Then only PING and a request whose header init
+//! refuses get the status they would get at once; the handles the request brought are closed. A
+//! client that must have its request run sends it again.
+//!
 //! START: a program asks its parent for its start data through its start
 //! channel (spec 13.3); the request is the header alone, and each START
 //! gets the next reply until one with LAST. A reply that is not a refusal

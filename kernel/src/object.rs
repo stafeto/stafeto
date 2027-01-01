@@ -343,7 +343,7 @@ pub fn retain(object: Object, rights: Rights) {
 }
 
 /// Drops the reference a handle with `rights` held; the last one queues
-/// the object for cleanup at `cause` (1-63): the effective priority of the
+/// the object for cleanup at `cause` (1-63): the cleanup level of the
 /// thread whose call let the reference go, or the level of the object
 /// whose portion did (spec 7.7). The last handle with RECEIVE to a channel
 /// closes it, and the last copy of a session posts CLIENT_GONE (spec 5.3).

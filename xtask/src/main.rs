@@ -257,7 +257,9 @@ mod symbolize;
 mod tree_lock;
 mod untag;
 mod usb_input_probe;
+mod user_flood;
 mod users;
+mod utility_lists;
 mod vi_dialog;
 mod vpn_boot_data;
 mod vpn_writes;
@@ -289,6 +291,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use utility_lists::{UTILITY_DIALOG, XCU_UTILITIES};
 
 const KERNEL_TARGET: &str = "aarch64-unknown-none-softfloat";
 /// Spec 14: programs, which run at EL0, are built for this target.
@@ -411,6 +414,35 @@ const fn service_budget_unbound(at: usize) -> [ImageProgram; 6] {
     };
     programs
 }
+/// The probe of the budgets of the process, clock and entropy services (service_budget.rs).
+const SERVICE_BUDGET_CORE_PROGRAMS: [ImageProgram; 8] = [
+    (
+        "init",
+        "init",
+        INIT_STACK_SIZE,
+        &["table-service-budget-core"],
+    ),
+    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    (
+        "posix-process-service",
+        "posix-process-service",
+        64 * 1024,
+        &[],
+    ),
+    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+    ("pipe", "pipe", PIPE_STACK_SIZE, &[]),
+    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
+    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
+    ("service-budget", "service-budget", SVC_STACK_SIZE, &[]),
+];
+/// The same with all three binding no budget (`service-budget breaks`).
+const SERVICE_BUDGET_CORE_UNBOUND: [ImageProgram; 8] = {
+    let mut programs = SERVICE_BUDGET_CORE_PROGRAMS;
+    programs[2].3 = &["break-budget-unbound"];
+    programs[3].3 = &["break-budget-unbound"];
+    programs[6].3 = &["break-budget-unbound"];
+    programs
+};
 const SERVICE_BUDGET_RAMFS_UNBOUND: [ImageProgram; 6] = service_budget_unbound(1);
 /// The image with init's replies to HEARTBEATs slowed (`service-budget breaks`).
 const SERVICE_BUDGET_BEAT_SPIN: [ImageProgram; 6] = {
@@ -627,7 +659,12 @@ const POSIX_ORPHAN_PROGRAMS: [ImageProgram; 9] = [
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
 const POSIX_THREAD_PROGRAMS: [ImageProgram; 9] = [
-    ("init", "init", INIT_STACK_SIZE, &["table-posix-abi"]),
+    (
+        "init",
+        "init",
+        INIT_STACK_SIZE,
+        &["table-posix-abi", "adoption-limited"],
+    ),
     ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
     (
         "posix-process-service",
@@ -659,6 +696,13 @@ const POSIX_THREAD_REST_PROGRAMS: [ImageProgram; 9] = thread_programs(&["rounds-
 /// `POSIX_THREAD_PROGRAMS` with the break of the retry of the stats in the probe.
 const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-stat-limit-retry", "rounds-rest"]);
+/// `POSIX_THREAD_PROGRAMS` with a process service that does not ask ADOPT again after the
+/// LIMIT_REACHED that init answers the first one with (`adoption-limited`).
+const POSIX_THREAD_ADOPT_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = POSIX_THREAD_PROGRAMS;
+    programs[2].3 = &["adoption-refusals", "break-adopt-no-retry"];
+    programs
+};
 /// `POSIX_THREAD_PROGRAMS` with a break of the placement of threads in the probe.
 const POSIX_THREAD_STAY_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-threads-stay", "rounds-rest"]);
@@ -1070,6 +1114,13 @@ const POSIX_SHARES_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_SPAWN_CHURN_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5].3 = &["spawn-churn"];
+    programs
+};
+/// The churn with the process service counting its steps: it says how each settle wait of its
+/// reaper ended.
+const POSIX_SPAWN_CHURN_STEPS_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_SPAWN_CHURN_PROGRAMS;
+    programs[3].3 = &["steps"];
     programs
 };
 const POSIX_MATH_PROGRAMS: [ImageProgram; 10] = {
@@ -2907,6 +2958,21 @@ enum Variant {
     /// A debtor that passes its debt on with no payer (`break-owe-no-payer`):
     /// the kernel test of the debt of such a holder must catch it.
     OweNoPayerTest,
+    /// A thread with a budget that causes cleanup at its effective priority
+    /// (`break-cleanup-budget-level`): a kernel test must catch it.
+    CleanupBudgetLevelTest,
+    /// Handles of a message released at the effective priority of the thread
+    /// that drops them (`break-cleanup-transit-level`): a kernel test must catch it.
+    CleanupTransitLevelTest,
+    /// A level of cleanup that forgets the base of the thread
+    /// (`break-cleanup-no-floor`): a kernel test must catch it.
+    CleanupNoFloorTest,
+    /// A close of a channel queued at its cause, whoever waits in it
+    /// (`break-close-no-top`): a kernel test must catch it.
+    CloseNoTopTest,
+    /// A process_kill that compares its level with the level of the caller's
+    /// cleanup (`break-ceiling-cleanup-level`): a kernel test must catch it.
+    CeilingCleanupLevelTest,
     /// A reply between the halves that takes the level of a thread waiting in
     /// receive (`break-relift-receiver`): the kernel test of a service of two
     /// threads must catch it.
@@ -3001,6 +3067,10 @@ enum Variant {
     /// numbers of `service-budget breaks` are printed for information.
     LiftAgainNotice,
     LiftAgainReply,
+    /// The kernel whose cleanup caused by a thread with a budget keeps that thread's level
+    /// (`break-cleanup-budget-level`): the phase `close-ramfs-4` of `user-flood breaks` must
+    /// fail.
+    CleanupBudgetLevel,
     LogSeenBreak,
     /// The irq_ack of the log's binding that does not look at the rings
     /// (`break-log-wake`): the kernel test of the arming must catch it
@@ -3094,7 +3164,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 255] = [
+    const ALL: [Variant; 261] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3289,6 +3359,11 @@ impl Variant {
         Variant::RequeueNoHolderLiftTest,
         Variant::QueueExpectDemotedOnlyTest,
         Variant::OweNoPayerTest,
+        Variant::CleanupBudgetLevelTest,
+        Variant::CleanupTransitLevelTest,
+        Variant::CleanupNoFloorTest,
+        Variant::CloseNoTopTest,
+        Variant::CeilingCleanupLevelTest,
         Variant::ReliftReceiverTest,
         Variant::UnboostKeepsClientTest,
         Variant::ReplenishKeepsLevelTest,
@@ -3317,6 +3392,7 @@ impl Variant {
         Variant::LiftAgainNoticeTest,
         Variant::LiftAgainNotice,
         Variant::LiftAgainReply,
+        Variant::CleanupBudgetLevel,
         Variant::LogSeenBreak,
         Variant::LogWakeBreakTest,
         Variant::LogPostInCallBreakTest,
@@ -3524,6 +3600,11 @@ impl Variant {
             Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
             Variant::QueueExpectDemotedOnlyTest => Some("ktest,break-queue-expect-demoted-only"),
             Variant::OweNoPayerTest => Some("ktest,break-owe-no-payer"),
+            Variant::CleanupBudgetLevelTest => Some("ktest,el0-half,break-cleanup-budget-level"),
+            Variant::CleanupTransitLevelTest => Some("ktest,el0-half,break-cleanup-transit-level"),
+            Variant::CleanupNoFloorTest => Some("ktest,el0-half,break-cleanup-no-floor"),
+            Variant::CloseNoTopTest => Some("ktest,el0-half,break-close-no-top"),
+            Variant::CeilingCleanupLevelTest => Some("ktest,el0-half,break-ceiling-cleanup-level"),
             Variant::ReliftReceiverTest => Some("ktest,break-relift-receiver"),
             Variant::UnboostKeepsClientTest => Some("ktest,break-unboost-keeps-client"),
             Variant::ReplenishKeepsLevelTest => Some("ktest,break-replenish-keeps-level"),
@@ -3555,6 +3636,7 @@ impl Variant {
             Variant::LiftAgainReplyTest => Some("ktest,break-relift-reply"),
             Variant::LiftAgainNotice => Some("break-relift-notice"),
             Variant::LiftAgainReply => Some("break-relift-reply"),
+            Variant::CleanupBudgetLevel => Some("break-cleanup-budget-level"),
             Variant::LogSeenBreak => Some("break-log-seen"),
             Variant::LogWakeBreakTest => Some("ktest,break-log-wake"),
             Variant::LogPostInCallBreakTest => Some("ktest,break-log-post-in-call"),
@@ -3777,6 +3859,11 @@ impl Variant {
             Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
             Variant::QueueExpectDemotedOnlyTest => "stafeto-ktest-queue-expect-demoted-only",
             Variant::OweNoPayerTest => "stafeto-ktest-owe-no-payer",
+            Variant::CleanupBudgetLevelTest => "stafeto-ktest-cleanup-budget-level",
+            Variant::CleanupTransitLevelTest => "stafeto-ktest-cleanup-transit-level",
+            Variant::CleanupNoFloorTest => "stafeto-ktest-cleanup-no-floor",
+            Variant::CloseNoTopTest => "stafeto-ktest-close-no-top",
+            Variant::CeilingCleanupLevelTest => "stafeto-ktest-ceiling-cleanup-level",
             Variant::ReliftReceiverTest => "stafeto-ktest-relift-receiver",
             Variant::UnboostKeepsClientTest => "stafeto-ktest-unboost-keeps-client",
             Variant::ReplenishKeepsLevelTest => "stafeto-ktest-replenish-keeps-level",
@@ -3806,6 +3893,7 @@ impl Variant {
             Variant::LiftAgainReplyTest => "stafeto-ktest-relift-reply",
             Variant::LiftAgainNotice => "stafeto-relift-notice",
             Variant::LiftAgainReply => "stafeto-relift-reply",
+            Variant::CleanupBudgetLevel => "stafeto-cleanup-budget-level",
             Variant::LogSeenBreak => "stafeto-log-seen-break",
             Variant::LogWakeBreakTest => "stafeto-ktest-log-wake-break",
             Variant::LogPostInCallBreakTest => "stafeto-ktest-log-post-in-call-break",
@@ -4003,6 +4091,7 @@ commands:
   posix-fifo-steps measure named FIFO service dispatches under icount
   posix-sync verify RAM synchronization, descriptor types and cancellation
   posix-spawn-churn verify 1100 consecutive spawn/reap operations in a small image
+  posix-spawn-churn steps  the same under -icount; no settle wait of the reaper ends at its deadline
   posix-shares verify that the share of thread numbers of the process service ends in EAGAIN
   posix-lock-pages measure a full inode spread over 64 paid physical pages
   posix-lock-queue-core measure 64 genuine waits together with 64 held regions
@@ -4339,7 +4428,8 @@ commands:
   debug-serial      gdb on the serial line of the console with `gdbstub --serial`, among lines of
             the log: a session by value, Ctrl-C and SIGTERM, the idle limit
   debug-rule-breaks  the breaks of the rules of who may debug whom fail their host tests
-  net-ssh [MACHINE] run the SSH server (Dropbear) of boot-ssh-probe.img: logins
+  net-ssh [MACHINE | start-limit-break]
+                    run the SSH server (Dropbear) of boot-ssh-probe.img: logins
             with a key from the host's `ssh`, a key and long passwords refused,
             the server's command line from /proc, the pseudo terminals
   users     run the ordinary account and the account tools on boot-ssh-probe.img:
@@ -4573,7 +4663,8 @@ commands:
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
-  ping-flood    what threads of one program on other CPUs take from CPU 0 when they send PING to init without a pause, on four CPUs; prints the share a thread on CPU 0 keeps
+  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; in every phase a thread at 40 keeps 60 % of its share beside spinning threads and the gap between feeds of the power service grows by the inverse at most (on HVF it keeps half of CPU 0 and 500 ms too); `user-flood timer` boots the lateness of a timer, the hung services and the allowance; `user-flood breaks` requires each deliberate break to fail its boot
+  ping-flood    threads of one program on other CPUs send requests to init without a pause, on four CPUs: init answers no more than its allowance of them, every thread ends, and on HVF a thread on CPU 0 keeps its share; then the breaks of the allowance
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   uart-mirror base|on|break-write  measure console output under a two-CPU log storm and check the reader mapping
@@ -4827,6 +4918,12 @@ fn main() {
             Some(other) => Err(format!("never-policy: unknown argument {other:?}")),
         },
         Some("ping-flood") => ping_flood::run(&args[1..]),
+        Some("user-flood") => match args.get(1).map(String::as_str) {
+            None => user_flood::run(&args[1..]),
+            Some("breaks") => user_flood::breaks(),
+            Some("timer") => user_flood::timer(),
+            Some(other) => Err(format!("user-flood: unknown argument {other:?}")),
+        },
         Some("watch-slow") => match args.get(1).map(String::as_str) {
             Some("breaks") => watch_slow::breaks(),
             _ => watch_slow::run(&args[1..]),
@@ -4985,7 +5082,11 @@ fn main() {
         Some("posix-fifo") if args.get(1).is_some_and(|a| a == "break") => posix_fifo_break(),
         Some("posix-fifo") => posix_fifo_probe(),
         Some("posix-fifo-steps") => posix_fifo_run(true),
-        Some("posix-spawn-churn") => posix_spawn_churn_probe(&qemu::VIRT),
+        Some("posix-spawn-churn") => match args.get(1).map(String::as_str) {
+            None => posix_spawn_churn_probe(&qemu::VIRT),
+            Some("steps") => posix_spawn_churn_steps_probe(&qemu::VIRT),
+            Some(_) => Err("posix-spawn-churn [steps]".to_owned()),
+        },
         Some("posix-shares") => posix_shares_probe(&qemu::VIRT),
         // STAFETO_MACHINE names the machine (qemu::MACHINES), for instance
         // `HVF GICv3`; STAFETO_SMP gives it CPUs.
@@ -5127,6 +5228,7 @@ fn main() {
         Some("posix-threads-handler-breaks") => posix_thread_handler_breaks(),
         Some("posix-threads-break-lock-hook") => posix_thread_lock_hook_break(),
         Some("posix-threads-break-lock-wait") => posix_thread_lock_wait_break(),
+        Some("posix-threads-break-adopt") => posix_thread_adopt_break(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
         Some("posix-abi-strict") => posix_abi_strict(),
@@ -7562,10 +7664,17 @@ fn write_shared_boot_image(
             sources.push((program, elf, 0));
         }
     }
-    // The break of `net-ntp breaks` is BusyBox of its own, which the image
-    // holds in a variant of the package `busybox`.
-    let broken_ntpd = programs.iter().any(|p| p.3.contains(&"ntpd-break"));
-    write_elf_image(name, &sources, extra, broken_ntpd)
+    // The breaks of `net-ntp` and `net-ssh` are programs of their own, which the
+    // image holds in variants of their packages.
+    let broken: Vec<(&str, &str, &'static str)> = [
+        ("ntpd-break", ("busybox-probe", "busybox", "/bin/busybox")),
+        ("no-start-limit", ("dropbear", "dropbear", "/bin/dropbear")),
+    ]
+    .into_iter()
+    .filter(|(feature, _)| programs.iter().any(|p| p.3.contains(feature)))
+    .map(|(_, replaced)| replaced)
+    .collect();
+    write_elf_image(name, &sources, extra, &broken)
 }
 
 /// Strips the symbols and the non-loadable sections off `elf`, the image's
@@ -7659,7 +7768,7 @@ fn write_elf_image(
     name: &str,
     sources: &[(&str, PathBuf, u32)],
     extra: Vec<rootfs::RootFile>,
-    broken_ntpd: bool,
+    broken: &[(&str, &str, &'static str)],
 ) -> Result<PathBuf, String> {
     let target = target_dir();
     let objdump = llvm_tool("llvm-objdump")?;
@@ -7700,18 +7809,18 @@ fn write_elf_image(
             strip_elf(elf, &objcopy)?;
         }
     }
-    if broken_ntpd {
+    for &(program, package, path) in broken {
         let (_, elf, _) = sources
             .iter()
-            .find(|(file, _, _)| *file == "busybox-probe")
-            .ok_or_else(|| format!("{name}: no BusyBox to break"))?;
+            .find(|(file, _, _)| *file == program)
+            .ok_or_else(|| format!("{name}: no {program} to break"))?;
         let bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
         layers
             .iter_mut()
-            .find(|l| l.package.name == "busybox")
-            .ok_or_else(|| format!("{name}: no package busybox to break"))?
+            .find(|l| l.package.name == package)
+            .ok_or_else(|| format!("{name}: no package {package} to break"))?
             .replaced
-            .push(("/bin/busybox", bytes.leak()));
+            .push((path, bytes.leak()));
     }
     let sources: Vec<(&str, PathBuf, u32)> = sources
         .iter()
@@ -8618,6 +8727,26 @@ fn posix_thread_spread_breaks() -> Result<(), String> {
 }
 
 /// The second boot of the probe of the threads with `break-lock-wait-spin`:
+/// The process service built with `break-adopt-no-retry` ends at the first ADOPT of this image,
+/// which init answers LIMIT_REACHED.
+fn posix_thread_adopt_break() -> Result<(), String> {
+    let image = build_boot_image(
+        "boot-posix-threads-adopt-break.img",
+        &POSIX_THREAD_ADOPT_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let (cmd, kernel) = probe_command(&image, false)?;
+    run_until(
+        cmd,
+        boot_timeout(),
+        Some("init: posix ended: exit code 8"),
+        &kernel.elf,
+    )
+    .map_err(|why| format!("posix-threads-break-adopt: not caught: {why}"))?;
+    println!("posix-threads-break-adopt: break-adopt-no-retry is caught");
+    Ok(())
+}
+
 /// the waiter for the files' lock with deferred entries spins, and the check
 /// of rt (`check-retries`) must stop it.
 fn posix_thread_lock_wait_break() -> Result<(), String> {
@@ -9511,6 +9640,8 @@ fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String
         ("fast-layer", _) => "fast-layer",
         ("openssl", _) => "openssl",
         ("curl", _) => "curl",
+        // The break of `cargo xtask net-ssh start-limit-break`.
+        ("dropbear", _) if features.contains(&"no-start-limit") => "dropbear-break",
         ("dropbear", _) => "dropbear",
         ("sftp-server", _) => "sftp-server",
         ("busybox-suid", _) => "busybox-suid",
@@ -11662,6 +11793,54 @@ fn posix_spawn_churn_probe(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// `posix-spawn-churn steps`: the churn under `-icount shift=1` with the process service
+/// counting its steps. No settle wait of the reaper may end at its deadline: the churn's
+/// children leave nothing behind, so such a wait is one for pages that only the reaper itself
+/// can give back. It did so 7 to 12 times in 1024 children before the reaper left the wait for
+/// another object of the same process.
+fn posix_spawn_churn_steps_probe(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_SPAWN_CHURN_STEPS_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-spawn-churn-steps.img",
+        &POSIX_SPAWN_CHURN_STEPS_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args(["-icount", "shift=1,sleep=off"]);
+    let outcome = run_until(
+        cmd,
+        Duration::from_secs(180),
+        Some("init: posix-procs ended:"),
+        &kernel.elf,
+    )?;
+    qemu::expect_marker(
+        &outcome,
+        "init: posix-procs ended: exit code 0, not restarted",
+    )?;
+    let settles = settle_verdict(&outcome.lines)?;
+    println!("posix-spawn-churn steps: {settles} settle waits, none ended at its deadline");
+    Ok(())
+}
+
+/// The lines `posix-process: reaper waited ... ended by W` of a churn: how many there are, and
+/// an error for none or for one that ended at its deadline.
+fn settle_verdict(lines: &[String]) -> Result<usize, String> {
+    let settles: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("posix-process: reaper waited "))
+        .collect();
+    if let Some(late) = settles.iter().find(|l| l.contains("ended by deadline")) {
+        return Err(format!("a settle wait ended at its deadline: {late}"));
+    }
+    if settles.is_empty() {
+        return Err("no line of a settle wait of the reaper".to_owned());
+    }
+    Ok(settles.len())
+}
+
 /// The share of thread numbers of the process service (kernel spec 7.5,
 /// #354): the probe of POSIX processes in its role `shares` makes threads
 /// until pthread_create says EAGAIN, finds fork and posix_spawn refused with
@@ -12951,50 +13130,90 @@ const TICK_NS: u64 = 16;
 
 /// The most a wait of kind `kind` of the service with the tag `tag` may last, in ticks. The
 /// tags are 2 for the RAM service, 4 for the pipe service and 5 for the terminal service; T and C
-/// come from the budgets in init's table. A service that has a budget makes its calls at the
-/// level `low` (32) once the budget is spent, and the levels above it work inside the wait:
-///
-/// - the waits of kinds 64 to 66 (a notification, maintenance, a session that is gone) may last
-///   until the replenishment gives the caller its own level back, T - C, so their bound is
-///   CALL_WAIT_MAX + ticks(T - C);
-/// - every request of the terminal service (tag 5) has the same CALL_WAIT_MAX + ticks(T - C): a
-///   request may call the process service (a TtySignal, a vouch), which queues the walk of a
-///   TtySignal and works at its own level less TTY_STEP_BELOW (52 - 3 = 49, below the
-///   terminal's 50) while it is queued. A terminal that spent its budget calls from 32, below
-///   that walk, and its call returns once the steps of the walk (a crowd of 64 members: eight
-///   steps of 7,000 ticks and more) have run or the replenishment gives it level 50 back, T - C
-///   at the most. Seen 86,546 ticks of kind 21 (the probe's TtySignal to a crowd of 64) and
-///   42,306 of kind 28 (Detach);
-/// - every other kind has CALL_WAIT_MAX + ticks(C1 + C2 + C3), the C of the three budgets, as
-///   each of the other two services and the service itself may take its C above 32 once inside
-///   the wait (a wait is shorter than T);
-/// - a service without a budget keeps CALL_WAIT_MAX, for the calls it applies to (see
-///   CALL_WAIT_MAX): the composition service's calls to the display driver are judged by
-///   `frame_probe::call_wait_bound`, whatever the tag, in the probes of the screen.
-fn call_wait_max(tag: &str, kind: usize) -> u64 {
-    let budgets = match tag {
-        "2" => init::table::ramfs::RAM_BUDGETS,
-        "4" => init::table::ramfs::PIPE_BUDGETS,
-        "5" => init::table::ramfs::TTY_BUDGETS,
-        _ => &[],
+/// come from the budgets in init's table. These three call the process service, which has a
+/// budget of its own. Once that is spent it answers a caller whose budget is spent too, or whose
+/// call comes at 32, behind the cleanup at 32, until its replenishment gives it its level back.
+/// A step under way and the step of the request can each meet that, so the bound is
+/// `spent_callee_wait`, and the C of each of the three budgets, which may be taken above 32
+/// inside the wait. The caller's own replenishment (T - C, 5 ms at most) runs at the same time and
+/// is shorter; the walk of a TtySignal, which a terminal that spent its budget waits behind, ends
+/// with it. A service without a budget keeps CALL_WAIT_MAX, for the calls it applies to (see
+/// CALL_WAIT_MAX): the composition service's calls to the display driver are judged by
+/// `frame_probe::call_wait_bound`, whatever the tag, in the probes of the screen.
+fn call_wait_max(tag: &str, _kind: usize) -> u64 {
+    let budgets = [
+        ("2", init::table::ramfs::RAM_BUDGETS),
+        ("4", init::table::ramfs::PIPE_BUDGETS),
+        ("5", init::table::ramfs::TTY_BUDGETS),
+    ];
+    let own = budgets.iter().find(|(t, _)| *t == tag);
+    if own.is_none_or(|(_, b)| b.is_empty()) {
+        return CALL_WAIT_MAX;
+    }
+    let taken: u64 = budgets
+        .iter()
+        .filter_map(|(_, b)| b.first())
+        .map(|b| b.c_ns)
+        .sum();
+    spent_callee_wait(2) + taken / TICK_NS
+}
+
+/// A call of a service that waits while the process service gets its budget back `refills`
+/// times, in ticks.
+fn spent_callee_wait(refills: u64) -> u64 {
+    let refill = init::table::ramfs::POSIX_STEPS_TABLE
+        .iter()
+        .find(|r| r.name == "posix")
+        .and_then(|r| r.budgets.first())
+        .map_or(0, |b| (b.t_ns - b.c_ns) / TICK_NS);
+    CALL_WAIT_MAX + refills * refill
+}
+
+/// The services of the image of `process-steps` that divide their waits, by their tags.
+const STEPS_WAITERS: [(&str, &str); 4] = [
+    ("1", "posix"),
+    ("2", "ramfs"),
+    ("4", "pipe"),
+    ("11", "entropy"),
+];
+
+/// The most a wait of a budgeted service of the image of `table` may last in `process-steps`, in
+/// ticks: the call, the replenishments inside the wait and the C of each other budgeted service,
+/// which may take it above 32 inside the wait. The RAM file and pipe services call the process
+/// service, whose budget may be spent too (`call_wait_max`): `refills` of its replenishments
+/// count, two for the bound. Another service waits for its own (T - C). A service with no budget
+/// keeps CALL_WAIT_MAX.
+fn steps_wait_max(table: &[init::table::Record], tag: &str, refills: u64) -> u64 {
+    let Some((_, name)) = STEPS_WAITERS.iter().find(|(t, _)| *t == tag) else {
+        return CALL_WAIT_MAX;
     };
-    match budgets.first() {
-        Some(b) if (64..=66).contains(&kind) || tag == "5" => {
-            CALL_WAIT_MAX + (b.t_ns - b.c_ns) / TICK_NS
+    let budget = |record: &init::table::Record| record.budgets.first().map(|b| (b.c_ns, b.t_ns));
+    let Some((c_ns, t_ns)) = table.iter().find(|r| r.name == *name).and_then(budget) else {
+        return CALL_WAIT_MAX;
+    };
+    let others: u64 = table
+        .iter()
+        .filter(|r| r.name != *name && r.name != "posix")
+        .filter_map(budget)
+        .map(|(c, _)| c / TICK_NS)
+        .sum();
+    let own = CALL_WAIT_MAX + (t_ns - c_ns) / TICK_NS;
+    others
+        + match tag {
+            "2" | "4" => own.max(spent_callee_wait(refills)),
+            _ => own,
         }
-        Some(_) => {
-            let c_ns: u64 = [
-                init::table::ramfs::RAM_BUDGETS,
-                init::table::ramfs::PIPE_BUDGETS,
-                init::table::ramfs::TTY_BUDGETS,
-            ]
-            .iter()
-            .filter_map(|b| b.first())
-            .map(|b| b.c_ns)
-            .sum();
-            CALL_WAIT_MAX + c_ns / TICK_NS
-        }
-        None => CALL_WAIT_MAX,
+}
+
+/// A regression gate on every wait of `process-steps`, in ticks. A wait of the RAM file and pipe
+/// services may hold one replenishment of the process service (370,531 seen, kind 65 of the RAM
+/// file service, whose budget is spent nearly all the time of this run); two in one wait are
+/// allowed by the bound and have not been seen. The gate of the other services is chosen above
+/// the greatest wait seen with the budgets (79,327).
+fn steps_wait_chosen(table: &[init::table::Record], tag: &str) -> u64 {
+    match tag {
+        "2" | "4" => steps_wait_max(table, tag, 1),
+        _ => 100_000,
     }
 }
 
@@ -13452,9 +13671,8 @@ fn wait_of(waits: &[(usize, u64, u64)], kind: usize) -> u64 {
 }
 
 /// Fails when a wait in the lines of the services `tags` passes
-/// `call_wait_max` (CALL_WAIT_MAX, more for the kinds 64 to 66 of a service with a budget and for
-/// every request of the terminal service; the heartbeat, kind 64, included), or when `rt` cut an
-/// accounting that added up to more than its step.
+/// `call_wait_max` (CALL_WAIT_MAX, more for a service with a budget; the heartbeat, kind 64,
+/// included), or when `rt` cut an accounting that added up to more than its step.
 fn check_waits(lines: &[String], tags: &[&str], who: &str) -> Result<(), String> {
     check_waits_by(lines, tags, who, &call_wait_max)
 }
@@ -14251,10 +14469,16 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
     // the heartbeat of every service must have been counted: without them
     // the accounting of waits is lost and the own parts above would hold the
     // waits again.
-    check_waits(
+    let tags = ["1", "2", "4", "6", "10", "11"];
+    let table = init::table::ramfs::POSIX_STEPS_TABLE;
+    check_waits_by(&outcome.lines, &tags, "process-steps", &|tag, _| {
+        steps_wait_max(table, tag, 2)
+    })?;
+    check_waits_by(
         &outcome.lines,
-        &["1", "2", "4", "6", "10", "11"],
-        "process-steps",
+        &tags,
+        "process-steps (chosen gate)",
+        &|tag, _| steps_wait_chosen(table, tag),
     )?;
     check_heartbeats(&outcome.lines)?;
     let ram_waits = longest_waits(&outcome.lines, "2");
@@ -14334,6 +14558,8 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
 /// The widest of the lines `service gap: T kind K G ticks of A` that `rt`
 /// prints (feature `step-stats`) when the gap between the clock and the CPU
 /// time of a step, less its waits, grows: (tag, kind, gap, whole step).
+/// The steps of the process service in which its budget ran out print `service gap spent:` and
+/// are not read here.
 fn widest_gap(lines: &[String]) -> Option<(String, usize, u64, u64)> {
     lines
         .iter()
@@ -15298,415 +15524,6 @@ const XCU_MISSING: [&str; 9] = [
     "mailx",
     "msgfmt",
     "ngettext",
-];
-
-/// The 112 utilities POSIX.1-2024 XCU requires (the pages whose SYNOPSIS
-/// carries no option code, and `df ls ps xargs pr tabs sh`, whose option
-/// codes mark a part of the forms): each answers `command -v` in the shell.
-const XCU_UTILITIES: [&str; 112] = [
-    "alias",
-    "at",
-    "awk",
-    "basename",
-    "batch",
-    "bc",
-    "cat",
-    "cd",
-    "chgrp",
-    "chmod",
-    "chown",
-    "cksum",
-    "cmp",
-    "comm",
-    "command",
-    "compress",
-    "cp",
-    "crontab",
-    "csplit",
-    "cut",
-    "date",
-    "dd",
-    "df",
-    "diff",
-    "dirname",
-    "du",
-    "echo",
-    "ed",
-    "env",
-    "expand",
-    "expr",
-    "false",
-    "file",
-    "find",
-    "fold",
-    "gencat",
-    "getconf",
-    "getopts",
-    "gettext",
-    "grep",
-    "hash",
-    "head",
-    "iconv",
-    "id",
-    "join",
-    "kill",
-    "ln",
-    "locale",
-    "localedef",
-    "logger",
-    "logname",
-    "lp",
-    "ls",
-    "m4",
-    "mailx",
-    "mesg",
-    "mkdir",
-    "mkfifo",
-    "msgfmt",
-    "mv",
-    "newgrp",
-    "ngettext",
-    "nice",
-    "nohup",
-    "od",
-    "paste",
-    "patch",
-    "pathchk",
-    "pax",
-    "pr",
-    "printf",
-    "ps",
-    "pwd",
-    "read",
-    "readlink",
-    "realpath",
-    "renice",
-    "rm",
-    "rmdir",
-    "sed",
-    "sh",
-    "sleep",
-    "sort",
-    "split",
-    "strings",
-    "stty",
-    "tabs",
-    "tail",
-    "tee",
-    "test",
-    "time",
-    "timeout",
-    "touch",
-    "tput",
-    "tr",
-    "true",
-    "tsort",
-    "tty",
-    "ulimit",
-    "umask",
-    "unalias",
-    "uname",
-    "uncompress",
-    "unexpand",
-    "uniq",
-    "uudecode",
-    "uuencode",
-    "wait",
-    "wc",
-    "write",
-    "xargs",
-    "zcat",
-];
-
-/// The commands of the utilities' dialog and the lines each must print
-/// (a whole line; "=" before a text: the line trimmed is it; "~": the line
-/// contains it). A command is shorter than the 255 characters of a line of
-/// the terminal.
-const UTILITY_DIALOG: &[(&str, &[&str])] = &[
-    (
-        r#"printf 'b\na\nb\n' | sort | uniq -c | sed 's/^ *//'"#,
-        &[r#"1 a"#, r#"2 b"#],
-    ),
-    (
-        r#"echo a:b:c | cut -d: -f2; echo abc | tr a-c A-C"#,
-        &[r#"b"#, r#"ABC"#],
-    ),
-    (
-        r#"awk 'BEGIN{print 6*7}'; echo 'x 5' | awk '{print $2+1}'"#,
-        &[r#"42"#, r#"6"#],
-    ),
-    (
-        r#"expr 2 + 3; basename /a/b.c .c; dirname /a/b/c"#,
-        &[r#"5"#, r#"b"#, r#"/a/b"#],
-    ),
-    (
-        r#"echo hi | tee /tmp/t1 >/dev/null; cp /tmp/t1 /tmp/t2; cmp /tmp/t1 /tmp/t2; echo cmp:$?"#,
-        &[r#"cmp:0"#],
-    ),
-    (
-        r#"echo other > /tmp/t3; diff /tmp/t1 /tmp/t3 >/dev/null; echo diff:$?"#,
-        &[r#"diff:1"#],
-    ),
-    (
-        r#"echo a b c | xargs -n1 echo | wc -l; find /etc -name motd"#,
-        &[r#"=3"#, r#"/etc/motd"#],
-    ),
-    (
-        r#"echo abcdef | fold -w 3; printf '1 2\n2 3\n' | tsort"#,
-        &[r#"abc"#, r#"def"#, r#"1"#, r#"2"#, r#"3"#],
-    ),
-    (r#"echo hello | cksum"#, &[r#"3015617425 6"#]),
-    (
-        r#"dd if=/dev/urandom bs=1 count=5 2>/dev/null | wc -c; printf 'ab' | od -An -tx1"#,
-        &[r#"=5"#, r#"=61 62"#],
-    ),
-    // `od -N` takes the buffer of its input away (#1704).
-    (
-        r#"printf ABCDEFGHIJKLMNOP > /tmp/od; od -An -tu4 -j8 -N8 /tmp/od; od -tx1 -N3 /tmp/od; head -c 5 /tmp/od | od -An -to2 -N4"#,
-        &[
-            r#"=1280002633 1347374669"#,
-            r#"=0000000 41 42 43"#,
-            r#"=0000003"#,
-            r#"=041101 042103"#,
-        ],
-    ),
-    (
-        r#"uname -s; id -u; id -un"#,
-        &[r#"stafeto"#, r#"0"#, r#"root"#],
-    ),
-    // The version of the workspace manifest is the release field.
-    (
-        r#"uname -a; uname -m"#,
-        &[
-            concat!("~stafeto stafeto ", env!("CARGO_PKG_VERSION"), " "),
-            r#"aarch64"#,
-        ],
-    ),
-    // The shell starts with TERM in its environment: the variable the
-    // command sets and the one it had are both there.
-    (
-        r#"env A=1 env | grep -c -e '^A=1$' -e '^TERM=xterm-256color$'"#,
-        &[r#"=2"#],
-    ),
-    (
-        r#"echo 3+4 | bc; printf 'a\nb\n' > /tmp/ed1; printf '1d\nw\nq\n' | ed -s /tmp/ed1; cat /tmp/ed1"#,
-        &[r#"7"#, r#"b"#],
-    ),
-    (
-        r#"echo hello | uuencode x | uudecode -o /tmp/uu; cat /tmp/uu"#,
-        &[r#"hello"#],
-    ),
-    (
-        r#"printf 'abc\000defgh\000' | strings; printf 'a 1\nb 2\nc 3\n' > /tmp/j1"#,
-        &[r#"defgh"#],
-    ),
-    (
-        r#"split -l 1 /tmp/j1 /tmp/sp_; ls /tmp | grep -c '^sp_'"#,
-        &[r#"=3"#],
-    ),
-    (
-        r#"realpath /tmp/../etc; printf '1\n2\n3\n' | tail -n 1; printf '1\n2\n3\n' | head -n 1"#,
-        &[r#"/etc"#, r#"3"#, r#"1"#],
-    ),
-    (
-        r#"printf 'a\nb\n' > /tmp/c1; printf 'b\nc\n' > /tmp/c2; comm -12 /tmp/c1 /tmp/c2; paste -d, /tmp/c1 /tmp/c2"#,
-        &[r#"b"#, r#"a,b"#, r#"b,c"#],
-    ),
-    (
-        r#"printf 'a\tb\n' | expand | wc -c; printf 'a       b\n' | unexpand -a | wc -c"#,
-        &[r#"=10"#, r#"=4"#],
-    ),
-    (
-        r#"chown user /tmp/t1; chgrp user /tmp/t1; ls -l /tmp/t1 | awk '{print $3,$4}'"#,
-        &[r#"user user"#],
-    ),
-    (
-        r#"mkfifo /tmp/ff; test -p /tmp/ff && echo fifo-ok; nohup echo nohup-ok > /tmp/nh 2>/dev/null; cat /tmp/nh"#,
-        &[r#"fifo-ok"#, r#"nohup-ok"#],
-    ),
-    (
-        r#"time true 2>&1 | grep -c real; kill -0 $$; echo kill:$?"#,
-        &[r#"=1"#, r#"kill:0"#],
-    ),
-    (
-        r#"tty; stty -a >/dev/null; echo stty:$?"#,
-        &[r#"/dev/console"#, r#"stty:0"#],
-    ),
-    // The ready-made utilities BusyBox lacks: sbase's getconf, join
-    // and pathchk, toybox's file and iconv, ncompress's compress.
-    (
-        r#"getconf PATH; getconf PAGESIZE"#,
-        &[r#"/bin:/usr/bin"#, r#"4096"#],
-    ),
-    (
-        r#"getconf ARG_MAX; getconf NGROUPS_MAX"#,
-        &[r#"=131072"#, r#"=32"#],
-    ),
-    (r#"getconf PATH_MAX /"#, &[r#"=4096"#]),
-    (
-        r#"printf 'a 1\nb 2\n' > /tmp/jn1; printf 'a x\nb y\n' > /tmp/jn2; join /tmp/jn1 /tmp/jn2"#,
-        &[r#"a 1 x"#, r#"b 2 y"#],
-    ),
-    (
-        r#"pathchk -p /tmp/ok; echo pathchk-ok:$?; pathchk -p '/tmp/a b' 2>/dev/null; echo pathchk-bad:$?"#,
-        &[r#"pathchk-ok:0"#, r#"pathchk-bad:1"#],
-    ),
-    (
-        r#"file /etc /etc/motd"#,
-        &[r#"~/etc: "#, r#"~/etc/motd: ASCII text"#],
-    ),
-    (
-        r#"printf 'caf\303\251\n' | iconv -f UTF-8 -t ISO-8859-1 | od -An -tx1"#,
-        &[r#"=63 61 66 e9 0a"#],
-    ),
-    (
-        r#"echo hello > /tmp/cz; compress -f /tmp/cz; ls /tmp/cz.Z; head -c3 /tmp/cz.Z | od -An -tx1; compress -dc /tmp/cz.Z; zcat /tmp/cz.Z"#,
-        &[r#"/tmp/cz.Z"#, r#"=1f 9d 8e"#, r#"hello"#, r#"hello"#],
-    ),
-    // The second wave: chimerautils' csplit, gencat, m4 and write,
-    // nbase's pr, paxmirabilis' pax, util-linux's newgrp and ncurses' tput
-    // and tabs.
-    (
-        r#"echo 'hello X, eval(6*7)' | m4 -DX=world"#,
-        &[r#"hello world, 42"#],
-    ),
-    (
-        r#"mkdir -p /tmp/px /tmp/px2; echo packed > /tmp/px/a; (cd /tmp/px; pax -w a > /tmp/px.tar); (cd /tmp/px2; pax -r -f /tmp/px.tar; cat a); pax -f /tmp/px.tar"#,
-        &[r#"packed"#, r#"a"#],
-    ),
-    (
-        r#"printf 'a\nb\nc\nd\n' > /tmp/cs; csplit -f /tmp/cs. /tmp/cs 3; cat /tmp/cs.01"#,
-        &[r#"4"#, r#"4"#, r#"c"#, r#"d"#],
-    ),
-    (
-        r#"printf 'one\ntwo\n' > /tmp/pr1; pr -t -n /tmp/pr1"#,
-        &["=1\tone", "=2\ttwo"],
-    ),
-    (
-        r#"printf '$set 1\n1 Hello catalog\n' > /tmp/m.msg; gencat /tmp/m.cat /tmp/m.msg; echo gencat:$?; od -An -tx1 /tmp/m.cat | head -1"#,
-        &[
-            r#"gencat:0"#,
-            r#"=ff 88 ff 89 00 00 00 01 00 00 00 26 00 00 00 0c"#,
-        ],
-    ),
-    (r#"id -g; newgrp -c 'id -g' user"#, &[r#"0"#, r#"100"#]),
-    (
-        r#"echo hello-write | write user; echo write:$?"#,
-        &[r#"~Message from user@"#, r#"~hello-write"#, r#"write:0"#],
-    ),
-    (
-        r#"tput colors; COLUMNS=100 tput cols; TERM=vt100 tput cols"#,
-        &[r#"256"#, r#"100"#, r#"80"#],
-    ),
-    (r#"COLUMNS=40 tabs -8 | wc -c"#, &[r#"=55"#]),
-    (
-        r#"logname; /libexec/login-probe login"#,
-        &[
-            r#"user"#,
-            r#"~login-probe: getlogin user"#,
-            r#"~login-probe: getlogin_r 0 user"#,
-            r#"login-probe: getlogin and getlogin_r agree: ok"#,
-            r#"login-probe: getlogin_r with a buffer of 2 bytes gives ERANGE: ok"#,
-            r#"login-probe: 0 failures"#,
-        ],
-    ),
-    (
-        r#"logger -t tagx hello-journal; /libexec/login-probe syslog"#,
-        &[
-            r#"~login-probe: setlogmask returned 255"#,
-            r#"login-probe: syslog written"#,
-        ],
-    ),
-    (
-        r#"grep -c tagx /var/log/messages; grep -c hidden /var/log/messages; grep -c shown /var/log/messages"#,
-        &[r#"=1"#, r#"=0"#, r#"=2"#],
-    ),
-    (
-        r#"grep -c 'probe\[[0-9]*\]: shown 2' /var/log/messages; grep -c 'after-close 4' /var/log/messages"#,
-        &[r#"=1"#, r#"=1"#],
-    ),
-    // The habits of ls, du and df (BusyBox's defconfig features, and the
-    // /proc they read): names in order, the date of `ls -l`, no error of du
-    // on /proc by an absolute or a relative path, df's file systems from
-    // /proc/mounts.
-    (
-        r#"mkdir /tmp/lsd; touch /tmp/lsd/b /tmp/lsd/a /tmp/lsd/c; ls /tmp/lsd | tr '\n' ' '; echo; ls -r /tmp/lsd | tr '\n' ' '; echo"#,
-        &[r#"=a b c"#, r#"=c b a"#],
-    ),
-    (
-        r#"ls -l /tmp/lsd | awk 'NR>1 {print $NF}' | tr '\n' ' '; echo; ls -l /tmp/lsd/a | awk '{print NF}'; ls -lt /tmp/lsd | wc -l"#,
-        &[r#"=a b c"#, r#"=9"#, r#"=4"#],
-    ),
-    (
-        r#"cd /; du 2>&1 | grep -c '^du:'; du /proc 2>&1 | grep -c '^du:'; du -s /bin | awk '$2=="/bin" && $1>0 {print "du-s-ok"}'; du -sh /bin | awk '$1~/[MK]$/ {print "du-h-ok"}'"#,
-        &[r#"=0"#, r#"=0"#, r#"du-s-ok"#, r#"du-h-ok"#],
-    ),
-    (
-        r#"cd /proc; du -a . 2>&1 | grep -c '^du:'; cd /; du /etc/../proc 2>&1 | grep -c '^du:'; du -s /tmp /bin | wc -l"#,
-        &[r#"=0"#, r#"=0"#, r#"=2"#],
-    ),
-    (
-        r#"df >/dev/null 2>&1; echo df:$?; df | awk 'NR==2 {print $1, $NF}'; df -h | awk 'NR==2 {print $NF}'; df -k /tmp | awk 'NR==2 {print $6}'; head -1 /proc/mounts"#,
-        &[
-            r#"df:0"#,
-            r#"ramfs /"#,
-            r#"/"#,
-            r#"/"#,
-            r#"ramfs / ramfs rw 0 0"#,
-        ],
-    ),
-    // /etc/mtab is a link into /proc, and reads through it give the mounts.
-    (
-        r#"readlink /etc/mtab; head -1 /etc/mtab"#,
-        &[r#"/proc/mounts"#, r#"ramfs / ramfs rw 0 0"#],
-    ),
-    // An applet the shell runs itself leaves its state in the shared buffer
-    // of BusyBox, and ps, forked by the shell, reads it: the shell image
-    // forks ls and cat.
-    (
-        r#"ls / >/dev/null; cat -v /etc/passwd >/dev/null; ls /missing 2>/dev/null; ps -o comm | head -1; ps | head -1"#,
-        &[r#"COMMAND"#, r#"~PID"#],
-    ),
-    (
-        r#"/libexec/login-probe utmpx"#,
-        &[
-            r#"login-probe: entries at the start 0"#,
-            r#"login-probe: 0 failures"#,
-        ],
-    ),
-    // stafeto-design#631: crypt gives NULL, never a string that equals a
-    // short password field; every account is locked in /etc/shadow; newgrp
-    // refuses a user with a password of 1024 bytes.
-    (
-        r#"/libexec/crypt-probe crypt"#,
-        &[
-            r#"crypt-probe: a key of 257 to 1024 bytes against *, !, x, an empty field and a borrowed $6$ salt is refused: ok"#,
-            r#"crypt-probe: $8$ with 10,000,000 iterations gives EINVAL: ok"#,
-            r#"crypt-probe: $argon2 with 4 GiB of memory gives EINVAL: ok"#,
-            r#"crypt-probe: $argon2 with 64 MiB of memory gives EINVAL: ok"#,
-            r#"crypt-probe: $2a$, $2b$, $2x$ and $2y$ give EINVAL: ok"#,
-            r#"crypt-probe: $7$ with the default cost of scrypt hashes or gives ENOMEM: ok"#,
-            r#"crypt-probe: $argon2id of a password verifies: ok"#,
-            r#"crypt-probe: 0 failures"#,
-        ],
-    ),
-    (
-        r#"/libexec/crypt-probe accounts"#,
-        &[
-            r#"crypt-probe: every entry of /etc/shadow is locked with !: ok"#,
-            r#"crypt-probe: a prefix of an account name finds nothing with getpwnam, getgrnam and getspnam: ok"#,
-            r#"crypt-probe: a prefix of a group name finds nothing with getpwnam, getgrnam and getspnam: ok"#,
-            r#"crypt-probe: the empty name finds nothing: ok"#,
-            r#"crypt-probe: 0 failures"#,
-        ],
-    ),
-    (
-        r#"/libexec/crypt-probe newgrp"#,
-        &[
-            r#"crypt-probe: newgrp as user refuses a password of 1024 bytes: ok"#,
-            r#"crypt-probe: 0 failures"#,
-        ],
-    ),
 ];
 
 /// Types `command` and waits for the lines `lines` and the prompt.
@@ -16965,6 +16782,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             "posix-threads-break-lock-hook",
             posix_thread_lock_hook_break,
         ),
+        job("posix-threads-break-adopt", posix_thread_adopt_break),
         job(
             "posix-threads-break-lock-wait",
             posix_thread_lock_wait_break,
@@ -17056,6 +16874,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_interrupt_on(false, Some(&qemu::VIRT_EL2))
         }),
         job("posix-spawn-churn", || posix_spawn_churn_probe(&qemu::VIRT)),
+        job("posix-spawn-churn steps", || {
+            posix_spawn_churn_steps_probe(&qemu::VIRT)
+        }),
         job("posix-shares", || posix_shares_probe(&qemu::VIRT)),
         job("posix-shares smp 4", || {
             qemu::on_cpus(SMP_CPUS, || posix_shares_probe(&qemu::VIRT))
@@ -17542,6 +17363,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("watch-slow breaks", watch_slow::breaks),
         // What PING from threads on other CPUs takes from CPU 0, as a figure.
         job("ping-flood", || ping_flood::run(&[])),
+        // What an ordinary user's requests to posix, clock and entropy take from CPU 0.
+        job("user-flood", || user_flood::run(&[])),
+        // The boots beside the flood: the timer, the hung services and the allowance.
+        job("user-flood timer", user_flood::timer),
+        // Each budget of the three services unbound, the cleanup at the budgeted level and init
+        // that passes no `free`: a phase of the flood must fail its bound under each.
+        job("user-flood breaks", user_flood::breaks),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),
@@ -17965,6 +17793,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // key and of long passwords, the command line of the server and the
         // pseudo terminals. Also in the group `net`.
         job("net-ssh", || net_ssh::probe(&qemu::VIRT)),
+        job("net-ssh start-limit-break", || {
+            net_ssh::command(&["start-limit-break".to_owned()])
+        }),
         // The debugger over SSH.
         job("debug-probe refusals", || debug_part(0)),
         job("debug-probe session", || debug_part(1)),
@@ -18869,6 +18700,9 @@ fn console_dialog(m: &qemu::Machine) -> Result<(), String> {
     let o = run.stop();
     symbolize::backtrace(&o.lines, &a.elf);
     let bench = talked.map_err(|e| format!("console dialog on {}: {e}", m.name))?;
+    // `bench` sends its PINGs within the shell's allowance (apps/shell).
+    ping_flood::within_allowance(&o.lines)
+        .map_err(|e| format!("console dialog on {}: {e}", m.name))?;
     if let Some(panic) = o.lines.iter().find(|l| l.contains("KERNEL PANIC")) {
         return Err(format!("console dialog on {}: {panic}", m.name));
     }
@@ -21802,6 +21636,7 @@ fn svc_tests(m: &qemu::Machine) -> Result<usize, String> {
     failure_lines_name_the_reason_and_the_pause(&o.lines)?;
     the_watchdog_names_the_level_it_kills_from(&o.lines)?;
     a_client_that_ends_is_not_restarted(&o)?;
+    ping_flood::within_allowance(&o.lines)?;
     if r.total != Some(SVC_TESTS) {
         return Err(format!(
             "the checker has {:?} tests, {SVC_TESTS} expected",
@@ -22719,6 +22554,12 @@ fn ci_lints() -> Result<(), String> {
         "break-wdog-hung-worker",
         "break-wdog-arm-first,table-cycle",
         "break-wdog-no-retry,watchdog",
+        // The breaks of the allowance of requests to init (ping-flood, user-flood).
+        "break-init-allow-all,table-ping-flood",
+        "break-init-allow-refused,table-ping-flood",
+        "break-init-release-all,table-ping-flood",
+        "break-init-held-lost,table-ping-flood",
+        "break-init-allowance-four",
     ] {
         failed.lint(cargo().args([
             "clippy",
@@ -22739,6 +22580,19 @@ fn ci_lints() -> Result<(), String> {
         "posix-shared-probe",
         "--features",
         "interrupt-probe",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The short run of `user-flood breaks`.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "user-flood",
+        "--features",
+        "user-flood/short",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -22773,6 +22627,8 @@ fn ci_lints() -> Result<(), String> {
         "os-test-run",
         "--package",
         "posix-random-probe",
+        "--package",
+        "user-flood",
         "--package",
         "posix-display-probe",
         "--package",
@@ -22916,6 +22772,23 @@ fn ci_lints() -> Result<(), String> {
         "break-debug-any-uid,break-debug-ancestor,break-debug-group,break-debug-loading,break-debug-init-started,\
          break-debug-second-session,break-debug-fifth-session,break-debug-stop-at-image,\
          break-debug-stop-orphan",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The counts of requests for the rates of an honest load (stafeto#1825).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "posix-process-service",
+        "--package",
+        "posix-clock-service",
+        "--package",
+        "entropy",
+        "--features",
+        "posix-process-service/rate-stats,posix-clock-service/rate-stats,entropy/rate-stats",
         "--target",
         PROGRAM_TARGET,
         "--",

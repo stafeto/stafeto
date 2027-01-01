@@ -35,5 +35,11 @@ license = "MIT AND BSD-2-Clause AND MIT-open-group AND HPND AND HPND-sell-varian
 license_file = "COPYING"
 build_depends = ["wayland", "xkbcommon", "pixman", "libffi"]
 notices = ["COPYING-libdrm = target:weston/COPYING.libdrm", "COPYING-evdev-codes = target:weston/COPYING.evdev-codes"]
+changes = [
+  "ports/weston/patches/frontend.patch",
+  "ports/weston/patches/headless-pixman.patch",
+  "ports/weston/patches/log-scope.patch",
+  "ports/weston/patches/modules.patch",
+]
 build = "tools/build-weston.py"
 files = []

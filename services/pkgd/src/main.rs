@@ -132,6 +132,11 @@ fn main(_: u64) -> u64 {
     let Ok(channel) = sys::channel_create(1) else {
         return NOT_REGISTERED;
     };
+    // Round robin at its level: a queue of requests that never empties leaves the other
+    // threads of the level their turns, the exhausted servers among them.
+    if sys::thread_set_priority(&s.thread, level, rt::abi::Policy::RoundRobin).is_err() {
+        return NOT_REGISTERED;
+    }
     if rt::service::register(&s.parent, &channel).is_err() {
         return NOT_REGISTERED;
     }

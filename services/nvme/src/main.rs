@@ -214,7 +214,7 @@ fn msi_plan(
     Some((msix, messages))
 }
 
-/// Waits (at most `MAPPED_LIMIT_NS`, with a heartbeat on the way) until the ITS has run the
+/// Waits (at most `MAPPED_LIMIT_NS`, with a heartbeat every `BEAT_NS` on the way) until the ITS has run the
 /// commands of each binding's event: `irq_ack` says WOULD_BLOCK until it has. A message the
 /// device writes before that is lost, so the table is written once it is done.
 fn wait_mapped(
@@ -223,6 +223,7 @@ fn wait_mapped(
     sleeper: &Sleeper,
 ) -> bool {
     let began = now_ns();
+    let mut beat = began;
     for binding in irq.iter().flatten() {
         while let Err(Error::WouldBlock) = sys::irq_ack(binding) {
             let now = now_ns();
@@ -230,7 +231,11 @@ fn wait_mapped(
                 rt::println!("nvme: the mapping of a vector is not done after 2 s: polling");
                 return false;
             }
-            heartbeat(parent);
+            // Init takes 320 requests a second of a service: a beat a tick would pass that.
+            if now - beat > BEAT_NS {
+                beat = now;
+                heartbeat(parent);
+            }
             sleeper.sleep(BRINGUP_TICK_NS);
         }
     }

@@ -1131,6 +1131,8 @@ def program_inputs() -> dict:
         "openssl": [ROOT / "target" / "openssl" / "openssl.o"],
         "curl": [ROOT / "target" / "curl" / "curl.o"],
         "dropbear": [ROOT / "target" / "dropbear" / "dropbear.o"],
+        # The break of cargo xtask net-ssh, linked only when named.
+        "dropbear-break": [ROOT / "target" / "dropbear-break" / "dropbear.o"],
         "sftp-server": [ROOT / "target" / "sftp-server" / "sftp-server.o"],
         "doas": [ROOT / "target" / "doas" / "doas.o"],
         "nginx": [ROOT / "target" / "nginx" / "nginx.o"],

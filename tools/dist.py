@@ -142,7 +142,8 @@ def stage_licenses(stage: Path, version: str, licenses: Path) -> None:
              f"relibc (pin {relibc_commit()[:8]}): see relibc-THIRD-PARTY-NOTICES",
              "crates from crates.io that the services and programs link"
              " (virtio-drivers and theirs) and the patched copy of smoltcp in"
-             " third-party/smoltcp: see relibc-THIRD-PARTY-NOTICES"]
+             " third-party/smoltcp: see relibc-THIRD-PARTY-NOTICES",
+             "the Spleen font of the console on the screen: see crates/spleen-2.3.0"]
     # The notices of each package the image holds, as the package carries
     # them in /usr/share/licenses/<name>/ (xtask extracted them).
     for name, package_version, license_name in archive_packages(licenses):

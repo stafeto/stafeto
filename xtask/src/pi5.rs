@@ -808,7 +808,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -827,6 +827,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut mac = None::<String>;
     let mut read_only = false;
     let mut fixed_clock = false;
+    let mut stop_probe = None;
     let mut break_init = false;
     let mut break_power = false;
     if args.iter().any(|a| a == "--debug") {
@@ -893,15 +894,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--break-init-hang" => break_init = true,
             "--break-power-hang" => break_power = true,
             "--fixed-clock" => fixed_clock = true,
+            "--stop-probe" => {
+                let word = args.next().map(String::as_str);
+                stop_probe = Some(
+                    StopProbe::ALL
+                        .into_iter()
+                        .find(|p| Some(p.name()) == word)
+                        .ok_or("--stop-probe takes hold, hang or early")?,
+                );
+            }
             "--out" => {
                 out = Some(PathBuf::from(args.next().ok_or("--out takes a directory")?));
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
+    }
+    if stop_probe.is_some()
+        && (wake
+            || with_screen
+            || with_pins
+            || rp1
+            || rp1_phy
+            || gem_probe
+            || gem_net
+            || break_init
+            || break_power)
+    {
+        return Err("pi5: --stop-probe is an image of its own".into());
     }
     if (rp1 || rp1_phy || gem_probe || gem_net)
         && (wake
@@ -967,11 +990,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if with_loop => "pi5-ctl-loop",
             _ if pins_measured => "pi5-gpio-measure",
             _ if with_pins => "pi5-gpio",
-            _ => "pi5",
+            _ => match stop_probe {
+                Some(StopProbe::Hold) => "pi5-stop-hold",
+                Some(StopProbe::Hang) => "pi5-stop-hang",
+                Some(StopProbe::Early) => "pi5-stop-early",
+                None => "pi5",
+            },
         })
     });
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
-    let limit = limit.unwrap_or(if wake {
+    let limit = limit.unwrap_or(if stop_probe.is_some() {
+        0
+    } else if wake {
         WAKE_LIMIT
     } else if rp1_any && !with_pins {
         RP1_LIMIT
@@ -990,7 +1020,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Variant::Pi5
     })?;
-    let initrd = if break_init {
+    let initrd = if let Some(probe) = stop_probe {
+        build_boot_image(probe.image(), probe.programs(false), BOOT_PROFILE)?
+    } else if break_init {
         build_boot_image(BREAK_INIT_IMAGE, break_init_programs(), BOOT_PROFILE)?
     } else if break_power {
         build_boot_image(BREAK_POWER_IMAGE, break_power_programs(), BOOT_PROFILE)?
@@ -1280,6 +1312,131 @@ pub fn dialog_break() -> Result<(), String> {
     Ok(())
 }
 
+/// The images of the probe of a long stop with no shell (`--stop-probe`).
+pub const STOP_IMAGES: [&str; 3] = [
+    "boot-pi5-stop-hold.img",
+    "boot-pi5-stop-hang.img",
+    "boot-pi5-stop-early.img",
+];
+
+/// The three runs of the probe of a long stop: init holds the stop for 20 s; init also hangs 5 s
+/// into it; the power service stops feeding with the other services (`break-wdog-early-stop`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopProbe {
+    Hold,
+    Hang,
+    Early,
+}
+
+impl StopProbe {
+    const ALL: [StopProbe; 3] = [StopProbe::Hold, StopProbe::Hang, StopProbe::Early];
+
+    fn name(self) -> &'static str {
+        ["hold", "hang", "early"][self as usize]
+    }
+
+    fn image(self) -> &'static str {
+        STOP_IMAGES[self as usize]
+    }
+
+    fn init(self) -> &'static [&'static str] {
+        match self {
+            StopProbe::Hold => &["table-pi5", "pi5-no-shell", "pi5-hold-stop"],
+            StopProbe::Hang => &["table-pi5", "pi5-no-shell", "pi5-hang-stop"],
+            StopProbe::Early => &[
+                "table-pi5",
+                "pi5-no-shell",
+                "pi5-hold-stop",
+                "break-wdog-early-stop",
+            ],
+        }
+    }
+
+    /// The programs of the run: those of the board's image, or of QEMU's (`qemu`), with no
+    /// launcher of a shell and no terminal service; the power service counts its feeds and asks
+    /// for the reset by itself.
+    fn programs(self, qemu: bool) -> &'static [ImageProgram] {
+        let mut init = self.init().to_vec();
+        if qemu {
+            init.push("pi5-qemu");
+        }
+        let init: &'static [&'static str] = Box::leak(init.into_boxed_slice());
+        let mut list = programs().to_vec();
+        list.retain(|p| p.0 != "ash-launcher" && p.0 != "tty");
+        list[0] = ("init", "init", INIT_STACK_SIZE, init);
+        for p in &mut list {
+            if p.1 == "wdog" {
+                p.3 = &["feed-counter", "probe-ask-reset"];
+            }
+        }
+        Box::leak(list.into_boxed_slice())
+    }
+}
+
+/// One guest of a probe of the feed: the image of `programs` on QEMU's virt machine.
+fn boot(
+    image: &'static str,
+    programs: &'static [ImageProgram],
+    cpus: usize,
+) -> Result<qemu::Run, String> {
+    let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    if cpus > 1 {
+        cmd.args(["-smp", &cpus.to_string()]);
+    }
+    qemu::Run::start(cmd, qemu::Input::Pipe)
+}
+
+/// The images of `--stop-probe` on QEMU, judged as the board's run is read: the held stop keeps
+/// the feed and ends, a hung init stops it, and the early stop of the feed is caught.
+fn stop_probes(breaks: bool) -> Result<(), String> {
+    let run_of = |probe: StopProbe| -> Result<Vec<String>, String> {
+        let mut run = boot(probe.image(), probe.programs(true), 1)?;
+        let driven = (|| {
+            if probe == StopProbe::Hang {
+                run.expect(
+                    "init: the planted hang",
+                    std::time::Duration::from_secs(120),
+                )?;
+                let _ = run.expect("no such line", std::time::Duration::from_secs(30));
+            } else {
+                run.expect("init: stopped in ", std::time::Duration::from_secs(150))?;
+            }
+            Ok::<(), String>(())
+        })();
+        let outcome = run.stop();
+        driven?;
+        Ok(outcome.lines)
+    };
+    if breaks {
+        return match check_long_stop(&run_of(StopProbe::Early)?) {
+            Err(e) if e.contains("the watchdog bites") => {
+                println!("pi5-feed breaks: the early stop with no shell is caught ({e})");
+                Ok(())
+            }
+            Err(e) => Err(format!("pi5-feed breaks: the run failed: {e}")),
+            Ok(()) => Err("pi5-feed breaks: the early stop of the feed went unseen".into()),
+        };
+    }
+    check_long_stop(&run_of(StopProbe::Hold)?)?;
+    println!("pi5-feed: with no shell the feed lasts through a stop of 20 s");
+    let lines = run_of(StopProbe::Hang)?;
+    let hung = lines
+        .iter()
+        .find_map(|l| said_ms(l, "init: the planted hang in the stop at "))
+        .ok_or("pi5-feed: init did not hang in the stop")?;
+    let last = fed_times(&lines).last().copied().unwrap_or(0);
+    if last > hung + 1_000 || last + 3_000 < hung {
+        return Err(format!(
+            "pi5-feed: init hung at {hung} ms of the stop, the last feed at {last} ms"
+        ));
+    }
+    println!("pi5-feed: with no shell an init that hangs in the stop stops the feed");
+    Ok(())
+}
+
 /// The images of the probe of the feed (`cargo xtask pi5-feed`): a program at 31, a thread above
 /// the service and a restart of the file service; a hung init; an init that refuses; the same with
 /// the planted fault that feeds on no answer.
@@ -1401,19 +1558,6 @@ pub fn feed(args: &[String]) -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let boot = |image: &'static str,
-                programs: &'static [ImageProgram],
-                cpus: usize|
-     -> Result<qemu::Run, String> {
-        let image = build_boot_image(image, programs, BOOT_PROFILE)?;
-        let kernel = probe_kernel(programs)?;
-        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-        cmd.args(qemu::HEADLESS);
-        if cpus > 1 {
-            cmd.args(["-smp", &cpus.to_string()]);
-        }
-        qemu::Run::start(cmd, qemu::Input::Pipe)
-    };
     const INIT: &[&str] = &["table-pi5", "pi5-qemu", "pi5-feed-probe"];
     const INIT_HANG: &[&str] = &[
         "table-pi5",
@@ -1498,6 +1642,7 @@ pub fn feed(args: &[String]) -> Result<(), String> {
         "break-wdog-early-stop",
     ];
     if breaks {
+        stop_probes(true)?;
         match check_long_stop(&long_stop(FEED_IMAGES[6], INIT_EARLY, true)?) {
             Err(e) if e.contains("the watchdog bites") => {
                 println!("pi5-feed breaks: the power service that stops early is caught ({e})")
@@ -1519,6 +1664,7 @@ pub fn feed(args: &[String]) -> Result<(), String> {
             Err(e) => Err(format!("pi5-feed breaks: the run failed: {e}")),
         };
     }
+    stop_probes(false)?;
     // A stop of the system longer than the watchdog's time, and the same with an init that
     // hangs in it.
     check_long_stop(&long_stop(FEED_IMAGES[4], INIT_HOLD, true)?)?;
