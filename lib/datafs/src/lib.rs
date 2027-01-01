@@ -64,6 +64,8 @@ mod tests_owed;
 #[cfg(test)]
 mod tests_perm;
 #[cfg(test)]
+mod tests_place;
+#[cfg(test)]
 mod tests_pred;
 #[cfg(test)]
 mod tests_reads;

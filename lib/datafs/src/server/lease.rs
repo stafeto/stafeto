@@ -761,11 +761,16 @@ impl Server {
             };
         }
         // The calls that name a path need no session: the file is the one at the path.
-        if matches!(method, Method::Stat | Method::Open) {
+        if matches!(method, Method::Stat | Method::Open | Method::OpenInto) {
             let mut path = [0u8; MAX_PATH];
             let raw = if method == Method::Open {
                 match p::read_open(r) {
                     Ok((flags, _, raw)) if flags & p::TRUNCATE != 0 => raw,
+                    _ => return none,
+                }
+            } else if method == Method::OpenInto {
+                match p::read_open_into(r) {
+                    Ok(into) if into.flags & p::TRUNCATE != 0 => into.path,
                     _ => return none,
                 }
             } else {
@@ -780,10 +785,10 @@ impl Server {
             let node = self.node_at(&path[..n]);
             return Wants {
                 node,
-                write: method == Method::Open,
+                write: method != Method::Stat,
                 // An open with truncation runs the flush of the file.
                 flushes: node
-                    .filter(|_| method == Method::Open)
+                    .filter(|_| method != Method::Stat)
                     .map(|ni| (ni, false)),
                 ..none
             };

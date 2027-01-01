@@ -194,6 +194,9 @@ struct Description {
     /// its path and no place of the volume, so that the current directories of many processes
     /// never take the places a listing needs.
     searched: bool,
+    /// An empty place (EMPTY): it names nothing until OPEN_INTO fills it. `kind` is Directory
+    /// with `searched`, so that it takes no place of the volume; `find` refuses it.
+    empty: bool,
     read: bool,
     write: bool,
     append: bool,
@@ -217,6 +220,7 @@ impl Description {
         kind: Kind::File,
         object: 0,
         searched: false,
+        empty: false,
         read: false,
         write: false,
         append: false,
@@ -695,6 +699,11 @@ pub fn changes_tree(request: &[u8]) -> bool {
         Some(Method::Open) => r
             .u32()
             .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        // The flags follow the handle and the process.
+        Some(Method::OpenInto) => r
+            .bytes(8)
+            .and_then(|_| r.u32())
+            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
         _ => false,
     }
 }
@@ -727,6 +736,11 @@ pub fn grows(request: &[u8]) -> bool {
         Some(Method::Open) => r
             .u32()
             .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        // The flags follow the handle and the process.
+        Some(Method::OpenInto) => r
+            .bytes(8)
+            .and_then(|_| r.u32())
+            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
         _ => false,
     }
 }
@@ -755,6 +769,11 @@ pub fn needs_blocks(request: &[u8]) -> bool {
         ) => true,
         Some(Method::Open) => r
             .u32()
+            .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
+        // The flags follow the handle and the process.
+        Some(Method::OpenInto) => r
+            .bytes(8)
+            .and_then(|_| r.u32())
             .is_ok_and(|flags| flags & (p::CREATE | p::TRUNCATE) != 0),
         _ => false,
     }
@@ -924,6 +943,15 @@ impl Server {
     /// The description a handle names for the session `si`: STALE for a handle of another epoch,
     /// BAD_HANDLE for one that names nothing the session holds.
     fn find(&self, si: usize, handle: u32) -> Res<usize> {
+        let di = self.find_any(si, handle)?;
+        if self.descriptions[di].empty && !cfg!(feature = "break-datafs-place-open") {
+            return Err(bad_handle());
+        }
+        Ok(di)
+    }
+
+    /// `find` that takes an empty place too.
+    fn find_any(&self, si: usize, handle: u32) -> Res<usize> {
         let epoch = handle >> 16;
         if epoch == 0 {
             return Err(bad_handle());
@@ -1344,7 +1372,10 @@ impl Server {
             .iter()
             .any(|n| n.used && !n.orphan && !n.broken && within(n.path.get(), path))
             || self.descriptions.iter().enumerate().any(|(di, d)| {
-                d.used && d.kind == Kind::Directory && within(self.dir_path(di).get(), path)
+                d.used
+                    && !d.empty
+                    && d.kind == Kind::Directory
+                    && within(self.dir_path(di).get(), path)
             })
     }
 
@@ -1630,10 +1661,66 @@ impl Server {
                 let (flags, mode, raw) = p::read_open(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
-                self.do_open(fs, si, &caller, native, (flags, mode, None), &path[..n], w)
+                self.do_open(
+                    fs,
+                    si,
+                    &caller,
+                    native,
+                    (flags, mode, None),
+                    None,
+                    &path[..n],
+                    w,
+                )
+            }
+            Method::Empty => {
+                r.finish()?;
+                self.make_place(si, native, w)
+            }
+            Method::DropEmpty => {
+                r.finish()?;
+                let mut closed = 0;
+                for di in 0..DESCRIPTIONS {
+                    if self.sessions[si].held.has(di) && self.descriptions[di].empty {
+                        let _ = self.unhold(fs, si, di);
+                        closed += 1;
+                    }
+                }
+                self.unbind(owner);
+                w.u32(closed)
+            }
+            Method::OpenInto => {
+                let into = p::read_open_into(r)?;
+                if !native {
+                    return Err(p::code(p::PERMISSION));
+                }
+                if into.flags & (p::DIRECTORY | p::FOR_PROGRAM) != 0 {
+                    return Err(p::code(p::INVALID));
+                }
+                let n = canonical(into.path, &mut path)?;
+                visible(&path[..n], native)?;
+                let (owner, di) = self.place_of(into.handle)?;
+                match self.sessions[owner].binding {
+                    Binding::Bound(v) => {
+                        if v.pid != into.pid && !cfg!(feature = "break-datafs-place-pid") {
+                            return Err(bad_handle());
+                        }
+                    }
+                    Binding::Unbound => return Err(p::code(p::PLACE_LAPSED)),
+                    Binding::Service => return Err(bad_handle()),
+                }
+                self.do_open(
+                    fs,
+                    owner,
+                    &caller,
+                    false,
+                    (into.flags, into.mode, None),
+                    Some(di),
+                    &path[..n],
+                    w,
+                )
             }
             Method::Close => {
-                let di = self.find(si, r.u32()?)?;
+                let di = self.find_any(si, r.u32()?)?;
                 r.finish()?;
                 let closed = volume(self.unhold(fs, si, di));
                 if cfg!(feature = "break-datafs-close-answer") {
@@ -1756,6 +1843,7 @@ impl Server {
                     &caller,
                     true,
                     (flags, mode, Some(ino)),
+                    None,
                     &path[..n],
                     w,
                 )
@@ -3076,17 +3164,16 @@ impl Server {
         caller: &Caller,
         native: bool,
         (flags, mode, number): (u32, u32, Option<u64>),
+        into: Option<usize>,
         path: &[u8],
         w: &mut Writer,
     ) -> Res<()> {
         if flags & !p::FLAGS_ALL != 0 {
             return Err(p::code(p::INVALID));
         }
-        let root = self.sessions[si].root;
-        if self.sessions[si].held.count() >= HELD_MAX
-            || (tree_bounded(root) && self.root_held(root).count() >= ROOT_DESCRIPTIONS)
-        {
-            return Err(p::code(p::TOO_MANY_OPEN));
+        // A place that is filled is counted in the limits and the table already.
+        if into.is_none() {
+            self.room_for_description(si)?;
         }
         // The last places are kept for the native clients: the layered file service must always be
         // able to open a file, whatever the programs hold. An open a native client makes for a
@@ -3094,14 +3181,10 @@ impl Server {
         let passing = native && flags & p::FOR_PROGRAM != 0;
         let user = self.clone_user(si);
         let native = native && flags & p::FOR_PROGRAM == 0;
-        if !native && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS {
-            return Err(p::code(p::TABLE_FULL));
-        }
-        let di = self
-            .descriptions
-            .iter()
-            .position(|d| !d.used)
-            .ok_or_else(|| p::code(p::TABLE_FULL))?;
+        let di = match into {
+            Some(di) => di,
+            None => self.free_description(native)?,
+        };
         // One walk of the path, with search on every directory of it first (rule 3).
         let found = self.lookup(fs, caller, false, path)?;
         let id = caller.identity(false);
@@ -3218,7 +3301,11 @@ impl Server {
                 }
                 // Before anything is made: the share of the user that opens.
                 let known = self.node_at(path).map(|ni| ni as u8);
-                if !passing && !self.may_charge(user, None, kind, known, false) {
+                // Not counted as it stands: the place that is filled.
+                if !passing
+                    && !(into.is_some() && cfg!(feature = "break-datafs-place-share"))
+                    && !self.may_charge(user, into, kind, known, false)
+                {
                     return Err(p::code(p::TABLE_FULL));
                 }
                 let (ni, fresh) = match self.node_at(path) {
@@ -3308,12 +3395,90 @@ impl Server {
                 description.object = ni as u8;
             }
         }
+        // A place keeps its handle, which its owner has.
+        if into.is_some() {
+            description.generation = self.descriptions[di].generation;
+            self.descriptions[di] = description;
+            return Ok(());
+        }
         self.generation = self.generation.wrapping_add(1).max(1);
         description.generation = self.generation;
         self.descriptions[di] = description;
         self.sessions[si].held.insert(di);
         w.u32(self.handle_of(di))?;
         w.u32(kind_word(kind))
+    }
+
+    /// Whether the session `si` may open one more description: its limit and its tree's.
+    fn room_for_description(&self, si: usize) -> Res<()> {
+        let root = self.sessions[si].root;
+        if self.sessions[si].held.count() >= HELD_MAX
+            || (tree_bounded(root) && self.root_held(root).count() >= ROOT_DESCRIPTIONS)
+        {
+            return Err(p::code(p::TOO_MANY_OPEN));
+        }
+        Ok(())
+    }
+
+    /// A free place of the table, the last of which are kept for the native clients.
+    fn free_description(&self, native: bool) -> Res<usize> {
+        if !native && self.descriptions.iter().filter(|d| !d.used).count() <= NATIVE_DESCRIPTIONS {
+            return Err(p::code(p::TABLE_FULL));
+        }
+        self.descriptions
+            .iter()
+            .position(|d| !d.used)
+            .ok_or_else(|| p::code(p::TABLE_FULL))
+    }
+
+    /// EMPTY: a description that names nothing, counted as every other.
+    fn make_place(&mut self, si: usize, native: bool, w: &mut Writer) -> Res<()> {
+        self.room_for_description(si)?;
+        let di = self.free_description(native)?;
+        let user = self.clone_user(si);
+        if !self.may_charge(user, None, Kind::Directory, None, true) {
+            return Err(p::code(p::TABLE_FULL));
+        }
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.descriptions[di] = Description {
+            used: true,
+            generation: self.generation,
+            kind: Kind::Directory,
+            searched: true,
+            empty: true,
+            refs: 1,
+            user,
+            ..Description::EMPTY
+        };
+        self.sessions[si].held.insert(di);
+        w.u32(self.handle_of(di))
+    }
+
+    /// The session that holds the empty place `handle` names, and the place: STALE for a handle
+    /// of another epoch, BAD_HANDLE when it names no empty place.
+    fn place_of(&self, handle: u32) -> Res<(usize, usize)> {
+        let epoch = handle >> 16;
+        if epoch != 0 && epoch != self.epoch {
+            return Err(p::code(p::STALE));
+        }
+        let di = (handle & 0xFF) as usize;
+        if !self.descriptions[di].used || !self.descriptions[di].empty {
+            return Err(bad_handle());
+        }
+        let si = self
+            .sessions
+            .iter()
+            .position(|s| s.used && s.held.has(di))
+            .ok_or_else(bad_handle)?;
+        Ok((si, self.find_any(si, handle)?))
+    }
+
+    /// The label of the session whose empty place `handle` names: the worker looks at the
+    /// generation of its identity before the OPEN_INTO, as before a job of its own.
+    pub fn place_owner(&self, handle: u32) -> Option<u64> {
+        self.place_of(handle)
+            .ok()
+            .map(|(si, _)| self.sessions[si].label)
     }
 
     // ---- What the service's worker does for a session ----

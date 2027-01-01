@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The empty place (EMPTY, OPEN_INTO, DROP_EMPTY): a client of the service opens a file into a
+//! description the session of a program made and holds.
+
+use crate::admit;
+use crate::server::HELD_MAX;
+use crate::tests_perm::{OTHER, OWNER, ROOT, Rig, user};
+use proto_data as p;
+use proto_wire::Status;
+use std::format;
+use std::vec::Vec;
+
+/// The process of the session `OWNER`.
+const PID: u32 = 1100;
+
+fn code(code: u32) -> Status {
+    Status::Unknown(code)
+}
+
+fn empty(rig: &mut Rig, who: u64) -> Result<u32, Status> {
+    rig.call(who, |w| p::header_only(p::Method::Empty, w))
+        .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+}
+
+fn fill(rig: &mut Rig, handle: u32, pid: u32, flags: u32, path: &[u8]) -> Result<(), Status> {
+    let request = p::OpenInto {
+        handle,
+        pid,
+        flags,
+        mode: 0o644,
+        path,
+    };
+    rig.call(ROOT, |w| p::open_into(&request, w)).map(drop)
+}
+
+fn close(rig: &mut Rig, who: u64, handle: u32) -> Result<(), Status> {
+    rig.call(who, |w| p::handle_call(p::Method::Close, handle, w))
+        .map(drop)
+}
+
+#[test]
+fn a_place_is_filled_by_a_client_of_the_service_and_keeps_its_handle() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o600, b"old bytes");
+    let h = empty(&mut rig, OWNER).unwrap();
+    // The caller decides the rights: a file the owner of the place could not open itself.
+    fill(&mut rig, h, PID, p::READ | p::WRITE, b"/f").unwrap();
+    assert_eq!(rig.read(OWNER, h, 3).unwrap(), b"old");
+    assert_eq!(rig.write(OWNER, h, b"NEW").unwrap(), 3);
+    assert_eq!(
+        fill(&mut rig, h, PID, p::READ, b"/f"),
+        Err(code(p::BAD_HANDLE))
+    );
+    close(&mut rig, OWNER, h).unwrap();
+    assert_eq!(rig.server.open_count(), 0);
+    assert_eq!(rig.server.node_count(), 0);
+}
+
+#[test]
+fn an_empty_place_takes_close_alone() {
+    let mut rig = Rig::new();
+    let h = empty(&mut rig, OWNER).unwrap();
+    for method in [p::Method::Fstat, p::Method::Fsync, p::Method::Where] {
+        assert_eq!(
+            rig.call(OWNER, |w| p::handle_call(method, h, w)),
+            Err(code(p::BAD_HANDLE)),
+            "an empty place names nothing: {method:?}"
+        );
+    }
+    assert_eq!(rig.read(OWNER, h, 1), Err(code(p::BAD_HANDLE)));
+    assert_eq!(rig.clone_session(OWNER, 99, &[h]), Err(code(p::BAD_HANDLE)));
+    // It holds no directory of the volume: a directory is removed and made beside it.
+    rig.mkdir(ROOT, b"/d", 0o755).unwrap();
+    rig.ok(ROOT, |w| p::path_call(p::Method::Rmdir, b"/d", w));
+    close(&mut rig, OWNER, h).unwrap();
+    assert_eq!(rig.server.open_count(), 0);
+}
+
+#[test]
+fn only_a_client_of_the_service_fills_the_place_of_the_process_it_names() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o666, b"whole");
+    let h = empty(&mut rig, OWNER).unwrap();
+    let request = p::OpenInto {
+        handle: h,
+        pid: PID,
+        flags: p::WRITE | p::TRUNCATE,
+        mode: 0,
+        path: b"/f",
+    };
+    assert_eq!(
+        rig.call(OWNER, |w| p::open_into(&request, w)),
+        Err(code(p::PERMISSION))
+    );
+    assert_eq!(
+        fill(&mut rig, h, PID + 1, p::WRITE | p::TRUNCATE, b"/f"),
+        Err(code(p::BAD_HANDLE)),
+        "the place of another process"
+    );
+    // A place that is closed is refused before the file is cut.
+    close(&mut rig, OWNER, h).unwrap();
+    assert_eq!(
+        fill(&mut rig, h, PID, p::WRITE | p::TRUNCATE, b"/f"),
+        Err(code(p::BAD_HANDLE))
+    );
+    assert_eq!(rig.stat(ROOT, b"/f").unwrap().size, 5);
+    // A session that lost its identity fills nothing.
+    let h = empty(&mut rig, OWNER).unwrap();
+    rig.server.unbind(OWNER);
+    assert_eq!(
+        fill(&mut rig, h, PID, p::WRITE | p::TRUNCATE, b"/f"),
+        Err(code(p::PLACE_LAPSED))
+    );
+    assert_eq!(rig.stat(ROOT, b"/f").unwrap().size, 5);
+    assert_eq!(rig.server.place_owner(h), Some(OWNER));
+}
+
+#[test]
+fn drop_empty_closes_the_empty_places_alone_and_unbinds() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o666, b"x");
+    let filled = empty(&mut rig, OWNER).unwrap();
+    fill(&mut rig, filled, PID, p::READ, b"/f").unwrap();
+    let a = empty(&mut rig, OWNER).unwrap();
+    empty(&mut rig, OWNER).unwrap();
+    let r = rig.ok(OWNER, |w| p::header_only(p::Method::DropEmpty, w));
+    assert_eq!(u32::from_le_bytes(r[..4].try_into().unwrap()), 2);
+    assert_eq!(rig.server.open_count(), 1);
+    assert_eq!(close(&mut rig, OWNER, a), Err(code(p::BAD_HANDLE)));
+    assert_eq!(empty(&mut rig, OWNER), Err(code(p::NOT_BOUND)));
+    assert_eq!(rig.read(OWNER, filled, 1).unwrap(), b"x");
+}
+
+#[test]
+fn the_limits_of_a_place_are_asked_at_empty_and_cost_the_file_nothing() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o666, b"whole");
+    let mut places = Vec::new();
+    while places.len() < HELD_MAX {
+        places.push(empty(&mut rig, OWNER).unwrap());
+    }
+    assert_eq!(empty(&mut rig, OWNER), Err(code(p::TOO_MANY_OPEN)));
+    // A full session still has its places filled.
+    fill(&mut rig, places[0], PID, p::READ, b"/f").unwrap();
+}
+
+#[test]
+fn the_share_of_files_is_asked_when_a_place_is_filled() {
+    let mut rig = Rig::new();
+    let mut name = 0;
+    let mut open = |rig: &mut Rig, who: u64| {
+        name += 1;
+        let path = format!("/n{name}").into_bytes();
+        let h = rig.open(who, &path, p::WRITE | p::CREATE, 0o666);
+        h.map(|_| path)
+    };
+    rig.chmod(ROOT, b"/", 0o777).unwrap();
+    // The user of OWNER holds its share of files over two sessions.
+    rig.bind(OTHER + 1, user(1000, 100, &[]));
+    for i in 0..admit::USER_FILES {
+        open(&mut rig, if i < HELD_MAX { OWNER } else { OTHER + 1 }).unwrap();
+    }
+    rig.put(ROOT, b"/f", 0o666, b"whole");
+    rig.bind(OTHER + 2, user(1000, 100, &[]));
+    let h = empty(&mut rig, OTHER + 2).unwrap();
+    assert_eq!(
+        fill(&mut rig, h, PID, p::WRITE | p::TRUNCATE, b"/f"),
+        Err(code(p::TABLE_FULL)),
+        "the share of files"
+    );
+    assert_eq!(rig.stat(ROOT, b"/f").unwrap().size, 5, "the file is whole");
+    // A file the user holds already costs it nothing.
+    fill(&mut rig, h, PID, p::READ, b"/n1").unwrap();
+}

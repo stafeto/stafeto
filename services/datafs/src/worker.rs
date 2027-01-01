@@ -1429,13 +1429,16 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 #[cfg(feature = "read-cost")]
                 let cost_v = readcost::now();
                 if job.kind == REQUEST && !proto_data::is_root(job.owner) {
-                    let owner = job.owner;
-                    datafs::vouching::before_job(
-                        server,
-                        owner,
-                        |index| notary.generation(index),
-                        || identities.get(owner).and_then(|copy| notary.vouch(copy)),
-                    );
+                    // An OPEN_INTO is a job for the session that holds the place too.
+                    let placed = place_of_request(request).and_then(|h| server.place_owner(h));
+                    for owner in [Some(job.owner), placed].into_iter().flatten() {
+                        datafs::vouching::before_job(
+                            server,
+                            owner,
+                            |index| notary.generation(index),
+                            || identities.get(owner).and_then(|copy| notary.vouch(copy)),
+                        );
+                    }
                 }
                 #[cfg(feature = "read-cost")]
                 readcost::add(readcost::PRE_VOUCH, cost_v);
@@ -3055,6 +3058,16 @@ fn cell_job(
 }
 
 /// Whether the request is BIND.
+/// The handle of the empty place an OPEN_INTO names.
+fn place_of_request(request: &[u8]) -> Option<u32> {
+    let mut r = proto_wire::Reader::new(request);
+    let header = proto_wire::Header::read(&mut r).ok()?;
+    if proto_data::Method::from_number(header.method) != Some(proto_data::Method::OpenInto) {
+        return None;
+    }
+    r.u32().ok()
+}
+
 fn identity_method(request: &[u8]) -> bool {
     request.get(..2) == Some(&proto_data::Method::Bind.number().to_le_bytes()[..])
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The protocol of the data file service (services/datafs), proto_wire, version 6. Every number goes
+//! The protocol of the data file service (services/datafs), proto_wire, version 7. Every number goes
 //! low byte first, every call is one request and one reply whose first four bytes are the status.
 //!
 //! Version 3 is the version the POSIX layer of a program speaks: permissions, identity, the times
@@ -526,7 +526,7 @@
 use abi::MESSAGE_MAX;
 use proto_wire::{HEADER_LEN, Header, Reader, Replay, Status, Writer};
 
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 
 /// The longest path, in bytes: `/data` and a path reach `proto_fs::MAX_PATH` (511), and two of
 /// them with the fields of RENAME fill one message exactly. A fixed bound.
@@ -693,6 +693,10 @@ pub const NO_WINDOW: u32 = 1224;
 /// (the layer asks again after a pause, with no window, and a signal ends the wait).
 pub const WALKING: u32 = 1225;
 
+/// OPEN_INTO: the session that owns the empty place has no identity any more (the process service
+/// did not vouch for it again). Its client binds again and asks once more.
+pub const PLACE_LAPSED: u32 = 1226;
+
 /// The bytes of the window of a session: a fixed layout.
 pub const WINDOW_BYTES: usize = 131_072;
 /// The bytes of one cell of the window; cell i lies at i * `CELL_BYTES`. A fixed layout.
@@ -723,7 +727,7 @@ pub const UNSYNCED: u32 = 4;
 pub const INO_NUMBERED: u64 = 1 << 62;
 pub const INO_PATH: u64 = 1 << 63;
 
-pub const CODES: [u32; 25] = [
+pub const CODES: [u32; 26] = [
     NO_ENTRY,
     EXISTS,
     NOT_DIRECTORY,
@@ -749,6 +753,7 @@ pub const CODES: [u32; 25] = [
     READ_ONLY,
     NO_WINDOW,
     WALKING,
+    PLACE_LAPSED,
 ];
 
 /// The POSIX errors the statuses become (the names of `<errno.h>`; the layer owns the numbers).
@@ -782,7 +787,7 @@ pub enum Errno {
 /// service's own failures. FILE_SIZE_LIMIT is EFBIG after the layer's SIGXFSZ; TOO_BIG is EFBIG
 /// for an offset or size past `FILE_MAX`. NO_SPACE is ENOSPC, also for a full directory (the
 /// directory cannot be expanded).
-pub const ERRNO: [(u32, Errno); 25] = [
+pub const ERRNO: [(u32, Errno); 26] = [
     (NO_ENTRY, Errno::Enoent),
     (EXISTS, Errno::Eexist),
     (NOT_DIRECTORY, Errno::Enotdir),
@@ -808,6 +813,7 @@ pub const ERRNO: [(u32, Errno); 25] = [
     (READ_ONLY, Errno::Erofs),
     (NO_WINDOW, Errno::Eio),
     (WALKING, Errno::Eagain),
+    (PLACE_LAPSED, Errno::Eio),
 ];
 
 /// The errno of a status code of the service, or None for a code that is not the service's.
@@ -882,10 +888,26 @@ pub enum Method {
     /// volume, and answers at once. Only a session of a service (`is_service`); any other is
     /// PERMISSION (stafeto#1784, stafeto#1764).
     Lend = 51,
+    /// An empty place: a description of this session that names nothing, which OPEN_INTO of a
+    /// client of the service fills. It takes CLOSE and DROP_EMPTY and answers every other request
+    /// BAD_HANDLE; CLONE and EXPORT refuse it. The answer is the handle. It counts as a
+    /// description (the limits of the session, the tree, the table and the user).
+    Empty = 52,
+    /// OPEN_INTO: `(handle, pid, flags, mode, path)`, from a client of the service alone
+    /// (PERMISSION for any other). Opens `path` into the empty place `handle` of the session bound
+    /// to the process `pid` (BAD_HANDLE for any other place or process, PLACE_LAPSED when the
+    /// identity of that session is gone). The flags and the mode are OPEN's, without DIRECTORY and
+    /// FOR_PROGRAM. The caller decides the rights on the file; the user of the place pays its
+    /// share of files. A refusal leaves the file whole and the place empty.
+    OpenInto = 53,
+    /// Closes every empty place of the session and unbinds it, for the moment an image is replaced:
+    /// an EMPTY still queued from a thread that stopped answers NOT_BOUND. The answer is the number
+    /// of places closed.
+    DropEmpty = 54,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 51;
+pub const METHOD_COUNT: usize = 54;
 
 pub mod generations;
 
@@ -942,6 +964,9 @@ impl Method {
         Method::Generation,
         Method::Stats,
         Method::Lend,
+        Method::Empty,
+        Method::OpenInto,
+        Method::DropEmpty,
     ];
 
     pub const fn number(self) -> u16 {
@@ -993,7 +1018,8 @@ impl Method {
             // EXPORT makes a reference the service holds for the pass, ADOPT spends one.
             | Method::Export
             | Method::Adopt
-            | Method::Open => Replay::Change,
+            | Method::Open
+            | Method::OpenInto => Replay::Change,
             // The state these keep (a position, the flags of a description, a session, a window, a
             // lease) went with the instance, and the file and its names are not touched.
             Method::Read
@@ -1024,7 +1050,10 @@ impl Method {
             | Method::Wait
             | Method::Stats
             // The level a client lends changes nothing on the volume.
-            | Method::Lend => Replay::Read,
+            | Method::Lend
+            // An empty place went with the instance, and so did what DROP_EMPTY would close.
+            | Method::Empty
+            | Method::DropEmpty => Replay::Read,
         }
     }
 }
@@ -1063,7 +1092,8 @@ impl Method {
             | Method::ReaddirAttr
             | Method::Writers
             | Method::ReadOnly
-            | Method::ReadWrite => true,
+            | Method::ReadWrite
+            | Method::OpenInto => true,
             Method::Open
             | Method::Stat
             | Method::Mkdir
@@ -1085,7 +1115,9 @@ impl Method {
             | Method::MkdirNumbered
             | Method::Wait
             | Method::Stats
-            | Method::Lend => false,
+            | Method::Lend
+            | Method::Empty
+            | Method::DropEmpty => false,
         }
     }
 }
@@ -1100,6 +1132,8 @@ impl Method {
         !matches!(
             self,
             Method::Close
+                // The exec that sends it has no way back to a handler.
+                | Method::DropEmpty
                 | Method::Mkdir
                 | Method::MkdirNumbered
                 | Method::Unlink
@@ -1458,6 +1492,35 @@ pub fn set_flags(handle: u32, flags: u32, w: &mut Writer) -> Result<(), Status> 
     start(Method::SetFlags, w)?;
     w.u32(handle)?;
     w.u32(flags)
+}
+
+/// OPEN_INTO after its header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenInto<'a> {
+    pub handle: u32,
+    pub pid: u32,
+    pub flags: u32,
+    pub mode: u32,
+    pub path: &'a [u8],
+}
+
+pub fn open_into(request: &OpenInto<'_>, w: &mut Writer) -> Result<(), Status> {
+    start(Method::OpenInto, w)?;
+    w.u32(request.handle)?;
+    w.u32(request.pid)?;
+    w.u32(request.flags)?;
+    w.u32(request.mode)?;
+    w.bytes(request.path)
+}
+
+pub fn read_open_into(mut body: Reader<'_>) -> Result<OpenInto<'_>, Status> {
+    Ok(OpenInto {
+        handle: body.u32()?,
+        pid: body.u32()?,
+        flags: body.u32()?,
+        mode: body.u32()?,
+        path: body.bytes(body.left())?,
+    })
 }
 
 /// BIND, SESSION and VERIFY_SESSION: the header alone (the one handle goes with the call).
@@ -2291,7 +2354,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(52), None);
+        assert_eq!(Method::from_number(55), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -2312,7 +2375,7 @@ mod tests {
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 51);
+        assert_eq!(METHOD_COUNT, 54);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -2321,14 +2384,14 @@ mod tests {
             CODES,
             [
                 1201, 1202, 1203, 1204, 1205, 1206, 1207, 1208, 1209, 1210, 1211, 1212, 1213, 1214,
-                1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222, 1223, 1224, 1225
+                1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222, 1223, 1224, 1225, 1226
             ]
         );
         assert_eq!(
             (PERMISSION, NOT_BOUND, FILE_SIZE_LIMIT, IS_ROOT, READ_ONLY),
             (1219, 1220, 1221, 1222, 1223)
         );
-        assert_eq!(VERSION, 6);
+        assert_eq!(VERSION, 7);
         assert_eq!(NO_WINDOW, 1224);
     }
 
@@ -2518,8 +2581,8 @@ mod tests {
             one(&|w| handle_call(Method::Where, 9, w)),
             bytes_of(Method::Where, &[9, 0, 0, 0])
         );
-        // The header: method, version 6, four zero bytes.
-        assert_eq!(Method::Open.header().bytes(), [1, 0, 6, 0, 0, 0, 0, 0]);
+        // The header: method, version 7, four zero bytes.
+        assert_eq!(Method::Open.header().bytes(), [1, 0, 7, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -3177,7 +3240,7 @@ mod tests {
             Method::Generation,
         ] {
             assert!(!m.is_root_method());
-            assert_eq!(m.header(), Header::new(m.number(), 6));
+            assert_eq!(m.header(), Header::new(m.number(), 7));
         }
         assert!(Method::Session.is_root_method() && Method::VerifySession.is_root_method());
     }
@@ -3236,6 +3299,9 @@ mod tests {
         (Method::Generation, Replay::Read),
         (Method::Stats, Replay::Read),
         (Method::Lend, Replay::Read),
+        (Method::Empty, Replay::Read),
+        (Method::OpenInto, Replay::Change),
+        (Method::DropEmpty, Replay::Read),
     ];
 
     #[test]

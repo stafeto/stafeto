@@ -587,6 +587,21 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the layer is told",
     ),
     (
+        "datafs/break-datafs-place-open",
+        "tests_place::an_empty_place_takes_close_alone",
+        "an empty place names nothing",
+    ),
+    (
+        "datafs/break-datafs-place-pid",
+        "tests_place::only_a_client_of_the_service_fills_the_place_of_the_process_it_names",
+        "the place of another process",
+    ),
+    (
+        "datafs/break-datafs-place-share",
+        "tests_place::the_share_of_files_is_asked_when_a_place_is_filled",
+        "the share of files",
+    ),
+    (
         "datafs/break-datafs-lapse-sync-dropped",
         "tests_lease::a_lapse_that_cannot_sync_says_so_to_the_late_part",
         "the sync at the lapse failed",

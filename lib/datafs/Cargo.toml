@@ -122,6 +122,12 @@ break-datafs-walk-file-whole = []
 # the sync; `break-datafs-lapse-sync-dropped`: the failure of the sync at a lapse is dropped (the
 # host tests).
 break-datafs-unsynced-unsaid = []
+# `break-datafs-place-open`: an empty place (EMPTY) is a description like any other for every call.
+break-datafs-place-open = []
+# `break-datafs-place-pid`: OPEN_INTO fills the place of any process.
+break-datafs-place-pid = []
+# `break-datafs-place-share`: OPEN_INTO asks no share of files of the user that owns the place.
+break-datafs-place-share = []
 break-datafs-lapse-sync-dropped = []
 # `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
 break-datafs-copy-tail = []
