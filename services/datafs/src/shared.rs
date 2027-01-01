@@ -170,7 +170,8 @@ pub fn ready_ticket(ticket: u64) -> bool {
     })
 }
 
-/// A job is QUEUED: the main thread has queued it and the worker has not taken it.
+/// A job is QUEUED: the main thread has queued it and the worker has not finished it. The job the
+/// worker is in keeps this state until it is DONE.
 pub fn queued_job() -> bool {
     (0..JOBS).any(|i| state(i).load(Ordering::Acquire) == QUEUED)
 }
