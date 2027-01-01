@@ -981,11 +981,22 @@ fn take_default(signal: i32, next: &mut u64) -> bool {
     }
     #[cfg(feature = "router-claim-hook")]
     probe_before_claim();
+    // No entry runs between the claim and the use of the signal: the stop of an exec, deferred
+    // by the locks, would park the thread with a signal that nobody else knows of.
+    let was_masked = rt::upcall::mask().unwrap_or(true);
+    let open_entries = || {
+        if !was_masked {
+            // SAFETY: the entries were open when the claim began.
+            let _ = unsafe { rt::upcall::enable() };
+        }
+    };
     let claimed = {
         let _actions = ACTIONS_LOCK.lock();
         // SAFETY: the lock gives this borrow alone.
         let table = unsafe { &*ACTIONS.0.get() };
         if !ends_or_stops(signal, &table.get(signal).expect("a signal of the table")) {
+            drop(_actions);
+            open_entries();
             return false;
         }
         let _guard = INFO_LOCK.lock();
@@ -993,15 +1004,16 @@ fn take_default(signal: i32, next: &mut u64) -> bool {
     };
     // None: another thread took it meanwhile.
     let Some(ticket) = claimed else {
+        open_entries();
         return true;
     };
     *next |= bit;
     if posix_signals::default_action(signal) == posix_signals::DefaultAction::Stop {
         let _ = crate::process::stop_self(signal, ticket);
+        open_entries();
     } else {
-        // As the delivery: no entry cuts the dump of the core short or changes the number of
-        // the end.
-        let _ = rt::upcall::mask();
+        // The entries stay masked, as in the delivery: none cuts the dump of the core short or
+        // changes the number of the end.
         // SAFETY: no frame of an entry.
         unsafe { crate::coredump::end(signal, core::ptr::null(), 0, 0) }
     }
