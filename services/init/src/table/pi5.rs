@@ -107,7 +107,7 @@ pub const POWER: Record = Record {
 };
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
-#[cfg(not(feature = "pi5-shell-net"))]
+#[cfg(not(any(feature = "pi5-shell-net", feature = "pi5-no-shell")))]
 #[cfg_attr(feature = "pi5-fb-probe", allow(dead_code))]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
@@ -129,6 +129,19 @@ const BASE_TABLE: &[Record] = &[
         ..named(DIALOG, "busybox-probe")
     },
     named(DIALOG, "tty"),
+    super::aws::ENTROPY,
+    POWER,
+];
+
+/// The table of the probe of a long stop (`pi5-no-shell`): the services the stop's waves go
+/// through, and the power service. No shell and no terminal service.
+#[cfg(feature = "pi5-no-shell")]
+const BASE_TABLE: &[Record] = &[
+    CONSOLE,
+    named(DIALOG, "ramfs"),
+    named(DIALOG, "posix"),
+    named(super::ramfs::POSIX_ABI_TABLE, "clock"),
+    named(DIALOG, "pipe"),
     super::aws::ENTROPY,
     POWER,
 ];
