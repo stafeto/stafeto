@@ -2337,12 +2337,13 @@ static int restart_close_after_the_service_went(void) {
     emptied = open("/data/reopened", O_WRONLY | O_TRUNC | O_SYNC);
     DATA_CHECK(emptied >= 0);
     /* A large write with O_SYNC is synced by its last part: a service that ends between its
-     * parts loses what the parts before wrote. The end of the four rows. */
+     * parts loses what the parts before wrote, so the write counts none of it and is EIO
+     * (POSIX.1-2024 XSH write with O_SYNC). The end of the four rows. */
     parts = open("/data/parts", O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0644);
     DATA_CHECK(parts >= 0);
     DATA_CHECK(open("/data/.die-at-part", O_RDONLY) == -1 && errno == ENOENT);
-    ssize_t wrote = write(parts, big_buf, sizeof big_buf);
-    DATA_CHECK(wrote > 0 && (size_t)wrote < sizeof big_buf);
+    errno = 0;
+    DATA_CHECK(write(parts, big_buf, sizeof big_buf) == -1 && errno == EIO);
     DATA_CHECK(up_again("/data/kept"));
     errno = 0;
     DATA_CHECK(close(dirty) == -1 && errno == EIO);

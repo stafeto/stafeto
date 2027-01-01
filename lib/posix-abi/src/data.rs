@@ -699,7 +699,7 @@ impl Failed {
 
 /// `call_with`, with the status of a failed reply kept (a part needs NO_WINDOW).
 fn call_status(request: &[u8], take: bool) -> Result<Answer, Failed> {
-    call_held(request, take, None)
+    call_held(request, take, false, None)
 }
 
 /// Ends the deferral of `call_held` and clears the record's mark of a part sent: no lease of an
@@ -777,6 +777,7 @@ fn lapsed(answer: &Answer) -> bool {
 fn call_held(
     request: &[u8],
     take: bool,
+    firm: bool,
     mut held: Option<(
         &mut Option<rt::upcall::DeferredEntry>,
         Option<&datawin::Live>,
@@ -788,8 +789,9 @@ fn call_held(
     let mut last_walk_wait: Option<u64> = None;
     let mut mark = mark_of(request);
     let closing = request.starts_with(&p::Method::Close.number().to_le_bytes());
-    // An operation with no EINTR in POSIX waits for a service to its end at any handler.
-    let firm = !p::has_eintr(request);
+    // An operation with no EINTR in POSIX waits for a service to its end at any handler, and so
+    // does a request the caller says is `firm`.
+    let firm = firm || !p::has_eintr(request);
     let mut sweep = posix_fs::session::Sweep::new(take, p::carries_description(request));
     loop {
         let session = if take {
@@ -1866,7 +1868,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
             break Err(EIO);
         }
         let mut held = None;
-        let answer = match call_held(w.as_bytes(), true, Some((&mut held, live.as_ref()))) {
+        let answer = match call_held(w.as_bytes(), true, false, Some((&mut held, live.as_ref()))) {
             Ok(answer) => answer,
             Err(failed) if failed.status == p::NO_WINDOW && cell.is_some() => {
                 // The service has no window for this session (it restarted): register again and
@@ -1951,23 +1953,44 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
             break Ok(());
         }
     };
-    if local_fault {
-        // The reply broke the protocol: a lease the service may still hold goes back.
-        if let Some(lease) = parts.live_lease() {
+    let mut lease = parts.live_lease();
+    let mut give_back = |live: Option<&datawin::Live>| {
+        if let Some(lease) = lease.take() {
             release_lease(session_now().map_or(0, |s| s.0), lease);
-            if let Some(live) = &live {
+            if let Some(live) = live {
                 live.set_lease(0, 0);
             }
         }
+    };
+    if local_fault {
+        // The reply broke the protocol: a lease the service may still hold goes back.
+        give_back(live.as_ref());
     }
     if parts.lapsed() {
         datawin::count_lapsed();
     }
     datawin::count_unleased(parts.unleased());
     match outcome {
-        Ok(()) => Ok((parts.finish(), parts.lapsed())),
-        Err(errno) => parts.failed(errno).map(|n| (n, false)),
+        Ok(()) => parts.finish().map(|n| (n, parts.lapsed())),
+        Err(errno) => {
+            let sync = || {
+                // The lease of the call would hold its own FSYNC back.
+                give_back(live.as_ref());
+                drop(cell.take());
+                drop(live.take());
+                sync_written(handle)
+            };
+            parts.failed(errno, sync).map(|n| (n, false))
+        }
     }
+}
+
+/// FSYNC of the parts of a write with O_SYNC that ended short, which no signal interrupts: the
+/// count the call returns is of bytes on the disk. A service that went answers STALE or nothing.
+fn sync_written(handle: u32) -> bool {
+    let mut w = Writer::new();
+    p::handle_call(p::Method::Fsync, handle, &mut w).is_ok()
+        && call_held(w.as_bytes(), true, true, None).is_ok()
 }
 
 /// The session of the process now, if it has one.

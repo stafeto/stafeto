@@ -419,7 +419,11 @@
 //! run, and its count is 0, so that a call is never done in pieces with another call's work between
 //! them; the layer returns the sum of the parts it did, a short `read` or `write`) and `UNLEASED` (2:
 //! no lease was given; the part ran as a call of its own, and the lease it carries in the answer is
-//! 0). Any other bit is BAD_SIZE in a reply, and so is `UNLEASED` with a lease number. A lease ends
+//! 0). With `SYNC`, `UNSYNCED` (4) on the answer to a write part says that bytes counted so far await a
+//! sync, and on `LAPSED` that the service cannot say they are on the disk; a call that ends short
+//! after it answers an error. A part that fails after earlier parts of a `SYNC` call is answered with
+//! count 0 and no flag when those parts were synced, and with its error when they were not.
+//! Any other bit is BAD_SIZE in a reply, and so is `UNLEASED` with a lease number. A lease ends
 //! when the last part is answered, at RELEASE, when the session goes or runs a new image, at the
 //! stop, or when the service lets it lapse (the policy of the service): after `LEASE_GAP` of 1 second
 //! with no next part, and, while jobs of the file wait for it, when the sum of the gaps from the
@@ -710,6 +714,10 @@ pub const MORE: u32 = 1;
 /// The flags of the answer to a part: the lease ran out before this part; no lease was given.
 pub const LAPSED: u32 = 1;
 pub const UNLEASED: u32 = 2;
+/// The flags of the answer to a write part of a call with `SYNC`: bytes the call counts so far are
+/// not known to be on the disk. The sync of a later part, or of the end of the call, covers them;
+/// a call that ends short with this flag last said answers an error.
+pub const UNSYNCED: u32 = 4;
 /// The bit that the number of a file of OPEN_NUMBERED has, and bit 63 (a number made from a path)
 /// that it has not.
 pub const INO_NUMBERED: u64 = 1 << 62;
@@ -1755,7 +1763,7 @@ pub fn write_part_reply(
 }
 
 /// Reads the reply to a part of the kind that `inline_read` says (an `INLINE` read has bytes, any
-/// other part has none). BAD_SIZE for a flag that is not `LAPSED` or `UNLEASED`, for a count that is
+/// other part has none). BAD_SIZE for a flag that is not `LAPSED`, `UNLEASED` or `UNSYNCED`, for a count that is
 /// not the number of bytes of an `INLINE` read, for `UNLEASED` with a lease number, and for bytes
 /// left over. A client also checks that the count is at most the part's own (it knows the part).
 pub fn read_part_reply<'a>(
@@ -1771,7 +1779,7 @@ pub fn read_part_reply<'a>(
         &[]
     };
     body.finish()?;
-    if flags & !(LAPSED | UNLEASED) != 0
+    if flags & !(LAPSED | UNLEASED | UNSYNCED) != 0
         || (flags & UNLEASED != 0 && lease != 0)
         || (inline_read && bytes.len() != count as usize)
     {
@@ -2814,7 +2822,7 @@ mod tests {
         );
         assert_eq!((INLINE_READ, INLINE_WRITE, INLINE_PWRITE), (1008, 996, 988));
         assert_eq!((LEASES_PER_SESSION, LEASES), (4, 64));
-        assert_eq!((MORE, LAPSED, UNLEASED), (1, 1, 2));
+        assert_eq!((MORE, LAPSED, UNLEASED, UNSYNCED), (1, 1, 2, 4));
         assert_eq!((INO_NUMBERED, INO_PATH), (1 << 62, 1 << 63));
     }
 
@@ -3022,9 +3030,9 @@ mod tests {
         write_part_reply(2, 0, 0, b"hi", &mut w).unwrap();
         let r = read_part_reply(Reader::new(w.as_bytes()), true).unwrap();
         assert_eq!((r.count, r.bytes), (2, &b"hi"[..]));
-        // A flag outside the two, a count that is not the bytes, bytes where none are meant, a short body.
+        // A flag outside the three, a count that is not the bytes, bytes where none are meant, a short body.
         let mut w = Writer::new();
-        write_part_reply(0, 4, 0, &[], &mut w).unwrap();
+        write_part_reply(0, 8, 0, &[], &mut w).unwrap();
         assert_eq!(
             read_part_reply(Reader::new(w.as_bytes()), false),
             Err(Status::BadSize)

@@ -572,6 +572,26 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the truncation is not durable",
     ),
     (
+        "posix-fs/break-posix-short-unsynced",
+        "data::tests::a_synced_write_that_loses_its_service_counts_nothing_unsynced",
+        "no count off the disk",
+    ),
+    (
+        "posix-fs/break-posix-unsynced-unconfirmed",
+        "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
+        "the bytes written are counted",
+    ),
+    (
+        "datafs/break-datafs-unsynced-unsaid",
+        "tests_lease::a_part_of_a_synced_call_says_that_its_bytes_await_the_sync",
+        "the layer is told",
+    ),
+    (
+        "datafs/break-datafs-lapse-sync-dropped",
+        "tests_lease::a_lapse_that_cannot_sync_says_so_to_the_late_part",
+        "the sync at the lapse failed",
+    ),
+    (
         "posix-fs/break-posix-lapse-clears",
         "written::tests::a_part_that_found_its_lease_lapsed_keeps_the_file_marked",
         "the sync at the lapse may have failed",

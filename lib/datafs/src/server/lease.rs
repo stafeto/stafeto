@@ -523,21 +523,22 @@ impl Server {
                     };
                 }
                 let stalled = gap.min(self.stalled.saturating_sub(l.stalled));
-                self.lease_lapse(fs, slot, gap, stalled);
+                let _ = self.lease_lapse(fs, slot, gap, stalled);
             }
         }
     }
 
     /// The lease `slot` lapses: the record for the probes (with the gap `gap` that ran and the stalled
     /// time of the loop in it), the sync of a `SYNC` writer, the end of the lease and, for a writer,
-    /// the copy of the tail of its rewrite in steps: nobody goes on where it stopped.
+    /// the copy of the tail of its rewrite in steps: nobody goes on where it stopped. False when
+    /// the sync of a `SYNC` writer failed.
     pub(super) fn lease_lapse<D: Device>(
         &mut self,
         fs: &mut Fs<'_, D>,
         slot: usize,
         gap: u64,
         stalled: u64,
-    ) {
+    ) -> bool {
         let l = self.leases[slot];
         self.call = Some(Call {
             write: l.write,
@@ -552,13 +553,17 @@ impl Server {
             // The growth for a part that is not to run goes before the sync could commit it.
             self.grow_abort(fs, usize::from(l.node));
         }
-        if l.sync && l.write {
-            let _ = self.sync_node(fs, usize::from(l.node));
+        let synced = !(l.sync && l.write)
+            || self.sync_node(fs, usize::from(l.node)).is_ok()
+            || cfg!(feature = "break-datafs-lapse-sync-dropped");
+        if !synced {
+            self.nodes[usize::from(l.node)].lapse_unsynced = true;
         }
         self.lease_end(fs, slot);
         if l.write {
             self.tail_begin_unleased(fs, usize::from(l.node));
         }
+        synced
     }
 
     /// Whether the part that would start at `start` (None for an appending write) may run under the
