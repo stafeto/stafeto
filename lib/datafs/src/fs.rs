@@ -815,6 +815,16 @@ impl<'a, D: Device> Fs<'a, D> {
         }
     }
 
+    /// No walk begins at the directory `path` or below it, for a directory whose record changed in
+    /// a way a walk that begins below it would not see. `/` forgets every chain.
+    pub(crate) fn forget_pairs_at(&mut self, path: &[u8]) {
+        if path == b"/" {
+            self.clear_chains();
+        } else {
+            self.cut_chains(path);
+        }
+    }
+
     /// The chains keep the directories above `path`: it was removed or moved.
     fn cut_chains(&mut self, path: &[u8]) {
         for c in &mut self.chains {

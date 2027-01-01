@@ -258,6 +258,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion failed: matches!(step, crate::ops::SquashStep::Wait)",
     ),
     (
+        "datafs/break-datafs-slot-unwalked",
+        "tests_deep::a_rename_from_a_short_path_to_a_deep_one_runs",
+        "left: Err(1215)",
+    ),
+    (
+        "datafs/break-datafs-chain-stale-mode",
+        "tests_deep::a_directory_closed_after_a_deep_job_is_closed_for_the_next_one",
+        "right: Err(1217)",
+    ),
+    (
         "datafs/break-datafs-walk-waiter-unlent",
         "admit::tests::the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for",
         "assertion `left == right` failed",

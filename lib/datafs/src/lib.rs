@@ -46,6 +46,8 @@ mod tests_cut;
 #[cfg(test)]
 mod tests_data_cache;
 #[cfg(test)]
+mod tests_deep;
+#[cfg(test)]
 mod tests_entry_attr;
 #[cfg(test)]
 mod tests_flush;

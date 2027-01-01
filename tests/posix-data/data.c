@@ -1661,11 +1661,38 @@ static int access_w_utimensat_and_o_excl(void) {
     return 0;
 }
 
+/* A rename between a path that the service walks in steps (more than 32 names) and a short one
+ * below a directory both share (#1892). It runs first: no job before it has walked two deep
+ * paths, so the second table of the service is as it was at the start. */
+static int rename_deep_and_short(void) {
+    char deep[160] = "/data/dw/t", path[170];
+    struct stat st;
+    DATA_CHECK(mkdir("/data/dw", 0755) == 0 && mkdir("/data/dw/w", 0755) == 0);
+    DATA_CHECK(mkdir(deep, 0755) == 0);
+    for (int i = 0; i < 40; i++) {
+        strcat(deep, "/a");
+        DATA_CHECK(mkdir(deep, 0755) == 0);
+    }
+    snprintf(path, sizeof path, "%s/f", deep);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    DATA_CHECK(rename(path, "/data/dw/w/f") == 0);
+    DATA_CHECK(rename("/data/dw/w/f", path) == 0);
+    DATA_CHECK(stat(path, &st) == 0 && unlink(path) == 0);
+    for (int i = 0; i < 40; i++) {
+        DATA_CHECK(rmdir(deep) == 0);
+        deep[strlen(deep) - 2] = 0;
+    }
+    DATA_CHECK(rmdir(deep) == 0 && rmdir("/data/dw/w") == 0 && rmdir("/data/dw") == 0);
+    return 0;
+}
+
 static int write_run(void) {
     if (getuid() != 0) {
         printf("posix-data: the probe is not user 0\n");
         return 20;
     }
+    run_check("rename between a deep path and a short one", rename_deep_and_short);
     run_check("create with umask 027", umask_and_owner);
     run_check("create owner is the effective uid", owner_from_the_effective_uid);
     run_check("write pwrite and read back", write_pwrite_and_read_back);

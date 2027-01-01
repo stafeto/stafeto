@@ -774,6 +774,15 @@ impl Server {
         let mut attr = entry.attr;
         change(&mut attr, self.now);
         volume(fs.setattr(path, ATTR_TYPE, &attr.to_bytes()))?;
+        // Who may pass this directory changed: the tables of the walks in steps hold its old
+        // record, and no walk may begin at or below it.
+        let passes = |a: &Attr| (a.mode, a.uid, a.gid);
+        if kind == Kind::Directory
+            && passes(&attr) != passes(&entry.attr)
+            && !cfg!(feature = "break-datafs-chain-stale-mode")
+        {
+            fs.forget_pairs_at(path);
+        }
         // The writes pending on the open node went into this commit (`fold_into`).
         if let Some(ni) = node {
             self.nodes[ni].wrote = false;

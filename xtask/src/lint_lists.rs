@@ -404,6 +404,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-data-cache-stale",
     "datafsd/break-datafs-step-uncapped",
     "datafsd/break-datafs-walk-whole-tree",
+    "datafsd/break-datafs-slot-unwalked",
     "datafsd/break-datafs-walk-unsynced",
     "datafsd/break-datafs-close-unsynced",
     "datafsd/break-datafs-close-answer",

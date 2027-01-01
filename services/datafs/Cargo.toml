@@ -20,6 +20,7 @@ bench = false
 [features]
 break-datafs-clone-share = ["datafs/break-datafs-clone-share"]
 break-datafs-open-share = ["datafs/break-datafs-open-share"]
+break-datafs-slot-unwalked = ["datafs/break-datafs-slot-unwalked"]
 steps = ["rt/step-stats", "count"]
 # `count`: the service says how many reads, writes and flushes the disk has had (`datafs: disk reads
 # R writes W flushes F cache meta H/L data H/L reads-of-littlefs C jobs J cpu-ns N`) when it has been

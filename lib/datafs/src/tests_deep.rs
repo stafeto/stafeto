@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! What a lookup takes from the table of a walk in steps (`server/deep.rs`, stafeto#1892): the
+//! entries above the directory its walk begins at are those of the walk of its own path, made for
+//! the job that runs.
+
+use proto_data as p;
+use proto_wire::{Status, Writer};
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+
+use crate::server::Prewalk;
+use crate::tests_perm::{OTHER, ROOT, Rig};
+
+/// A chain of 40 directories below `at`: paths into it are walked in steps.
+fn deep(rig: &mut Rig, at: &str) -> String {
+    let mut path = String::from(at);
+    for _ in 0..40 {
+        path.push_str("/a");
+        rig.mkdir(ROOT, path.as_bytes(), 0o777).unwrap();
+    }
+    path
+}
+
+fn dirs(rig: &mut Rig, paths: &[(&str, u32)]) {
+    for (path, mode) in paths {
+        rig.mkdir(ROOT, path.as_bytes(), *mode).unwrap();
+        rig.chmod(ROOT, path.as_bytes(), *mode).unwrap();
+    }
+}
+
+type Build<'a> = &'a dyn Fn(&mut Writer) -> Result<(), Status>;
+
+fn bytes(build: Build<'_>) -> Vec<u8> {
+    let mut w = Writer::new();
+    build(&mut w).unwrap();
+    w.as_bytes().to_vec()
+}
+
+/// The request of `who` as the worker runs it: the steps of the walks, then the job.
+fn step(rig: &mut Rig, who: u64, build: Build<'_>) -> Result<(), u32> {
+    let request = bytes(build);
+    let mut steps = 0;
+    while rig.server.prewalk(&mut rig.fs, who, &request, 0) == Prewalk::More {
+        steps += 1;
+        assert!(steps < 1000, "the walk does not end");
+    }
+    let reply = rig.server.handle(&mut rig.fs, who, 0, &request);
+    rig.server.prewalk_end(0);
+    match u32::from_le_bytes(reply.as_bytes()[..4].try_into().unwrap()) {
+        0 => Ok(()),
+        code => Err(code),
+    }
+}
+
+fn rename(rig: &mut Rig, who: u64, from: &str, to: &str) -> Result<(), u32> {
+    step(rig, who, &|w| p::rename(from.as_bytes(), to.as_bytes(), w))
+}
+
+fn stat(rig: &mut Rig, who: u64, path: &str) -> Result<(), u32> {
+    step(rig, who, &|w| {
+        p::path_call(p::Method::Stat, path.as_bytes(), w)
+    })
+}
+
+/// `to` is deep and `from` is short, below a directory the walk of `to` entered.
+#[test]
+fn a_rename_from_a_short_path_to_a_deep_one_runs() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/x", 0o755), ("/x/w", 0o755), ("/x/t", 0o755)]);
+    let far = deep(&mut rig, "/x/t");
+    rig.put(ROOT, b"/x/w/f", 0o644, b"x");
+    assert_eq!(
+        rename(&mut rig, ROOT, "/x/w/f", &format!("{far}/f")),
+        Ok(())
+    );
+    assert!(rig.stat(ROOT, format!("{far}/f").as_bytes()).is_ok());
+}
+
+#[test]
+fn a_rename_from_a_deep_path_to_a_short_one_runs() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/x", 0o755), ("/x/w", 0o755), ("/x/t", 0o755)]);
+    let far = deep(&mut rig, "/x/t");
+    rig.put(ROOT, format!("{far}/f").as_bytes(), 0o644, b"x");
+    assert_eq!(
+        rename(&mut rig, ROOT, &format!("{far}/f"), "/x/w/f"),
+        Ok(())
+    );
+    assert!(rig.stat(ROOT, b"/x/w/f").is_ok());
+}
+
+/// The short path is checked against the directories it names: an open directory an earlier job left
+/// at the same depth of a table does not stand for the closed one.
+#[test]
+fn a_short_path_is_checked_against_the_directories_on_it() {
+    let mut rig = Rig::new();
+    dirs(
+        &mut rig,
+        &[
+            ("/shut", 0o700),
+            ("/shut/w", 0o777),
+            ("/open", 0o755),
+            ("/open/w", 0o777),
+            ("/pub", 0o777),
+        ],
+    );
+    let shut = deep(&mut rig, "/shut/w");
+    let far = deep(&mut rig, "/pub");
+    rig.put(ROOT, format!("{shut}/x").as_bytes(), 0o666, b"");
+    for name in ["f", "h"] {
+        rig.put(ROOT, format!("{far}/{name}").as_bytes(), 0o666, b"");
+    }
+    let (x, y) = (format!("{shut}/x"), format!("{shut}/y"));
+    assert_eq!(rename(&mut rig, ROOT, &x, &y), Ok(()));
+    assert_eq!(
+        rename(&mut rig, ROOT, &format!("{far}/f"), "/open/w/g"),
+        Ok(())
+    );
+    assert_eq!(
+        rename(&mut rig, OTHER, &format!("{far}/h"), "/shut/w/g"),
+        Err(p::ACCESS),
+        "a file was moved past a directory of mode 0700"
+    );
+}
+
+/// A file an earlier job left at a depth of a table is not taken for a directory of a later path.
+#[test]
+fn a_file_of_an_earlier_job_is_not_taken_for_a_directory() {
+    let mut rig = Rig::new();
+    dirs(
+        &mut rig,
+        &[
+            ("/p", 0o755),
+            ("/p/q", 0o755),
+            ("/p/q/s", 0o755),
+            ("/r", 0o755),
+            ("/pub", 0o755),
+        ],
+    );
+    let known = deep(&mut rig, "/p/q/s");
+    let far = deep(&mut rig, "/pub");
+    rig.put(ROOT, format!("{known}/x").as_bytes(), 0o644, b"");
+    for name in ["f", "h"] {
+        rig.put(ROOT, format!("{far}/{name}").as_bytes(), 0o644, b"");
+    }
+    rig.put(ROOT, b"/r/file", 0o644, b"");
+    let (x, y) = (format!("{known}/x"), format!("{known}/y"));
+    assert_eq!(rename(&mut rig, ROOT, &x, &y), Ok(()));
+    assert_eq!(
+        rename(&mut rig, ROOT, &format!("{far}/f"), "/r/file"),
+        Ok(())
+    );
+    assert_eq!(
+        rename(&mut rig, ROOT, &format!("{far}/h"), "/p/q/s/g"),
+        Ok(())
+    );
+}
+
+/// A mode or an owner changed on a directory is what the next deep job checks: the table of an
+/// earlier job holds the record from before.
+#[test]
+fn a_directory_closed_after_a_deep_job_is_closed_for_the_next_one() {
+    for by_owner in [false, true] {
+        let mut rig = Rig::new();
+        dirs(&mut rig, &[("/x", 0o755), ("/x/y", 0o755)]);
+        if by_owner {
+            rig.chmod(ROOT, b"/x/y", 0o700).unwrap();
+            // The user of `OTHER`.
+            rig.chown(ROOT, b"/x/y", 2000, 200).unwrap();
+        }
+        let far = format!("{}/f", deep(&mut rig, "/x/y"));
+        rig.put(ROOT, far.as_bytes(), 0o644, b"");
+        assert_eq!(stat(&mut rig, OTHER, &far), Ok(()));
+        if by_owner {
+            rig.chown(ROOT, b"/x/y", 0, 0).unwrap();
+        } else {
+            rig.chmod(ROOT, b"/x/y", 0o700).unwrap();
+        }
+        assert_eq!(stat(&mut rig, OTHER, &far), Err(p::ACCESS), "{by_owner}");
+    }
+}
+
+/// A table serves the job it was walked for, and only as deep as its walk came.
+#[test]
+fn a_table_serves_its_own_job_as_far_as_its_walk_came() {
+    let mut rig = Rig::new();
+    let one = deep(&mut rig, "");
+    dirs(&mut rig, &[("/b", 0o755)]);
+    let two = deep(&mut rig, "/b");
+    let (from, to) = (format!("{one}/f"), format!("{two}/g"));
+    let job = bytes(&|w| p::rename(from.as_bytes(), to.as_bytes(), w));
+    let other = bytes(&|w| p::path_call(p::Method::Stat, b"/b", w));
+    let prewalk =
+        |rig: &mut Rig, request: &[u8], id| rig.server.prewalk(&mut rig.fs, ROOT, request, id);
+    // The first path is walked and the second waits for its step.
+    assert_eq!(prewalk(&mut rig, &job, 0), Prewalk::More);
+    assert_eq!(rig.server.test_slot(from.as_bytes()), None);
+    // Another job runs between the steps: the owner's table is not its own.
+    assert_eq!(prewalk(&mut rig, &other, 1), Prewalk::Run);
+    assert_eq!(rig.server.test_slot(from.as_bytes()), None);
+    rig.server.prewalk_end(1);
+    assert_eq!(prewalk(&mut rig, &job, 0), Prewalk::Run);
+    assert_eq!(rig.server.test_slot(from.as_bytes()), Some((0, 39)));
+    rig.server.prewalk_end(0);
+    // A walk that stops at a missing name serves no deeper than it came.
+    let missing = format!("{}/no/such/name", &one[..2 * 10]) + &"/b".repeat(30);
+    let job = bytes(&|w| p::path_call(p::Method::Stat, missing.as_bytes(), w));
+    assert_eq!(prewalk(&mut rig, &job, 2), Prewalk::Run);
+    let depth = rig.server.test_slot(missing.as_bytes()).map(|s| s.1);
+    assert!(depth.is_some_and(|d| d <= 10), "{depth:?}");
+}
+
+/// The same operations on two volumes, in steps on one and by the plain walk on the other: every
+/// answer is the same. Deep and short paths, renames between them, and modes that change.
+#[test]
+fn the_walk_in_steps_answers_as_the_plain_walk_does() {
+    const TOPS: [&str; 4] = ["/x", "/x/y", "/x/z", "/q"];
+    let build = || {
+        let mut rig = Rig::new();
+        let mut all = Vec::new();
+        dirs(&mut rig, &TOPS.map(|t| (t, 0o777)));
+        for top in TOPS {
+            all.push(String::from(top));
+            all.push(deep(&mut rig, top));
+        }
+        for dir in &all {
+            rig.put(ROOT, format!("{dir}/f").as_bytes(), 0o666, b"");
+        }
+        (rig, all)
+    };
+    let (mut steps, places) = build();
+    let (mut plain, _) = build();
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for turn in 0..4000 {
+        let who = [ROOT, OTHER][next(2)];
+        let name = |at: usize, n: usize| format!("{}/{}", places[at], ["f", "g", "h"][n]);
+        let from = name(next(places.len()), next(3));
+        let to = name(next(places.len()), next(3));
+        let mode = [0o777, 0o700][next(2)];
+        let mut by_root = false;
+        let request = match next(8) {
+            0 => {
+                by_root = true;
+                let dir = TOPS[next(TOPS.len())];
+                bytes(&|w| p::chmod(dir.as_bytes(), mode, w))
+            }
+            1..=3 => bytes(&|w| p::rename(from.as_bytes(), to.as_bytes(), w)),
+            _ => bytes(&|w| p::path_call(p::Method::Stat, from.as_bytes(), w)),
+        };
+        let who = if by_root { ROOT } else { who };
+        let mut n = 0;
+        while steps.server.prewalk(&mut steps.fs, who, &request, 0) == Prewalk::More {
+            n += 1;
+            assert!(n < 1000);
+        }
+        let got = steps.server.handle(&mut steps.fs, who, 0, &request);
+        steps.server.prewalk_end(0);
+        plain.fs.clear_chains();
+        let want = plain.server.handle(&mut plain.fs, who, 0, &request);
+        assert_eq!(
+            got.as_bytes()[..4],
+            want.as_bytes()[..4],
+            "turn {turn}: who {who} from {from} to {to}"
+        );
+    }
+}

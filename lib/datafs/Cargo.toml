@@ -217,6 +217,11 @@ break-datafs-mount-once = []
 # `break-datafs-walk-whole-tree` leaves the map of predecessors off, so that the removal of a
 # directory walks the whole list of pairs in one step.
 break-datafs-step-uncapped = []
+# The tables of the walks in steps (stafeto#1892, `tests_deep`): `break-datafs-slot-unwalked` lets
+# the table of a path that had no walk serve a lookup; `break-datafs-chain-stale-mode` leaves the
+# chains as they are when the mode or the owner of a directory changes.
+break-datafs-slot-unwalked = []
+break-datafs-chain-stale-mode = []
 break-datafs-walk-whole-tree = ["pred-map-off"]
 # `break-datafs-statfs-walks`: STATFS walks the whole volume inside its request when the window is
 # empty, as it did before the walk in steps (`tests_walk`, `cargo xtask data-probe fill`).

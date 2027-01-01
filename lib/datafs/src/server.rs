@@ -1572,6 +1572,8 @@ impl Server {
         let done = w
             .u32(0)
             .and_then(|()| self.run(fs, owner, aux, request, cell, &mut w));
+        // The job ran: the tables of its walks serve no other.
+        self.deep.in_hand = false;
         #[cfg(feature = "read-cost")]
         crate::cost::add(crate::cost::WHOLE, cost_whole);
         match done {

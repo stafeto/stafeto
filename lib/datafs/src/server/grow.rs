@@ -70,6 +70,8 @@ impl Server {
         job: usize,
         stopping: bool,
     ) -> Growth {
+        // A growth runs outside `handle`: a job that walked in steps reads its tables here too.
+        self.deep.in_hand = self.deep.job == Some(job);
         if self.grow_refuses(owner, request, job) {
             return Growth::Refused(p::code(p::WALKING));
         }
