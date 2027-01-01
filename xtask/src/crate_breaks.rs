@@ -587,6 +587,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the layer is told",
     ),
     (
+        "posix-fd/break-open-number-replaced",
+        "tests::a_held_number_is_taken_and_names_nothing",
+        "the number is the open's",
+    ),
+    (
         "datafs/break-datafs-place-open",
         "tests_place::an_empty_place_takes_close_alone",
         "an empty place names nothing",

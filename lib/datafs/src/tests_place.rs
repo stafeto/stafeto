@@ -147,6 +147,22 @@ fn the_limits_of_a_place_are_asked_at_empty_and_cost_the_file_nothing() {
 }
 
 #[test]
+fn an_open_for_reading_cuts_with_the_write_right_alone() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/mine", 0o600, b"whole");
+    rig.chown(ROOT, b"/mine", 1000, 100).unwrap();
+    rig.put(ROOT, b"/theirs", 0o644, b"whole");
+    assert_eq!(
+        rig.open(OWNER, b"/theirs", p::READ | p::TRUNCATE, 0),
+        Err(code(p::ACCESS))
+    );
+    assert_eq!(rig.stat(ROOT, b"/theirs").unwrap().size, 5);
+    let h = rig.open(OWNER, b"/mine", p::READ | p::TRUNCATE, 0).unwrap();
+    assert_eq!(rig.stat(ROOT, b"/mine").unwrap().size, 0);
+    assert_eq!(rig.write(OWNER, h, b"x"), Err(code(p::BAD_HANDLE)));
+}
+
+#[test]
 fn the_share_of_files_is_asked_when_a_place_is_filled() {
     let mut rig = Rig::new();
     let mut name = 0;

@@ -1192,6 +1192,29 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
     if flags & !known != 0 {
         return Err(EINVAL);
     }
+    // The number comes before the service is asked (#1873). A `fork` inside a handler leaves the
+    // child's open with no number: it starts once from the beginning.
+    for _ in 0..2 {
+        let number = if cfg!(feature = "break-posix-number-late") {
+            None
+        } else {
+            Some(Number::take()?)
+        };
+        let target = open_description(vol, flags, mode, umask)?;
+        match &number {
+            None => return insert_description(target, flags),
+            Some(number) => {
+                if let Ok(fd) = publish(number, target, flags) {
+                    return Ok(fd);
+                }
+            }
+        }
+    }
+    Err(EIO)
+}
+
+/// The description of the service that `open` asks for.
+fn open_description(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<DataTarget, i32> {
     // O_SEARCH (and O_PATH): a directory is opened to be searched alone, a description with no
     // access bits on which only the path calls and `fchdir` act (the service refuses READDIR on
     // it); a file named so is opened for reading as any other.
@@ -1199,34 +1222,106 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
         && flags & (O_CREAT | O_TRUNC | O_ACCMODE) == 0
         && let Ok(handle) = open_search(vol.bytes())
     {
-        return insert_description(
-            DataTarget {
-                handle,
-                directory: true,
-            },
-            flags,
-        );
+        return Ok(DataTarget {
+            handle,
+            directory: true,
+        });
     }
-    let mut plan = pure::open_plan(flags, mode, umask)?;
+    let plan = pure::open_plan(flags, mode, umask)?;
     // A name that ends in a slash is a directory: no file is made or opened for it.
     if vol.trailing_slash && flags & O_CREAT != 0 {
         return Err(EISDIR);
-    }
-    if plan.truncate_first {
-        // The truncation (and the creation) is an open for writing of its own, which closes at
-        // once; the caller's description is the reading one that follows.
-        let first = pure::truncating_open(plan);
-        let (handle, _) = open_raw(vol, first.flags, first.mode)?;
-        WRITTEN.wrote(handle);
-        close_description(handle).map_err(crate::error)?;
-        plan = pure::reading_open(plan);
     }
     let (handle, directory) = open_raw(vol, plan.flags, plan.mode)?;
     if vol.trailing_slash && !directory {
         let _ = close_description(handle);
         return Err(ENOTDIR);
     }
-    insert_description(DataTarget { handle, directory }, flags)
+    Ok(DataTarget { handle, directory })
+}
+
+/// The numbers this process has taken for opens under way, so that a jump or the end of a thread
+/// looks at the table only when there is one.
+static TAKEN: AtomicU32 = AtomicU32::new(0);
+
+/// The mark a taken number carries: the frame of its open.
+fn mark_of_frame(frame: entries::Frame) -> u64 {
+    (u64::from(frame.z) << 63) | frame.sp
+}
+
+fn frame_of_mark(mark: u64) -> entries::Frame {
+    entries::Frame {
+        z: (mark >> 63) as u8,
+        sp: mark & !(1 << 63),
+    }
+}
+
+fn this_owner() -> Result<posix_fs::open::OwnerToken, i32> {
+    posix_fs::open::OwnerToken::new(datawin::owner()).map_err(|_| EIO)
+}
+
+/// A descriptor number taken before the service is asked, given back unless it was published.
+struct Number(posix_fs::open::TakenNumber);
+
+impl Number {
+    /// EMFILE with a full table, before anything is opened, made or cut.
+    fn take() -> Result<Number, i32> {
+        let owner = this_owner()?;
+        let mark = mark_of_frame(crate::change::frame());
+        let taken = crate::shared::growing(|files| {
+            files
+                .take_number(owner, mark)
+                .map_err(crate::shared::page_error)
+        })?;
+        TAKEN.fetch_add(1, Ordering::Relaxed);
+        Ok(Number(taken))
+    }
+}
+
+impl Drop for Number {
+    fn drop(&mut self) {
+        let _ = crate::shared::with_files(|files| {
+            files.drop_number(self.0);
+            Ok(())
+        });
+        let _ = TAKEN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+    }
+}
+
+/// Gives back the numbers of the calling thread that `left` answers for.
+fn drop_numbers(left: impl Fn(entries::Frame) -> bool) {
+    if TAKEN.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let Ok(owner) = this_owner() else {
+        return;
+    };
+    let _ = crate::shared::with_files(|files| {
+        let freed = files.drop_numbers_left(owner, |mark| left(frame_of_mark(mark)));
+        let _ = TAKEN.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            Some(n.saturating_sub(freed as u32))
+        });
+        Ok(())
+    });
+}
+
+/// Puts the description `handle` of an open at the number it took. `Err` when the number was
+/// given up meanwhile: a `fork` inside a handler, whose child holds no number of the open.
+fn publish(number: &Number, target: DataTarget, flags: c_int) -> Result<c_int, ()> {
+    WRITTEN.opened(target.handle, flags & O_SYNC != 0);
+    if flags & O_TRUNC != 0 {
+        WRITTEN.wrote(target.handle);
+    }
+    let flags_of = crate::descriptor_flags(flags);
+    crate::shared::with_files(|files| {
+        files
+            .publish_number(number.0, Target::Data(target), flags_of)
+            .map_err(crate::error)
+    })
+    .map(|fd| fd as c_int)
+    .map_err(|_| {
+        let _ = close_description(target.handle);
+    })
 }
 
 /// The lowest free descriptor for the description `target`, with the close-on-exec and
@@ -1791,12 +1886,14 @@ fn release_lease(session: u64, lease: u32) {
 /// parts of this thread that it leaves give their cells back and their leases up.
 pub fn abandon_frames(target: entries::Frame) {
     datawin::abandon(target, release_lease);
+    drop_numbers(|frame| entries::nested(frame, target));
 }
 
 /// The calling thread ends (`relibc::exit_thread`): its calls of parts give their cells back and
 /// their leases up.
 pub fn abandon_thread() {
     datawin::abandon_thread(release_lease);
+    drop_numbers(|_| true);
 }
 
 /// A call of more than one message on the description `handle`, in parts: at `offset` or at the

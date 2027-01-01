@@ -78,6 +78,9 @@ break-posix-cache-exec = []
 # drops the answer of its last sync.
 break-posix-close-dropped = []
 break-posix-close-unmarked = ["posix-fs/break-posix-close-unmarked"]
+# `break-posix-number-late`: `open` on `/data` takes its descriptor number after the service
+# answered, so a full table is found out about a file that was cut or made.
+break-posix-number-late = []
 # Deliberate breakage (cargo xtask data-posix cache-breaks), each for a row of `restart`: the
 # O_SYNC that fcntl takes away stays; a truncation, or a part of a large write, of an O_SYNC file
 # is taken to be durable; a close that failed after the service ran it keeps the session from the

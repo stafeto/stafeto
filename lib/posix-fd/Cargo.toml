@@ -12,3 +12,7 @@ abi = { path = "../abi" }
 entries = { path = "../entries" }
 proto-fs = { path = "../../proto/fs" }
 proto-wire = { path = "../../proto/wire" }
+
+[features]
+# `break-open-number-replaced`: `dup2` onto a number an `open` under way holds takes it.
+break-open-number-replaced = []

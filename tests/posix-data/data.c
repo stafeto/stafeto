@@ -2375,6 +2375,36 @@ static int restart_close_after_a_cut_write(void) {
     return 0;
 }
 
+/* A full table of descriptors is found out before the service is asked: nothing is cut and
+ * nothing is made (#1873). An open for reading with O_TRUNC is one open: its descriptor reads. */
+static int restart_full_table_leaves_the_file_whole(void) {
+    struct stat st;
+    struct rlimit whole, few;
+    unlink("/data/full");
+    unlink("/data/none");
+    int fd = open("/data/full", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && write(fd, "whole", 5) == 5 && close(fd) == 0);
+    DATA_CHECK(getrlimit(RLIMIT_NOFILE, &whole) == 0);
+    few = whole;
+    few.rlim_cur = 12;
+    DATA_CHECK(setrlimit(RLIMIT_NOFILE, &few) == 0);
+    int last = -1, held[12], n = 0;
+    while (n < 12 && (last = dup(0)) >= 0) held[n++] = last;
+    DATA_CHECK(last == -1 && errno == EMFILE);
+    DATA_CHECK(open("/data/full", O_WRONLY | O_TRUNC) == -1 && errno == EMFILE);
+    DATA_CHECK(open("/data/full", O_RDONLY | O_TRUNC) == -1 && errno == EMFILE);
+    DATA_CHECK(open("/data/none", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EMFILE);
+    while (n > 0) close(held[--n]);
+    DATA_CHECK(setrlimit(RLIMIT_NOFILE, &whole) == 0);
+    DATA_CHECK(stat("/data/full", &st) == 0 && st.st_size == 5);
+    DATA_CHECK(stat("/data/none", &st) == -1 && errno == ENOENT);
+    fd = open("/data/full", O_RDONLY | O_TRUNC);
+    DATA_CHECK(fd >= 0 && fstat(fd, &st) == 0 && st.st_size == 0);
+    DATA_CHECK(write(fd, "x", 1) == -1 && errno == EBADF);
+    DATA_CHECK(close(fd) == 0);
+    return 0;
+}
+
 static int restart_run(void) {
     run_check("stale descriptor EIO", restart_stale_descriptor);
     run_check("close of a stale descriptor", restart_close_of_a_stale_descriptor);
@@ -2389,6 +2419,8 @@ static int restart_run(void) {
     run_check("close after fcntl takes O_SYNC away", restart_close_after_setfl);
     run_check("close after a truncation with O_SYNC", restart_close_after_a_truncation);
     run_check("close after a write cut between its parts", restart_close_after_a_cut_write);
+    run_check("open with a full table leaves the file whole",
+              restart_full_table_leaves_the_file_whole);
     if (failures != 0) {
         printf("posix-data: %d checks failed\n", failures);
         return 20;

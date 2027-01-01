@@ -3254,9 +3254,6 @@ impl Server {
                 if !description.read && !description.write {
                     return Err(p::code(p::INVALID));
                 }
-                if flags & p::TRUNCATE != 0 && !description.write {
-                    return Err(p::code(p::INVALID));
-                }
                 let existing = match found.last {
                     // O_CREAT with O_EXCL names an entry that exists: EEXIST, whatever it is.
                     Some(_) if flags & p::CREATE != 0 && flags & p::EXCLUSIVE != 0 => {

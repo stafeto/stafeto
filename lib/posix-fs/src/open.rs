@@ -7,7 +7,7 @@
 use super::{DescriptorFlags, FsError, PosixFs, Target};
 pub use posix_fd::{
     Abandoned, Claim, ClaimToken, Completion, EntryToken, OpenPhase, OpenSnapshot, OpenToken,
-    OwnerToken, Replacement, WaitValue,
+    OwnerToken, Replacement, TakenNumber, WaitValue,
 };
 use proto_wire::Status;
 use rt::fs::PreparedOpen;

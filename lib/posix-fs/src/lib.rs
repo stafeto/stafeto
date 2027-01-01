@@ -98,6 +98,7 @@ impl From<DescriptorError> for FsError {
             DescriptorError::TooManyOpenFiles => Self::TooManyOpenFiles,
             DescriptorError::InvalidArgument => Self::InvalidArgument,
             DescriptorError::Io => Self::Io,
+            DescriptorError::Busy => Self::Busy,
             DescriptorError::NeedPage(k) => Self::NeedPage(k),
         }
     }
@@ -2014,6 +2015,43 @@ impl PosixFs {
         self.descriptors
             .insert(target, flags)
             .map_err(FsError::from)
+    }
+
+    /// The lowest free number for an `open` that asks its service with it taken
+    /// (`posix_fd::Table::take_number`).
+    pub fn take_number(
+        &mut self,
+        owner: open::OwnerToken,
+        mark: u64,
+    ) -> Result<open::TakenNumber, FsError> {
+        self.descriptors
+            .take_number(owner, mark)
+            .map_err(FsError::from)
+    }
+
+    /// The taken number becomes the descriptor of `target`.
+    pub fn publish_number(
+        &mut self,
+        taken: open::TakenNumber,
+        target: Target,
+        flags: DescriptorFlags,
+    ) -> Result<u32, FsError> {
+        self.descriptors
+            .publish_number(taken, target, flags)
+            .map_err(FsError::from)
+    }
+
+    pub fn drop_number(&mut self, taken: open::TakenNumber) {
+        self.descriptors.drop_number(taken);
+    }
+
+    /// `posix_fd::Table::drop_numbers_left`.
+    pub fn drop_numbers_left(
+        &mut self,
+        owner: open::OwnerToken,
+        left: impl Fn(u64) -> bool,
+    ) -> usize {
+        self.descriptors.drop_numbers_left(owner, left)
     }
 
     /// The lowest free descriptor for terminal `terminal` of the terminal
