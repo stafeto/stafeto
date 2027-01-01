@@ -37,6 +37,8 @@ A signal of the process (`kill`, `sigqueue`, a timer with SIGEV_SIGNAL, `setitim
 - A signal whose default action ends or stops the process (SIGTERM, SIGTSTP) is carried out by the library's thread itself, as long as one thread of the program lets it through.
 - The library's thread stays on the CPU of the first real-time thread it saw. A busy thread of another program at a level above yours on that CPU delays every signal of the program, those for threads on other CPUs too. This matters for a program started at a lowered priority, whose top level is that priority.
 - It takes one of the 64 thread places of the process, so a real-time program can make 62 threads beside its main thread.
+- Each signal of the process that it routes interrupts its CPU for about 0.17 ms, signals for threads of a low priority too.
+- A core file written for a signal of the process with a default action (SIGQUIT) names the library's thread as the one that took the signal.
 
 ## What else runs at the loop's level or above it
 

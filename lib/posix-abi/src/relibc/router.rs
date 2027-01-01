@@ -18,9 +18,9 @@
 //! mask of threads and the question whether a thread is the last.
 //!
 //! The default actions that end or stop the process are its own: it takes the
-//! signal itself, so that a busy thread above the one that lets the signal
-//! through delays nothing. The action comes all the same only while a thread
-//! of the program lets the signal through.
+//! signal from the page itself, so that a busy thread above the one that lets the
+//! signal through delays nothing. The action comes all the same only while a
+//! thread of the program lets the signal through. Its mask never opens.
 
 use super::{EXITED, LIVE, PLACES, ROUTER, ROUTER_LOCK, TABLE, TABLE_LOCK, borrowed};
 use core::ffi::{c_int, c_void};
@@ -32,8 +32,10 @@ use rt::handle::{Channel, Handle, Thread};
 const STACK: usize = 16 * 1024;
 /// relibc's PTHREAD_CREATE_DETACHED.
 const DETACHED: c_int = 1;
-/// Every signal the kernel of signals lets a thread block.
+/// Every signal the kernel of signals lets a thread block: the routing thread's mask.
 pub(super) const BLOCKED: u64 = !posix_signals::UNBLOCKABLE;
+/// Every signal a program may block, as `pthread_sigmask` takes it.
+const ALL: u64 = posix_signals::VALID & !posix_signals::UNBLOCKABLE;
 
 /// The number of the routing thread, 0 while there is none.
 static THREAD: AtomicU64 = AtomicU64::new(0);
@@ -60,6 +62,30 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+/// A hook of the posix-threads probe, run while MAKING is set.
+#[cfg(feature = "thread-probe")]
+static MAKING_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "thread-probe")]
+pub fn probe_router_hook(hook: fn()) {
+    MAKING_HOOK.store(hook as usize, Ordering::SeqCst);
+}
+
+#[cfg(feature = "thread-probe")]
+pub fn probe_router_making() -> bool {
+    MAKING.load(Ordering::SeqCst) != 0
+}
+
+#[cfg(feature = "thread-probe")]
+fn probe_making() {
+    let hook = MAKING_HOOK.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only `probe_router_hook` stores a value, a `fn()`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+        hook();
+    }
+}
+
 /// Whether thread `id` is the routing thread.
 pub(crate) fn is_router(id: u64) -> bool {
     id != 0 && THREAD.load(Ordering::Acquire) == id
@@ -83,7 +109,7 @@ pub(super) fn made_on(index: usize, cpu: u8) {
 /// For `create` called by thread `me`: when it makes the routing thread, the
 /// CPU for `thread_create_on`.
 pub(super) fn being_made_by(me: u64) -> Option<u8> {
-    (MAKING.load(Ordering::Acquire) == me).then(|| CPU.load(Ordering::Acquire) + 1)
+    (me != 0 && MAKING.load(Ordering::Acquire) == me).then(|| CPU.load(Ordering::Acquire) + 1)
 }
 
 /// `create` made the routing thread, number `id`.
@@ -144,12 +170,39 @@ pub(crate) fn ensure_router() {
         cpu = (usize::from(cpu) + 1).rem_euclid(crate::cpus::count()) as u8;
     }
     let me = crate::threads::own_block().thread_id;
+    if me == 0 {
+        return;
+    }
+    // While MAKING names this thread, `create` on it makes the routing thread: a handler of the
+    // program that ran here would make threads of its own, fork or leave by siglongjmp. Signals
+    // stay blocked and cancellation disabled until the mark is gone, and both come back as they
+    // were.
+    let shut = !cfg!(feature = "break-router-handlers-open");
+    let cancel = shut && crate::relibc::set_cancel_enabled(false) == Ok(true);
+    let mask = shut
+        .then(|| {
+            crate::signals::pthread_sigmask(posix_types::constants::SIG_SETMASK, Some(ALL)).ok()
+        })
+        .flatten();
+    make(me, cpu);
+    if cancel {
+        let _ = crate::relibc::set_cancel_enabled(true);
+    }
+    if let Some(mask) = mask {
+        let _ = crate::signals::pthread_sigmask(posix_types::constants::SIG_SETMASK, Some(mask));
+    }
+}
+
+/// Makes the routing thread on `cpu`, unless another thread is making it.
+fn make(me: u64, cpu: u8) {
     if MAKING
         .compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         return;
     }
+    #[cfg(feature = "thread-probe")]
+    probe_making();
     // Another thread may have made it since the look above.
     if THREAD.load(Ordering::Acquire) == 0 {
         CPU.store(cpu, Ordering::Release);
@@ -169,25 +222,28 @@ pub(crate) fn ensure_router() {
     MAKING.store(0, Ordering::Release);
 }
 
-/// Takes the router's role from the program thread that has it.
-fn take_role(own: u64) {
+/// Takes the router's role from the program thread that has it; false when the process service
+/// did not get it.
+fn take_role(own: u64) -> bool {
     let _order = ROUTER_LOCK.lock();
     let Some(place) = (own as usize).checked_sub(1).and_then(|i| TABLE.get(i)) else {
-        return;
+        return false;
     };
     let native = borrowed::<Thread>(place.native.load(Ordering::Acquire));
     let Ok(copy) = crate::process::router_copy(&native) else {
-        return;
+        return false;
     };
     let before = ROUTER.swap(own, Ordering::AcqRel);
     // The service asks for the entry once it took the router: the mask of the
     // kernel keeps the exchange whole.
     let _ = rt::upcall::mask();
-    if crate::process::send_router(copy).is_err() {
+    let sent = crate::process::send_router(copy).is_ok();
+    if !sent {
         ROUTER.store(before, Ordering::Release);
     }
     // SAFETY: the mask above is this function's own.
     let _ = unsafe { rt::upcall::enable() };
+    sent
 }
 
 extern "C" fn route_signals(_: *mut c_void) -> *mut c_void {
@@ -195,12 +251,19 @@ extern "C" fn route_signals(_: *mut c_void) -> *mut c_void {
     block
         .flags
         .fetch_or(flag::CANCEL_DISABLED, Ordering::SeqCst);
-    take_role(block.thread_id);
+    // The process service refuses for a lack of room alone: the thread asks again, less often
+    // each time, and meanwhile the thread with the role routes.
+    let mut pause = 1_000_000i64;
+    while !take_role(block.thread_id) {
+        let _ = crate::threads::sleep::nanosleep(crate::metadata::Timespec {
+            tv_sec: pause / 1_000_000_000,
+            tv_nsec: pause % 1_000_000_000,
+        });
+        pause = (pause * 2).min(1_000_000_000);
+    }
     let channel =
         Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
     loop {
-        // A default action of its own opened a signal: closed again.
-        block.mask.store(BLOCKED, Ordering::SeqCst);
         // What came before the role, and what a notice to the channel says.
         crate::signals::route_and_deliver();
         // The entry that the service asks for interrupts this wait and routes.

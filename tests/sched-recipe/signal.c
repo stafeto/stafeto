@@ -34,13 +34,17 @@
  * in sigwait takes its timer beside a lower thread that lets the signal
  * through. highest: of two waiters the one of the highest priority. eintr:
  * threads asleep are not interrupted by the signals of others. ends: threads
- * raised and lowered while they end. full: a process with no thread to spare.
+ * raised and lowered while they end. full: a process with no thread to spare,
+ * before and after the library's thread is made.
  *
  * On two CPUs: the six ways with the receiver on each CPU; high-router (the
  * receiver on a free CPU, a higher thread on a busy one, made first);
  * lowered (a program whose ceiling is low, beside a program that spins on the
  * other CPU); open (a higher thread lets the signal through on a busy CPU, a
- * lower one waits for it in sigwait).
+ * lower one waits for it in sigwait); toggle (a thread changes the action of
+ * SIGTSTP between the default and a handler while another program sends it:
+ * each signal stops the process or runs the handler on a thread of the
+ * program).
  */
 #define _GNU_SOURCE
 /* setitimer is one of the six ways a signal takes. */
@@ -579,6 +583,90 @@ static int main_end_row(void) {
     pthread_exit(NULL);
 }
 
+/* One thread changes the action of SIGTSTP between the default and a handler while another
+ * program sends it: each signal runs the handler on a thread of the program or stops the
+ * process. */
+#define TOGGLE_SIGNALS 1500
+
+static int toggle_pipe[2];
+static pthread_t toggle_main, toggle_changer;
+
+static void toggle_handler(int signal) {
+    (void)signal;
+    pthread_t self = pthread_self();
+    char where = pthread_equal(self, toggle_main) || pthread_equal(self, toggle_changer) ? 'p' : 'f';
+    (void)!write(toggle_pipe[1], &where, 1);
+}
+
+static void *toggle_actions(void *arg) {
+    struct sigaction handled_by = {.sa_handler = toggle_handler, .sa_flags = SA_RESTART};
+    struct sigaction by_default = {.sa_handler = SIG_DFL};
+    for (unsigned round = 0;; round++) {
+        CHECK(sigaction(SIGTSTP, round % 2 ? &handled_by : &by_default, NULL) == 0);
+        for (volatile unsigned spin = 0; spin < round % 97 * 8; spin++) {
+        }
+    }
+    return arg;
+}
+
+static int toggle_row(void) {
+    CHECK(pipe(toggle_pipe) == 0);
+    int ready[2];
+    CHECK(pipe(ready) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        /* A group of its own under a parent of another one: a stop signal with its default action
+         * stops it. */
+        CHECK(setpgid(0, 0) == 0);
+        toggle_main = pthread_self();
+        struct sigaction handled_by = {.sa_handler = toggle_handler, .sa_flags = SA_RESTART};
+        CHECK(sigaction(SIGTSTP, &handled_by, NULL) == 0);
+        /* The first real-time thread names the CPU of the library's thread: CPU 0, apart from
+         * the thread that changes the action. */
+        thread_on(idle_for, (void *)(intptr_t)1, 5, 0);
+        toggle_changer = thread_on(toggle_actions, NULL, 10, 1);
+        sleep_ms(20);
+        CHECK(write(ready[1], "r", 1) == 1);
+        for (;;) pause();
+    }
+    char byte;
+    CHECK(read(ready[0], &byte, 1) == 1);
+    int stops = 0, handlers = 0, foreign = 0, lost = 0;
+    for (int i = 0; i < TOGGLE_SIGNALS && !foreign && !lost; i++) {
+        CHECK(kill(child, SIGTSTP) == 0);
+        long long limit = now() + 500 * MS;
+        for (;;) {
+            int status = 0;
+            pid_t waited = waitpid(child, &status, WUNTRACED | WNOHANG);
+            CHECK(waited >= 0);
+            if (waited == child) {
+                CHECK(WIFSTOPPED(status));
+                stops++;
+                CHECK(kill(child, SIGCONT) == 0);
+                break;
+            }
+            struct pollfd fd = {.fd = toggle_pipe[0], .events = POLLIN};
+            if (poll(&fd, 1, 1) == 1) {
+                CHECK(read(toggle_pipe[0], &byte, 1) == 1);
+                if (byte == 'p') handlers++;
+                else foreign++;
+                break;
+            }
+            if (now() > limit) {
+                lost++;
+                break;
+            }
+        }
+    }
+    printf("signal: toggle: %d stops, %d handlers on threads of the program, %d on another thread, %d lost\n",
+           stops, handlers, foreign, lost);
+    CHECK(kill(child, SIGKILL) == 0);
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child);
+    return !(foreign == 0 && lost == 0 && stops > 0 && handlers > 0);
+}
+
 static int stop_row(void) {
     pid_t child = fork();
     CHECK(child >= 0);
@@ -710,19 +798,33 @@ static void *wait_for_release(void *arg) {
     return arg;
 }
 
-/* As many threads as the process can have; then one of them takes a real-time
- * policy, and after they ended a real-time thread gets its signals in time. */
-static int full_row(void) {
-    static pthread_t threads[70];
-    CHECK(sem_init(&full_release, 0, 0) == 0);
+/* Threads until the process takes no more: how many it made. */
+static int fill(pthread_t *threads, int room) {
     pthread_attr_t attr;
     CHECK(pthread_attr_init(&attr) == 0);
     CHECK(pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN) == 0);
     CHECK(pthread_attr_setguardsize(&attr, 0) == 0);
     int made = 0, error = 0;
-    while (made < 70 && (error = pthread_create(&threads[made], &attr, wait_for_release, NULL)) == 0) made++;
+    while (made < room && (error = pthread_create(&threads[made], &attr, wait_for_release, NULL)) == 0) made++;
     printf("signal: full: %d threads beside main, then error %d\n", made, error);
-    CHECK(error == EAGAIN && made > 8);
+    CHECK(error == EAGAIN);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    return made;
+}
+
+static void release_all(pthread_t *threads, int made) {
+    for (int i = 0; i < made; i++) CHECK(sem_post(&full_release) == 0);
+    for (int i = 0; i < made; i++) CHECK(pthread_join(threads[i], NULL) == 0);
+}
+
+/* As many threads as the process can have, 63 beside main; then one of them takes a real-time
+ * policy, and after they ended a real-time thread gets its signals in time. With the library's
+ * thread made the process has 62 beside main. */
+static int full_row(void) {
+    static pthread_t threads[70];
+    CHECK(sem_init(&full_release, 0, 0) == 0);
+    int made = fill(threads, 70);
+    CHECK(made == 63);
     struct sched_param high = {.sched_priority = 5};
     CHECK(pthread_setschedparam(threads[0], SCHED_FIFO, &high) == 0);
     struct sigaction action = {.sa_handler = count_signal};
@@ -730,9 +832,12 @@ static int full_row(void) {
     CHECK(kill(getpid(), SIGUSR2) == 0);
     sleep_ms(20);
     CHECK(handled == 1);
-    for (int i = 0; i < made; i++) CHECK(sem_post(&full_release) == 0);
-    for (int i = 0; i < made; i++) CHECK(pthread_join(threads[i], NULL) == 0);
-    return path_row("full", TIMER_SIGWAIT, 0, 32, ONE_CPU_LIMIT, AT_START);
+    release_all(threads, made);
+    if (path_row("full", TIMER_SIGWAIT, 0, 32, ONE_CPU_LIMIT, AT_START) != 0) return 1;
+    sleep_ms(50);
+    made = fill(threads, 70);
+    release_all(threads, made);
+    return made != 62;
 }
 
 /* A higher thread on the busy CPU 1 made first, the receiver on the free CPU 0. */
@@ -967,6 +1072,7 @@ static int run(const char *row) {
     if (strcmp(row, "exec") == 0) return end_row(0);
     if (strcmp(row, "abort") == 0) return end_row(1);
     if (strcmp(row, "main-end") == 0) return main_end_row();
+    if (strcmp(row, "toggle") == 0) return toggle_row();
     if (strcmp(row, "stop") == 0) return stop_row();
     if (strcmp(row, "term") == 0) return default_row(SIGTERM);
     if (strcmp(row, "tstp") == 0) return default_row(SIGTSTP);
@@ -994,7 +1100,7 @@ int signal_rows(int argc, char **argv) {
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",
         "cpu0-sigqueue", "cpu1-timer-sigwait", "cpu1-timer-handler", "cpu1-timer-signalfd",
-        "cpu1-itimer", "cpu1-kill", "cpu1-sigqueue", "high-router", "lowered", "open",
+        "cpu1-itimer", "cpu1-kill", "cpu1-sigqueue", "high-router", "lowered", "open", "toggle",
     };
     if (argc > 5 && strcmp(argv[1], "sender") == 0)
         return sender_program(atoi(argv[2]), atoll(argv[3]), atoll(argv[4]), argv[5][0] == 'q');

@@ -63,6 +63,9 @@ mod layer;
 #[cfg(not(feature = "cancel-input"))]
 mod long;
 #[cfg(not(feature = "cancel-input"))]
+#[path = "making.rs"]
+mod making;
+#[cfg(not(feature = "cancel-input"))]
 mod mutex;
 #[cfg(not(feature = "cancel-input"))]
 mod native_jump;
@@ -532,7 +535,8 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
     if !priorities() {
         return false;
     }
-    if !spread::run() {
+    making::arm();
+    if !spread::run() || !making::held() {
         return false;
     }
     if !credentials::run(parent) {

@@ -21,6 +21,8 @@ mod exit_intent;
 #[path = "relibc/router.rs"]
 mod router;
 pub(crate) use router::{ensure_router, is_router};
+#[cfg(feature = "thread-probe")]
+pub use router::{probe_router_hook, probe_router_making};
 
 use crate::{allocation, constants::*};
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};

@@ -879,7 +879,10 @@ pub(crate) fn route() -> bool {
             let _ = sys::notify(&channel, posix_sync::bit::WAKE);
             continue;
         }
-        take_default(signal);
+        if let Some(again) = take_default(signal, &mut next) {
+            pending |= again;
+            continue;
+        }
         // The thread that takes it is the one of the highest level among those
         // the mask lets it through to: its handler runs at once, even while
         // threads of a lower level hold the processor back.
@@ -942,23 +945,28 @@ pub(crate) fn route() -> bool {
     moved
 }
 
-/// The routing thread takes a default action that ends or stops the process
-/// itself, at its own level, when a thread of the program lets the signal
-/// through: it opens the signal in its mask, and the choice of `route` falls
-/// on it.
-fn take_default(signal: i32) {
-    let me = own();
-    if cfg!(feature = "break-router-default") || !crate::relibc::is_router(me.thread_id) {
-        return;
-    }
-    let action = action(signal);
-    if action.handler != DEFAULT
-        || !matches!(
+/// Whether the action of `signal` is a default one that ends or stops the process.
+fn ends_or_stops(signal: i32) -> bool {
+    action(signal).handler == DEFAULT
+        && matches!(
             posix_signals::default_action(signal),
             posix_signals::DefaultAction::Terminate | posix_signals::DefaultAction::Stop
         )
+}
+
+/// The routing thread takes a default action that ends or stops the process itself, at its own
+/// level, when a thread of the program lets the signal through: it claims the signal from the page
+/// and reads the action again. Its mask stays shut, so no handler of the program ever runs on it;
+/// a signal whose action became a handler meanwhile goes back to the page. None when the signal is
+/// none of the router's to take, else the bit to look at again (0 for none). `next` gets the bit of
+/// a signal taken off the page, whose next occurrence the service may hold.
+fn take_default(signal: i32, next: &mut u64) -> Option<u64> {
+    let me = own();
+    if cfg!(feature = "break-router-default")
+        || !crate::relibc::is_router(me.thread_id)
+        || !ends_or_stops(signal)
     {
-        return;
+        return None;
     }
     let bit = 1u64 << (signal - 1);
     let mut open = false;
@@ -968,9 +976,49 @@ fn take_default(signal: i32) {
             && block.flags.load(Ordering::SeqCst) & flag::EXITING == 0
             && block.mask.load(Ordering::SeqCst) & bit == 0;
     });
-    if open {
-        me.mask.fetch_and(!bit, Ordering::SeqCst);
+    if !open {
+        return None;
     }
+    let claimed = {
+        let _guard = INFO_LOCK.lock();
+        page_info(signal)
+            .and_then(|(ticket, info)| claim_page(signal, ticket).map(|ticket| (ticket, info)))
+    };
+    // None: another thread took it meanwhile.
+    let Some((ticket, info)) = claimed else {
+        return Some(0);
+    };
+    *next |= bit;
+    if !ends_or_stops(signal) {
+        put_on_page(me, signal, ticket, &info);
+        return Some(bit);
+    }
+    if posix_signals::default_action(signal) == posix_signals::DefaultAction::Stop {
+        let _ = crate::process::stop_self(signal, ticket);
+    } else {
+        // SAFETY: no frame of an entry.
+        unsafe { crate::coredump::end(signal, core::ptr::null(), 0, 0) }
+    }
+    Some(0)
+}
+
+/// Returns a process signal that `block`, the calling thread's, claimed from the page: the service
+/// publishes it again.
+fn put_on_page(block: &Block, signal: i32, ticket: u64, info: &SigInfo) {
+    let returning = 1u64 << (block.thread_id - 1);
+    let guard = rt::upcall::defer_entries().expect("signal return entry deferral");
+    RETURNING.fetch_or(returning, Ordering::SeqCst);
+    // As `give_back`: with the entries masked the send blocks, and a request of an entry waits.
+    let was_masked = rt::upcall::mask().unwrap_or(true);
+    while crate::process::return_signal(signal, ticket, info).is_err() {
+        let _ = sys::yield_now();
+    }
+    RETURNING.fetch_and(!returning, Ordering::SeqCst);
+    if !was_masked {
+        // SAFETY: the entries were open when the call began.
+        let _ = unsafe { rt::upcall::enable() };
+    }
+    drop(guard);
 }
 
 /// `route`, and what it gave to the calling thread is delivered.

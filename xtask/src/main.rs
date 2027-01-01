@@ -711,7 +711,7 @@ const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-realtime-turns", "rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
 /// blocked, and the case that must say so.
-const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 5] = [
+const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 6] = [
     (
         posix_thread_break_programs(&["break-suspend-late-handled", "rounds-rest"]),
         "break-suspend-late-handled",
@@ -736,6 +736,11 @@ const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 5] = [
         posix_thread_break_programs(&["break-sigwait-late-signal", "rounds-rest"]),
         "break-sigwait-late-signal",
         "a sigwait",
+    ),
+    (
+        posix_thread_break_programs(&["break-router-handlers-open", "rounds-rest"]),
+        "break-router-handlers-open",
+        "the routing thread",
     ),
 ];
 /// The programs of the stats break with other features of the probe.
@@ -8806,7 +8811,10 @@ fn posix_thread_handler_breaks() -> Result<(), String> {
             Some("init: posix-abi-probe ended"),
             &kernel.elf,
         )?;
-        let said = format!("a handler before the block of {case} was forgotten");
+        let said = match *case {
+            "the routing thread" => "a handler ran inside the making of the routing thread".into(),
+            _ => format!("a handler before the block of {case} was forgotten"),
+        };
         if !output.lines.iter().any(|l| l.contains(&said))
             || output
                 .lines
@@ -22887,7 +22895,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-sigwait-late-signal,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-sigwait-late-signal,break-router-handlers-open,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
         "--target",
         PROGRAM_TARGET,
         "--",
