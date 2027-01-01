@@ -12,5 +12,18 @@ description = "The V3D 7.1 graphics processor of the Raspberry Pi 5: page tables
 [lib]
 bench = false
 
+[features]
+# The deliberate breaks of the host tests (`cargo xtask crate-breaks`): each one removes a step
+# that keeps the programs apart, and a named test of the model catches it.
+# The empty table is left out between two programs.
+break-no-empty-table = []
+# The TLB of the MMU keeps its entries across a change of the table.
+break-no-tlb-clear = []
+# The sticky fault bits of the MMU stay set after they are read.
+break-faults-kept = []
+# The L2T holds the written lines of a job when the job is reported as done.
+break-no-flush = []
+# The interrupt of the end of a list is taken as the proof that the GPU is idle.
+break-idle-by-interrupt = []
 
 [dependencies]
