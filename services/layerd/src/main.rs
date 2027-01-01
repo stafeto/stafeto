@@ -399,6 +399,9 @@ fn report_stack_depth() {
 #[cfg(feature = "steps")]
 const LAYERD_STACK_BYTES: usize = 256 * 1024;
 
+/// The search for the volume outlasted its cap in this boot (`layerd::gaveup`).
+static LATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// The longest wait for the end of the search of `datafs` for its volume (stafeto#1839): the
 /// search ends by init at the first failure after 120 s, and one bring-up of the disk may take
 /// 60 s. Past it the boot has no volume.
@@ -408,10 +411,26 @@ const SEARCH_CAP_NS: u64 = if cfg!(feature = "probe-short-search-cap") {
     200_000_000_000
 };
 
+/// Creates the empty file `layerd::gaveup::MARK`: an OPEN that creates goes in steps.
+fn leave_mark(files: &rt::fs::Files) -> Result<(), Status> {
+    let key = proto_fs::OpenKey {
+        slot: 0,
+        generation: 1,
+    };
+    let flags = proto_fs::WRITE_ONLY | proto_fs::CREATE;
+    let job = files.open_start(key, layerd::gaveup::MARK.as_bytes(), flags, 0o644, 0)?;
+    while !files.open_advance(job, false)? {}
+    while !files.open_advance(job, true)? {}
+    let held = files.open_commit(job)?;
+    files.open_finish(key)?;
+    files.close_exact(held).map(|_| ())
+}
+
 /// Waits until the search of `datafs` for its volume is over, beating: a call for the volume
 /// would be held until then, and the loop would send no heartbeat. False when the search did not
-/// end in `SEARCH_CAP_NS`, and then `datafs` gets no further call.
-fn volume_searched(parent: &Handle<Channel>, level: u8, session: &Handle<Channel>) -> bool {
+/// end in `SEARCH_CAP_NS`, and then `datafs` gets no further call. A `datafs` that ends during the
+/// wait is connected again, and the wait goes on under the same cap.
+fn volume_searched(parent: &Handle<Channel>, level: u8, session: &mut Handle<Channel>) -> bool {
     if cfg!(feature = "break-layerd-call-first") {
         return true;
     }
@@ -420,8 +439,15 @@ fn volume_searched(parent: &Handle<Channel>, level: u8, session: &Handle<Channel
         return true;
     }
     rt::service::beat_while(parent, level, 1_000_000_000, SEARCH_CAP_NS, || {
-        let Ok(reply) = sys::send(session, w.as_bytes()) else {
-            return false;
+        let reply = match sys::send(session, w.as_bytes()) {
+            Ok(reply) => reply,
+            Err(abi::Error::PeerClosed) if !cfg!(feature = "break-layerd-no-reconnect") => {
+                // The next look asks the new instance; a service that broke ends the wait.
+                return rt::service::connect(parent, "datafs")
+                    .map(|new| *session = new)
+                    .is_ok();
+            }
+            Err(_) => return false,
         };
         let mut bytes = [0; abi::MESSAGE_MAX];
         proto_data::Stats::read(reply.bytes(&mut bytes)).is_ok_and(|stats| stats.starting)
@@ -467,7 +493,7 @@ fn main(_: u64) -> u64 {
         rt::println!("layerd: no file service");
         return NOT_CONNECTED;
     };
-    let Ok(session) = rt::service::connect(&s.parent, "datafs") else {
+    let Ok(mut session) = rt::service::connect(&s.parent, "datafs") else {
         rt::println!("layerd: no data file service");
         return NOT_CONNECTED;
     };
@@ -477,7 +503,24 @@ fn main(_: u64) -> u64 {
     if rt::service::register(&s.parent, &channel).is_err() {
         return NOT_REGISTERED;
     }
-    let searched = volume_searched(&s.parent, level, &session);
+    let marked = files
+        .open(layerd::gaveup::MARK, proto_fs::READ_ONLY)
+        .map(|fd| {
+            let _ = files.close(fd);
+        })
+        .is_ok();
+    let searched = layerd::gaveup::use_volume(
+        marked,
+        || volume_searched(&s.parent, level, &mut session),
+        || {
+            if let Err(why) = leave_mark(&files) {
+                rt::println!("layerd: the mark was not left: {why:?}");
+            }
+        },
+    );
+    if !searched {
+        LATE.store(true, Release);
+    }
     let Ok(step) = sys::handle_label(
         &channel,
         Rights::NOTIFY | Rights::TRANSFER,
@@ -690,7 +733,7 @@ fn main(_: u64) -> u64 {
     if searched {
         core.prepare();
     } else {
-        rt::println!("layerd: the search for the data volume did not end, no volume");
+        rt::println!("layerd: the data volume was not ready in time, no call for it in this boot");
         core.state = State::NoStore;
     }
     // The probe of the instances that end in a row: this instance ends at its first request that
@@ -5316,8 +5359,12 @@ impl Service<0> for Layerd {
                     other => {
                         rt::println!("layerd: not serving: {other:?}");
                         if other == State::NoStore {
+                            let why = match LATE.load(Acquire) {
+                                false => "no data volume",
+                                true => "the data volume was not ready in time",
+                            };
                             rt::println!(
-                                "layerd: no data volume: the root is memory-only, writes to it go to the RAM file service and will not persist"
+                                "layerd: {why}: the root is memory-only, writes to it go to the RAM file service and will not persist"
                             );
                         }
                     }

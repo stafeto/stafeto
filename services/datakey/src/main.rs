@@ -45,12 +45,12 @@ const KEY_MAX: usize = 1024;
 /// The looks for the key of the boot script, one for each heartbeat of a second.
 const LOOKS: u32 = 120;
 const SECOND_NS: u64 = 1_000_000_000;
-/// How long after its start the service waits for a volume that holds its changes back, at most: the
-/// launcher of the shell and init give the service 30 s to be READY.
+/// How long after the end of the search the service waits for a volume that holds its changes back,
+/// at most: init allows the service 30 s without a heartbeat.
 const WALK_WAIT_NS: u64 = 20 * SECOND_NS;
 /// The longest wait for the end of the search for the volume (stafeto#1839): the search ends by
 /// init at the first failure after 120 s, and one bring-up of the disk may take 60 s. Past it the
-/// boot has no volume.
+/// service goes on with no volume.
 const SEARCH_CAP_NS: u64 = if cfg!(feature = "probe-short-search-cap") {
     20 * SECOND_NS
 } else {
@@ -62,6 +62,9 @@ const SEARCH_LINE_NS: u64 = 30 * SECOND_NS;
 const NO_VOLUME_FILE: &[u8] = b"/run/no-volume";
 const NO_VOLUME_NOTE: &[u8] =
     b"There is no data volume: changes and the SSH host key do not survive a restart.\n";
+/// The same line after the search outlasted `SEARCH_CAP_NS`: the volume may come yet.
+const LATE_VOLUME_NOTE: &[u8] =
+    b"The data volume was not ready in time: changes and the SSH host key do not survive a restart.\n";
 /// The pause between two asks of a change that is held back.
 const WALK_PAUSE_NS: u64 = 50_000_000;
 
@@ -149,11 +152,11 @@ fn read_ram(key: &mut Key) -> Result<bool, FsError> {
 }
 
 /// Places the line a login shell shows on a boot with no volume.
-fn write_note() -> Result<(), FsError> {
+fn write_note(note: &[u8]) -> Result<(), FsError> {
     let files = files();
     let flags = proto_fs::WRITE_ONLY | proto_fs::CREATE | proto_fs::TRUNCATE;
     let fd = files.open_policy(NO_VOLUME_FILE, flags, 0o644, 0, DescriptorFlags::default())?;
-    let written = files.write(fd, NO_VOLUME_NOTE);
+    let written = files.write(fd, note);
     let closed = files.close(fd);
     written.and(closed)
 }
@@ -416,18 +419,28 @@ enum Found {
 }
 
 /// Waits until the search of `datafs` for its volume is over, beating; false when it did not end
-/// in `SEARCH_CAP_NS`, and then `datafs` gets no further call.
-fn volume_searched(parent: &Handle<Channel>, level: u8, data: &Data) -> bool {
+/// in `SEARCH_CAP_NS`, and then `datafs` gets no further call. A `datafs` that ends during the wait
+/// is connected again, and the wait goes on under the same cap.
+fn volume_searched(parent: &Handle<Channel>, level: u8, data: &mut Data) -> bool {
     if cfg!(feature = "break-datakey-call-first") {
         return true;
     }
     let mut told = now_ns();
     rt::service::beat_while(parent, level, SECOND_NS, SEARCH_CAP_NS, || {
-        let starting = data
-            .call(proto_data::stats)
-            .ok()
-            .and_then(|reply| proto_data::Stats::read(&reply.bytes[..reply.len]).ok())
-            .is_some_and(|stats| stats.starting);
+        let starting = match data.call(proto_data::stats) {
+            Ok(reply) => {
+                proto_data::Stats::read(&reply.bytes[..reply.len]).is_ok_and(|stats| stats.starting)
+            }
+            Err(Status::Kernel(abi::Error::PeerClosed))
+                if !cfg!(feature = "break-datakey-no-reconnect") =>
+            {
+                // The next look asks the new instance; a service that broke ends the wait.
+                rt::service::connect(parent, "datafs")
+                    .map(|session| data.session = session)
+                    .is_ok()
+            }
+            Err(_) => false,
+        };
         if starting && now_ns() - told >= SEARCH_LINE_NS {
             told = now_ns();
             rt::println!("datakey: still looking for the data volume, up to 3 minutes");
@@ -465,23 +478,19 @@ fn main(_: u64) -> u64 {
             false
         }
     };
+    // The search did not end in time: the volume may come yet.
+    let mut late = false;
     let data = rt::service::connect(&s.parent, "datafs")
         .ok()
         .map(|session| Data {
             session,
             walk_until: 0,
         })
-        .filter(|data| {
-            let ended = volume_searched(&s.parent, level, data);
-            if !ended {
-                rt::println!("datakey: the search for the data volume did not end, no volume");
-            }
-            ended
-        })
-        // The wait for the walk of the volume counts from the end of the search.
-        .map(|data| Data {
-            walk_until: now_ns() + WALK_WAIT_NS,
-            ..data
+        .and_then(|mut data| {
+            late = !volume_searched(&s.parent, level, &mut data);
+            // The wait for the walk of the volume counts from the end of the search.
+            data.walk_until = now_ns() + WALK_WAIT_NS;
+            (!late).then_some(data)
         });
     let mut key = Key::new();
     let found = match (&data, files_ok) {
@@ -516,15 +525,17 @@ fn main(_: u64) -> u64 {
     // The account files, placed before READY: the launcher starts the boot script after it.
     let volume = !matches!(found, Found::NoVolume);
     let (watch, home) = if files_ok {
-        keep::start(data.as_ref(), volume)
+        keep::start(data.as_ref(), volume, late)
     } else {
         (None, keep::Home::Done)
     };
     if !volume {
-        rt::println!(
-            "datakey: no data volume: changes and the SSH host key do not survive a restart"
-        );
-        if files_ok && let Err(error) = write_note() {
+        let (line, note) = match late {
+            false => ("no data volume", NO_VOLUME_NOTE),
+            true => ("the data volume was not ready in time", LATE_VOLUME_NOTE),
+        };
+        rt::println!("datakey: {line}: changes and the SSH host key do not survive a restart");
+        if files_ok && let Err(error) = write_note(note) {
             rt::println!("datakey: the note for the login was not placed: {error:?}");
         }
     }

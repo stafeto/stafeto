@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! `cargo xtask layer-slow-disk [late|never|breaks]` (stafeto#1839): the full layered image of EC2
+//! `cargo xtask layer-slow-disk [late|never|restart|breaks]` (stafeto#1839): the full layered image of EC2
 //! beside a data disk that takes long. Through the whole wait no service is taken for silent, the
 //! machine does not reset, and the shell comes up.
 //!
@@ -11,12 +11,16 @@
 //!   it. The shell comes up on the base root, and the console and the login say what is lost.
 //! * `late`: the disk answers 40 s after its start (`probe-late-disk`), on a volume that an
 //!   earlier boot left: the shell comes after it, on the layered root, with the stored host key.
-//! * `never`: the word of the search never clears (`probe-search-never-ends`) and the caps of the
-//!   services that wait are shortened to 20 s (`probe-short-search-cap`): they go on with no
-//!   volume.
+//! * `never`: the search does not end (the failing disk and init's `break-search-unbounded`), so
+//!   that any call for the volume is held for good, and the caps of the services that wait are
+//!   shortened to 20 s (`probe-short-search-cap`): they go on with no volume and make no such
+//!   call, and the layer service leaves its mark.
+//! * `restart`: the data file service ends once during its start (`probe-end-once-in-start`):
+//!   the services that wait connect to the new instance and use the volume.
 //! * `breaks`: the layer service, then the host key service, makes the call that the search holds
 //!   first (`break-layerd-call-first`, `break-datakey-call-first`) beside the failing disk: it is
-//!   silent, and the run must say so.
+//!   silent, and the run must say so. Then each does not connect again
+//!   (`break-layerd-no-reconnect`, `break-datakey-no-reconnect`) and the boot has no volume.
 
 use crate::net_try::{self, DATA_SERIAL};
 use crate::{ImageProgram, efi, probe_kernel, qemu};
@@ -34,12 +38,16 @@ const HOST_KEY: &str = "ssh: host key SHA256:";
 /// What init says when it gives a service up for its silence, when it resets the machine and when
 /// the launcher stops waiting.
 const FORBIDDEN: [&str; 3] = ["resetting the system", "went silent", "not ready after"];
-/// The line a login shell shows on a boot with no volume (`/run/no-volume`).
-const NOTE: &str =
-    "There is no data volume: changes and the SSH host key do not survive a restart.";
-/// The console's line of the same.
-const CONSOLE_NOTE: &str =
-    "datakey: no data volume: changes and the SSH host key do not survive a restart";
+/// What a boot with no volume says on the console and to a login shell (`/run/no-volume`): the
+/// search ended with none, or it did not end in time.
+const MISSING: (&str, &str) = (
+    "no data volume",
+    "There is no data volume: changes and the SSH host key do not survive a restart.",
+);
+const LATE: (&str, &str) = (
+    "the data volume was not ready in time",
+    "The data volume was not ready in time: changes and the SSH host key do not survive a restart.",
+);
 /// The bound of the search, the bring-up under way, the boot and the shell behind it.
 const WITHIN: Duration = Duration::from_secs(240);
 
@@ -126,13 +134,22 @@ fn need(lines: &[String], what: &str, times: usize) -> Result<(), String> {
     }
 }
 
-/// What a boot with no volume shows.
-fn no_volume(lines: &[String]) -> Result<(), String> {
+/// What a boot with no volume shows; `why` is `MISSING` or `LATE`.
+fn no_volume(lines: &[String], why: (&str, &str)) -> Result<(), String> {
+    let (said, note) = why;
     clean(lines)?;
     need(lines, "layerd: serve runs under its budget", 1)?;
-    need(lines, "layerd: no data volume: the root is memory-only", 1)?;
-    need(lines, CONSOLE_NOTE, 1)?;
-    if !lines.iter().any(|l| l == NOTE) {
+    need(
+        lines,
+        &format!("layerd: {said}: the root is memory-only"),
+        1,
+    )?;
+    need(
+        lines,
+        &format!("datakey: {said}: changes and the SSH host key do not survive a restart"),
+        1,
+    )?;
+    if !lines.iter().any(|l| l == note) {
         return Err("the login said nothing about the lost changes".to_owned());
     }
     Ok(())
@@ -149,7 +166,7 @@ fn failing(dir: &Path, data: &Path, extra: &[Extra]) -> Result<(), String> {
         .and_then(|()| boot.login());
     let lines = boot.stop();
     result?;
-    no_volume(&lines)?;
+    no_volume(&lines, MISSING)?;
     need(&lines, SEARCH_ENDS, 1)?;
     need(&lines, "datakey: still looking for the data volume", 4).or_else(|e| {
         match count(&lines, "datakey: still looking for the data volume") {
@@ -164,25 +181,46 @@ fn never(dir: &Path, data: &Path) -> Result<(), String> {
         dir,
         data,
         &[
-            ("datafsd", &["probe-search-never-ends"]),
+            ("nvme-blk", &["probe-slow-fail"]),
+            ("init", &["break-search-unbounded"]),
             ("layerd", &["probe-short-search-cap"]),
             ("datakey", &["probe-short-search-cap"]),
         ],
     )?;
-    let result = boot.wait(SHELL_UP, WITHIN).and_then(|()| boot.login());
+    let result = boot
+        .wait(SHELL_UP, WITHIN)
+        .and_then(|()| boot.login())
+        .and_then(|()| {
+            boot.run.send("ls /run; echo listed-$((1+1))")?;
+            boot.run.expect_seen("listed-2", Duration::from_secs(30))
+        });
     let lines = boot.stop();
     result?;
-    no_volume(&lines)?;
-    need(
-        &lines,
-        "layerd: the search for the data volume did not end",
-        1,
-    )?;
-    need(
-        &lines,
-        "datakey: the search for the data volume did not end",
-        1,
-    )
+    no_volume(&lines, LATE)?;
+    need(&lines, SEARCH_ENDS, 0)?;
+    if !lines
+        .iter()
+        .any(|l| l.contains("layerd-no-volume") && !l.starts_with("layerd:"))
+    {
+        return Err("the layer service left no mark in /run".to_owned());
+    }
+    Ok(())
+}
+
+/// The data file service ends once in its start, with the extra features `extra`.
+fn restart(dir: &Path, data: &Path, extra: &[Extra]) -> Result<(), String> {
+    let mut all = vec![("datafsd", ["probe-end-once-in-start"].as_slice())];
+    all.extend_from_slice(extra);
+    let mut boot = Boot::start(dir, data, &all)?;
+    let result = boot.wait(SHELL_UP, WITHIN);
+    let lines = boot.stop();
+    result?;
+    clean(&lines)?;
+    need(&lines, "datafs: probe: this instance ends in its start", 1)?;
+    need(&lines, "init: layerd ended", 0)?;
+    need(&lines, "layerd: not serving", 0)?;
+    need(&lines, "building the index", 1)?;
+    need(&lines, "changes and the SSH host key do not survive", 0)
 }
 
 /// The key line of a boot.
@@ -230,7 +268,7 @@ fn late(dir: &Path, data: &Path) -> Result<(), String> {
         return Err(format!("the disk was not late: READY at {ms} ms"));
     }
     need(&lines, "building the index", 1)?;
-    need(&lines, CONSOLE_NOTE, 0)?;
+    need(&lines, "changes and the SSH host key do not survive", 0)?;
     match host_key(&lines)? {
         k if k == key => Ok(()),
         k => Err(format!(
@@ -264,6 +302,19 @@ fn breaks() -> Result<(), String> {
         let e = crate::caught::probe(result, feature, &format!("init: {name} went silent"))?;
         println!("layer-slow-disk breaks: {feature} is caught ({e})");
     }
+    for (package, feature, words) in [
+        ("layerd", "break-layerd-no-reconnect", "lines with \""),
+        (
+            "datakey",
+            "break-datakey-no-reconnect",
+            "lines with \"changes and the SSH host key do not survive\"",
+        ),
+    ] {
+        let features: &'static [&'static str] = Vec::leak(vec![feature]);
+        let result = with_disk(|dir, data| restart(dir, data, &[(package, features)]));
+        let e = crate::caught::probe(result, feature, words)?;
+        println!("layer-slow-disk breaks: {feature} is caught ({e})");
+    }
     Ok(())
 }
 
@@ -280,7 +331,11 @@ pub fn command(arg: Option<&str>) -> Result<(), String> {
         }
         Some("never") => {
             with_disk(never).map_err(named)?;
-            "the caps end a wait that the word of the search would not"
+            "the caps end a wait for a search that does not end, with no call for the volume"
+        }
+        Some("restart") => {
+            with_disk(|dir, data| restart(dir, data, &[])).map_err(named)?;
+            "a data file service that ends in its start is waited for again"
         }
         Some("breaks") => return breaks(),
         Some(other) => return Err(format!("layer-slow-disk: unknown argument {other:?}")),

@@ -885,11 +885,11 @@ pub const DATA_PROBE_TABLE: &[Record] = &[
 /// puts the SSH host key of the volume into `/etc/dropbear` and says READY, and keeps a new key on
 /// the volume. It is a service for init (READY and the heartbeat, one a second while it waits for
 /// the key of the boot script) and, with a volume, stays to keep the account files (`keep.rs`); with
-/// no volume it ends once it has said READY. It follows `datafs` in the table, its first
-/// request waits for the end of the start of `datafs`, the volume mounted or not, and it stands above
-/// the programs under a budget (`levels::DATAKEY`), so that a busy program cannot silence its
-/// heartbeat. Its start (the format of a blank volume may be what it waits
-/// for) is watched for 30 s.
+/// no volume it ends once it has said READY. It follows `datafs` in the table, registers before
+/// its first call, then asks STATS and beats once a second until `datafs` has ended its search for
+/// the volume (200 s at most), and it stands above the programs under a budget
+/// (`levels::DATAKEY`), so that a busy program cannot silence its heartbeat. The watch allows it
+/// 30 s without a heartbeat.
 pub const DATAKEY: Record = Record {
     name: "datakey",
     program: "datakey",

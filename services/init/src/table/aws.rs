@@ -445,7 +445,8 @@ pub const LAUNCHER: Record = Record {
     // this it starts without waiting, as on the base image.
     //
     // The boot script starts Dropbear with the key `datakey` has put into `/etc/dropbear`, so
-    // the launcher waits for that service too (30 s: the first start formats the volume).
+    // the launcher waits for that service too (`DATAKEY_READY_MS`: the search for the volume may
+    // pass 120 s).
     waits: &[
         Wait {
             service: "pkgd",
@@ -590,7 +591,7 @@ const POWER_QEMU: Record = Record {
 
 /// The launcher of the table with the layer service: the shell's programs reach every path of the
 /// root through that service, so the launcher waits for its READY (the index of the live layer is
-/// built, at most `LAYERD_READY_MS`) as well as for the host key service and for the package
+/// built; at most `VOLUME_WAIT_MS`) as well as for the host key service and for the package
 /// service (a record waits for three services at most).
 pub const LAUNCHER_LAYERED: Record = Record {
     quota: COMMAND_QUOTA + LAYER_CLIENT_QUOTA,

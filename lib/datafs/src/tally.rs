@@ -58,10 +58,7 @@ impl Tally {
     /// mounted.
     pub fn started(&self, disk: bool, volume: Option<u64>) {
         self.blocks.store(volume.unwrap_or(0), Relaxed);
-        let mut state = if disk { DISK } else { 0 } | if volume.is_some() { MOUNTED } else { 0 };
-        if cfg!(feature = "probe-search-never-ends") {
-            state |= STARTING;
-        }
+        let state = if disk { DISK } else { 0 } | if volume.is_some() { MOUNTED } else { 0 };
         self.state.store(state, Relaxed);
     }
 

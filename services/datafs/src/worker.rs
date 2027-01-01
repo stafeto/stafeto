@@ -1034,6 +1034,22 @@ fn crash_now() -> ! {
 }
 
 /// The disk service: the buffer of four cells and its INFO.
+/// The probe of a service that ends during its start: 5 s in, past the first looks of the clients.
+#[cfg(feature = "probe-end-once-in-start")]
+fn end_in_start() {
+    let until = rt::time::ticks_to_ns(rt::time::now()) + 5_000_000_000;
+    let armed = sys::channel_create(level()).and_then(|channel| {
+        let timer = sys::timer_create(&channel, level())?;
+        sys::timer_set(&timer, until)?;
+        while !rt::time::reached(until) {
+            sys::receive(&channel)?;
+        }
+        Ok(())
+    });
+    rt::println!("datafs: probe: this instance ends in its start ({armed:?})");
+    sys::process_exit(1);
+}
+
 fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
     // The record `datadisk` is optional: a machine without a data volume has none, and the service
     // answers every request with "not mounted". Init answers the CONNECT once the disk service is
@@ -1136,6 +1152,10 @@ extern "C" fn work(_: u64) -> ! {
     let began = rt::time::ticks_to_ns(rt::time::now());
     let mut disk = false;
     let mut tries = 0;
+    #[cfg(feature = "probe-end-once-in-start")]
+    if INSTANCE.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+        end_in_start();
+    }
     let volume = match connect_disk(&process) {
         Ok(found) => {
             disk = true;

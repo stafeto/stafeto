@@ -30,6 +30,7 @@ pub mod cut;
 pub mod descriptions;
 pub mod feed;
 pub mod freeze;
+pub mod gaveup;
 pub mod handles;
 pub mod hashing;
 pub mod identity;

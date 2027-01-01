@@ -13,9 +13,6 @@ build = "build.rs"
 bench = false
 
 [features]
-# `probe-search-never-ends`: STATS says for ever that the search for the volume goes on, as a
-# search that does not end would (`cargo xtask layer-slow-disk never`).
-probe-search-never-ends = []
 # Deliberate break (`cargo xtask data-posix clone-share break`): the table of sessions holds no
 # user to a share (#1837).
 break-datafs-clone-share = []
