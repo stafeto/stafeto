@@ -976,7 +976,7 @@ pub(crate) type HostBreak = (&'static str, &'static str, &'static str);
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [HostBreak; 54] = [
+pub(crate) const DATAFS_BREAKS: [HostBreak; 57] = [
     (
         "break-datafs-sync",
         "tests_lease::a_call_that_lapses_by_the_bound_returns_what_was_done_and_syncs_with_sync",
@@ -1056,6 +1056,21 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 54] = [
         "break-datafs-convert-passes-errors",
         "tests_cut::attributes::a_full_volume_in_the_conversion_leaves_no_mark",
         "a mark over an entry passed over",
+    ),
+    (
+        "break-datafs-convert-ends-at-error",
+        "tests_cut::attributes::a_failing_entry_in_the_conversion_holds_up_no_other",
+        "the job ended at one entry",
+    ),
+    (
+        "break-datafs-convert-marks-after-removal",
+        "tests_cut::attributes::a_removal_during_the_conversion_leaves_no_mark",
+        "a mark over a skipped entry",
+    ),
+    (
+        "break-datafs-convert-gone-dir-ends",
+        "tests_cut::attributes::a_directory_removed_between_steps_is_passed_over",
+        "the job ended at one entry",
     ),
     (
         "break-datafs-watch-jobs",

@@ -33,6 +33,13 @@ break-datafs-close-unsynced = []
 break-datafs-convert-mark-early = []
 # `break-datafs-convert-passes-errors`: the conversion passes over an entry at any error.
 break-datafs-convert-passes-errors = []
+# `break-datafs-convert-ends-at-error`: an error of one entry ends the conversion job.
+break-datafs-convert-ends-at-error = []
+# `break-datafs-convert-marks-after-removal`: a removal or a rename during the conversion leaves the
+# mark to be written.
+break-datafs-convert-marks-after-removal = []
+# `break-datafs-convert-gone-dir-ends`: a directory removed under the conversion walk ends the job.
+break-datafs-convert-gone-dir-ends = []
 # `break-datafs-flush-goes-on`: after a failed flush of the disk the volume takes changes still;
 # `tests_flush` catches it.
 break-datafs-flush-goes-on = []

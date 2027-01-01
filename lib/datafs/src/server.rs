@@ -483,6 +483,9 @@ pub struct Server {
     /// Tests: the write of the record of a new directory fails.
     #[cfg(test)]
     pub(crate) fail_record: bool,
+    /// Tests: the conversion job fails at the entry of this path.
+    #[cfg(test)]
+    pub(crate) fail_convert: Option<&'static [u8]>,
     /// Tests: every session starts as a native client's (user 0), as before permissions; the
     /// permission tests turn it off.
     #[cfg(test)]
@@ -803,6 +806,8 @@ impl Server {
             fail_second: false,
             #[cfg(test)]
             fail_record: false,
+            #[cfg(test)]
+            fail_convert: None,
             #[cfg(test)]
             default_service: true,
         }
