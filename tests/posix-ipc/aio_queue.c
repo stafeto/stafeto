@@ -168,3 +168,29 @@ static int aio_notice_attributes(void) {
     CHECK(close(p[0]) == 0 && close(p[1]) == 0 && pthread_attr_destroy(&attr) == 0);
     return 0;
 }
+
+static struct aiocb aio_refused;
+static volatile int aio_waiter_result;
+static void *aio_waiter(void *arg) {
+    (void)arg;
+    const struct aiocb *list[1] = {&aio_refused};
+    struct timespec limit = {2, 0};
+    aio_waiter_result = aio_suspend(list, 1, &limit);
+    return NULL;
+}
+
+/* A request lio_listio refuses ends as any other: a thread that waits for it
+ * in aio_suspend wakes. */
+static int aio_refused_wakes(void) {
+    memset(&aio_refused, 0, sizeof aio_refused);
+    aio_refused.aio_lio_opcode = 99;
+    aio_waiter_result = -2;
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, aio_waiter, NULL) == 0);
+    pause_ms(100);
+    struct aiocb *list[1] = {&aio_refused};
+    CHECK(lio_listio(LIO_NOWAIT, list, 1, NULL) == -1 && errno == EIO);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(aio_waiter_result == 0 && aio_error(&aio_refused) == EINVAL);
+    return 0;
+}
