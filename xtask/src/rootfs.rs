@@ -2645,6 +2645,10 @@ pub const IMAGES: &[&str] = &[
     "boot-sched-signal-every.img",
     "boot-sched-signal-cancel.img",
     "boot-sched-signal-set.img",
+    "boot-sched-signal-main.img",
+    "boot-sched-signal-first.img",
+    "boot-sched-signal-default.img",
+    "boot-sched-signal-cpu.img",
     "boot-posix-procs.img",
     "boot-posix-procs-cwd.img",
     "boot-posix-procs-kept.img",
@@ -3597,6 +3601,10 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-sched-signal-every.img"
         | "boot-sched-signal-cancel.img"
         | "boot-sched-signal-set.img"
+        | "boot-sched-signal-main.img"
+        | "boot-sched-signal-first.img"
+        | "boot-sched-signal-default.img"
+        | "boot-sched-signal-cpu.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
         | "boot-posix-lock-rules.img"
@@ -5153,6 +5161,10 @@ mod tests {
                 "boot-sched-signal-every.img" => &crate::sched_signal::EVERY_DELIVERY_PROGRAMS,
                 "boot-sched-signal-cancel.img" => &crate::sched_signal::CANCEL_PROGRAMS,
                 "boot-sched-signal-set.img" => &crate::sched_signal::SET_PROGRAMS,
+                "boot-sched-signal-main.img" => &crate::sched_signal::MAIN_ONLY_PROGRAMS,
+                "boot-sched-signal-first.img" => &crate::sched_signal::FIRST_PROGRAMS,
+                "boot-sched-signal-default.img" => &crate::sched_signal::DEFAULT_PROGRAMS,
+                "boot-sched-signal-cpu.img" => &crate::sched_signal::ROUTER_CPU_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-glob.img" => &crate::POSIX_GLOB_PROGRAMS,

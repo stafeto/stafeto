@@ -13,11 +13,14 @@
 //! Signals sent to the process (kill) wait on the page of the process's
 //! record, where the process service sets their bits and asks for the
 //! entry of the router: the main thread first, then the thread a leaving
-//! router names (`relibc::leaving`; spec 2, 3.3). The thread that
-//! takes one is chosen late, when a thread looks at the page (`route`):
-//! one in sigwait for that signal, else the first in the table of threads
-//! whose mask lets it through; with none the signal stays on the page, and
-//! pthread_sigmask that unblocks it, sigsuspend and sigwait look again.
+//! router names (`relibc::leaving`; spec 2, 3.3); in a process with a
+//! thread of real time and another one, a thread of the library at the
+//! ceiling (`relibc/router.rs`, #1845). The thread that takes one is chosen
+//! late, when a thread looks at the page (`route`): of those in sigwait for
+//! that signal the one of the highest level, else the thread of the highest
+//! level whose mask lets it through, the first in the table among equals;
+//! with none the signal stays on the page, and pthread_sigmask that
+//! unblocks it, sigsuspend and sigwait look again.
 //! The page also says which signals the process ignores and catches and
 //! the flags of SIGCHLD (`publish`). Real-time queues and
 //! alternate stacks still require
@@ -847,6 +850,7 @@ pub(crate) fn route() -> bool {
         let bit = pending.isolate_lowest_one();
         pending &= !bit;
         let signal = bit.trailing_zeros() as i32 + 1;
+        // Of several waiters the one of the highest level, the first among equals.
         let mut waiter = None;
         // The channels of the threads that poll a signalfd for this signal: told after the walk,
         // which holds the lock of the table of threads (no kernel call runs under it).
@@ -859,8 +863,10 @@ pub(crate) fn route() -> bool {
                 && block.wait_set.load(Ordering::SeqCst) & bit != 0
             {
                 if flags & flag::SIGNAL_WAIT != 0 {
-                    if waiter.is_none() {
-                        waiter = Some(block.channel.load(Ordering::Relaxed));
+                    let level = posix_thread::effective_level(block);
+                    let first = cfg!(feature = "break-sigwait-first");
+                    if waiter.is_none_or(|(kept, _)| level > kept && !first) {
+                        waiter = Some((level, block.channel.load(Ordering::Relaxed)));
                     }
                 } else {
                     pollers.add(block);
@@ -868,11 +874,12 @@ pub(crate) fn route() -> bool {
             }
         });
         pollers.tell(signal);
-        if let Some(channel) = waiter {
+        if let Some((_, channel)) = waiter {
             let channel = Handle::<Channel>::borrowed(rt::abi::Handle(channel));
             let _ = sys::notify(&channel, posix_sync::bit::WAKE);
             continue;
         }
+        take_default(signal);
         // The thread that takes it is the one of the highest level among those
         // the mask lets it through to: its handler runs at once, even while
         // threads of a lower level hold the processor back.
@@ -933,6 +940,44 @@ pub(crate) fn route() -> bool {
     }
     request_next(next);
     moved
+}
+
+/// The routing thread takes a default action that ends or stops the process
+/// itself, at its own level, when a thread of the program lets the signal
+/// through: it opens the signal in its mask, and the choice of `route` falls
+/// on it.
+fn take_default(signal: i32) {
+    let me = own();
+    if cfg!(feature = "break-router-default") || !crate::relibc::is_router(me.thread_id) {
+        return;
+    }
+    let action = action(signal);
+    if action.handler != DEFAULT
+        || !matches!(
+            posix_signals::default_action(signal),
+            posix_signals::DefaultAction::Terminate | posix_signals::DefaultAction::Stop
+        )
+    {
+        return;
+    }
+    let bit = 1u64 << (signal - 1);
+    let mut open = false;
+    threads::each_block(|block| {
+        open |= !core::ptr::eq(block, me)
+            && block.end.load(Ordering::SeqCst) == 0
+            && block.flags.load(Ordering::SeqCst) & flag::EXITING == 0
+            && block.mask.load(Ordering::SeqCst) & bit == 0;
+    });
+    if open {
+        me.mask.fetch_and(!bit, Ordering::SeqCst);
+    }
+}
+
+/// `route`, and what it gave to the calling thread is delivered.
+pub(crate) fn route_and_deliver() {
+    if route() {
+        deliver_now();
+    }
 }
 
 /// The channels of the threads found in a walk of the table of threads, to tell after it: a walk
@@ -1502,8 +1547,8 @@ fn take_in(block: &Block, set: SigSet) -> Option<(i32, SigInfo)> {
 /// Routes what waits on the page after a thread stopped waiting in sigwait: another waiter, or a
 /// thread that lets the signal through, takes it.
 fn look_again() {
-    if !cfg!(feature = "break-no-second-look") && route() {
-        deliver_now();
+    if !cfg!(feature = "break-no-second-look") {
+        route_and_deliver();
     }
 }
 
