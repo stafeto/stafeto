@@ -312,6 +312,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/steps",
     "layerd/probe-restart",
     "layerd/hold-lines",
+    "layerd/break-layerd-sync",
     "layerd/break-layerd-hasher-below-programs",
     "layerd/probe-line-pile",
     "layerd/break-layerd-lines-in-one-step",

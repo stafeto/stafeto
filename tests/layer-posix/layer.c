@@ -2915,6 +2915,66 @@ static int cutverify_first(void) {
     return 0;
 }
 
+/* O_SYNC on the layered root (#1867): four files of the layer of the user take a write that must
+ * be on the disk when it returns. The descriptors stay open, the host kills the machine on the line
+ * `sync cut now`, and the next boot reads the files. */
+static int synced_write(int fd) {
+    return fd >= 0 && write(fd, "synced\n", 7) == 7;
+}
+
+static int sync_first(void) {
+    if (put_file("/cutsync/upper", "before\n", 0644) != 0 ||
+        put_file("/cutsync/set", "before\n", 0644) != 0) {
+        printf("layer-posix: the files of the sync were not made\n");
+        return 20;
+    }
+    int set = open("/cutsync/set", O_WRONLY);
+    if (set < 0 || fcntl(set, F_SETFL, O_SYNC) != 0 || (fcntl(set, F_GETFL) & O_SYNC) != O_SYNC ||
+        !synced_write(set) ||
+        !synced_write(open("/cutsync/new", O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0644)) ||
+        !synced_write(open("/cutsync/lower", O_WRONLY | O_SYNC)) ||
+        !synced_write(open("/cutsync/upper", O_WRONLY | O_SYNC))) {
+        printf("layer-posix: a synced write ended with errno %d\n", errno);
+        return 20;
+    }
+    printf("layer-posix: sync cut now\n");
+    fflush(stdout);
+    for (;;) pause();
+}
+
+static int a_new_file_opened_with_o_sync_is_on_the_disk(void) {
+    LP_CHECK(has_bytes("/cutsync/new", "synced\n"));
+    return 0;
+}
+
+static int a_lower_file_opened_with_o_sync_is_on_the_disk(void) {
+    LP_CHECK(has_bytes("/cutsync/lower", "synced\n"));
+    return 0;
+}
+
+static int an_upper_file_opened_with_o_sync_is_on_the_disk(void) {
+    LP_CHECK(has_bytes("/cutsync/upper", "synced\n"));
+    return 0;
+}
+
+static int a_file_given_o_sync_by_fcntl_is_on_the_disk(void) {
+    LP_CHECK(has_bytes("/cutsync/set", "synced\n"));
+    return 0;
+}
+
+static int syncverify_first(void) {
+    run_check("a new file opened with O_SYNC is on the disk", a_new_file_opened_with_o_sync_is_on_the_disk);
+    run_check("a lower file opened with O_SYNC is on the disk", a_lower_file_opened_with_o_sync_is_on_the_disk);
+    run_check("an upper file opened with O_SYNC is on the disk", an_upper_file_opened_with_o_sync_is_on_the_disk);
+    run_check("a file given O_SYNC by fcntl is on the disk", a_file_given_o_sync_by_fcntl_is_on_the_disk);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: sync verify checks passed\n");
+    return 0;
+}
+
 /* The program init starts has no code in its map to copy, so it cannot fork (the layer answers
  * ENOSYS); a program the loader starts can. The first role is therefore a launcher: it starts the
  * program from /bin with posix_spawn and passes on how it ended. */
@@ -5606,6 +5666,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "copyfullreread") == 0) return fullreread_first();
     if (argc > 1 && strcmp(argv[1], "cut") == 0) return cut_first();
     if (argc > 1 && strcmp(argv[1], "cutverify") == 0) return cutverify_first();
+    if (argc > 1 && strcmp(argv[1], "sync") == 0) return sync_first();
+    if (argc > 1 && strcmp(argv[1], "syncverify") == 0) return syncverify_first();
     if (argc > 1 && strcmp(argv[1], "tamper") == 0) return tamper_first();
     if (argc > 1 && strcmp(argv[1], "tampercheck") == 0) return tampercheck_first();
     if (argc > 1 && strcmp(argv[1], "tamperreread") == 0) return tamperreread_first();

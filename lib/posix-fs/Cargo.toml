@@ -25,6 +25,10 @@ break-posix-close-unran = []
 # after its answer, a change made meanwhile with it; a part that found its lease lapsed clears it.
 break-posix-sync-clears-after = []
 break-posix-lapse-clears = []
+# The same: a request told STALE takes the mark away; a change with no good answer is not marked
+# again after another thread's sync.
+break-posix-stale-clears = []
+break-posix-unanswered-unmarked = []
 # Deliberate breakage (cargo xtask posix-procs cwd-break): a ".." of a relative path goes to the
 # file service from a current directory below /proc.
 break-proc-dot-dot = []

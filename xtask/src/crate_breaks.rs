@@ -576,6 +576,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "written::tests::a_part_that_found_its_lease_lapsed_keeps_the_file_marked",
         "the sync at the lapse may have failed",
     ),
+    (
+        "posix-fs/break-posix-stale-clears",
+        "written::tests::a_request_told_stale_leaves_the_mark_of_a_lost_write",
+        "the write before it is lost",
+    ),
+    (
+        "posix-fs/break-posix-unanswered-unmarked",
+        "written::tests::a_change_with_no_answer_is_marked_over_a_sync_of_another_thread",
+        "the change may have come after the sync",
+    ),
     // posix-map
     (
         "posix-map/break-sendfile-early",

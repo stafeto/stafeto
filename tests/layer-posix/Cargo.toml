@@ -112,6 +112,9 @@ phase-copyplace = []
 phase-copyfullreread = []
 phase-cut = []
 phase-cutverify = []
+# The writes with O_SYNC that a cut of the power follows (`cargo xtask layer-cut sync`).
+phase-sync = []
+phase-syncverify = []
 # The phases of the probes of the seal and the check (`cargo xtask layer-tamper`, `cargo xtask
 # layer-cut seal`): two layers frozen and sealed, the check that names a changed file, the start
 # that raises the root, and the cut of the seal with its resume.
