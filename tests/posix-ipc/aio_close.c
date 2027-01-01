@@ -170,10 +170,14 @@ static int aio_close_file(void) {
     return 0;
 }
 
-static volatile sig_atomic_t aio_handler_fd, aio_handler_result;
+static volatile sig_atomic_t aio_handler_fd, aio_handler_result, aio_handler_behind;
+/* A request behind the running one, looked at while the handler still runs. */
+static const struct aiocb *volatile aio_handler_watch;
 static void aio_on_signal(int signal) {
     (void)signal;
     aio_handler_result = close(aio_handler_fd);
+    if (aio_handler_watch)
+        aio_handler_behind = aio_error(aio_handler_watch);
 }
 
 /* close in a handler takes no lock: the requests behind the running one are
@@ -190,8 +194,12 @@ static int aio_close_handler(void) {
     int number = p[1];
     aio_handler_fd = number;
     aio_handler_result = -2;
+    aio_handler_watch = &w[1];
     CHECK(raise(SIGUSR1) == 0 && aio_handler_result == 0);
+    aio_handler_watch = NULL;
     CHECK(sigaction(SIGUSR1, &before, NULL) == 0);
+    /* The handler took no lock: the request behind was left for a later call. */
+    CHECK(aio_handler_behind == EINPROGRESS);
     int victim = aio_victim();
     CHECK(victim == number);
     CHECK(aio_pipe_end(w, p, filled) == 0);
