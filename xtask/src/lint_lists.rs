@@ -555,6 +555,11 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-protect-unprivileged",
     "posix-abi/break-no-raise-ceiling",
     "posix-abi/break-start-wait",
+    "posix-abi/break-no-second-look",
+    "posix-abi/break-next-while-waiting",
+    "posix-abi/break-route-every-delivery",
+    "posix-abi/break-cancel-leaves-signal",
+    "posix-abi/break-sigwait-set-lost",
 ];
 
 #[cfg(test)]

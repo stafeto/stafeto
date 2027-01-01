@@ -23,3 +23,15 @@ posix-abi = { path = "../../lib/posix-abi" }
 break-protect-unprivileged = ["posix-abi/break-protect-unprivileged"]
 # The same command: posix-abi/break-no-raise-ceiling.
 break-no-raise-ceiling = ["posix-abi/break-no-raise-ceiling"]
+# The rows of signal.c (`cargo xtask sched-recipe signal`) for the recipe's own.
+signal-rows = []
+# Deliberate break (`cargo xtask sched-recipe signal breaks`): posix-abi/break-next-while-waiting.
+break-next-while-waiting = ["posix-abi/break-next-while-waiting"]
+# The same command: posix-abi/break-no-second-look.
+break-no-second-look = ["posix-abi/break-no-second-look"]
+# The same command: posix-abi/break-route-every-delivery.
+break-route-every-delivery = ["posix-abi/break-route-every-delivery"]
+# The same command: posix-abi/break-cancel-leaves-signal.
+break-cancel-leaves-signal = ["posix-abi/break-cancel-leaves-signal"]
+# The same command: posix-abi/break-sigwait-set-lost.
+break-sigwait-set-lost = ["posix-abi/break-sigwait-set-lost"]

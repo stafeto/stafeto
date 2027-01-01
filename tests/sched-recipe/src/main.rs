@@ -18,3 +18,9 @@ extern "C" fn recipe_level() -> u32 {
         .and_then(|thread| rt::sys::thread_info(&thread))
         .map_or(0, |info| u32::from(info.base))
 }
+
+/// Whether the program runs the rows of signal.c (`cargo xtask sched-recipe signal`).
+#[unsafe(no_mangle)]
+extern "C" fn recipe_signal_rows() -> bool {
+    cfg!(feature = "signal-rows")
+}

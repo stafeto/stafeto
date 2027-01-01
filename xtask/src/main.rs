@@ -14,6 +14,7 @@ mod pi5;
 mod pi5_ssh;
 mod ramfs_room;
 mod reboot;
+mod sched_signal;
 mod screen_probe;
 mod step_line;
 
@@ -711,7 +712,7 @@ const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-realtime-turns", "rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
 /// blocked, and the case that must say so.
-const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
+const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 5] = [
     (
         posix_thread_break_programs(&["break-suspend-late-handled", "rounds-rest"]),
         "break-suspend-late-handled",
@@ -731,6 +732,11 @@ const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
         posix_thread_break_programs(&["break-signalfd-late-restart", "rounds-rest"]),
         "break-signalfd-late-restart",
         "a read of a signalfd",
+    ),
+    (
+        posix_thread_break_programs(&["break-sigwait-late-signal", "rounds-rest"]),
+        "break-sigwait-late-signal",
+        "a sigwait",
     ),
 ];
 /// The programs of the stats break with other features of the probe.
@@ -5222,7 +5228,9 @@ fn main() {
         Some("sched-recipe") => match &args[1..] {
             [] => sched_recipe(),
             [word] if word == "break" => sched_recipe_break(),
-            _ => Err("usage: cargo xtask sched-recipe [break]".into()),
+            [word] if word == "signal" => sched_signal::probe(),
+            [word, more] if word == "signal" && more == "breaks" => sched_signal::breaks(),
+            _ => Err("usage: cargo xtask sched-recipe [break | signal [breaks]]".into()),
         },
         Some("sched-load") => net_try::sched_load::command(&args[1..]),
         Some("core") => core_dump::command(&root(), &args[1..]),
@@ -16886,6 +16894,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("sched-recipe", sched_recipe),
         job("sched-recipe break", sched_recipe_break),
+        job("sched-recipe signal", sched_signal::probe),
+        job("sched-recipe signal breaks", sched_signal::breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
@@ -22886,7 +22896,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-sigwait-late-signal,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
         "--target",
         PROGRAM_TARGET,
         "--",
