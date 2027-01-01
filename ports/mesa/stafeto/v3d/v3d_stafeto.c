@@ -401,28 +401,61 @@ buffer_address(const struct session *s, const struct buffer *b)
    return s->pools[b->pool].address + b->page * PAGE;
 }
 
+/* The two places where the caches of a buffer are seen to: before a job
+ * that names it goes to the service, and after a wait for it (the driver's
+ * v3d_bo_map and v3d_bo_wait) before the processor touches it. Both are empty
+ * while the way the pools are mapped is undecided.
+ *
+ * The accesses of the driver to a mapped buffer that pass neither:
+ * - maps with PIPE_MAP_UNSYNCHRONIZED (v3d_resource.c, both transfer paths)
+ *   read without a wait;
+ * - a persistent map of the program is read after a fence, with no wait for
+ *   the buffer (the fence path holds no list of buffers);
+ * - writes after the submit of a job that names the buffer, while it runs:
+ *   the uploaders (u_upload) and the zero of an occlusion query's slot
+ *   (v3d_query_pipe.c) append into buffers already named, and pass with the
+ *   next job that names them;
+ * - the zeroing of a reused range in pool_take, which passes with the first
+ *   job that names the new buffer, and is read by the processor as it is;
+ * - the dump of V3D_DEBUG=cl and clif (v3d_job.c), which reads before the
+ *   submit;
+ * - the overflow pools, which the processor never touches. */
+static void
+ready_for_gpu(struct session *s, struct buffer *b)
+{
+}
+
+static void
+ready_for_cpu(struct session *s, struct buffer *b)
+{
+}
+
 static int
 create_bo(struct session *s, struct drm_v3d_create_bo *create)
 {
    if (create->size == 0 || create->flags || create->size > V3DW_POOL_MAX)
       return fail(EINVAL);
    uint32_t pages = (create->size + PAGE - 1) / PAGE;
+   uint32_t first;
+   struct pool *p = take(s, pages, &first);
+   if (!p)
+      return fail(ENOMEM);
+   /* The slot is chosen after `take`, which may let go of the lock. */
    uint32_t slot = 0;
    while (slot < s->buffer_count && s->buffers[slot].used)
       slot++;
    if (slot == s->buffer_count) {
       uint32_t count = s->buffer_count ? 2 * s->buffer_count : 64;
       struct buffer *buffers = realloc(s->buffers, count * sizeof(*buffers));
-      if (!buffers)
+      if (!buffers) {
+         memset(p->state + first, PAGE_OLD, pages);
+         p->used_pages -= pages;
          return fail(ENOMEM);
+      }
       memset(buffers + s->buffer_count, 0, (count - s->buffer_count) * sizeof(*buffers));
       s->buffers = buffers;
       s->buffer_count = count;
    }
-   uint32_t first;
-   struct pool *p = take(s, pages, &first);
-   if (!p)
-      return fail(ENOMEM);
    struct buffer *b = &s->buffers[slot];
    *b = (struct buffer){ .used = true, .pool = p - s->pools, .page = first, .pages = pages };
    create->handle = slot + 1;
@@ -484,6 +517,12 @@ submit_cl(struct session *s, struct drm_v3d_submit_cl *submit)
    if (submit->perfmon_id || (submit->flags & ~DRM_V3D_SUBMIT_CL_FLUSH_CACHE))
       return fail(EINVAL);
    grow_overflow(s);
+   const uint32_t *handles = (const uint32_t *)(uintptr_t)submit->bo_handles;
+   for (uint32_t i = 0; i < submit->bo_handle_count; i++) {
+      struct buffer *b = buffer_of(s, handles[i]);
+      if (b)
+         ready_for_gpu(s, b);
+   }
    const struct v3dw_submit job = {
       .bcl_start = submit->bcl_start,
       .bcl_end = submit->bcl_end,
@@ -527,7 +566,6 @@ submit_cl(struct session *s, struct drm_v3d_submit_cl *submit)
       return fail(EINVAL);
    }
    s->last_seq = seq;
-   const uint32_t *handles = (const uint32_t *)(uintptr_t)submit->bo_handles;
    for (uint32_t i = 0; i < submit->bo_handle_count; i++) {
       struct buffer *b = buffer_of(s, handles[i]);
       if (b)
@@ -571,6 +609,10 @@ v3d_stafeto_ioctl(int fd, unsigned long request, void *arg)
       struct drm_v3d_wait_bo *wait = arg;
       struct buffer *b = buffer_of(s, wait->handle);
       int error = b ? wait_locked(s, b->seq, wait->timeout_ns) : 0;
+      /* The wait let go of the lock: look the buffer up again. */
+      b = buffer_of(s, wait->handle);
+      if (b && !error)
+         ready_for_cpu(s, b);
       result = error ? fail(error) : 0;
       break;
    }
