@@ -1085,7 +1085,7 @@ static CWD_CHECKED: AtomicBool = AtomicBool::new(false);
 /// OPEN for search only, closed again): ENOTDIR for a file. The current directory is not changed.
 pub fn directory(vol: &Vol, out: &mut [u8; crate::names::MAX_PATH + 1]) -> Result<usize, i32> {
     let handle = open_search(vol.bytes())?;
-    close_description(handle);
+    let _ = close_description(handle);
     join(vol.bytes(), out)
 }
 
@@ -1101,7 +1101,7 @@ pub fn sync_cwd(absolute: &[u8]) -> Result<(), i32> {
     let old = CWD_HANDLE.swap(handle, Ordering::AcqRel);
     CWD_CHECKED.store(true, Ordering::Release);
     if old != NONE {
-        close_description(old);
+        let _ = close_description(old);
     }
     Ok(())
 }
@@ -1111,7 +1111,7 @@ pub fn left() {
     let old = CWD_HANDLE.swap(NONE, Ordering::AcqRel);
     CWD_CHECKED.store(true, Ordering::Release);
     if old != NONE {
-        close_description(old);
+        let _ = close_description(old);
     }
 }
 
@@ -2266,7 +2266,7 @@ pub fn adopt(pass: Handle<Channel>, cloexec: bool, clofork: bool) -> Result<c_in
     match inserted {
         Ok(fd) => Ok(fd as c_int),
         Err(errno) => {
-            close_description(answer.0);
+            let _ = close_description(answer.0);
             Err(errno)
         }
     }
@@ -2579,7 +2579,7 @@ pub fn session_for_exec() -> Option<rt::abi::Handle> {
     let old = CWD_HANDLE.swap(NONE, Ordering::AcqRel);
     CWD_CHECKED.store(false, Ordering::Release);
     if old != NONE {
-        close_description(old);
+        let _ = close_description(old);
     }
     // A close that failed left a description in the session with no descriptor: the new image
     // takes a session of its own.
