@@ -1030,7 +1030,7 @@ pub(crate) type HostBreak = (&'static str, &'static str, &'static str);
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [HostBreak; 55] = [
+pub(crate) const DATAFS_BREAKS: [HostBreak; 61] = [
     (
         "break-datafs-sync",
         "tests_lease::a_call_that_lapses_by_the_bound_returns_what_was_done_and_syncs_with_sync",
@@ -1110,6 +1110,36 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 55] = [
         "break-datafs-connect-unbounded",
         "watch::tests::a_connect_held_for_150_s_ends_the_service",
         "the service waits for its disk for ever",
+    ),
+    (
+        "break-datafs-convert-mark-early",
+        "tests_cut::attributes::each_flush_of_the_conversion_that_fails_leaves_no_mark",
+        "a mark over an unfinished conversion",
+    ),
+    (
+        "break-datafs-convert-passes-errors",
+        "tests_cut::attributes::a_full_volume_in_the_conversion_leaves_no_mark",
+        "a mark over an entry passed over",
+    ),
+    (
+        "break-datafs-convert-full-unbounded",
+        "tests_cut::attributes::a_full_volume_in_the_conversion_leaves_no_mark",
+        "entries that found no block",
+    ),
+    (
+        "break-datafs-convert-ends-at-error",
+        "tests_cut::attributes::a_failing_entry_in_the_conversion_holds_up_no_other",
+        "the job ended at one entry",
+    ),
+    (
+        "break-datafs-convert-marks-after-removal",
+        "tests_cut::attributes::a_removal_during_the_conversion_leaves_no_mark",
+        "a mark over a skipped entry",
+    ),
+    (
+        "break-datafs-convert-gone-dir-ends",
+        "tests_cut::attributes::a_directory_removed_between_steps_is_passed_over",
+        "the job ended at one entry",
     ),
     (
         "break-datafs-watch-jobs",

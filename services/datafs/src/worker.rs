@@ -2077,12 +2077,31 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         "datafs: conversion ended after {ms} ms, {converted} entries got attributes, {moved} inline files moved out; the job read {reads} blocks, made {writes} writes and {flushes} flushes"
                     );
                 }
+                Ok(datafs::server::Step::Left {
+                    converted,
+                    moved,
+                    left,
+                    whole,
+                }) => {
+                    let why = match (whole, left) {
+                        (true, 0) => "names were removed or renamed during it",
+                        (true, _) => "entries failed",
+                        (false, _) => "the volume is full, more entries may be left",
+                    };
+                    rt::println!(
+                        "datafs: conversion ended with no mark, {why}: {left} entries failed, {converted} got attributes, {moved} inline files moved out; the next mount goes over the volume again"
+                    );
+                }
                 Err(_) => {
                     rt::println!(
-                        "datafs: the conversion of the volume failed: the mark stays and the next mount starts again"
+                        "datafs: the conversion of the volume failed: the next mount looks at the mark and goes on from there"
                     );
                     server.abandon_conversion(fs);
                 }
+            }
+            // A lost disk fails every entry: the job ends now.
+            if DISK_LOST.load(Acquire) {
+                server.abandon_conversion(fs);
             }
             tell_pairs();
             continue;

@@ -3158,6 +3158,7 @@ pub(crate) fn convert_to_the_end(
         match server.convert_step(fs).unwrap() {
             server::Step::More => steps += 1,
             server::Step::Done { converted, moved } => return (converted, moved),
+            server::Step::Left { left, .. } => panic!("the conversion left {left} entries"),
         }
         assert!(steps < 200_000, "the conversion does not end");
     }
