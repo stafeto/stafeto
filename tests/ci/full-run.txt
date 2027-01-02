@@ -122,6 +122,7 @@ lane 0: posix-tty clones-break-terminal
 lane 0: posix-tty-control-steps
 lane 0: posix-tty-steps
 lane 0: relibc-hello
+lane 0: relibc-hello break
 lane 0: core-probe
 lane 0: core-probe breaks
 lane 0: relibc-threads

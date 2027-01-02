@@ -607,6 +607,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the number is the open's",
     ),
     (
+        "posix-fd/break-open-cancel-errno",
+        "tests::a_helper_finishes_for_a_live_owner_and_the_owners_errno_stands",
+        "Failed(5)",
+    ),
+    (
         "datafs/break-datafs-place-open",
         "tests_place::an_empty_place_takes_close_alone",
         "an empty place names nothing",

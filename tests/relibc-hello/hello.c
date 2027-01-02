@@ -706,6 +706,46 @@ static int locales(void) {
     return 0;
 }
 
+/* An open that fails keeps its errno beside threads that end. A thread that ends helps to
+ * cancel the opens of the process, the one of a live thread too: before, its own EIO became the
+ * result of that open (a missing file, once in some hundreds of opens). */
+static atomic_int enders_stop;
+
+static void *ends_threads(void *arg) {
+    while (!atomic_load(&enders_stop)) {
+        pthread_t one;
+        if (pthread_create(&one, NULL, exits_at_once, NULL) != 0 || pthread_join(one, NULL) != 0)
+            break;
+    }
+    return arg;
+}
+
+static int opens_beside_ending_threads(void) {
+    pthread_t enders[2];
+    int started = 0, wrong = 0, first = 0;
+    atomic_store(&enders_stop, 0);
+    while (started < 2 && pthread_create(&enders[started], NULL, ends_threads, NULL) == 0) started++;
+    for (int i = 0; i < 1500; i++) {
+        errno = 0;
+        int fd = open("/no/such/file", O_RDONLY);
+        if (fd >= 0) {
+            close(fd);
+            wrong++;
+        } else if (errno != ENOENT) {
+            if (!wrong++) first = errno;
+        }
+    }
+    atomic_store(&enders_stop, 1);
+    for (int i = 0; i < started; i++) pthread_join(enders[i], NULL);
+    if (started != 2 || wrong) {
+        printf("relibc-hello: opens beside ending threads: %d of 1500 gave another error, first errno %d\n",
+               wrong, first);
+        return 58;
+    }
+    printf("relibc-hello: opens beside ending threads keep their errno\n");
+    return 0;
+}
+
 /* dladdr in a program with no dynamic section: the object is the program, and
  * there is no symbol to name. An address of no object gives 0. */
 static int object_of_an_address(void) {
@@ -1178,6 +1218,8 @@ int main(int argc, char **argv) {
     status = constants();
     if (status) return status;
     status = locales();
+    if (status) return status;
+    status = opens_beside_ending_threads();
     if (status) return status;
     status = object_of_an_address();
     if (status) return status;
