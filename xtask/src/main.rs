@@ -2786,6 +2786,12 @@ enum Variant {
     TestCleanedExec,
     TestCleanedPortion,
     CleanedNoClean,
+    /// The kernel tests with the breaks of the pin holder (kernel decision of
+    /// 2027-01-02), each failing its own test (`cargo xtask llq-kernel`).
+    TestPinHolderIts,
+    TestPinHolderAny,
+    TestPinHolderUnmap,
+    TestUnpinLevel,
     /// The kernel tests and probe kernels with the planted breaks of the
     /// watchdog over init, and the probe kernel of a report that sticks
     /// (`cargo xtask watchdog`).
@@ -3181,7 +3187,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 267] = [
+    const ALL: [Variant; 271] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3270,6 +3276,10 @@ impl Variant {
         Variant::TestCleanedExec,
         Variant::TestCleanedPortion,
         Variant::CleanedNoClean,
+        Variant::TestPinHolderIts,
+        Variant::TestPinHolderAny,
+        Variant::TestPinHolderUnmap,
+        Variant::TestUnpinLevel,
         Variant::WdogNoCheckTest,
         Variant::WdogFeedIgnoredTest,
         Variant::WdogNoSuspectTest,
@@ -3545,6 +3555,10 @@ impl Variant {
             Variant::TestCleanedExec => Some("ktest,break-cleaned-exec"),
             Variant::TestCleanedPortion => Some("ktest,break-cleaned-portion"),
             Variant::CleanedNoClean => Some("break-cleaned-no-clean"),
+            Variant::TestPinHolderIts => Some("ktest,break-pin-holder-its"),
+            Variant::TestPinHolderAny => Some("ktest,break-pin-holder-any"),
+            Variant::TestPinHolderUnmap => Some("ktest,break-pin-holder-unmap"),
+            Variant::TestUnpinLevel => Some("ktest,break-unpin-level"),
             Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
             Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
             Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
@@ -3814,6 +3828,10 @@ impl Variant {
             Variant::TestCleanedExec => "stafeto-ktest-cleaned-exec",
             Variant::TestCleanedPortion => "stafeto-ktest-cleaned-portion",
             Variant::CleanedNoClean => "stafeto-cleaned-no-clean",
+            Variant::TestPinHolderIts => "stafeto-ktest-pin-holder-its",
+            Variant::TestPinHolderAny => "stafeto-ktest-pin-holder-any",
+            Variant::TestPinHolderUnmap => "stafeto-ktest-pin-holder-unmap",
+            Variant::TestUnpinLevel => "stafeto-ktest-unpin-level",
             Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
             Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
             Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
@@ -4686,7 +4704,7 @@ commands:
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
-  llq-kernel  the kernel tests with the breaks of the write-combined device window, of the pin of memory to a device and of memory cleaned at its creation: each fails its own test
+  llq-kernel  the kernel tests with the breaks of the write-combined device window, of the pin of memory to a device, of memory cleaned at its creation and of the pin holder: each fails its own test
   debug-breaks [part]
                 the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
@@ -6285,8 +6303,27 @@ fn llq_kernel() -> Result<(), String> {
             Variant::TestCleanedPortion,
             "cleaned_create_goes_two_pages_a_portion",
         ),
+        (Variant::TestPinHolderIts, "pin_holder_needs_no_its"),
+        (
+            Variant::TestPinHolderAny,
+            "pin_holder_takes_cleaned_memory_alone",
+        ),
+        (
+            Variant::TestPinHolderUnmap,
+            "pin_holders_go_without_the_its",
+        ),
+        (
+            Variant::TestUnpinLevel,
+            "a_pinned_object_goes_at_its_payers_level",
+        ),
     ] {
-        match kernel_tests(&qemu::VIRT_ITS, variant) {
+        // A pin holder that needs an ITS is caught on a machine with none.
+        let machine = if matches!(variant, Variant::TestPinHolderIts) {
+            &qemu::VIRT
+        } else {
+            &qemu::VIRT_ITS
+        };
+        match kernel_tests(machine, variant) {
             Err(why) if why.contains(test) => {
                 println!("llq-kernel: the break is caught by {test}");
             }
@@ -20016,6 +20053,10 @@ fn measured_tests(
         | Variant::TestCleanedExec
         | Variant::TestCleanedPortion
         | Variant::CleanedNoClean
+        | Variant::TestPinHolderIts
+        | Variant::TestPinHolderAny
+        | Variant::TestPinHolderUnmap
+        | Variant::TestUnpinLevel
         | Variant::WdogNoCheckTest
         | Variant::WdogFeedIgnoredTest
         | Variant::WdogNoSuspectTest

@@ -1435,7 +1435,7 @@ why = "the function a retired object was given at qsbr::retire: the binding of a
 
 [[loop]]
 function = "kernel::msi::clean"
-key = "ce095dbe8dd9a5d0d27e8a95894a79a8"
+key = "35bf28be56131e4016a5b88d1c0cf695"
 review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:348 core/src/iter/adapters/filter.rs:98 kernel/src/msi.rs:363 | add:0x10;init:mov:0x400;sub:0x10"
 basis = "MAX_DEVICES + 1"
 bound = 65
@@ -1459,16 +1459,16 @@ why = "cleans at most 1 KiB (an ITT, kcore::its::ITT_MAX_BYTES; a command of the
 
 [[loop]]
 function = "kernel::syscall::devices::msi_create"
-key = "754581d71d85a3b90fbadabf83b05876"
-review = "kernel/src/msi.rs:117 core/src/slice/iter/macros.rs:332 kernel/src/msi.rs:117 kernel/src/syscall/devices.rs:258 kernel/src/syscall/mod.rs:330 kernel/src/syscall/devices.rs:255 | add:0x10;guard:cmp:0x2;guard:cmp:0x40;guard:cmp:0x9;guard:tbnz:0x0;subs:0x10"
+key = "d97bf0802d2ab4ccdf083d19d2518c97"
+review = "kernel/src/msi.rs:121 core/src/slice/iter/macros.rs:332 kernel/src/msi.rs:121 kernel/src/syscall/devices.rs:272 kernel/src/syscall/mod.rs:341 kernel/src/syscall/devices.rs:267 | add:0x10;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0xa;guard:cmp:16;guard:tbnz:0x0;guard:tbnz:0x9;subs:0x10"
 basis = "MAX_DEVICES + 1"
 bound = 65
 why = "looks for the DeviceID among the places of DEVICES (msi::create): msi::MAX_DEVICES = 64 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::syscall::devices::msi_create"
-key = "25fc7ae6327eb3baf407e9cceaeb69cc"
-review = "kernel/src/msi.rs:123 core/src/slice/iter/macros.rs:384 kernel/src/msi.rs:123 kernel/src/syscall/devices.rs:258 kernel/src/syscall/mod.rs:330 kernel/src/syscall/devices.rs:255 | add:0x1;add:0x10;cmp:0x400;guard:cmp:0x2;guard:cmp:0x40;guard:cmp:0x9;guard:subs:0x10;guard:tbnz:0x0"
+key = "74fdd6487dc72dfb2328df098a024375"
+review = "kernel/src/msi.rs:127 core/src/slice/iter/macros.rs:384 kernel/src/msi.rs:127 kernel/src/syscall/devices.rs:272 kernel/src/syscall/mod.rs:341 kernel/src/syscall/devices.rs:267 | add:0x1;add:0x10;cmp:0x400;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0xa;guard:cmp:16;guard:subs:0x10;guard:tbnz:0x0;guard:tbnz:0x9"
 basis = "MAX_DEVICES + 1"
 bound = 65
 why = "looks for a free place of DEVICES (msi::create): msi::MAX_DEVICES = 64 and the look that ends the loop"
@@ -1587,7 +1587,7 @@ why = "the insertion of a replenishment in time order: at most MAX_REPLENISHMENT
 
 [[loop]]
 function = "kernel::msi::clean"
-key = "ec8a20ab646e8f5cffc71f032c667dbb"
+key = "15eb8e2da5f80346fb79ef40f9341a16"
 review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 kernel/src/msi.rs:293 kernel/src/msi.rs:370 | add:0x8;call:kernel::cleanup::push;cmp:0x4a0;init:mov:0x420;init:movk:0xa5a5, lsl #16;subs:0x1"
 basis = "DMA_PINS_MAX + 1"
 bound = 17
@@ -1595,7 +1595,7 @@ why = "the pins of a device that goes, a reference to a memory object each, give
 
 [[loop]]
 function = "kernel::syscall::devices::dma_unpin"
-key = "c698450f28b7cbc44780f510f640594a"
+key = "987d6871de4f43525aa7184269031427"
 review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 kernel/src/msi.rs:293 kernel/src/msi.rs:270 kernel/src/syscall/devices.rs:305 | add:0x8;call:kernel::cleanup::push;cmp:0x80;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x7;guard:cmp:16;guard:tbnz:0x0;init:movk:0xa5a5, lsl #16;subs:0x1"
 basis = "DMA_PINS_MAX + 1"
 bound = 17

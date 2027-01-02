@@ -367,6 +367,13 @@ break-cleaned-order = []
 break-cleaned-no-clean = ["karch/break-cleaned-no-clean"]
 break-cleaned-exec = []
 break-cleaned-portion = []
+# Deliberate breakage only (xtask llq-kernel, kernel decision of 2027-01-02): a
+# pin holder needs an ITS; takes any object; its cleanup sends the ITS a
+# command; the last reference of a pin queues the object at the caller's level.
+break-pin-holder-its = []
+break-pin-holder-any = []
+break-pin-holder-unmap = []
+break-unpin-level = []
 # Memory freed after a process passed its stage Quota stays in its account
 # until its shell goes (xtask quota-refund): the test
 # memory_freed_after_the_quota_stage_reaches_the_parent must fail.

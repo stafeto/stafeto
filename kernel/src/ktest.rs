@@ -1412,6 +1412,31 @@ const TESTS: &[(&str, TestFn)] = &[
         "dma_pages_of_a_contiguous_object_follow_its_block",
         calls::dma_pages_of_a_contiguous_object_follow_its_block,
     ),
+    ("pin_holder_needs_no_its", calls::pin_holder_needs_no_its),
+    (
+        "pin_holder_takes_cleaned_memory_alone",
+        calls::pin_holder_takes_cleaned_memory_alone,
+    ),
+    (
+        "a_held_object_outlives_its_program",
+        calls::a_held_object_outlives_its_program,
+    ),
+    (
+        "pin_holders_go_without_the_its",
+        calls::pin_holders_go_without_the_its,
+    ),
+    (
+        "a_pin_holder_fills_and_empties_twice",
+        calls::a_pin_holder_fills_and_empties_twice,
+    ),
+    (
+        "a_pin_holder_given_away_ends_with_its_receiver",
+        calls::a_pin_holder_given_away_ends_with_its_receiver,
+    ),
+    (
+        "a_pinned_object_goes_at_its_payers_level",
+        calls::a_pinned_object_goes_at_its_payers_level,
+    ),
     (
         "windows_of_the_running_process_are_counted",
         calls::windows_of_the_running_process_are_counted,

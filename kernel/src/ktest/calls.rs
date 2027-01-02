@@ -5043,6 +5043,278 @@ pub fn cleaned_portions_are_timed(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
+/// A pin holder of a resource of its own (x1 abi::MSI_NO_REQUESTER).
+fn make_holder(c: &Caller) -> Result<Handle, &'static str> {
+    let r = c.insert(Object::Resource, Rights::DEVICE)?;
+    let m = c.created(Call::MsiCreate.number(), &[r.0, abi::MSI_NO_REQUESTER, 0])?;
+    c.close(r)?;
+    Ok(m)
+}
+
+/// msi_create with x1 = abi::MSI_NO_REQUESTER and x2 = 0 makes a pin holder
+/// on a machine with or without an ITS (spec 9): object_info MSI_DEVICE gives
+/// the requester back with no event and no binding; events with no requester
+/// and a requester with no event are INVALID_ARGS; x0 is checked in order; an
+/// event of it cannot be bound (INVALID_ARGS); a full table refuses it
+/// (LIMIT_REACHED).
+pub fn pin_holder_needs_no_its(_: &Boot) -> Result<(), &'static str> {
+    let n = Call::MsiCreate.number();
+    let none = abi::MSI_NO_REQUESTER;
+    let devices = crate::msi::in_use();
+    with_caller(|c| {
+        let (r, h, copy) = resource_and_channel(c)?;
+        let plain = c.insert(Object::Resource, Rights::NONE)?;
+        let m = make_holder(c)?;
+        check(
+            msi_info_of(c, m)?
+                == abi::MsiInfo {
+                    device_id: none,
+                    events: 0,
+                    bound: 0,
+                },
+            "MSI_DEVICE does not report the pin holder",
+        )?;
+        c.fails(n, &[r.0, none, 1], Error::InvalidArgs)?;
+        c.fails(n, &[r.0, RID, 0], Error::InvalidArgs)?;
+        c.fails(n, &[0x7777, none, 0], Error::BadHandle)?;
+        c.fails(n, &[h.0, none, 0], Error::WrongType)?;
+        c.fails(n, &[plain.0, none, 0], Error::AccessDenied)?;
+        let bind = Call::IrqBind.number();
+        c.fails(bind, &[m.0, 0, copy.0, 20, 0, 0], Error::InvalidArgs)?;
+        for handle in [m, plain, copy, h, r] {
+            c.close(handle)?;
+        }
+        Ok(())
+    })?;
+    let full = Caller::with_limit(1, CEILING)?;
+    let refused = full
+        .insert(Object::Resource, Rights::DEVICE)
+        .and_then(|r| full.fails(n, &[r.0, none, 0], Error::LimitReached));
+    full.release();
+    refused?;
+    cleanup::drain();
+    check(crate::msi::in_use() == devices, "a pin holder stayed")
+}
+
+/// dma_pin through a pin holder takes an object that was cleaned at its
+/// creation alone (spec 9): MEM_CLEANED and a contiguous object, cached or
+/// not; an ordinary and a lazy object are INVALID_ARGS.
+pub fn pin_holder_takes_cleaned_memory_alone(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let pin = Call::DmaPin.number();
+        let m = make_holder(c)?;
+        let (plain, _) = make_memory(c, 1)?;
+        let mut got = c.call(Call::MemCreate.number(), &[PAGE_SIZE, abi::MEM_LAZY]);
+        while thread::long(c.thread).is_some() {
+            got = c.again(Call::MemCreate.number());
+        }
+        check(got[0] == 0, "no lazy object")?;
+        let lazy = Handle(got[1]);
+        let (cleaned, _) = make_cleaned(c, 2)?;
+        let (cached, _, _) = make_contiguous(c, 1, false)?;
+        let (uncached, _, _) = make_contiguous(c, 1, true)?;
+        let refused = [plain, lazy]
+            .into_iter()
+            .try_for_each(|h| c.fails(pin, &[m.0, h.0], Error::InvalidArgs));
+        let taken = [cleaned, cached, uncached]
+            .into_iter()
+            .all(|h| c.call(pin, &[m.0, h.0])[0] == 0);
+        for handle in [plain, lazy, cleaned, cached, uncached, m] {
+            c.close(handle)?;
+        }
+        cleanup::drain();
+        refused?;
+        check(taken, "a pin holder refused a cleaned object")
+    })
+}
+
+/// A process of the test with ceiling `ceiling` that pays for a cleaned
+/// object of `pages` pages, whose handle goes into the table of `c`.
+fn object_of_another(
+    c: &Caller,
+    ceiling: u8,
+    pages: usize,
+) -> Result<(NonNull<Process>, Handle), &'static str> {
+    let p = process::create_root(QUOTA, 8, ceiling).map_err(|_| "no process")?;
+    let m = {
+        let _section = crate::obj::lock();
+        memory::create_pages(p, pages, true).map_err(|_| "no memory object")?
+    };
+    while !memory::fill(m) {}
+    let h = c.insert(Object::Memory(m), abi::DMA_MEMORY_RIGHTS);
+    // SAFETY: the reference `create_pages` handed out goes; the handle holds
+    // the object.
+    unsafe { memory::release(m, CAUSE) };
+    Ok((p, h?))
+}
+
+/// Ends and releases a process of the test, and runs the cleanup dry.
+fn end_process(p: NonNull<Process>) {
+    // SAFETY: the test's reference, which nothing uses afterwards.
+    unsafe {
+        process::end(p, ProcessState::Killed, CAUSE);
+        process::release(p, CAUSE);
+    }
+    cleanup::drain();
+}
+
+/// The frames of a pinned object stay out of the allocator when the program
+/// that paid for it has ended; dma_unpin gives them back (spec 9).
+pub fn a_held_object_outlives_its_program(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let m = make_holder(c)?;
+        let objects = memory::in_use();
+        let (p, h) = object_of_another(c, CEILING, 8)?;
+        let pinned = c.call(Call::DmaPin.number(), &[m.0, h.0]);
+        c.close(h)?;
+        end_process(p);
+        let held = (memory::in_use(), phys::free_frames());
+        c.succeeds(Call::DmaUnpin.number(), &[m.0, 0], &[])?;
+        cleanup::drain();
+        let freed = memory::in_use() == objects && phys::free_frames() >= held.1 + 8;
+        c.close(m)?;
+        cleanup::drain();
+        check(pinned[0] == 0, "dma_pin failed")?;
+        check(
+            held.0 == objects + 1,
+            "the held object went with its program",
+        )?;
+        check(freed, "dma_unpin did not give the frames back")
+    })
+}
+
+/// A pin holder with every pin taken goes with no command in the ITS queue
+/// and no change in DEVICES (spec 9).
+pub fn pin_holders_go_without_the_its(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (devices, objects) = (crate::msi::in_use(), memory::in_use());
+        let before = (arch::its::stats().2, crate::msi::places_taken());
+        let m = make_holder(c)?;
+        for _ in 0..abi::DMA_PINS_MAX {
+            let (h, _) = make_cleaned(c, 1)?;
+            c.call(Call::DmaPin.number(), &[m.0, h.0]);
+            c.close(h)?;
+        }
+        c.close(m)?;
+        cleanup::drain();
+        check(
+            crate::msi::in_use() == devices && memory::in_use() == objects,
+            "the holder or a pinned object stayed",
+        )?;
+        check(
+            (arch::its::stats().2, crate::msi::places_taken()) == before,
+            "the cleanup of a pin holder reached the ITS or DEVICES",
+        )
+    })
+}
+
+/// A pin holder takes 16 objects and no seventeenth (LIMIT_REACHED), lets
+/// them all go, and takes 16 again.
+pub fn a_pin_holder_fills_and_empties_twice(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (pin, unpin) = (Call::DmaPin.number(), Call::DmaUnpin.number());
+        let objects = memory::in_use();
+        let m = make_holder(c)?;
+        for _ in 0..2 {
+            for _ in 0..abi::DMA_PINS_MAX {
+                let (h, _) = make_cleaned(c, 1)?;
+                check(c.call(pin, &[m.0, h.0])[0] == 0, "dma_pin failed")?;
+                c.close(h)?;
+            }
+            let (more, _) = make_cleaned(c, 1)?;
+            c.fails(pin, &[m.0, more.0], Error::LimitReached)?;
+            c.close(more)?;
+            cleanup::drain();
+            check(
+                memory::in_use() == objects + abi::DMA_PINS_MAX as usize,
+                "a pinned object went",
+            )?;
+            c.succeeds(unpin, &[m.0, abi::DMA_UNPIN_ALL], &[])?;
+            cleanup::drain();
+            check(memory::in_use() == objects, "an object stayed after unpin")?;
+        }
+        c.close(m)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// A pin holder whose one handle went to another process ends with that
+/// process: its pins go, and its place returns to the process that made it.
+pub fn a_pin_holder_given_away_ends_with_its_receiver(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (devices, objects) = (crate::msi::in_use(), memory::in_use());
+        let sent = arch::its::stats().2;
+        let m = make_holder(c)?;
+        let (h, _) = make_cleaned(c, 2)?;
+        let pinned = c.call(Call::DmaPin.number(), &[m.0, h.0]);
+        c.close(h)?;
+        let p = process::create_root(QUOTA, 8, CEILING).map_err(|_| "no process")?;
+        // SAFETY: the caller's process is the test's.
+        let device = unsafe { c.process.as_ref() }.lookup(m, Rights::NONE, Object::msi);
+        let given = device.map_err(|_| "no device").and_then(|device| {
+            process::insert_handle(p, Object::Msi(device), abi::OWNER_RIGHTS)
+                .map_err(|_| "the handle did not go in")
+        });
+        c.close(m)?;
+        cleanup::drain();
+        let lives = crate::msi::in_use() == devices + 1 && memory::in_use() == objects + 1;
+        end_process(p);
+        given?;
+        check(pinned[0] == 0 && lives, "the given holder did not live")?;
+        check(
+            crate::msi::in_use() == devices && memory::in_use() == objects,
+            "the holder outlived its receiver",
+        )?;
+        check(arch::its::stats().2 == sent, "the holder reached the ITS")
+    })
+}
+
+/// The last reference of a pin queues the object no higher than the ceiling
+/// of the process that pays for it (spec 7.7, 9), though the call or the
+/// portion that drops it runs above: dma_unpin of one pin, DMA_UNPIN_ALL and
+/// the cleanup of the holder, each from level 10 with a payer of ceiling 3.
+pub fn a_pinned_object_goes_at_its_payers_level(_: &Boot) -> Result<(), &'static str> {
+    const LOW: u8 = 3;
+    const HIGH: u8 = 10;
+    with_caller(|c| {
+        let unpin = Call::DmaUnpin.number();
+        for way in 0..3 {
+            let m = make_holder(c)?;
+            let (p, h) = object_of_another(c, LOW, 2)?;
+            let pinned = c.call(Call::DmaPin.number(), &[m.0, h.0]);
+            c.close(h)?;
+            cleanup::drain();
+            let level = match way {
+                0 | 1 => {
+                    let number = if way == 0 { 0 } else { abi::DMA_UNPIN_ALL };
+                    c.succeeds(unpin, &[m.0, number], &[])?;
+                    let level = cleanup::top();
+                    c.close(m)?;
+                    level
+                }
+                _ => {
+                    {
+                        let _section = crate::obj::lock();
+                        process::close_handle(c.process, m, HIGH)
+                            .map_err(|_| "a handle did not close")?;
+                    }
+                    cleanup::portion();
+                    cleanup::top()
+                }
+            };
+            cleanup::drain();
+            end_process(p);
+            check(pinned[0] == 0, "dma_pin failed")?;
+            check(
+                level == Some(LOW),
+                "the object was not queued at its payer's level",
+            )?;
+        }
+        Ok(())
+    })
+}
+
 /// mem_create goes in portions of memory::CREATE_PORTION pages and starts
 /// over at its `svc` when an interrupt is pending after a portion (spec
 /// 7.7): with the kernel's timer pending all along, each entry of a call

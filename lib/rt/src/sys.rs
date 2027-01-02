@@ -1150,6 +1150,16 @@ pub fn msi_create(
     Ok(returned(&x))
 }
 
+/// msi_create of a pin holder (abi::MSI_NO_REQUESTER) through `resource`, a
+/// system resource with DEVICE: an MSI device with no events, on a machine
+/// with or without an ITS, which takes pins of objects that were cleaned at
+/// their creation (`memory_cleaned`). The handle carries abi::OWNER_RIGHTS.
+pub fn pin_holder_create(resource: &Handle<Resource>) -> Result<Handle<MsiDevice>, Error> {
+    let args = [resource.raw().0, abi::MSI_NO_REQUESTER, 0];
+    let x = call::<{ Call::MsiCreate.number() }>(&args)?;
+    Ok(returned(&x))
+}
+
 /// debug_attach through a process handle with DEBUG: a debug session on the
 /// process, with its notification on `channel` (NOTIFY) at `priority`. The
 /// process goes on running until `debug_stop`.
@@ -1318,6 +1328,8 @@ pub fn irq_bind_event(
 /// object (MAP_READ), so its frames stay out of the allocator as long as the device
 /// lives or until `dma_unpin`, whatever becomes of the handles and mappings of the
 /// object (spec 9). Returns the number of the pin, below abi::DMA_PINS_MAX.
+/// The kernel does not check that the device only reads: a driver whose device
+/// writes to the object checks MAP_WRITE on the handle it pins.
 pub fn dma_pin(device: &Handle<MsiDevice>, memory: &Handle<Memory>) -> Result<u32, Error> {
     let x = call::<{ Call::DmaPin.number() }>(&[device.raw().0, memory.raw().0])?;
     Ok(x[1] as u32)

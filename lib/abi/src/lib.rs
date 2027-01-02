@@ -355,6 +355,13 @@ pub const MEM_LAZY: u64 = 1 << 2;
 /// carries `DMA_MEMORY_RIGHTS`: no MAP_EXEC.
 pub const MEM_CLEANED: u64 = 1 << 3;
 
+/// x1 of `msi_create` for a device with no events, which holds pins alone
+/// (x2 is 0): it needs no `msi-map` and no ITS, and `dma_pin` takes through
+/// it only an object that `object_info` MEMORY tells as MEMORY_CLEANED.
+/// `object_info` MSI_DEVICE gives it back as the device's requester (kernel
+/// decision of 2027-01-02).
+pub const MSI_NO_REQUESTER: u64 = u64::MAX;
+
 /// Pins of memory objects an MSI device holds at most (`dma_pin`).
 pub const DMA_PINS_MAX: u64 = 16;
 
