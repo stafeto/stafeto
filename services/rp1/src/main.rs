@@ -207,6 +207,13 @@ impl Stay {
             rt::println!("rp1: probe: ending");
             sys::process_exit(PROBE_END);
         }
+        #[cfg(feature = "probe-mute")]
+        if now - self.began >= HOLD_NS {
+            rt::println!("rp1: probe: going silent");
+            loop {
+                let _ = rt::sys::yield_now();
+            }
+        }
         #[cfg(feature = "probe-hold-cpu")]
         if now - self.began >= HOLD_NS {
             rt::println!("rp1: probe: holding the CPU");
@@ -235,7 +242,7 @@ impl Stay {
             now + LOOK_NS
         } else if cfg!(feature = "probe-rp1-cycle") {
             self.began + CYCLE_NS
-        } else if cfg!(feature = "probe-hold-cpu") {
+        } else if cfg!(any(feature = "probe-hold-cpu", feature = "probe-mute")) {
             self.began + HOLD_NS
         } else {
             return;

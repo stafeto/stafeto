@@ -202,7 +202,7 @@ mod tests {
             "init: services started",
             STALL,
             "init: runaway silent service at 3787.498 ms, expiry 0.025 ms late",
-            "init: runaway went silent, killed from level 36, not restarted",
+            "init: runaway went silent, kill asked from level 36, not restarted",
             OVER,
         ]
         .map(str::to_owned)
@@ -219,7 +219,7 @@ mod tests {
         let mut lines = good();
         lines.insert(
             2,
-            "init: one went silent, killed from level 41, not restarted".to_owned(),
+            "init: one went silent, kill asked from level 41, not restarted".to_owned(),
         );
         assert!(verdict(&lines, 1).unwrap_err().contains("healthy"));
         let mut lines = good();

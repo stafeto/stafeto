@@ -584,7 +584,8 @@ fn quiet(thread: NonNull<Thread>, epoch: u64, limit: u64) {
     }
     assert!(
         clock::now() < limit,
-        "a CPU did not reach a quiescent point"
+        "CPU {} did not reach a quiescent point",
+        crate::qsbr::laggard(epoch)
     );
     crate::qsbr::kick(epoch);
     restart(thread);
