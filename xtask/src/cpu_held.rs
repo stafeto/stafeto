@@ -44,7 +44,7 @@ const AFTER_OBJ: Duration = Duration::from_secs(12);
 const IN_FLIGHT: usize = 4;
 
 /// The images of the cases; they have the files of the board's image (`rootfs::twin`).
-pub const IMAGES: [&str; 11] = [
+pub const IMAGES: [&str; 13] = [
     "boot-cpu-held-driver.img",
     "boot-cpu-held-worker.img",
     "boot-cpu-held-shared.img",
@@ -56,6 +56,8 @@ pub const IMAGES: [&str; 11] = [
     "boot-cpu-held-mute.img",
     "boot-cpu-held-end-break.img",
     "boot-cpu-held-mute-break.img",
+    "boot-cpu-held-mute-stop.img",
+    "boot-cpu-held-end-stop.img",
 ];
 
 struct Case {
@@ -117,6 +119,16 @@ const END_MUTE_BROKEN: Case = Case {
     init: UNWATCHED_BROKEN,
     rp1: &["probe-stay", "probe-mute"],
 };
+const STOP_MUTE: Case = Case {
+    image: 11,
+    init: UNWATCHED_STOP,
+    rp1: &["probe-stay", "probe-mute"],
+};
+const STOP_HELD: Case = Case {
+    image: 12,
+    init: UNWATCHED_STOP,
+    rp1: &["probe-stay", "probe-hold-cpu"],
+};
 const NONE_HELD: Case = Case {
     image: 5,
     init: AWAY,
@@ -125,6 +137,13 @@ const NONE_HELD: Case = Case {
 
 /// `AWAY` with no watchdog of the kernel, which would reset the machine before init's lines.
 const UNWATCHED: &[&str] = &["table-pi5", "pi5-qemu", "pi5-rp1-phy", "probe-rp1-cpu1"];
+const UNWATCHED_STOP: &[&str] = &[
+    "table-pi5",
+    "pi5-qemu",
+    "pi5-rp1-phy",
+    "probe-rp1-cpu1",
+    "probe-stop-at-kill",
+];
 const UNWATCHED_BROKEN: &[&str] = &[
     "table-pi5",
     "pi5-qemu",
@@ -138,6 +157,9 @@ const AFTER_KILL: Duration = Duration::from_secs(10);
 const KILL_ASKED: &str = "init: rp1 went silent, kill asked";
 const NOT_ENDED: &str = "init: rp1 has not ended, not restarted until it does";
 const ENDED: &str = "init: rp1 ended ";
+const STOPPED: &str = "init: stopped in ";
+/// The stop of the whole system takes at most 30 s, and a little more on a busy host.
+const STOPS: Duration = Duration::from_secs(60);
 const STARTS: &str = "rp1: service starts";
 
 /// A driver held for ever: init asks for its end, says that it has not ended, and starts
@@ -179,6 +201,25 @@ fn end_comes(case: &Case, build_only: bool) -> Result<(), String> {
     let line = lines.iter().find(|l| l.contains(ENDED));
     println!(
         "cpu-held: the silent driver was started again; {}",
+        line.map_or("", String::as_str)
+    );
+    Ok(())
+}
+
+/// A stop of the system that begins while a killed service is not yet torn down ends: with a
+/// driver that ends after its kill, and with one held for ever.
+fn stop_ends(case: &Case, build_only: bool) -> Result<(), String> {
+    let Some(mut run) = start(case, Variant::HoldCpuProbe, 2, build_only)? else {
+        return Ok(());
+    };
+    let asked = run.expect_line(KILL_ASKED, |l| l.contains(KILL_ASKED), FOUND_SILENT);
+    let stopped = run.expect_line(STOPPED, |l| l.contains(STOPPED), STOPS);
+    let lines = run.stop().lines;
+    asked?;
+    stopped?;
+    let line = lines.iter().find(|l| l.contains(STOPPED));
+    println!(
+        "cpu-held: the stop over a killed driver ended; {}",
         line.map_or("", String::as_str)
     );
     Ok(())
@@ -348,7 +389,9 @@ pub fn probes(build_only: bool) -> Result<(), String> {
     holds_obj(build_only)?;
     healthy(held, build_only)?;
     end_never_comes(&END_HELD, build_only)?;
-    end_comes(&END_MUTE, build_only)
+    end_comes(&END_MUTE, build_only)?;
+    stop_ends(&STOP_MUTE, build_only)?;
+    stop_ends(&STOP_HELD, build_only)
 }
 
 /// The probes of the breaks: each row has to fail on the kernel with its break.

@@ -2610,6 +2610,9 @@ impl Init {
         let lived = now().saturating_sub(instance.started);
         let what = format_args!("went silent, kill asked from level {level}");
         self.failed(place, Some(instance), lived, what, Work::Kill);
+        if cfg!(feature = "probe-stop-at-kill") && record.name == "rp1" && self.stopping.is_none() {
+            self.begin_stop(proto_init::SHUTDOWN_OFF);
+        }
     }
 
     /// Before the kill of a silent service: a line of init's clock, the late expiry and what the
