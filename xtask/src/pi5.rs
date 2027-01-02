@@ -1810,7 +1810,11 @@ fn stop_probes(breaks: bool) -> Result<(), String> {
                 )?;
                 let _ = run.expect("no such line", std::time::Duration::from_secs(30));
             } else {
-                run.expect("init: stopped in ", std::time::Duration::from_secs(150))?;
+                run.expect_line(
+                    "the time of init's stop",
+                    |l| said_ms(l, "init: stopped in ").is_some(),
+                    std::time::Duration::from_secs(150),
+                )?;
             }
             Ok::<(), String>(())
         })();
@@ -2030,7 +2034,11 @@ pub fn feed(args: &[String]) -> Result<(), String> {
             run.expect("# ", BOOT_TIMEOUT)?;
             run.send("touch /run/reboot")?;
             if ends {
-                run.expect("init: stopped in ", std::time::Duration::from_secs(90))?;
+                run.expect_line(
+                    "the time of init's stop",
+                    |l| said_ms(l, "init: stopped in ").is_some(),
+                    std::time::Duration::from_secs(90),
+                )?;
             } else {
                 run.expect("init: the planted hang", std::time::Duration::from_secs(60))?;
                 let _ = run.expect("no such line", std::time::Duration::from_secs(30));
