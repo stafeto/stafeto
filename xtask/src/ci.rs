@@ -41,7 +41,7 @@ pub mod shares;
 pub mod weights;
 
 /// Groups of the guest probes, balanced by expected time.
-const GUEST_GROUPS: usize = 7;
+const GUEST_GROUPS: usize = 8;
 const NET_GROUPS: usize = 2;
 /// Whether a probe is one of the long boots of a cold walk, which have the group `layer-walk`.
 fn is_walk(name: &str) -> bool {
