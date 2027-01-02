@@ -65,6 +65,7 @@ posix-data-probe | blr | 1 | posix_path::shorten | path callback
 posix-data-probe | blr | 2 | posix_sync::futex_wait | wait or wake hook
 posix-data-probe | blr | 1 | posix_sync::park | wait or wake hook
 posix-data-probe | blr | 2 | posix_sync::futex_wake | wait or wake hook
+posix-data-probe | br | 1 | stafeto_deferred_deliver | signal delivery hook
 posix-data-probe | br | 1 | posix_sync::leave | local dispatch or tail transfer
 posix-data-probe | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
 posix-data-probe | blr | 3 | relibc::pthread::exit_current_thread | thread teardown hook, the destructors inlined
@@ -154,6 +155,7 @@ libc.so | blr | 1 | posix_path::shorten | path callback
 libc.so | blr | 2 | posix_sync::futex_wait | wait or wake hook
 libc.so | blr | 1 | posix_sync::park | wait or wake hook
 libc.so | blr | 2 | posix_sync::futex_wake | wait or wake hook
+libc.so | br | 1 | posix_sync::deliver_deferred | signal delivery hook
 libc.so | br | 1 | posix_sync::leave | local dispatch or tail transfer
 libc.so | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
 libc.so | blr | 3 | relibc::pthread::exit_current_thread | thread teardown hook, the destructors inlined
