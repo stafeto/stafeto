@@ -91,6 +91,7 @@ pub(crate) fn open(
         descriptor_flags,
     } = options;
     let owner = OwnerToken::new(crate::relibc::open_owner()?).map_err(|_| EIO)?;
+    let _in_flight = crate::relibc::OpenInFlight::enter();
     // The record stands for one job of the session: a place of the table of
     // sixteen is taken first, and waited for when none is free.
     let here = crate::change::frame();
@@ -305,6 +306,19 @@ pub(crate) fn end_own(owner: u64) {
     let Ok(token_owner) = OwnerToken::new(owner) else {
         return;
     };
+    // A thread that leaves with its entries deferred and a request for an entry
+    // pending would have every pause and send interrupted at once: the entries
+    // are masked around the tries, as in the return of held signals.
+    let was_masked = rt::upcall::mask().unwrap_or(true);
+    end_own_tries(owner, token_owner);
+    if !was_masked {
+        // SAFETY: the entries were open when the call began; with a deferral
+        // held a pending request enters when it ends.
+        let _ = unsafe { rt::upcall::enable() };
+    }
+}
+
+fn end_own_tries(owner: u64, token_owner: OwnerToken) {
     // The records of the thread, known once they lost their owner.
     let mut detached = None;
     for _ in 0..END_TRIES {
