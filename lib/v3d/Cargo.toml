@@ -45,5 +45,7 @@ break-held-reports-done = []
 break-pool-drop-early = []
 # The SMS reset at a change of program is left out.
 break-no-sms-reset = []
+# The used time of a session whose hold ended stays where the hold left it.
+break-release-unraised = []
 
 [dependencies]

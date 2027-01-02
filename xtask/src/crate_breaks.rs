@@ -1050,6 +1050,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "model_tests::a_write_that_comes_after_the_change_of_program_is_gone_with_the_sms_reset",
         "a late write of A landed in B",
     ),
+    (
+        "v3d/break-release-unraised",
+        "model_tests::a_user_released_from_a_hold_takes_turns_with_the_others",
+        "the released user took every turn",
+    ),
 ];
 
 /// The rows of the crates `named`, or every row. A name with no row is an error.

@@ -176,6 +176,10 @@ pub(crate) struct Queue {
     users: [Option<User>; USERS],
     next_id: u64,
     last: Option<usize>,
+    /// The sessions whose jobs the last [`Queue::release`] saw held.
+    held: [bool; SESSIONS],
+    /// The used time of the session that ran last, as it stood when its job was taken.
+    ran_us: u64,
 }
 
 impl Queue {
@@ -263,6 +267,35 @@ impl Queue {
             .min()
     }
 
+    /// Notes the sessions that are held, and brings the used time of one whose hold has ended
+    /// up to the least of the others: its time stood still while theirs grew, and without this
+    /// it would win every turn until it had caught up.
+    pub fn release(&mut self, now: u64) {
+        let mut released = [false; SESSIONS];
+        for (i, s) in self.sessions.iter().enumerate() {
+            let held = s.as_ref().is_some_and(|s| self.is_held(s, now));
+            released[i] = self.held[i] && !held && s.is_some();
+            self.held[i] = held;
+        }
+        let floor = self
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !released[i] && !self.held[i])
+            .filter_map(|(_, s)| s.as_ref().filter(|s| s.waiting()))
+            .map(|s| s.used_us)
+            .min()
+            .unwrap_or(self.ran_us);
+        if cfg!(feature = "break-release-unraised") {
+            return;
+        }
+        for (s, released) in self.sessions.iter_mut().zip(released) {
+            if let Some(s) = s.as_mut().filter(|_| released) {
+                s.used_us = s.used_us.max(floor);
+            }
+        }
+    }
+
     fn least_used(&self, now: u64) -> Option<u64> {
         self.sessions
             .iter()
@@ -348,6 +381,7 @@ impl Queue {
     /// The job of session `slot` that [`Queue::peek`] named has started.
     pub fn take(&mut self, slot: usize) {
         if let Some(session) = self.sessions[slot].as_mut().filter(|s| s.waiting()) {
+            self.ran_us = session.used_us;
             session.pop();
             self.last = Some(slot);
         }

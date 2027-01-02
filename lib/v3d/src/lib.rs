@@ -99,6 +99,7 @@ pub struct Driver<B: Bus + Init + Overflow> {
     resets: [Option<u64>; RESETS_PER_MINUTE],
     failed_starts: u32,
     sms_reset_at_switch: bool,
+    sms_reset_after_compositor: bool,
     /// A reset inside [`Driver::released`] that the next step reports.
     unreported: Option<Fault>,
     dead: bool,
@@ -121,6 +122,7 @@ impl<B: Bus + Init + Overflow> Driver<B> {
             resets: [None; RESETS_PER_MINUTE],
             failed_starts: 0,
             sms_reset_at_switch: true,
+            sms_reset_after_compositor: true,
             unreported: None,
             dead: false,
         })
@@ -136,6 +138,24 @@ impl<B: Bus + Init + Overflow> Driver<B> {
     /// [`RESETS_PER_MINUTE`].
     pub fn set_sms_reset_at_switch(&mut self, on: bool) {
         self.sms_reset_at_switch = on;
+    }
+
+    /// Whether the SMS reset also follows the compositor's jobs; on at the start, until the
+    /// cost of the reset is measured. Off, the trusted compositor leaves with the cleaning job
+    /// alone, which takes away half the resets of a desktop.
+    pub fn set_sms_reset_after_compositor(&mut self, on: bool) {
+        self.sms_reset_after_compositor = on;
+    }
+
+    /// Whether the program that ran last is the compositor.
+    fn compositor_leaves(&self) -> bool {
+        self.engine.dirty().is_some_and(|last| {
+            self.queue
+                .sessions
+                .iter()
+                .flatten()
+                .any(|s| s.program.id == last.id && s.compositor)
+        })
     }
 
     pub fn bus(&self) -> &B {
@@ -304,6 +324,7 @@ impl<B: Bus + Init + Overflow> Driver<B> {
 
     fn begin(&mut self) -> Step {
         let now = self.now();
+        self.queue.release(now);
         let Some((session, job)) = self.queue.peek(now) else {
             return match self.queue.held_wake(now) {
                 Some(until_us) => self.rest(Step::Sleep { until_us }),
@@ -368,6 +389,7 @@ impl<B: Bus + Init + Overflow> Driver<B> {
             Ok(true) => {
                 if !check
                     && self.sms_reset_at_switch
+                    && (self.sms_reset_after_compositor || !self.compositor_leaves())
                     && !cfg!(feature = "break-no-sms-reset")
                     && let Err(fault) = self.engine.reset_at_switch()
                 {

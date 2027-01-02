@@ -194,6 +194,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "v3d/break-held-reports-done",
     "v3d/break-pool-drop-early",
     "v3d/break-no-sms-reset",
+    "v3d/break-release-unraised",
     "netd/break-idle-no-fence",
     "netd/break-net-clone-share",
     "netd/break-net-bind-vouch",

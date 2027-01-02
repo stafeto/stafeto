@@ -1505,6 +1505,69 @@ fn the_jobs_of_a_held_user_wait_and_none_is_told_as_over() {
 }
 
 #[test]
+fn a_user_released_from_a_hold_takes_turns_with_the_others() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open_as(7, false), r.open_as(8, false));
+    for _ in 0..2 {
+        r.bin(a, overflowing(1)).unwrap();
+        r.drain();
+    }
+    for _ in 0..3 {
+        r.render(a, good(&[1])).unwrap();
+    }
+    // B runs on while A is held, and its used time grows past that of A.
+    for n in 1..=30 {
+        r.render(b, good(&[2; 500])).unwrap();
+        for _ in 0..10_000 {
+            if r.d.state(b).unwrap().completed == n {
+                break;
+            }
+            if r.step() == Step::Running {
+                r.m().pause_us(10);
+            }
+        }
+        assert_eq!(r.d.state(b).unwrap().completed, n);
+    }
+    r.m().pause_us(FAULT_WINDOW_US as u32);
+    for _ in 0..3 {
+        r.render(b, good(&[3])).unwrap();
+    }
+    for _ in 0..10_000 {
+        if r.d.state(b).unwrap().completed > 30 {
+            break;
+        }
+        if r.step() == Step::Running {
+            r.m().pause_us(10);
+        }
+    }
+    let (a, b) = (r.d.state(a).unwrap(), r.d.state(b).unwrap());
+    assert!(b.completed > 30);
+    // Two of A are the jobs that ran out of memory.
+    assert!(a.completed <= 3, "the released user took every turn");
+    r.drain();
+    r.check();
+}
+
+#[test]
+fn the_compositor_may_leave_without_the_sms_reset() {
+    for on in [true, false] {
+        let mut r = Rig::shipping(Model::new(1));
+        r.d.set_sms_reset_after_compositor(on);
+        let (a, c) = (r.open(false), r.open(true));
+        let before = r.sms_resets();
+        for _ in 0..4 {
+            r.render(a, good(&[1])).unwrap();
+            r.drain();
+            r.render(c, good(&[2])).unwrap();
+            r.drain();
+        }
+        // A leaves four times, the compositor three.
+        assert_eq!(r.sms_resets() - before, if on { 7 } else { 4 }, "on {on}");
+        r.check();
+    }
+}
+
+#[test]
 fn a_dropped_pool_is_out_of_reach_before_its_pin_goes() {
     let mut r = Rig::new();
     let (a, b) = (r.open(false), r.open(false));
