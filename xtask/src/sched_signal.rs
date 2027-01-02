@@ -57,6 +57,8 @@ pub(crate) const NO_EXIT_HOOK_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-attach-no-exit-hook"]);
 pub(crate) const HOOK_SWAP_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-exit-hook-swap"]);
+pub(crate) const LAST_OWNER_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-last-detaches-owner"]);
 
 pub(crate) const JUMP_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-jump-leaves-every-handler"]);
@@ -70,7 +72,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 16] = [
+const BREAKS: [Break; 17] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -208,6 +210,13 @@ const BREAKS: [Break; 16] = [
         image: "boot-sched-signal-jump.img",
         programs: &JUMP_PROGRAMS,
         caught: &["handler-jump"],
+    },
+    Break {
+        name: "break-last-detaches-owner",
+        image: "boot-sched-signal-last-owner.img",
+        programs: &LAST_OWNER_PROGRAMS,
+        cpus: 1,
+        caught: &["past-atexit-end", "past-atexit-exit"],
     },
 ];
 

@@ -316,6 +316,9 @@ router-claim-hook = []
 leaving-hook = []
 # The same command: a long jump takes off the handler it stays inside.
 break-jump-leaves-every-handler = []
+# Deliberate break (`cargo xtask sched-recipe signal breaks`): the last thread of the process gives
+# up its owner of opens before the handlers of exit(0) run.
+break-last-detaches-owner = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

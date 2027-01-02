@@ -53,3 +53,5 @@ break-attach-no-exit-hook = ["posix-abi/break-attach-no-exit-hook"]
 break-exit-hook-swap = ["rt/break-exit-hook-swap"]
 # The same command: posix-abi/break-jump-leaves-every-handler.
 break-jump-leaves-every-handler = ["posix-abi/break-jump-leaves-every-handler"]
+# The same command: posix-abi/break-last-detaches-owner.
+break-last-detaches-owner = ["posix-abi/break-last-detaches-owner"]
