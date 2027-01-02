@@ -651,29 +651,36 @@ static int t_c_alarm(void) {
     return 0;
 }
 
+/* The places of the timers of users other than root, 32 in each process. */
+#define ORDINARY_HOLDERS 5
+
 static int t_c_alarm_full_table(void) {
     int fds[2];
     if (pipe(fds)) return 1;
-    pid_t kids[6];
+    pid_t kids[ORDINARY_HOLDERS];
     struct sigevent e = t_event(SIGUSR1, 1);
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < ORDINARY_HOLDERS; i++) {
         kids[i] = fork();
         if (kids[i] < 0) return 2;
         if (kids[i] == 0) {
             timer_t t;
             for (int n = 0; n < 32; n++)
-                if (timer_create(CLOCK_MONOTONIC, &e, &t)) _exit(10);
+                if (timer_create(CLOCK_MONOTONIC, &e, &t)) {
+                    /* The parent is told, so that it does not wait forever. */
+                    (void)!write(fds[1], "e", 1);
+                    _exit(10);
+                }
             if (write(fds[1], "f", 1) != 1) _exit(11);
             sleep(60);
             _exit(0);
         }
     }
     char c;
-    for (int i = 0; i < 6; i++)
-        if (read(fds[0], &c, 1) != 1) return 3;
+    for (int i = 0; i < ORDINARY_HOLDERS; i++)
+        if (read(fds[0], &c, 1) != 1 || c != 'f') return 3;
     int result = 0;
     timer_t extra;
-    /* The table of 192 places is full ... */
+    /* The 160 places of these users are full ... */
     if (timer_create(CLOCK_MONOTONIC, &e, &extra) != -1 || errno != EAGAIN) result = 4;
     /* ... and the alarm of this process has a place of its own. */
     struct sigaction sa;
@@ -685,7 +692,7 @@ static int t_c_alarm_full_table(void) {
     if (!result) alarm(1);
     for (int i = 0; !result && !t_got && i < 5; i++) sleep(1);
     if (!result && t_got != 1) result = 6;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < ORDINARY_HOLDERS; i++) {
         kill(kids[i], SIGKILL);
         waitpid(kids[i], NULL, 0);
     }
