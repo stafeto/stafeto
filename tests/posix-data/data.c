@@ -4784,10 +4784,14 @@ static volatile int stuck_stop;
 /* The reader is past the first part of the file, with the rest of it to ask for. */
 static volatile int stuck_reading;
 
+/* Several threads read for `stuck-lend`: while one copies what it read, another has its request with the
+ * service, so that a job waits beside the loop wherever the loop starts. */
+enum { STUCK_READERS = 3 };
+
 /* Reads the file over and over, as an ordinary thread. */
-static void *reads_ordinary(void *unused) {
-    (void)unused;
-    static unsigned char buf[65536];
+static void *reads_ordinary(void *number) {
+    static unsigned char bufs[STUCK_READERS][65536];
+    unsigned char *buf = bufs[(long)number];
     while (!stuck_stop) {
         int fd = open("/data/big", O_RDONLY);
         if (fd < 0) return (void *)1;
@@ -4795,7 +4799,7 @@ static void *reads_ordinary(void *unused) {
         if (crash_role) stuck_reading = 1;
         unsigned long total = 0;
         ssize_t n;
-        while ((n = read(fd, buf, sizeof buf)) > 0) {
+        while ((n = read(fd, buf, sizeof bufs[0])) > 0) {
             total += (unsigned long)n;
             stuck_reading = 1;
         }
@@ -4816,9 +4820,11 @@ static void *stuck_lend_body(void *unused) {
     }
     LEND_CHECK(wait_ok(child) == 0);
     LEND_CHECK(take_fifo(20) == 0);
-    pthread_t reader;
+    pthread_t readers[STUCK_READERS];
+    int count = crash_role ? 1 : STUCK_READERS;
     if (crash_role) LEND_CHECK(open("/data/.disk-die", O_RDONLY) < 0);
-    LEND_CHECK(small_thread(&reader, reads_ordinary, NULL) == 0);
+    for (int i = 0; i < count; i++)
+        LEND_CHECK(small_thread(&readers[i], reads_ordinary, (void *)(long)i) == 0);
     /* The loop starts while the first reading is under way: a reader that was through with it would ask
      * the service for nothing during the loop. */
     for (int i = 0; i < 5000 && !stuck_reading; i++) pause_ms(1);
@@ -4829,11 +4835,12 @@ static void *stuck_lend_body(void *unused) {
     while (monotonic_ms() < end) {
     }
     LEND_CHECK(take_fifo(20) == 0);
-    /* The reader has its stack, its file and the pages of its cache. */
+    /* Each reader has its stack, its file and the pages of its cache. */
     memory_line();
     stuck_stop = 1;
     void *bad = NULL;
-    LEND_CHECK(pthread_join(reader, &bad) == 0 && bad == NULL && stuck_reads > 0);
+    for (int i = 0; i < count; i++) LEND_CHECK(pthread_join(readers[i], &bad) == 0 && bad == NULL);
+    LEND_CHECK(stuck_reads > 0);
     printf("posix-data: %s passed, %d reads\n", crash_role ? "crash-lend" : "stuck-lend", stuck_reads);
     return NULL;
 }
