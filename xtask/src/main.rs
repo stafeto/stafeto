@@ -2693,6 +2693,7 @@ enum Variant {
     HoldCpuNoProgress,
     HoldCpuNoAsk,
     HoldCpuPsciHangs,
+    Pi5HoldCpu,
     /// The reader of the queue of commands steps over a position not yet
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
@@ -3214,7 +3215,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 265] = [
+    const ALL: [Variant; 266] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3244,6 +3245,7 @@ impl Variant {
         Variant::HoldCpuNoProgress,
         Variant::HoldCpuNoAsk,
         Variant::HoldCpuPsciHangs,
+        Variant::Pi5HoldCpu,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
         Variant::TestFpSwitchSkipped,
@@ -3517,6 +3519,7 @@ impl Variant {
             Variant::HoldCpuNoProgress => Some("hold-cpu-probe,break-watchdog-no-progress"),
             Variant::HoldCpuNoAsk => Some("hold-cpu-probe,break-watchdog-no-ask"),
             Variant::HoldCpuPsciHangs => Some("hold-cpu-probe,break-psci-reset-hangs"),
+            Variant::Pi5HoldCpu => Some("stop-reset,rp1-usb-window,hold-cpu-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
             Variant::TestFpSwitchSkipped => Some("ktest,break-fp-switch-skipped"),
@@ -3784,6 +3787,7 @@ impl Variant {
             Variant::HoldCpuNoProgress => "stafeto-hold-cpu-no-progress",
             Variant::HoldCpuNoAsk => "stafeto-hold-cpu-no-ask",
             Variant::HoldCpuPsciHangs => "stafeto-hold-cpu-psci",
+            Variant::Pi5HoldCpu => "stafeto-pi5-hold-cpu",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
             Variant::TestFpSwitchSkipped => "stafeto-ktest-fp-switch-skipped",

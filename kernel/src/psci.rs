@@ -72,10 +72,26 @@ pub fn system_off() -> ! {
     }
 }
 
-/// The planted fault `break-psci-reset-hangs`: the call that resets never comes back.
+/// Set by the probe of a board whose command line asks for a reset call that sticks.
+#[cfg(feature = "hold-cpu-probe")]
+static STUCK: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "hold-cpu-probe")]
+pub fn stick() {
+    STUCK.store(true, Ordering::Relaxed);
+}
+
+/// The planted fault `break-psci-reset-hangs`, and the same asked at run time
+/// (`stick`): the call that resets never comes back.
 fn stuck_call() {
-    while cfg!(feature = "break-psci-reset-hangs") {
-        core::hint::spin_loop();
+    #[cfg(feature = "hold-cpu-probe")]
+    let asked = STUCK.load(Ordering::Relaxed);
+    #[cfg(not(feature = "hold-cpu-probe"))]
+    let asked = false;
+    if cfg!(feature = "break-psci-reset-hangs") || asked {
+        loop {
+            core::hint::spin_loop();
+        }
     }
 }
 
