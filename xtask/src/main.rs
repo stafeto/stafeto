@@ -1053,6 +1053,12 @@ const RELIBC_PROGRAMS: [ImageProgram; 7] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// The same with an open whose errno a helper replaces (`relibc-hello break`).
+const RELIBC_OPEN_BREAK_PROGRAMS: [ImageProgram; 7] = {
+    let mut programs = RELIBC_PROGRAMS;
+    programs[4].3 = &["break-open-cancel-errno"];
+    programs
+};
 /// The probe of POSIX processes (5b) and the services it needs, the loader
 /// and BusyBox with its applets, which the table of files names (5c): the
 /// probe's children are files of it.
@@ -5113,7 +5119,8 @@ fn main() {
         Some("relibc-hello") => match &args[1..] {
             [] => relibc_hello_probe(),
             [smp] if smp == "smp" => qemu::on_cpus(SMP_CPUS, relibc_hello_probe),
-            _ => Err("usage: relibc-hello [smp]".to_owned()),
+            [how] if how == "break" => relibc_hello_break(),
+            _ => Err("usage: relibc-hello [smp | break]".to_owned()),
         },
         Some("posix-files") if args.len() > 1 => libc_test::run_suite(&args[1..], true),
         Some("posix-files") => posix_files_probe(),
@@ -9912,6 +9919,7 @@ fn relibc_hello_probe() -> Result<(), String> {
         "relibc-hello: memory streams: short write ENOSPC, seek EINVAL, no descriptor",
         "relibc-hello: long transfers, O_SYNC, aio on threads",
         "relibc-hello: timers with a function in a thread",
+        "relibc-hello: opens beside ending threads keep their errno",
         &format!(
             "relibc-hello: cpus conf={0} online={0} mask={0} on=1",
             qemu::cpus()
@@ -9935,6 +9943,31 @@ fn relibc_hello_probe() -> Result<(), String> {
         "end_badly: hello.c:566: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
+    Ok(())
+}
+
+/// `cargo xtask relibc-hello break`: with the errno of a helper taken for the result of an open
+/// (`break-open-cancel-errno`), an open of a missing file beside ending threads answers another
+/// error than ENOENT, and the program ends at that row.
+fn relibc_hello_break() -> Result<(), String> {
+    relibc()?;
+    let kernel = probe_kernel(&RELIBC_OPEN_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-relibc-open.img",
+        &RELIBC_OPEN_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let ended = run.expect_seen(
+        "init: relibc-hello ended: exit code 58, not restarted",
+        BOOT_TIMEOUT,
+    );
+    let outcome = run.stop();
+    ended?;
+    qemu::expect_marker(&outcome, "relibc-hello: opens beside ending threads: ")?;
+    println!("relibc-hello break: caught");
     Ok(())
 }
 
@@ -16385,6 +16418,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-control-steps", posix_tty_control_steps),
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
+        job("relibc-hello break", relibc_hello_break),
         job("core-probe", core_probe),
         job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),

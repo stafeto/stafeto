@@ -51,3 +51,5 @@ break-router-cpu = ["posix-abi/break-router-cpu"]
 break-attach-no-exit-hook = ["posix-abi/break-attach-no-exit-hook"]
 # The same command: rt/break-exit-hook-swap.
 break-exit-hook-swap = ["rt/break-exit-hook-swap"]
+# The same command: posix-abi/break-jump-leaves-every-handler.
+break-jump-leaves-every-handler = ["posix-abi/break-jump-leaves-every-handler"]

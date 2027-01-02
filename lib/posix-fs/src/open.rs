@@ -375,6 +375,17 @@ impl PosixFs {
         self.descriptors.begin_cancel(claim).map_err(FsError::from)
     }
 
+    /// `begin_open_cancel` of an open that failed with `errno`, which stays its result.
+    pub fn begin_failed_open_cancel(
+        &mut self,
+        claim: ClaimToken,
+        errno: i32,
+    ) -> Result<OpenSnapshot<Recovery>, FsError> {
+        self.descriptors
+            .begin_failed_cancel(claim, errno)
+            .map_err(FsError::from)
+    }
+
     /// A canonical backend Cancel has already consumed this snapshot's ownership.
     pub fn finish_open_cancel(
         &mut self,

@@ -1988,6 +1988,58 @@ static void past_open_body(void) {
     pthread_exit(NULL);
 }
 
+extern void recipe_note_handlers(void);
+extern _Bool recipe_in_handler(void);
+
+static sigjmp_buf out_of_handler;
+static volatile int stayed;
+
+__attribute__((noinline)) static void jump_to(sigjmp_buf *here) { siglongjmp(*here, 1); }
+
+/* A jump that stays inside the handler, then one that leaves it. */
+static void jumping_handler(int signal) {
+    sigjmp_buf inside;
+    (void)signal;
+    if (sigsetjmp(inside, 0) == 0) jump_to(&inside);
+    stayed = recipe_in_handler();
+    jump_to(&out_of_handler);
+}
+
+static void jumping_siginfo(int signal, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    jumping_handler(signal);
+}
+
+/* The layer's note of a handler (handlers::active) stays through a siglongjmp inside the handler
+ * and goes with the one that leaves it, for both shapes of handler. */
+static int handler_jump_row(void) {
+    recipe_note_handlers();
+    for (int with_info = 0; with_info < 2; with_info++) {
+        struct sigaction action = {0};
+        if (with_info) {
+            action.sa_sigaction = jumping_siginfo;
+            action.sa_flags = SA_SIGINFO;
+        } else {
+            action.sa_handler = jumping_handler;
+        }
+        CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+        stayed = -1;
+        CHECK(!recipe_in_handler());
+        if (sigsetjmp(out_of_handler, 1) == 0) {
+            raise(SIGUSR1);
+            printf("signal: handler-jump: the handler returned\n");
+            return 1;
+        }
+        if (stayed != 1 || recipe_in_handler()) {
+            printf("signal: handler-jump: noted %d after the jump inside, %d after the one out\n",
+                   stayed, recipe_in_handler());
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int run(const char *row) {
     if (strcmp(row, "held-fork") == 0) return held_fork_row(row, SIGRTMIN, 0);
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
@@ -2010,6 +2062,7 @@ static int run(const char *row) {
     if (strcmp(row, "longjmp") == 0) return longjmp_row();
     if (strcmp(row, "cancel") == 0) return cancel_row();
     if (strcmp(row, "polled") == 0) return polled_row();
+    if (strcmp(row, "handler-jump") == 0) return handler_jump_row();
     if (strcmp(row, "worker-term") == 0) return worker_row(SIGTERM);
     if (strcmp(row, "worker-chld") == 0) return worker_row(SIGCHLD);
     for (int mode = TIMER_SIGWAIT; mode <= NANOSLEEP; mode++)
@@ -2067,7 +2120,7 @@ int signal_rows(int argc, char **argv) {
         "past-detached", "past-joinable", "past-last", "past-fork", "past-routed", "past-router",
         "past-leaving",
         "past-hook",
-        "past-open",
+        "past-open", "handler-jump",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

@@ -566,6 +566,7 @@ fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
 }
 
 /// Copy one owned sender under INFO_LOCK before a new assignment can replace it.
+#[inline(never)]
 fn taken(block: &Block, signal: i32) -> SigInfo {
     let slot = &taken_row(block)[signal as usize - 1];
     let from = slot.from.load(Ordering::Acquire);
@@ -2281,7 +2282,7 @@ pub fn probe_park_now() {
     // Waits under the deferral for a stop, 1 s at most.
     let end = rt::time::ticks_to_ns(rt::time::now()) + 1_000_000_000;
     while !rt::time::reached(end) {
-        if stopped_by_other() {
+        if stopped_by_other(own()) {
             park();
             return;
         }
@@ -2481,9 +2482,9 @@ pub(crate) fn hold_for_core(me: &Block) -> bool {
 
 /// Whether the calling thread is to park: another thread stops the
 /// process for an exec, or takes a core.
-fn stopped_by_other() -> bool {
+fn stopped_by_other(block: &Block) -> bool {
     let stopping = STOP.owner();
-    stop_barrier::must_park(stopping, own() as *const Block as usize)
+    stop_barrier::must_park(stopping, block as *const Block as usize)
 }
 
 /// Called with installed resident TLS, outside TABLE, under common Defer.
@@ -2491,7 +2492,7 @@ fn stopped_by_other() -> bool {
 pub(crate) fn native_scope_barrier(block: &Block) -> Result<(), i32> {
     stop_barrier::before_renew(
         || {
-            if stopped_by_other() {
+            if stopped_by_other(block) {
                 park();
             }
         },
@@ -2547,7 +2548,7 @@ pub(crate) fn attach() -> Result<(), i32> {
     unsafe { upcall::enable() }.map_err(|_| EIO)?;
     // A thread whose start ends while another stops the process parks
     // now: the stopper waits for it (`stop_others`).
-    if stopped_by_other() {
+    if stopped_by_other(own()) {
         park();
     }
     // The thread may be the router the service was told of before its entry
@@ -2933,8 +2934,8 @@ pub fn probe_entry_deliveries() -> u64 {
 /// request of cancellation.
 fn idle(block: &Block) -> bool {
     block.flags.load(Ordering::Relaxed) & flag::ENTRY_DEFERRED == 0
-        && !stopped_by_other()
-        && !threads::cancel::requested()
+        && !stopped_by_other(block)
+        && !threads::cancel::requested_by(&block.flags)
         && process_pending() == 0
         && thread_pending(block) & !block.mask.load(Ordering::SeqCst) == 0
 }
@@ -2968,6 +2969,22 @@ fn take(block: &Block, held: u64) -> Option<(i32, SigAction, Option<SigInfo>, u6
         if let Some(action) = action {
             return Some((signal, action, from_process, ticket));
         }
+    }
+}
+
+/// Calls a handler with the entries of the thread open, when this delivery is an entry. Always in
+/// the frame of its caller: the rows S5 of rtbench count this path to the instruction.
+#[inline(always)]
+fn call_handler(entered: bool, handler: impl FnOnce()) {
+    if entered {
+        // SAFETY: the entry of this delivery is masked, and its handler may be interrupted.
+        unsafe { upcall::enable() }.expect("nested signal entry");
+    }
+    marks::mark(4);
+    crate::handlers::call(handler);
+    marks::report();
+    if entered {
+        upcall::mask().expect("signal handler mask restoration");
     }
 }
 
@@ -3130,7 +3147,7 @@ unsafe fn deliver_signal(
     // handler or a cleanup handler may wait by address itself
     // (posix_sync::abandon). The wait goes on as woken at the end.
     let abandoned = posix_sync::abandon();
-    if stopped_by_other() {
+    if stopped_by_other(block) {
         // Keep both forms of deferral through the parking effect.
         park_entry(if entered {
             native
@@ -3294,21 +3311,13 @@ unsafe fn deliver_signal(
             let place = handler_place(action.flags, native, entered);
             // The calls of the handler are operations of their own (`posix_thread::restart`).
             let depth = posix_thread::restart::suspend(&block.flags);
-            crate::altstack::run(place, || {
-                if entered {
-                    unsafe { upcall::enable() }.expect("nested signal entry");
-                }
-                marks::mark(4);
-                let noted = crate::handlers::enter();
-                unsafe { callback(signal) };
-                if noted {
-                    crate::handlers::leave();
-                }
-                marks::report();
-                if entered {
-                    upcall::mask().expect("signal handler mask restoration");
-                }
-            });
+            let call = || unsafe { callback(signal) };
+            if place == crate::altstack::Place::Plain {
+                // The path of every signal of a thread with no alternate stack, in this frame.
+                call_handler(entered, call);
+            } else {
+                crate::altstack::run(place, || call_handler(entered, call));
+            }
             posix_thread::restart::resume(&block.flags, depth);
             preparation = Some(SignalPreparation::begin(entered));
             block.handled.fetch_add(1, Ordering::SeqCst);
@@ -3402,19 +3411,9 @@ unsafe fn with_context(
     // The calls of the handler are operations of their own (`posix_thread::restart`).
     let depth = posix_thread::restart::suspend(&block.flags);
     crate::altstack::run(place, || {
-        if entered {
-            unsafe { upcall::enable() }.expect("nested signal entry");
-        }
-        marks::mark(4);
-        let noted = crate::handlers::enter();
-        unsafe { callback(signal, &raw mut *info, (&raw mut context).cast()) };
-        if noted {
-            crate::handlers::leave();
-        }
-        marks::report();
-        if entered {
-            upcall::mask().expect("signal handler mask restoration");
-        }
+        call_handler(entered, || unsafe {
+            callback(signal, &raw mut *info, (&raw mut context).cast())
+        })
     });
     posix_thread::restart::resume(&block.flags, depth);
     *preparation = Some(SignalPreparation::begin(entered));

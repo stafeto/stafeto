@@ -258,6 +258,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/probe-hang",
     "posix-abi/break-fork-late-ask",
     "posix-crt/break-posix-aio-kind-asked",
+    "posix-crt/break-open-cancel-errno",
     "posix-abi/break-delivery-send-defers",
     "posix-abi/break-fork-lock-call",
     "posix-abi/break-proc-fchdir",
@@ -614,6 +615,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-attach-no-exit-hook",
     "posix-abi/leaving-hook",
     "rt/break-exit-hook-swap",
+    "posix-abi/break-jump-leaves-every-handler",
 ];
 
 #[cfg(test)]
