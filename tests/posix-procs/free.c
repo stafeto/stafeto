@@ -183,7 +183,7 @@ static long levels_now(void) {
 }
 
 static volatile sig_atomic_t levels_signals;
-/* The CPU of the main thread, which routes the process's signals. */
+/* The CPU of the main thread, which is that of the routing thread too. */
 static int levels_router_cpu = -1;
 
 static void levels_on_child(int signal) {
@@ -227,6 +227,18 @@ static int levels_runs(const volatile unsigned *count, long ms) {
     return __atomic_load_n(count, __ATOMIC_SEQ_CST) != before;
 }
 
+/* Whether the child's threads start to count within `ms`: the start of a
+ * process takes long beside a busy thread on CPU 0. */
+static int levels_starts(const volatile unsigned *count, long ms) {
+    unsigned before = __atomic_load_n(count, __ATOMIC_SEQ_CST);
+    long began = levels_now();
+    do {
+        levels_rest(1);
+        if (__atomic_load_n(count, __ATOMIC_SEQ_CST) != before) return 1;
+    } while (levels_now() - began < ms * 1000);
+    return 0;
+}
+
 /* The CPUs of a case: of the child's spinner, of the busy thread, and of the
  * thread that signals with the child's other threads; "-" for none. */
 struct levels_case {
@@ -235,15 +247,17 @@ struct levels_case {
 
 struct levels_seen {
     int stop, ran, cont, kill, silent;
-    long stop_us, cont_us, kill_us;
+    long stop_us, left_stop_us, cont_us, kill_us;
 };
 
 static void levels_rounds(const volatile unsigned *count, const struct levels_case *at, int spend,
                           struct levels_seen *seen) {
     memset(seen, 0, sizeof *seen);
-    /* A spinner on the router's CPU runs again once the child is continued,
-     * and the main thread, at the spinner's level, takes the SIGCHLD of the
-     * continue only when the child is gone: waitpid alone is checked then. */
+    /* The longest stop made with the budget left: in the case with a spent
+     * budget it is counted apart. */
+    long *left_stop = spend ? &seen->left_stop_us : &seen->stop_us;
+    /* With the spinner on the router's CPU the SIGCHLD of a continue does not
+     * come while the spinner runs: waitpid alone is checked then. */
     int routed_late = at->spin[0] != '-' && atoi(at->spin) == levels_router_cpu;
     for (int round = 0; round < LEVEL_ROUNDS; round++) {
         char *argv[] = {"procs-child", "levels-child", (char *)at->spin, (char *)at->home, NULL};
@@ -251,7 +265,7 @@ static void levels_rounds(const volatile unsigned *count, const struct levels_ca
         pid_t child = -1;
         int status = 0;
         int e = posix_spawn(&child, "/bin/procs-child", NULL, NULL, argv, envp);
-        if (e != 0 || !levels_runs(count, 100)) {
+        if (e != 0 || !levels_starts(count, 5000)) {
             printf("posix-procs: levels: no child, %d\n", e);
             if (e == 0) kill(child, SIGKILL);
             seen->stop = seen->ran = seen->cont = seen->kill = seen->silent = -1;
@@ -289,7 +303,7 @@ static void levels_rounds(const volatile unsigned *count, const struct levels_ca
         levels_rest(30);
         began = levels_now();
         kill(child, SIGSTOP);
-        if (!levels_report(child, &status, began, &seen->stop_us) || !WIFSTOPPED(status)) {
+        if (!levels_report(child, &status, began, left_stop) || !WIFSTOPPED(status)) {
             seen->stop++;
         } else {
             levels_spend(spend);
@@ -301,7 +315,8 @@ static void levels_rounds(const volatile unsigned *count, const struct levels_ca
                 /* With a fresh budget, so that the child runs again. */
                 levels_rest(30);
                 kill(child, SIGCONT);
-                levels_report(child, &status, levels_now(), &seen->cont_us);
+                long fresh = 0; /* This report is in no printed time. */
+                levels_report(child, &status, levels_now(), &fresh);
             } else if (!routed_late && !levels_signalled(signals, began)) {
                 seen->silent++;
             }
@@ -345,6 +360,9 @@ static void *levels_case_run(void *arg) {
         levels_rounds(count, at, spend, &seen);
         printf("posix-procs: levels: %s: times stop %ld, continue %ld, kill %ld us, budget %s\n",
                at->name, seen.stop_us, seen.cont_us, seen.kill_us, spend ? "spent" : "left");
+        if (spend)
+            printf("posix-procs: levels: %s: times stop with the budget left %ld us, "
+                   "budget spent\n", at->name, seen.left_stop_us);
         printf("posix-procs: levels: %s: budget %s: of %d rounds, lost stop %d, "
                "ran when stopped %d, lost continue %d, lost kill %d, no SIGCHLD %d\n",
                at->name, spend ? "spent" : "left", LEVEL_ROUNDS, seen.stop, seen.ran, seen.cont,
