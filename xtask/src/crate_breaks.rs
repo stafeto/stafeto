@@ -793,6 +793,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // radio-lines
     (
+        "radio-lines/break-power-early-time",
+        "tests::the_times_of_a_line_count_from_after_its_writes",
+        "the time low counts from before the writes",
+    ),
+    (
         "radio-lines/break-pin-rewrite",
         "tests::a_second_start_writes_nothing",
         "a word that did not differ was written",

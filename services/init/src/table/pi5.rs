@@ -191,8 +191,9 @@ const RADIO_AGENT: Record = Record {
         period_ns: 2_000_000_000,
         deadline_ns: 6_000_000_000,
     }),
-    priority: 30,
-    ceiling: 30,
+    // Above the programs, as every service of the image, and over the driver that calls it.
+    priority: 31,
+    ceiling: 31,
     quota: 32 * crate::PAGE,
     handle_limit: 32,
     restart: Restart::Never,

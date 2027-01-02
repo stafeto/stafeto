@@ -25,7 +25,7 @@ The pins of the UART (24 to 27) are set at the start, those of SDIO (30 to 35) a
 
 ## Lines and sessions
 
-`proto_radio` has one method, RAISE. Init marks the session by the name of the client's record: `bthci` raises `BT_ON`, `wlan` raises `WL_ON`, any other gets a refusal. The answer comes once the half answers, 150 ms after the line rose; a line stays low 10 ms at least before it rises. The line is up while the session lives and goes down when it ends. A client that restarts may be told BUSY until the end of its old session is heard, and asks again.
+`proto_radio` has one method, RAISE. Init marks the session by the name of the client's record: `bthci` raises `BT_ON`, `wlan` raises `WL_ON`, any other gets a refusal. The answer comes once the half answers, 150 ms after the line rose; a line stays low 10 ms at least before it rises. Both times count from the moment the writes are done. The line is up while the session lives and goes down when it ends. A client that restarts may be told BUSY until the end of its old session is heard, and asks again.
 
 An orderly stop of the system lowers both lines.
 
@@ -35,4 +35,4 @@ An orderly stop of the system lowers both lines.
 
 `cargo xtask radio-power` runs the service on QEMU over a model of the words (`radio_lines::model`, with the values the board's firmware leaves). `cargo xtask pi5 --radio --limit SECONDS` builds the board's image with it. A time limit is required until stafeto#1905 is closed.
 
-`cargo xtask pi5 --radio-board --limit SECONDS` builds the image of the probe of the service on the board: two clients raise and close both lines, end the service with both up, and compare the six words at every step, stopping at the first difference; nothing is written when the words differ from the firmware's. `cargo xtask radio-power board` runs the same probe on QEMU.
+`cargo xtask pi5 --radio-board --limit SECONDS` builds the image of the probe of the service on the board: two clients raise and close both lines, end the service with both up, and compare the six words at every step, stopping at the first difference; nothing is written when the words differ from the firmware's. `cargo xtask radio-power board` runs the same probe on QEMU, and once more with a failure while `wlan` is up: after any failure the probe has `wlan` close its line and prints whether both lines are low.

@@ -6450,7 +6450,8 @@ mod tests {
             Some((8, 3, 2 * crate::restart::WINDOW_NS))
         );
         // No other record names an exit code but the data file service's stuck exit, the early
-        // stop of the Pi 5's `rp1` and the pin service that finds no bank.
+        // stop of the Pi 5's `rp1`, the pin service that finds no bank and the power service of
+        // the radio chip, whose refusal a new start would repeat.
         let named: Vec<&str> = table()
             .iter()
             .filter(|r| r.broken_after.is_some())
@@ -6459,7 +6460,7 @@ mod tests {
         assert!(
             named
                 .iter()
-                .all(|n| ["layerd", "datafs", "rp1", "gpio"].contains(n)),
+                .all(|n| ["layerd", "datafs", "rp1", "gpio", "radio-power"].contains(n)),
             "{named:?}"
         );
     }

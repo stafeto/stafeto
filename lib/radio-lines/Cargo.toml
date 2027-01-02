@@ -18,6 +18,8 @@ model = []
 # The deliberate breaks of the host tests (`cargo xtask crate-breaks`).
 break-power-both = []
 break-power-kept = []
+# The time of a fall and of a rise is taken before the writes.
+break-power-early-time = []
 break-power-neighbour = []
 break-pin-rewrite = []
 

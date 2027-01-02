@@ -121,7 +121,7 @@ struct Server {
 }
 
 fn take(device: Device) -> Lines<Device> {
-    let lines = match Lines::start(device, now_ns()) {
+    let lines = match Lines::start(device) {
         Ok(lines) => lines,
         Err(fault) => refused(fault),
     };
@@ -139,11 +139,12 @@ impl Server {
         }
     }
 
-    /// Notes the time of a rise (0) or of a fall (1) of `line` for the probe.
+    /// Notes the time of a rise (0) or of a fall (1) of `line` for the probe, as the lines
+    /// count it.
     fn note(&mut self, line: Line, fall: usize) {
         #[cfg(feature = "probe")]
-        {
-            self.times[line as usize][fall] = now_ns();
+        if let Some(at) = self.lines().and_then(|lines| lines.changed(line)) {
+            self.times[line as usize][fall] = at;
         }
         #[cfg(not(feature = "probe"))]
         let _ = (line, fall);
@@ -246,14 +247,11 @@ impl Service<0> for Server {
         #[cfg(feature = "probe")]
         if r.method() == proto_radio::START {
             self.words = match core::mem::replace(&mut self.words, Words::None) {
-                Words::Held(device) => {
-                    let lines = take(device);
-                    self.times[0][1] = now_ns();
-                    self.times[1][1] = now_ns();
-                    Words::Taken(lines)
-                }
+                Words::Held(device) => Words::Taken(take(device)),
                 taken => taken,
             };
+            self.note(Line::Wlan, 1);
+            self.note(Line::Bluetooth, 1);
             return Answer::Status(Status::Ok);
         }
         #[cfg(feature = "crash")]
@@ -289,7 +287,7 @@ impl Service<0> for Server {
         let Some(lines) = self.lines() else {
             return;
         };
-        if let Err(fault) = lines.release(label, now_ns()) {
+        if let Err(fault) = lines.release(label) {
             refused(fault);
         }
         for line in [Line::Wlan, Line::Bluetooth] {
@@ -305,7 +303,7 @@ impl Service<0> for Server {
     /// The system stops in order: both lines go down.
     fn stop(&mut self) {
         if let Some(lines) = self.lines() {
-            if let Err(fault) = lines.stop(now_ns()) {
+            if let Err(fault) = lines.stop() {
                 refused(fault);
             }
             rt::println!("radio-power: stopping: both lines down");

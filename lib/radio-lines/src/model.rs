@@ -47,7 +47,9 @@ pub struct Model {
     pub lag: u32,
     lagging: u32,
     before: u32,
-    clock: u64,
+    /// The time of the timer, and what each write takes of it.
+    pub clock: u64,
+    pub write_ns: u64,
 }
 
 /// The values under Linux: our bits of the pins, and other bits as neighbours.
@@ -91,6 +93,7 @@ impl Model {
             lagging: 0,
             before: 0,
             clock: 0,
+            write_ns: 0,
         }
     }
 
@@ -140,6 +143,7 @@ impl Bus for Model {
 
     fn write(&mut self, word: Word, value: u32) {
         self.writes += 1;
+        self.clock += self.write_ns;
         let kept = match self.stuck {
             Some((stuck, bits)) if stuck == word => bits,
             _ => 0,

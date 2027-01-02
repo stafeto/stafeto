@@ -216,9 +216,8 @@ fn timed(seen: &Seen, line: usize, answered: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn steps(parent: &Handle<Channel>) -> Result<(), &'static str> {
+fn steps(parent: &Handle<Channel>, agent: &Handle<Channel>) -> Result<(), &'static str> {
     let observer = session(parent, NAME)?;
-    let agent = session(parent, "wlan")?;
 
     let before = seen(&observer)?;
     print("before", &before.words);
@@ -232,10 +231,14 @@ fn steps(parent: &Handle<Channel>) -> Result<(), &'static str> {
     }
     expect(&observer, "started", STARTED)?;
 
-    let at = agent_raise(&agent)?;
+    let at = agent_raise(agent)?;
     let up = expect(&observer, "wlan up", with(WIFI, WL))?;
     timed(&up, 0, at)?;
-    agent_close(&agent)?;
+    // The row of a failure with `wlan` up (`cargo xtask radio-power board`).
+    if cfg!(feature = "fail-wlan-up") {
+        return Err("a failure on purpose");
+    }
+    agent_close(agent)?;
     expect(&observer, "wlan closed", WIFI)?;
 
     let (bt, at) = raise(parent)?;
@@ -244,13 +247,13 @@ fn steps(parent: &Handle<Channel>) -> Result<(), &'static str> {
     drop(bt);
     expect(&observer, "bthci closed", WIFI)?;
 
-    agent_raise(&agent)?;
+    agent_raise(agent)?;
     let (bt, _) = raise(parent)?;
     expect(&observer, "both up", with(WIFI, BOTH))?;
-    agent_close(&agent)?;
+    agent_close(agent)?;
     expect(&observer, "wlan closed, bthci stays", with(WIFI, BT))?;
     // At once: the line stays low its time all the same.
-    let at = agent_raise(&agent)?;
+    let at = agent_raise(agent)?;
     let up = expect(&observer, "wlan again", with(WIFI, BOTH))?;
     timed(&up, 0, at)?;
     drop(bt);
@@ -283,16 +286,49 @@ fn steps(parent: &Handle<Channel>) -> Result<(), &'static str> {
 
 /// The driver of the probe, of the record `bthci`.
 pub fn drive(parent: &Handle<Channel>) -> u64 {
-    match steps(parent) {
+    let agent = match session(parent, "wlan") {
+        Ok(agent) => agent,
+        Err(why) => {
+            rt::println!("radio-board: FAILED: {why}");
+            return 1;
+        }
+    };
+    match steps(parent, &agent) {
         Ok(()) => {
             rt::println!("radio-board: done, 0 differences");
             0
         }
         Err(why) => {
             rt::println!("radio-board: FAILED: {why}");
+            after_failure(parent, &agent);
             1
         }
     }
+}
+
+/// The sessions of the driver are gone with its steps; the agent is told to close its own, and
+/// the levels show that no line is left up.
+fn after_failure(parent: &Handle<Channel>, agent: &Handle<Channel>) {
+    if !cfg!(feature = "break-agent-kept") && agent_close(agent).is_err() {
+        rt::println!("radio-board: the agent did not close");
+    }
+    let until = now_ns() + STEP_NS;
+    let data = loop {
+        let got = session(parent, NAME).and_then(|observer| seen(&observer));
+        match got {
+            Ok(got) if got.words[DATA] & BOTH != 0 && now_ns() < until => pause_ms(5),
+            Ok(got) => break Some(got.words[DATA]),
+            Err(_) => break None,
+        }
+    };
+    match data {
+        Some(data) if data & BOTH == 0 => {
+            rt::println!("radio-board: after the failure: both lines low")
+        }
+        Some(data) => rt::println!("radio-board: after the failure: data={data:08x}"),
+        None => rt::println!("radio-board: after the failure: no words"),
+    }
+    rt::println!("radio-board: ended after the failure");
 }
 
 struct Agent {
