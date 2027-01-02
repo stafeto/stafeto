@@ -100,7 +100,9 @@ Until a driver owns the controllers, keep the USB ports empty while the board ru
 
 ## The reading build of the SD card driver
 
-`cargo xtask pi5 --sd-read` builds the board's shell with the SD card driver (`services/sd-blk`) built so that it cannot write the card (the feature `read-only`: the library has no write command and the driver answers a WRITE with READ_ONLY) and a reader (`tests/sd-read`). The driver serves the whole card for reading and leaves the card's power alone. The reader reads the first 64 MiB, ends the driver twice with reads in flight, and prints the SHA-256 of each 4 MiB; it prints no byte of a sector. `cargo xtask sd-read-probe` runs the same image on QEMU and compares the checksums with the card file, and `sd-read-breaks` shows that a read one sector off is caught.
+`cargo xtask pi5 --sd-read` builds the board's shell with the SD card driver (`services/sd-blk`) built so that it cannot write the card (the feature `read-only`: the library has no write command and the driver answers a WRITE with READ_ONLY) and a reader (`tests/sd-read`). A build with `read-only` serves the partition of this system. The image of `--sd-read` also has the feature `whole-card`: its driver serves the whole card for reading, so a client of it reads every partition, the board's own system included. No release image has that feature. The driver leaves the card's power alone. The reader reads the first 64 MiB, ends the driver twice with reads in flight, and prints the SHA-256 of each 4 MiB; it prints no byte of a sector. `cargo xtask sd-read-probe` runs the same image on QEMU and compares the checksums with the card file, and `sd-read-breaks` shows that a read one sector off is caught.
+
+A controller that stays stuck (a reset that does not end, or too many starts) ends the driver with the code 8, and the requests that wait get no answer. Init starts the driver again. The second exit with the code 8 in a row, each instance having run under two minutes, marks the record broken until a reboot.
 
 ### A run and its check
 
