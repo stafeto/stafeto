@@ -248,15 +248,33 @@ fn check_cpu(cpu: u32) -> Result<(), Error> {
 /// pays for (NO_MEMORY), and the room for the MAPD in the ITS queue
 /// (LIMIT_REACHED). The MAPD goes into the queue in the section and the ITS
 /// is told after it; the call does not wait for the ITS (spec 8.1, 9).
+///
+/// With x1 = abi::MSI_NO_REQUESTER and x2 = 0 the device is a pin holder
+/// (msi::create_holder): INVALID_ARGS for x2 other than 0, then x0, the
+/// room in the caller's table and the place in the pool; no ITS is needed.
 #[inline(never)]
 pub(super) fn msi_create(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
-    let device_id = msi::check(a[1], a[2])?;
+    // None for a pin holder, which has no DeviceID.
+    let device_id = if a[1] == abi::MSI_NO_REQUESTER {
+        if a[2] != 0 || cfg!(feature = "break-pin-holder-its") && !its::present() {
+            return Err(Error::InvalidArgs);
+        }
+        None
+    } else {
+        Some(msi::check(a[1], a[2])?)
+    };
     let mut commands = None;
     let result = super::objects(|| {
         lookup(thread, a[0], Rights::DEVICE, Object::resource)?;
         process::handle_room(caller(thread))?;
-        let (m, pos) = msi::create(caller(thread), device_id, a[2] as u32)?;
-        commands = Some(pos);
+        let m = match device_id {
+            Some(device_id) => {
+                let (m, pos) = msi::create(caller(thread), device_id, a[2] as u32)?;
+                commands = Some(pos);
+                m
+            }
+            None => msi::create_holder(caller(thread))?,
+        };
         let h = process::insert_handle(caller(thread), Object::Msi(m), OWNER_RIGHTS);
         // SAFETY: the reference `create` handed out goes; the handle, if it
         // went in, holds the device, and without it the device goes.
@@ -273,9 +291,12 @@ pub(super) fn msi_create(thread: NonNull<Thread>, a: &Args) -> Result<Values, Er
 /// device holds a reference to the object (spec 9); x1 returns the number of
 /// the pin. The checks in the order of spec 11: x0 (BAD_HANDLE, WRONG_TYPE,
 /// ACCESS_DENIED without MANAGE), x1 (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED
-/// without MAP_READ); a device window (WRONG_TYPE), the boot image
-/// (INVALID_ARGS), an object the device holds (BAD_STATE), no free number
-/// (LIMIT_REACHED). One section of constant length (kernel decision llq,
+/// without MAP_READ); a device window (WRONG_TYPE), the boot image and a lazy
+/// object (INVALID_ARGS), through a pin holder an object that was not cleaned
+/// at its creation (INVALID_ARGS), an object the device holds (BAD_STATE), no
+/// free number (LIMIT_REACHED). The kernel does not check that the device only
+/// reads: a driver whose device writes to the object checks MAP_WRITE on the
+/// handle it pins. One section of constant length (kernel decision llq,
 /// 2026-12-18).
 #[inline(never)]
 pub(super) fn dma_pin(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
@@ -289,6 +310,15 @@ pub(super) fn dma_pin(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error
     }
     // The pages of a lazy object have no frame until a touch gives one.
     if memory::is_lazy(object) {
+        return Err(Error::InvalidArgs);
+    }
+    // A pin holder stands for a device that may read memory past the cache,
+    // which finds there what the object held before its first owner unless
+    // it was cleaned.
+    if msi::is_holder(device)
+        && !memory::is_cleaned(object)
+        && !cfg!(feature = "break-pin-holder-any")
+    {
         return Err(Error::InvalidArgs);
     }
     let number = msi::pin(device, object)?;

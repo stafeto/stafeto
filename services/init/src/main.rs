@@ -314,7 +314,8 @@ const TREE_WINDOW: usize = 0x65_0000_0000;
 fn from_tree(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) {
     let windows = || table.iter().flat_map(|r| r.windows);
     let buffer = windows().any(|w| w.at == At::Framebuffer);
-    if !buffer && !table.iter().any(|r| r.mac_alias.is_some() || r.ssh_key) {
+    let radio = table.iter().any(|r| r.name == table::RADIO_SERVICE);
+    if !buffer && !radio && !table.iter().any(|r| r.mac_alias.is_some() || r.ssh_key) {
         return drop(tree);
     }
     let size = sys::memory_info(&tree).map_or(0, |info| info.size);
@@ -332,6 +333,11 @@ fn from_tree(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) 
         #[cfg(feature = "pi5-fb-probe")]
         framebuffer::report(bytes, &mut |line| println!("{line}"));
         worker::set_framebuffer(framebuffer::find(bytes, devices));
+    }
+    if radio {
+        let d0 = init::die::d0(bytes);
+        worker::set_d0(d0);
+        println!("init: the pin block of a D0 in the device tree: {d0}");
     }
     for (place, r) in table.iter().enumerate() {
         if let Some(alias) = r.mac_alias {

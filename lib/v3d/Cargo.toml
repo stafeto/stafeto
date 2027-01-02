@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "v3d"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The V3D 7.1 graphics processor of the Raspberry Pi 5: page tables of the programs, the order of the switch between programs, the job queue, the time limits and the reset; with a model of the registers for tests (stafeto#1901)"
+
+[lib]
+bench = false
+
+[features]
+# The deliberate breaks of the host tests (`cargo xtask crate-breaks`): each one removes a step
+# that keeps the programs apart, and a named test of the model catches it.
+# The empty table is left out between two programs.
+break-no-empty-table = []
+# The TLB of the MMU keeps its entries across a change of the table.
+break-no-tlb-clear = []
+# The sticky fault bits of the MMU stay set after they are read.
+break-faults-kept = []
+# The L2T holds the written lines of a job when the job is reported as done.
+break-no-flush = []
+# The interrupt of the end of a list is taken as the proof that the GPU is idle.
+break-idle-by-interrupt = []
+# The end of the write-back of the L2T is not waited for.
+break-no-write-back-wait = []
+# The L2T is cleaned where it has to be flushed: its clean lines stay.
+break-stale-lines = []
+# The cache of the page table is not flushed.
+break-no-table-cache-flush = []
+# The caches of the slices are not invalidated.
+break-no-slice-invalidate = []
+# No barrier stands between the writes of the tables and the registers that use them.
+break-no-barrier = []
+# A reset for want of overflow memory is charged to no user.
+break-oom-unblamed = []
+# The resets charged to a user hold nothing.
+break-no-user-hold = []
+# The job of a held user is reported as over, and with it the jobs before it.
+break-held-reports-done = []
+# A pool counts as out of the GPU's reach while the table may still be cached.
+break-pool-drop-early = []
+# The SMS reset at a change of program is left out.
+break-no-sms-reset = []
+# The used time of a session whose hold ended stays where the hold left it.
+break-release-unraised = []
+# The time of the compositor moves the clock of the queue.
+break-compositor-in-clock = []
+# A session that starts or comes back after a rest is not raised to the clock.
+break-rest-unraised = []
+# A session that ends takes its used time with it.
+break-user-time-dropped = []
+# One user may hold every session.
+break-no-user-places = []
+# Programs may take the place of the compositor.
+break-no-compositor-place = []
+# The time of a change of program is charged to nobody.
+break-change-unpaid = []
+
+[dependencies]

@@ -378,6 +378,7 @@
 10	late-connect
 20	data-probe lease break
 10	host: init tests with layered-root
+40	host: init tests of the radio tables
 35	net-wgd ready
 20	pci-walk
 15	net-ec2-key

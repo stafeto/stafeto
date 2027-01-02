@@ -781,6 +781,26 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::contiguous_portions_are_timed,
     ),
     (
+        "object_info_tells_cleaned_memory",
+        calls::object_info_tells_cleaned_memory,
+    ),
+    (
+        "every_cleaned_page_is_passed_to_the_cleaning",
+        calls::every_cleaned_page_is_passed_to_the_cleaning,
+    ),
+    (
+        "cleaned_memory_has_no_right_to_run",
+        calls::cleaned_memory_has_no_right_to_run,
+    ),
+    (
+        "cleaned_create_goes_one_page_a_portion",
+        calls::cleaned_create_goes_one_page_a_portion,
+    ),
+    (
+        "cleaned_portions_are_timed",
+        calls::cleaned_portions_are_timed,
+    ),
+    (
         "create_resumes_where_it_stopped",
         calls::create_resumes_where_it_stopped,
     ),
@@ -1391,6 +1411,31 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "dma_pages_of_a_contiguous_object_follow_its_block",
         calls::dma_pages_of_a_contiguous_object_follow_its_block,
+    ),
+    ("pin_holder_needs_no_its", calls::pin_holder_needs_no_its),
+    (
+        "pin_holder_takes_cleaned_memory_alone",
+        calls::pin_holder_takes_cleaned_memory_alone,
+    ),
+    (
+        "a_held_object_outlives_its_program",
+        calls::a_held_object_outlives_its_program,
+    ),
+    (
+        "pin_holders_go_without_the_its",
+        calls::pin_holders_go_without_the_its,
+    ),
+    (
+        "a_pin_holder_fills_and_empties_twice",
+        calls::a_pin_holder_fills_and_empties_twice,
+    ),
+    (
+        "a_pin_holder_given_away_ends_with_its_receiver",
+        calls::a_pin_holder_given_away_ends_with_its_receiver,
+    ),
+    (
+        "a_pinned_object_goes_at_its_payers_level",
+        calls::a_pinned_object_goes_at_its_payers_level,
     ),
     (
         "windows_of_the_running_process_are_counted",

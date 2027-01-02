@@ -2005,6 +2005,7 @@ impl Side for Writing<'_> {
 
     fn to_cell(&self, cell: &mut datawin::Cell, at: usize, n: usize) {
         let out = cell.bytes_mut(n);
+        crate::inflight::point(crate::inflight::AT_CELL);
         self.to_message(at, out);
     }
 
@@ -2046,7 +2047,9 @@ impl Side for Reading<'_> {
     }
 
     fn store_from_cell(&mut self, cell: &datawin::Cell, at: usize, n: usize) {
-        self.store_from_message(at, cell.view(n));
+        let bytes = cell.view(n);
+        crate::inflight::point(crate::inflight::AT_CELL);
+        self.store_from_message(at, bytes);
     }
 
     fn store_from_message(&mut self, at: usize, bytes: &[u8]) {
@@ -2206,6 +2209,7 @@ fn release_lease(session: u64, lease: u32) {
 /// A jump out of a handler to the frame `target` (posix_abi::shared::jump_mark): the calls of
 /// parts of this thread that it leaves give their cells back and their leases up.
 pub fn abandon_frames(target: entries::Frame) {
+    crate::inflight::abandon(target);
     datawin::abandon(target, release_lease);
     drop_numbers(|frame| entries::nested(frame, target));
 }
@@ -2213,6 +2217,7 @@ pub fn abandon_frames(target: entries::Frame) {
 /// The calling thread ends (`relibc::exit_thread`): its calls of parts give their cells back and
 /// their leases up.
 pub fn abandon_thread() {
+    crate::inflight::abandon_thread();
     datawin::abandon_thread(release_lease);
     drop_numbers(|_| true);
 }
@@ -2250,6 +2255,8 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
     let mut scratch = [0u8; p::INLINE_WRITE];
     let mut retried = false;
     let mut local_fault = false;
+    // Where the error that ends the call came from.
+    let mut from = pure::ErrorFrom::Layer;
     let outcome = loop {
         // A child of a fork inside a handler that returns into this call: the cell and the record
         // are the parent's. Nothing of them is touched, and the rest goes by messages.
@@ -2319,7 +2326,11 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
                 parts.forget_lease();
                 continue;
             }
-            Err(failed) => break Err(failed.errno),
+            Err(failed) => {
+                // A queue that stayed full is the layer's own failure: no part ran.
+                from = pure::ErrorFrom::of(failed.status, busy_code());
+                break Err(failed.errno);
+            }
         };
         let inline_read = !S::WRITE && cell.is_none();
         let Ok(reply) = p::read_part_reply(answer.reader(), inline_read) else {
@@ -2404,7 +2415,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
                 drop(live.take());
                 sync_written(handle)
             };
-            parts.failed(errno, sync).map(|n| (n, false))
+            parts.failed(errno, from, sync).map(|n| (n, false))
         }
     }
 }

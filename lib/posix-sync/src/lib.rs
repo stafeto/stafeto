@@ -185,12 +185,25 @@ pub fn leave() {
         return;
     };
     if preparation::leave_block(block) {
-        let deferred = DEFERRED.load(Ordering::Acquire);
-        if deferred != 0 {
-            // SAFETY: configure stored a fn() there.
-            let deliver: fn() = unsafe { core::mem::transmute(deferred) };
-            deliver();
-        }
+        deliver();
+    }
+}
+
+/// `leave` for a section whose depth its owner counted itself in the block's
+/// flags (relibc's allocator), once the depth is back at zero and an entry was
+/// deferred.
+pub fn deliver_deferred() {
+    if current().is_some_and(preparation::take_deferred) {
+        deliver();
+    }
+}
+
+fn deliver() {
+    let deferred = DEFERRED.load(Ordering::Acquire);
+    if deferred != 0 {
+        // SAFETY: configure stored a fn() there.
+        let deliver: fn() = unsafe { core::mem::transmute(deferred) };
+        deliver();
     }
 }
 

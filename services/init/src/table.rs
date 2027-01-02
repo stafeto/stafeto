@@ -13,6 +13,7 @@
 //! the build names (`table-test`, `table-cycle`, `table-ceiling`).
 
 use crate::PAGE;
+use crate::holders::{PIN_HOLDER_NAMES, PIN_HOLDERS_MAX};
 use crate::watch::Watch;
 use core::fmt;
 use core::ops::RangeInclusive;
@@ -80,7 +81,7 @@ pub fn gives_msi(r: &Record) -> bool {
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
 /// no window, binding or DMA object takes one.
-pub const START_DATA_NAMES: [&str; 10] = [
+pub const START_DATA_NAMES: [&str; 14] = [
     proto_init::VPN_CONFIG,
     MSI,
     "console",
@@ -91,6 +92,10 @@ pub const START_DATA_NAMES: [&str; 10] = [
     IDENTITY_SESSION,
     SEED,
     proto_init::relay::CHANNEL,
+    PIN_HOLDER_NAMES[0],
+    PIN_HOLDER_NAMES[1],
+    PIN_HOLDER_NAMES[2],
+    PIN_HOLDER_NAMES[3],
 ];
 /// The name of the page of the boot seed (abi::INIT_SEED) in the start
 /// data of the entropy service: a copy with MAP_READ, MAP_WRITE and
@@ -334,6 +339,23 @@ pub const SET_ID_VOUCHERS: &[&str] = &[RAM_SERVICE];
 pub const PACKAGE_SERVICE: &str = "pkgd";
 /// The service of the pins of the Raspberry Pi 5's header (services/gpio).
 pub const PIN_SERVICE: &str = "gpio";
+
+/// The power service of the radio chip (services/radio-power), which init tells the die of the
+/// board (`die::d0`) in one byte after its arguments.
+pub const RADIO_SERVICE: &str = "radio-power";
+
+/// The label mark of the session that `client` gets by asking for `service`: the power service
+/// of the radio chip gives the line of one half to the record of its driver alone.
+pub fn radio_mark(client: &Record, service: &[u8]) -> Option<u64> {
+    if service != RADIO_SERVICE.as_bytes() || client.is_posix() {
+        return None;
+    }
+    match client.name {
+        "bthci" => Some(proto_radio::BT_MARK),
+        "wlan" => Some(proto_radio::WLAN_MARK),
+        _ => None,
+    }
+}
 /// The name of the terminal service (5f): its notary session may send
 /// TtySignal, SetCtty and DropCtty (proto_process::TERMINAL).
 pub const TERMINAL_SERVICE: &str = "tty";
@@ -818,6 +840,10 @@ pub struct Record {
     pub args: &'static [u8],
     /// The DMA objects of each of its instances.
     pub dma: &'static [Dma],
+    /// The pin holders init makes for each instance and gives under
+    /// `holders::PIN_HOLDER_NAMES` (kernel decision of 2027-01-02):
+    /// `PIN_HOLDERS_MAX` at most.
+    pub pin_holders: u8,
     /// The writes that stop its device once an instance ended.
     pub quiesce: &'static [Write],
     /// The writes init applies before each load of an instance, in their order:
@@ -943,7 +969,13 @@ pub fn on_cpus(cpus: u64, up: u64) -> (u64, bool) {
 /// for none, so that the kernel puts it on the CPU of the caller or the
 /// lowest of the mask. An explicit CPU outside the mask is ACCESS_DENIED.
 pub fn first_cpu(log: bool, mask: u64) -> u8 {
-    if log && mask & 0b0010 != 0 { 2 } else { 0 }
+    // The probe of a held CPU (`probe-rp1-cpu1`) keeps the console driver away from CPU 1, which it
+    // holds: the lines of the run have to come out.
+    if log && mask & 0b0010 != 0 && !cfg!(feature = "probe-rp1-cpu1") {
+        2
+    } else {
+        0
+    }
 }
 
 /// The CPU a budget of `record` is made on for an instance with the mask `mask` of CPUs that are
@@ -989,6 +1021,7 @@ impl Record {
         connects: &[],
         args: &[],
         dma: &[],
+        pin_holders: 0,
         quiesce: &[],
         start: &[],
         release: &[],
@@ -1113,6 +1146,11 @@ pub enum TableError<'a> {
     Objects {
         record: &'static str,
         count: usize,
+    },
+    /// More pin holders than `holders::PIN_HOLDERS_MAX`.
+    PinHolders {
+        record: &'static str,
+        count: u8,
     },
     /// More names in the start data than START_DATA_MAX.
     StartNames {
@@ -1326,6 +1364,10 @@ impl fmt::Display for TableError<'_> {
             TableError::Objects { record, count } => write!(
                 f,
                 "{record} has {count} windows and bindings, at most {START_NAMES}"
+            ),
+            TableError::PinHolders { record, count } => write!(
+                f,
+                "{record} has {count} pin holders, at most {PIN_HOLDERS_MAX}"
             ),
             TableError::StartNames { record, count } => write!(
                 f,
@@ -1795,6 +1837,7 @@ pub fn start_data_names(r: &Record) -> usize {
         + usize::from(r.name == net::WGD.name)
         + r.windows.iter().filter(|w| is_start_window(w)).count()
         + usize::from(gives_msi(r))
+        + usize::from(r.pin_holders)
         + r.dma.len()
         + r.budgets.len()
         + posix
@@ -1916,6 +1959,12 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     if count > START_NAMES {
         return Err(TableError::Objects { record, count });
     }
+    if usize::from(r.pin_holders) > PIN_HOLDERS_MAX {
+        return Err(TableError::PinHolders {
+            record,
+            count: r.pin_holders,
+        });
+    }
     let count = start_data_names(r);
     if count > START_DATA_MAX {
         return Err(TableError::StartNames { record, count });
@@ -1972,6 +2021,7 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
         0
     };
     let address = r.mac_alias.map_or(0, |_| crate::ethernet::ADDRESS_LEN);
+    let die = usize::from(r.name == RADIO_SERVICE);
     let key = if r.ssh_key {
         crate::ssh_key::LINE_LEN + 1
     } else {
@@ -1982,7 +2032,7 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     } else {
         0
     };
-    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key + buffer;
+    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + die + key + buffer;
     if own > OWN_ARGS_MAX {
         return Err(TableError::Args { record, len: own });
     }
@@ -3155,9 +3205,10 @@ mod tests {
         let table = pi5::TABLE;
         let services: Vec<_> = table.iter().filter(|r| r.watch().is_some()).collect();
         assert_eq!(phase_us(table, services[0].name), 0);
-        let period = services[0].watch().unwrap().period_ns / 1_000;
         let second = u64::from(phase_us(table, services[1].name));
-        assert_eq!(second, period / services.len() as u64);
+        // Each record counts in its own period.
+        let period_of_second = services[1].watch().unwrap().period_ns / 1_000;
+        assert_eq!(second, period_of_second / services.len() as u64);
         assert_eq!(phase_us(table, "no such record"), 0);
     }
 
@@ -3450,6 +3501,7 @@ mod tests {
             connects: &[],
             args: &[],
             dma: &[],
+            pin_holders: 0,
             quiesce: &[],
             start: &[],
             release: &[],
@@ -4792,6 +4844,26 @@ mod tests {
     }
 
     #[test]
+    fn pin_holders_take_a_name_of_the_start_data_each() {
+        let record = |pin_holders| Record {
+            pin_holders,
+            ..service("driver", 40, 40)
+        };
+        assert_eq!(
+            start_data_names(&record(4)),
+            start_data_names(&record(0)) + 4
+        );
+        assert!(check(&[record(4)]).is_ok());
+        assert_eq!(
+            check(&[record(5)]).map(drop),
+            Err(TableError::PinHolders {
+                record: "driver",
+                count: 5
+            })
+        );
+    }
+
+    #[test]
     fn the_images_of_two_network_devices_pass_the_table_check() {
         let shell = order_of(net::NET_VZ2_TABLE);
         assert_eq!(shell.len(), 10);
@@ -5188,8 +5260,12 @@ mod tests {
                 );
             }
         }
+        // The Raspberry Pi 5's image is the shell's; a table of a radio probe has no client of
+        // the entropy service.
+        let pi5 = usize::from(!pi5::RADIO_PROBE_TABLE);
         assert_eq!(
-            seed_only, 3,
+            seed_only,
+            2 + pi5,
             "EC2's image, the probe of the seed and the Raspberry Pi 5's image"
         );
     }
@@ -6432,16 +6508,18 @@ mod tests {
             Some((8, 3, 2 * crate::restart::WINDOW_NS))
         );
         // No other record names an exit code but the data file service's stuck exit, the early
-        // stop of the Pi 5's `rp1` and the pin service that finds no bank.
+        // stop of the Pi 5's `rp1`, the pin service that finds no bank, the SD card driver's
+        // controller that does not reset and the power service of the radio chip, whose refusal a
+        // new start would repeat.
         let named: Vec<&str> = table()
             .iter()
             .filter(|r| r.broken_after.is_some())
             .map(|r| r.name)
             .collect();
         assert!(
-            named
-                .iter()
-                .all(|n| ["layerd", "datafs", "rp1", "gpio"].contains(n)),
+            named.iter().all(
+                |n| ["layerd", "datafs", "rp1", "gpio", "datadisk", "radio-power"].contains(n)
+            ),
             "{named:?}"
         );
     }

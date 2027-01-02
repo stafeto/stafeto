@@ -39,14 +39,36 @@ pub(crate) fn data_lines(
 /// reads it, and no dirty line is left to be evicted over what a device
 /// writes later (memory::fill of a contiguous object, spec 7.3).
 pub fn clean_invalidate_frames(pa: u64, pages: usize) {
+    clean_invalidate_lines(pa, pages);
+    // SAFETY: a barrier has no other effect.
+    unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
+}
+
+/// As `clean_invalidate_frames` for the frames `frames`, each a page that
+/// lies anywhere, with one `dsb sy` after all of them (memory::fill of a
+/// cleaned object, spec 7.3). A function of its own in the built kernel,
+/// whose disassembly ci reads (xtask disasm::cleaning).
+#[inline(never)]
+pub fn clean_invalidate_frame_list(frames: &[u64]) {
+    for &pa in frames {
+        if !cfg!(feature = "break-cleaned-no-clean") {
+            clean_invalidate_lines(pa, 1);
+        }
+    }
+    // SAFETY: a barrier has no other effect.
+    unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
+}
+
+/// `dc civac` over every line of the `pages` frames from `pa`, with no
+/// barrier: the one loop over lines of the two functions above.
+#[inline(always)]
+fn clean_invalidate_lines(pa: u64, pages: usize) {
     let va = LINEAR_BASE + pa as usize;
     for line in data_lines(va..va + pages * PAGE_SIZE as usize) {
         // SAFETY: cleaning and invalidating a line writes back what it
         // holds and drops it; the frames are RAM the linear map covers.
         unsafe { asm!("dc civac, {}", in(reg) line, options(nostack, preserves_flags)) };
     }
-    // SAFETY: a barrier has no other effect.
-    unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
 }
 
 /// Makes the code in the frames `frames` visible to instruction fetch

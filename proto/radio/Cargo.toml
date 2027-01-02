@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "proto-radio"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "MIT"
+description = "The protocol of the power service of the radio chip of the Raspberry Pi 5"
+
+[lib]
+bench = false
+
+[dependencies]
+proto-wire = { path = "../wire" }

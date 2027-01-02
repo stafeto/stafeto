@@ -263,6 +263,19 @@ impl Shared {
         })
     }
 
+    /// A read of `entry` that no one finishes gives its pin back. The pin of a fill goes whole,
+    /// and the verdict marks the entry as failed for the next holder of the lock.
+    pub fn abandon(&self, entry: u16, filling: bool) {
+        let i = usize::from(entry);
+        if filling {
+            self.readers[i].store(0, Ordering::Release);
+            self.pending[i].store(2, Ordering::Release);
+            self.due.store(true, Ordering::Release);
+        } else {
+            self.readers[i].fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
     /// A forked child's words: nothing is shared with the parent's readers.
     pub fn reset(&self) {
         for i in 0..ENTRIES {
@@ -1193,6 +1206,35 @@ mod tests {
         assert!(matches!(c.plan(5, 1, true, &r), Plan::Hit { .. }));
         assert!(c.find_key(200).is_none());
         assert_eq!(c.used_pages, 1);
+    }
+
+    #[test]
+    fn a_read_left_behind_gives_its_pin_back() {
+        let r = shared();
+        let mut c = cache(1, BUDGET_PAGES);
+        immutable(&mut c, 3, 100, 10);
+        // A fill that no one finishes: the entry goes with its pages at the next look.
+        let Plan::Fill { entry, .. } = c.plan(3, 1, true, &r) else {
+            panic!("fill")
+        };
+        r.abandon(entry, true);
+        assert_eq!(r.readers[usize::from(entry)].load(Ordering::Relaxed), 0);
+        immutable(&mut c, 4, 200, 10);
+        let Plan::Fill { entry: other, .. } = c.plan(4, 1, true, &r) else {
+            panic!("fill")
+        };
+        assert!(c.find_key(100).is_none());
+        assert_eq!(c.used_pages, 1);
+        // A hit left behind keeps the copy, which can then be evicted.
+        c.filled(other, Cache::index(4));
+        r.readers[usize::from(other)].store(0, Ordering::Release);
+        let Plan::Hit { entry, .. } = c.plan(4, 1, true, &r) else {
+            panic!("hit")
+        };
+        assert!(!c.evict_one(&r));
+        r.abandon(entry, false);
+        assert!(c.evict_one(&r));
+        assert_eq!(c.used_pages, 0);
     }
 
     #[test]

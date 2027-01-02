@@ -288,6 +288,54 @@ pub fn smp_order(elf: &Path, objdump: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The function of the built kernel that takes the pages of a cleaned object
+/// out of the data cache (abi::MEM_CLEANED).
+const CLEANING: &str = "karch::cache::clean_invalidate_frame_list";
+
+/// `CLEANING` in the disassembly `text` of a kernel: `dc civac` inside a loop,
+/// and `dsb sy` after the loop. QEMU models no caches, so this is where a
+/// missing instruction shows before a board does.
+fn check_cleaning(text: &str) -> Result<(), String> {
+    let lines = body(text, CLEANING).ok_or_else(|| format!("{CLEANING} is not in the kernel"))?;
+    let address = |line: &str| {
+        let (address, _) = line.split_once(':')?;
+        u64::from_str_radix(address.trim(), 16).ok()
+    };
+    let civac = lines
+        .iter()
+        .position(|l| instruction(l).is_some_and(|(m, o)| m == "dc" && o.starts_with("civac")))
+        .ok_or_else(|| format!("{CLEANING} has no dc civac"))?;
+    let at = address(lines[civac]).ok_or("an instruction with no address")?;
+    // A branch after the `dc civac` back to it or before it closes a loop
+    // over it; the last such branch ends the outer loop.
+    let back = lines
+        .iter()
+        .enumerate()
+        .skip(civac)
+        .filter(|(_, l)| {
+            instruction(l).is_some_and(|(m, o)| {
+                (m.starts_with("b.") || m.starts_with("cb") || m.starts_with("tb"))
+                    && o.split_whitespace()
+                        .find_map(|word| word.strip_prefix("0x"))
+                        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+                        .is_some_and(|target| target <= at)
+            })
+        })
+        .map(|(i, _)| i)
+        .next_back()
+        .ok_or_else(|| format!("{CLEANING}: the dc civac is in no loop"))?;
+    if position(&lines[back..], "dsb", "sy").is_none() {
+        return Err(format!("{CLEANING}: no dsb sy follows the loop"));
+    }
+    Ok(())
+}
+
+pub fn cleaning(elf: &Path, objdump: &Path) -> Result<(), String> {
+    check_cleaning(&disassemble(elf, objdump)?)?;
+    println!("cleaned pages: dc civac in the loop over lines, dsb sy after it");
+    Ok(())
+}
+
 /// The function that reads a `u64` from `[u8; 8]`, by which the built files show how their
 /// target treats an address the compiler cannot prove aligned (stafeto#1533).
 const ALIGN_MARKER: &str = "stafeto_align_marker";
@@ -751,6 +799,33 @@ pub fn report_843419(elf: &Path) -> Result<Option<String>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kernel_cleans_the_pages_of_a_cleaned_object_in_a_loop() {
+        let head = "0000000000001000 <karch::cache::clean_invalidate_frame_list>:\n";
+        let whole = format!(
+            "{head}1000: \tmrs\tx8, CTR_EL0\n1004: \tdc\tcivac, x9\n1008: \tadd\tx9, x9, x8\n100c: \tb.lo\t0x1004 <k+0x4>\n1010: \tdsb\tsy\n1014: \tret\n"
+        );
+        assert_eq!(super::check_cleaning(&whole), Ok(()));
+        for broken in [
+            // No `dc civac`.
+            "1004: \tadd\tx9, x9, x8\n1008: \tb.lo\t0x1004 <k+0x4>\n100c: \tdsb\tsy\n",
+            // One line alone, no loop.
+            "1004: \tdc\tcivac, x9\n1008: \tdsb\tsy\n",
+            // A branch back that does not go over the `dc civac`.
+            "1004: \tdc\tcivac, x9\n1008: \tadd\tx9, x9, x8\n100c: \tb.lo\t0x1008 <k+0x8>\n1010: \tdsb\tsy\n",
+            // The barrier before the loop alone.
+            "1000: \tdsb\tsy\n1004: \tdc\tcivac, x9\n1008: \tb.lo\t0x1004 <k+0x4>\n100c: \tret\n",
+            // Another maintenance.
+            "1004: \tdc\tcvac, x9\n1008: \tb.lo\t0x1004 <k+0x4>\n100c: \tdsb\tsy\n",
+        ] {
+            assert!(
+                super::check_cleaning(&format!("{head}{broken}")).is_err(),
+                "{broken}"
+            );
+        }
+        assert!(super::check_cleaning("0000000000001000 <other>:\n").is_err());
+    }
+
     #[test]
     fn the_align_marker_tells_a_program_from_the_kernel() {
         let one = "0000000000200000 <stafeto_align_marker>:\n200000: \tldr\tx0, [x0]\n200004: \tret\n\n0000000000200008 <next>:\n200008: \tldrb\tw8, [x0]\n";
