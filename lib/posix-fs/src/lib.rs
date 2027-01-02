@@ -1592,6 +1592,8 @@ impl PosixFs {
             core::ptr::addr_of_mut!((*destination).pipes).write(pipes);
             core::ptr::addr_of_mut!((*destination).terminal).write(terminal);
             core::ptr::addr_of_mut!((*destination).paths).write(paths);
+            core::ptr::addr_of_mut!((*destination).record_locks).write(closing::RecordLocks::new());
+            core::ptr::addr_of_mut!((*destination).releases).write(release::Releases::new());
             Table::initialize_at(
                 core::ptr::addr_of_mut!((*destination).descriptors),
                 |target| matches!(target, Target::Tty(_)),

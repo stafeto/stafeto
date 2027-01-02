@@ -190,7 +190,8 @@ pub(crate) fn released(
 ) -> Result<Result<(), FsError>, i32> {
     loop {
         let step = crate::shared::with_files(|files| {
-            if !files.releases().free() {
+            // A thread with no owner records nothing and needs no place.
+            if !files.releases().free() && owner().is_some() {
                 return Ok(None);
             }
             let release = take(files);
@@ -198,6 +199,14 @@ pub(crate) fn released(
             Ok(Some((files.transport(), release, begun)))
         })?;
         match step {
+            // With no record nobody else would send it: a release that a signal took
+            // back goes again.
+            Some((transport, release, None)) => loop {
+                match transport.release(release) {
+                    Err(FsError::Interrupted) => {}
+                    result => return Ok(result),
+                }
+            },
             Some((transport, release, begun)) => return Ok(send(transport, release, begun)),
             None => wait_for_place(),
         }
