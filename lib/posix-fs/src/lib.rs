@@ -1585,15 +1585,26 @@ impl PosixFs {
             pipes,
             terminal,
         } = startup;
+        // Every field of `PosixFs` is written here by its name, but the table, which
+        // builds itself in place: the pattern names them all, so a new field without a
+        // value stops the build.
+        macro_rules! write_fields {
+            ($($field:ident: $value:expr,)+) => {{
+                $(core::ptr::addr_of_mut!((*destination).$field).write($value);)+
+                let _ = |PosixFs { descriptors: _, $($field: _),+ }: PosixFs| {};
+            }};
+        }
         // SAFETY: the caller supplies exclusive uninitialized storage; preflight
         // completed and every field receives its initial valid value here.
         unsafe {
-            core::ptr::addr_of_mut!((*destination).files).write(files);
-            core::ptr::addr_of_mut!((*destination).pipes).write(pipes);
-            core::ptr::addr_of_mut!((*destination).terminal).write(terminal);
-            core::ptr::addr_of_mut!((*destination).paths).write(paths);
-            core::ptr::addr_of_mut!((*destination).record_locks).write(closing::RecordLocks::new());
-            core::ptr::addr_of_mut!((*destination).releases).write(release::Releases::new());
+            write_fields!(
+                files: files,
+                pipes: pipes,
+                terminal: terminal,
+                paths: paths,
+                record_locks: closing::RecordLocks::new(),
+                releases: release::Releases::new(),
+            );
             Table::initialize_at(
                 core::ptr::addr_of_mut!((*destination).descriptors),
                 |target| matches!(target, Target::Tty(_)),

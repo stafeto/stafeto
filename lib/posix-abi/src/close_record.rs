@@ -232,7 +232,12 @@ fn pay_one(own: bool) -> bool {
         let frame = crate::change::frame();
         let mut found = files.releases().claim(owner, frame);
         if found.is_some() {
-            ORPHANS.fetch_sub(1, Ordering::SeqCst);
+            let counted = ORPHANS
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                    count.checked_sub(1)
+                })
+                .is_ok();
+            debug_assert!(counted, "a record with no owner that nothing counted");
         } else if own {
             found = files.releases().own(owner, frame);
         }
@@ -243,6 +248,16 @@ fn pay_one(own: bool) -> bool {
     };
     let _ = send(transport, Some(target), Some((token, owner)));
     true
+}
+
+/// The probe of `cargo xtask layer-posix write`: the records with no owner in the high half and
+/// the taken places in the low half.
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_close_records() -> u64 {
+    let orphans = ORPHANS.load(Ordering::SeqCst) as u64;
+    let taken = crate::shared::with_files(|files| Ok(files.releases().taken()));
+    orphans << 32 | taken.unwrap_or(u32::MAX as usize) as u64
 }
 
 /// A file call begins: the records that a jump or an ended thread left go first, so that what
