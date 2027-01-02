@@ -4164,6 +4164,97 @@ static int places_wait_release(void) {
 }
 
 /* A program that a holder started: it holds its places until the release closes. */
+/* The levels the kernel gives a program that asks by itself (stafeto#1937), as the bits of
+ * `level_by_syscall`: ALL_LEVELS for a program whose ceiling is 31, none for a program of another
+ * user than root, whose ceiling is the level of the ordinary programs. */
+#define ALL_LEVELS 15
+#define LOW_LEVELS 12
+int level_by_syscall(void);
+
+static void reap(const char *what, pid_t pid, int code, int signal);
+static int spawn_file(pid_t *pid, const char *path, char *const argv[], char *const envp[],
+                      const posix_spawnattr_t *attr);
+
+static int levelask_role(void) { _exit(64 + level_by_syscall()); }
+
+/* Starts `path` in role `name` with `attr` and gives the status it ends with. */
+static void level_child(const char *what, const char *path, const char *name,
+                        const posix_spawnattr_t *attr, int bits) {
+    char *argv[] = {"procs-child", (char *)name, NULL};
+    char *envp[] = {NULL};
+    pid_t pid = -1;
+    expect(what, spawn_file(&pid, path, argv, envp, attr), 0);
+    if (pid > 0) reap(what, pid, 64 + bits, 0);
+}
+
+/* The set-user-ID root program a user started: it has the ceiling of its caller, the children
+ * its root user makes have 31, and a child it makes with its real user ID has 2. */
+static int levelset_role(void) {
+    pid_t pid = fork();
+    if (pid == 0) _exit(64 + level_by_syscall());
+    expect("a child of a set-user-ID root program", pid > 0, 1);
+    if (pid > 0) reap("a child of a set-user-ID root program", pid, 64 + ALL_LEVELS, 0);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_RESETIDS);
+    level_child("a spawn with RESETIDS of a set-user-ID program", "/bin/procs-child", "levelask",
+                &attr, 0);
+    posix_spawnattr_destroy(&attr);
+    expect("a set-user-ID root program itself", level_by_syscall(), 0);
+    return failures ? 1 : 0;
+}
+
+/* The starts of a program, by root and by user 1000. */
+static int levelcall_role(void) {
+    char *ask[] = {"procs-child", "levelask", NULL};
+    char *set[] = {"procs-child", "levelset", NULL};
+    char *envp[] = {NULL};
+    pid_t pid = fork();
+    if (pid == 0) _exit(64 + level_by_syscall());
+    expect("a fork of root", pid > 0, 1);
+    if (pid > 0) reap("a child of root", pid, 64 + ALL_LEVELS, 0);
+    level_child("a spawn of root", "/bin/procs-child", "levelask", NULL, ALL_LEVELS);
+
+    for (int how = 0; how < 5; how++) {
+        static const char *const names[] = {
+            "user 1000 after exec", "a spawn of user 1000", "a fork of user 1000",
+            "a set-user-ID program user 1000 execs", "a set-user-ID program user 1000 spawns"};
+        pid = fork();
+        if (pid == 0) {
+            if (setuid(1000) != 0) _exit(100);
+            if (how == 0) execve("/bin/procs-child", ask, envp);
+            if (how == 3) execve("/bin/procs-setid", set, envp);
+            if (how == 1) level_child(names[how], "/bin/procs-child", "levelask", NULL, 0);
+            if (how == 4) {
+                pid_t set_pid = -1;
+                expect(names[how], spawn_file(&set_pid, "/bin/procs-setid", set, envp, NULL), 0);
+                if (set_pid > 0) reap(names[how], set_pid, 0, 0);
+            }
+            if (how == 2) {
+                pid_t grand = fork();
+                if (grand == 0) _exit(64 + level_by_syscall());
+                expect(names[how], grand > 0, 1);
+                if (grand > 0) reap(names[how], grand, 64, 0);
+            }
+            _exit(how == 0 || how == 3 ? 101 : failures ? 1 : 0);
+        }
+        expect(names[how], pid > 0, 1);
+        /* The exec cases end with the status of the new image. */
+        if (pid > 0) reap(names[how], pid, how == 0 ? 64 : 0, 0);
+    }
+
+    /* A spawn below the parent's top: the child's limit is its level and one above. */
+    struct sched_param param = {.sched_priority = 5};
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER);
+    posix_spawnattr_setschedpolicy(&attr, SCHED_FIFO);
+    posix_spawnattr_setschedparam(&attr, &param);
+    level_child("a child of root below its top", "/bin/procs-child", "levelask", &attr, LOW_LEVELS);
+    posix_spawnattr_destroy(&attr);
+    return failures ? 1 : 0;
+}
+
 static int places_wait_role(void) {
     close(10);
     return places_wait_release();
@@ -4778,6 +4869,9 @@ static int role(const char *name) {
     if (strcmp(name, "shares") == 0) return shares_role();
     if (strcmp(name, "shares-main") == 0) return shares_main();
     if (strcmp(name, "faults") == 0) return faults_role();
+    if (strcmp(name, "levelcall") == 0) return levelcall_role();
+    if (strcmp(name, "levelask") == 0) return levelask_role();
+    if (strcmp(name, "levelset") == 0) return levelset_role();
 #if !CHANGE_STEPS
     if (strcmp(name, "timers") == 0) return timers_role();
     if (strcmp(name, "timers-exec") == 0) return timers_exec_role();
@@ -7316,6 +7410,8 @@ int main(int argc, char **argv) {
     descriptors();
     printf("posix-procs: stage execs\n");
     execs();
+    printf("posix-procs: stage levels by the system call\n");
+    run_role("/bin/procs-child", "levelcall", NULL);
     printf("posix-procs: stage clock_rights\n");
     clock_rights();
     printf("posix-procs: stage files_nobody\n");

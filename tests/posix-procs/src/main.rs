@@ -36,6 +36,55 @@ mod image_hold;
 #[cfg(feature = "loader-abort")]
 mod loader_abort;
 
+/// The system calls that give a thread a level, made by the program itself, past the checks of
+/// the C library (stafeto#1937): for the levels 31 and 3, a thread made at the level and a thread
+/// made below the caller and raised to it. Bits 0 and 1 say that the kernel made the first and
+/// raised the second for 31, bits 2 and 3 for 3; -1 says that a call failed in another way.
+#[cfg(not(any(feature = "glob-probe", feature = "math-probe")))]
+#[unsafe(no_mangle)]
+extern "C" fn level_by_syscall() -> i32 {
+    use rt::abi::{Error, Policy};
+    // The message buffers of the threads: addresses nothing else of the program uses.
+    const BUFFERS: usize = 0x60_0000_0000;
+    extern "C" fn ends(_: u64) -> ! {
+        rt::sys::thread_exit()
+    }
+    static STACKS: [rt::Stack<4096>; 4] = [const { rt::Stack::new() }; 4];
+    let process = posix_abi::allocation::process();
+    let make = |n: usize, priority: u8| {
+        // SAFETY: each stack and buffer is of one thread, which ends at once.
+        unsafe {
+            rt::sys::thread_create(
+                process,
+                ends,
+                STACKS[n].top(),
+                0,
+                priority,
+                Policy::Fifo,
+                BUFFERS + n * 4096,
+            )
+        }
+    };
+    let mut said = 0;
+    for (n, level) in [(0, 31), (2, 3)] {
+        match make(n, level) {
+            Ok(_) => said |= 1 << n,
+            Err(Error::AccessDenied) => {}
+            Err(_) => return -1,
+        }
+        // Below the caller, so the thread has not run when the call that raises it is made.
+        let Ok(low) = make(n + 1, 1) else {
+            return -1;
+        };
+        match rt::sys::thread_set_priority(&low, level, Policy::Fifo) {
+            Ok(()) => said |= 2 << n,
+            Err(Error::AccessDenied) => {}
+            Err(_) => return -1,
+        }
+    }
+    said
+}
+
 /// A counterfeit identity capability must leave the already bound session intact.
 #[cfg(feature = "files")]
 #[unsafe(no_mangle)]

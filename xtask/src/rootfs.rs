@@ -2682,6 +2682,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-deferred-stop.img",
     "boot-posix-procs-fork-lock.img",
     "boot-posix-procs-clock.img",
+    "boot-posix-procs-ceiling.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -3611,6 +3612,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-deferred-stop.img"
         | "boot-posix-procs-fork-lock.img"
         | "boot-posix-procs-clock.img"
+        | "boot-posix-procs-ceiling.img"
         | "boot-sporadic.img"
         | "boot-sched-recipe.img"
         | "boot-sched-recipe-break.img"
@@ -5173,6 +5175,7 @@ mod tests {
                 "boot-posix-procs-deferred-stop.img" => &crate::POSIX_DEFERRED_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs-fork-lock.img" => &crate::POSIX_FORK_LOCK_BREAK_PROGRAMS,
                 "boot-posix-procs-clock.img" => &crate::POSIX_CLOCK_BREAK_PROGRAMS,
+                "boot-posix-procs-ceiling.img" => &crate::POSIX_CEILING_BREAK_PROGRAMS,
                 "boot-posix-procs.img"
                 | "boot-posix-procs-cwd.img"
                 | "boot-posix-procs-kept.img"
