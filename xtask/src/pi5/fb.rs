@@ -80,6 +80,15 @@ macro_rules! image {
 
 image!(board_probe, &["table-pi5", "pi5-fb-probe"], &[]);
 image!(board_paint, &["table-pi5", "pi5-fb-probe"], &["paint"]);
+
+/// The images of `pi5 --fb-probe` and `--fb-paint`, which go to the board.
+#[cfg(test)]
+pub(super) fn board_images() -> [(&'static str, &'static [ImageProgram]); 2] {
+    [
+        ("boot-pi5-fb-probe.img", board_probe()),
+        ("boot-pi5-fb-paint.img", board_paint()),
+    ]
+}
 image!(
     qemu_16,
     &["table-pi5", "pi5-qemu", "pi5-fb-probe"],

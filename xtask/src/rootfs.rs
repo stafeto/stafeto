@@ -1076,6 +1076,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::RP1_BEAT_BREAK_IMAGE
         || name == crate::pi5::RP1_FIFO_IMAGE
         || name == crate::pi5::RP1_FIFO_BREAK_IMAGE
+        || crate::pi5::V3D_IMAGES.contains(&name)
         || name == crate::pi5::GEM_PROBE_IMAGE
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE

@@ -1317,6 +1317,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::a_late_service_loses_no_byte",
         "left: Err(Line)",
     ),
+    // v3d-probe
+    (
+        "v3d-probe/break-read-when-off",
+        "tests::a_block_that_is_off_is_not_read",
+        "assertion `left == right` failed",
+    ),
     // vpn-userdata
     (
         "vpn-userdata/break-duplicate-key",
