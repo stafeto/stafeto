@@ -140,7 +140,7 @@ const PASSED_REREAD: &str = "layer-posix: reread checks passed";
 
 /// The checks of the write phase (`cargo xtask layer-posix write`): the changes of names on the
 /// layer, in the order the probe runs them.
-pub const WRITE_CHECKS: [&str; 29] = [
+pub const WRITE_CHECKS: [&str; 30] = [
     "a file is created and written",
     "a file of the layer is rewritten",
     "directories are made and removed",
@@ -161,6 +161,7 @@ pub const WRITE_CHECKS: [&str; 29] = [
     "a fork inside an open opens in both processes",
     "an exec or a spawn during an open takes no place of it",
     "a close left by an exec, a jump or a fork loses no description",
+    "a jump at the mark of a close leaves no mark behind",
     "an open goes on through a change of the user",
     "a fork inside a create makes no second open of it",
     "a fork inside a cut cuts once",

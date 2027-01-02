@@ -1912,6 +1912,8 @@ static void jump_out(int sig) {
 void stafeto_probe_place_hook(void (*hook)(void));
 void stafeto_probe_answered_hook(void (*hook)(void));
 void stafeto_probe_closing_hook(void (*hook)(void));
+void stafeto_probe_marking_hook(void (*hook)(void));
+void stafeto_probe_interrupt_data(void);
 /* A `close` that stands between its number and its CLOSE, so that the exec finds the openers
  * there (#1953). */
 static void slow_close(void) {
@@ -2008,6 +2010,39 @@ static int fork_over_a_close(void) {
     if (closer_pid < 0 || closed != 0) return 3;
     if (wait_ok(closer_pid) != 0) return 4;
     return pipe_ended(ends[0]) ? 0 : 5;
+}
+
+static void raise_at_mark(void) {
+    stafeto_probe_marking_hook(NULL);
+    raise(SIGUSR1);
+}
+
+/* A jump at the step where a `close` marks what it sends leaves no mark behind: the next request
+ * that a signal takes back is sent again. */
+static int jump_at_the_mark(void) {
+    int ends[2];
+    struct stat st;
+    if (pipe(ends) != 0) return 2;
+    if (signal(SIGUSR1, jump_out_of_close) == SIG_ERR) return 3;
+    if (sigsetjmp(out_of_close, 1) == 0) {
+        stafeto_probe_marking_hook(raise_at_mark);
+        (void)close(ends[1]);
+        return 4;
+    }
+    stafeto_probe_interrupt_data();
+    if (stat("/data", &st) != 0) {
+        printf("layer-posix: a stat after the jump failed, errno %d\n", errno);
+        return 6;
+    }
+    return pipe_ended(ends[0]) ? 0 : 5;
+}
+
+static int a_jump_at_the_mark_leaves_no_mark(void) {
+    pid_t pid = fork();
+    LP_CHECK(pid >= 0);
+    if (pid == 0) _exit(jump_at_the_mark());
+    LP_CHECK(wait_ok(pid) == 0);
+    return 0;
 }
 
 static int closes_left_early_lose_nothing(void) {
@@ -2488,6 +2523,7 @@ static int write_first(void) {
     run_check("a fork inside an open opens in both processes", fork_inside_opens);
     run_check("an exec or a spawn during an open takes no place of it", exec_and_spawn_during_opens);
     run_check("a close left by an exec, a jump or a fork loses no description", closes_left_early_lose_nothing);
+    run_check("a jump at the mark of a close leaves no mark behind", a_jump_at_the_mark_leaves_no_mark);
     run_check("an open goes on through a change of the user", seteuid_during_opens);
     run_check("a fork inside a create makes no second open of it", fork_inside_creates);
     run_check("a fork inside a cut cuts once", fork_inside_cuts);

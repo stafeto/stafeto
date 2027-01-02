@@ -92,6 +92,8 @@ pub(crate) fn send(
     crate::data::probe_closing();
     let marker = sending();
     let previous = marker.map_or(0, |marker| marker.swap(token.raw(), Ordering::SeqCst));
+    #[cfg(feature = "probe-place-hook")]
+    crate::data::probe_marking();
     if !cfg!(feature = "break-posix-record-first") {
         posix_sync::enter();
     }
