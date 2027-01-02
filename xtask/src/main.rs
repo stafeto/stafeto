@@ -5755,12 +5755,13 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         ],
     ),
     ("vpn", &["vpn_userdata"]),
+    ("bt", &["bt_h4", "bt_hcd"]),
     ("debug", &["gdb_session"]),
     ("usb", &["usb_descriptors", "hid_reports", "usb_session"]),
     ("screen", &["textscreen"]),
 ];
 
-/// The longest input of a target of the sets `formats`, `vpn`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn`, `bt`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -5782,11 +5783,14 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "hid_reports" => 4096,
         "usb_session" => 1024,
         "textscreen" => 4096,
+        "bt_h4" => 4096,
+        // Above the 128 KiB of the place of a firmware file, so that the refusal is reached.
+        "bt_hcd" => 132 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `bt`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -5804,13 +5808,21 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-usb-short-report", "hid_reports"),
     ("break-xhci-slot-reused-early", "usb_session"),
     ("break-text-split", "textscreen"),
+    ("break-bt-length", "bt_h4"),
+    ("break-bt-vendor-open", "bt_h4"),
+    ("break-bt-hcd-tail", "bt_hcd"),
+    ("break-bt-gap", "bt_h4"),
+    ("break-bt-deadline", "bt_h4"),
+    ("break-bt-credit-wait", "bt_h4"),
+    ("break-bt-scan-address", "bt_h4"),
+    ("break-bt-sum", "bt_hcd"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats`, `vpn`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn`, `bt`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -17937,6 +17949,10 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "keymap",
         "--package",
+        "uart16550",
+        "--package",
+        "bthci",
+        "--package",
         "traced",
         "--package",
         "abi",
@@ -21939,6 +21955,10 @@ fn ci_lints() -> Result<(), String> {
         "keymap",
         "--package",
         "pbw",
+        "--package",
+        "uart16550",
+        "--package",
+        "bthci",
         "--package",
         "abi",
         "--package",

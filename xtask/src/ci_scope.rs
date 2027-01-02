@@ -226,6 +226,10 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // kernel boots judge them, and the probes of the diff run in the smoke job.
     ("tests/", TOOLING),
     ("fuzz/", TOOLING),
+    // The port and the protocol of the Bluetooth chip: no guest links them until their service
+    // is there, and the host tests judge them.
+    ("lib/bthci/", TOOLING),
+    ("lib/uart16550/", TOOLING),
     // The other services: a service with no row runs everything until it gets one (a host test).
     ("services/clock/", SERVICE),
     ("services/entropy/", SERVICE),

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The host tool of tools/bt-bumble.py alone: Bumble (Apache-2.0) and what its controller imports.
+# Nothing here is linked or shipped. The sums are those of the wheels for macOS on arm64 with
+# Python 3.14; another host adds its own.
+#   python3.14 -m venv DIR && DIR/bin/pip install --require-hashes --no-deps --only-binary=:all: \
+#       -r tools/bt-bumble-requirements.txt
+bumble==0.0.236 --hash=sha256:e31b0f9fc49112538638040f38bfb19feefd7a5038340fc33f1607372f342052
+cffi==2.1.1 --hash=sha256:661c298b4821edebead0c91edd2b00374d67ad7c5a1f7a91d4442633b79d6a72
+cryptography==51.0.1 --hash=sha256:bd30acaa76c9f3a0037cb2a9250558bf207b98b9fc97dc1322654986f8a789c2
+platformdirs==4.16.0 --hash=sha256:b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18
+pycparser==3.13 --hash=sha256:45f3f62c019d9db141bffdf06f487b8c9407ba655e03e2718ef4e7f9b53b71d0
+pyee==16.1.2 --hash=sha256:af3333c3e1a50cebde0ed3629c8a55364c38aaa8360c4cf7302d8d9db33fde60
+typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
