@@ -419,8 +419,8 @@ pub fn jump_mark(target_sp: u64) {
         crate::relibc::jump_owner().and_then(|owner| posix_fs::change::OwnerToken::new(owner).ok())
     {
         let _ = process_state(|files| {
-            let target = crate::change::frame_at(target_sp);
             files.mark_jump(owner, target);
+            crate::open_driver::abandon_jumped(files, owner, target);
             crate::close_record::jump(files, owner, target);
             Ok(())
         });

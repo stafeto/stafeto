@@ -121,6 +121,7 @@ const RAM_BASE: Record = Record {
     connects: &[],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -185,6 +186,7 @@ pub const TABLE: &[Record] = &[
         connects: &["ramfs"],
         args: &[],
         dma: &[],
+        pin_holders: 0,
         quiesce: &[],
         start: &[],
         release: &[],
@@ -851,7 +853,9 @@ pub const POSIX_SHARES_TABLE: &[Record] = &[
         // The CPUs of the services: the probe finds that its children of
         // fork keep them though the process service has every CPU.
         cpus: GENERAL_CPUS,
-        quota: PROCS_QUOTA,
+        // The threads up to the share take memory too: with the C library of 0.12 and
+        // `PROCS_QUOTA`, 832 pages, posix_spawn past the share said ENOMEM.
+        quota: FORKTHREADS_QUOTA,
         ..POSIX_PROCS_TABLE[4]
     },
     POSIX_PROCS_TABLE[5],
@@ -1495,7 +1499,8 @@ pub const POSIX_DISPLAY_TABLE: &[Record] = &[
 /// `PROCS_QUOTA`, 832 pages, fewer than 16 were free at its tightest point, and one more buffer of
 /// 64 KiB made four groups of rows fail with messages of something else. The rows of the lends print what
 /// the probe uses with its threads and caches (`posix-data: memory`), and the harness wants a tenth free.
-const DATA_POSIX_QUOTA: u64 = 1152 * PAGE;
+/// The most is 1081 pages, in `stuck-lend` with its three readers.
+const DATA_POSIX_QUOTA: u64 = 1280 * PAGE;
 
 /// The probe of the reading paths of `/data` in the POSIX layer (tests/posix-data): the RAM files, the
 /// process and clock services, the pipe service, the disk service of the data volume and the data
@@ -1764,8 +1769,10 @@ pub const POSIX_IPC_TABLE: &[Record] = &[
         // pages more in the parent and in each of the five children. With
         // 352 + 256 = 608 the probe passes; it fails with 576 and with 560
         // (the parent makes its 21 threads, the children make fewer than the
-        // wait needs).
-        quota: LOADER_CHANNELS_TABLE[6].quota + 608 * PAGE,
+        // wait needs). The C library of 0.12 took the last of those pages in
+        // the parent and its children: 608 fails, 624 passes, and 640 keeps
+        // one step of 16 pages.
+        quota: LOADER_CHANNELS_TABLE[6].quota + 640 * PAGE,
         ..LOADER_CHANNELS_TABLE[6]
     },
     LOADER_CHANNELS_TABLE[7],

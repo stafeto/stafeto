@@ -43,15 +43,17 @@ struct Sources {
 }
 
 /// The items the walk does not enter: the lists of jobs, which it splits into its starts, the
-/// dispatch of the commands, the lints, which build with a feature and run nothing, and the deal of
-/// the nightly breaks of `lib/datafs` into parts, whose lengths the plan of a run prints.
-const CUT: [&str; 6] = [
+/// dispatch of the commands, the lints, which build with a feature and run nothing, the deal of
+/// the nightly breaks of `lib/datafs` into parts, whose lengths the plan of a run prints, and the
+/// check of a release's programs, which compares the names of features and runs nothing.
+const CUT: [&str; 7] = [
     "boot_jobs",
     "all_steps",
     "main",
     "ci_lints",
     "ci_kernel_lints",
     "datafs_part",
+    "release_programs_check",
 ];
 
 fn child(module: &str, name: &str) -> String {

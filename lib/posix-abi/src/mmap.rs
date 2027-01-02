@@ -230,8 +230,14 @@ pub fn mmap(
     let made = mmap0(addr, len, prot, flags, file);
     // The stacks of threads that ended hold their frames until a thread is made or ends: at
     // the edge of the quota or of RLIMIT_DATA they go back first, and the call is made once
-    // more. A mapping of an object that is there already takes no frames.
-    if made == Err(ENOMEM) && anonymous && !cfg!(feature = "break-mmap-ended-stack") {
+    // more. A mapping of an object that is there already takes no frames. Inside a critical
+    // section (relibc's allocator) the collection, which may wait for services, is the
+    // caller's to make once it left the section.
+    if made == Err(ENOMEM)
+        && anonymous
+        && !posix_sync::critical()
+        && !cfg!(feature = "break-mmap-ended-stack")
+    {
         crate::relibc::collect();
         return mmap0(addr, len, prot, flags, None);
     }

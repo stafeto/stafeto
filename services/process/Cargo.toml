@@ -19,6 +19,17 @@ bench = false
 [features]
 # The request thread binds no budget.
 break-budget-unbound = []
+# The places of the expired timers and of the steps stand at the service's own level, ahead of
+# the requests of the other services; cargo xtask timer-storm fails.
+break-own-steps-above-services = []
+# The timers of users other than root are not paced; cargo xtask timer-storm fails.
+break-timer-pacing-off = []
+# A step of the expired timers goes on opening records however many places it has read; a host
+# test of `timers` fails (xtask timer-storm breaks).
+break-timer-step-cap-off = []
+# For cargo xtask timer-storm: the loop prints the processor time it has run, at the first step of
+# the expired timers after each 50 ms.
+cpu-report = []
 # The loop hangs in a request past 20 s (xtask user-flood, the hung services).
 probe-hang = []
 # The service says the rates of its requests (xtask user-flood, stafeto#1825).

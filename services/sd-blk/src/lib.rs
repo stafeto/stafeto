@@ -8,7 +8,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(test)]
+// The series of writes under cuts of power needs the writing build.
+#[cfg(all(test, not(feature = "read-only")))]
 mod cut;
 
 use sd_window::Extent;
@@ -23,6 +24,28 @@ pub fn wanted(own: &[u8]) -> gpt::Guid {
     own.get(ADDRESS_BYTES..ADDRESS_BYTES + 16)
         .and_then(|b| b.try_into().ok())
         .unwrap_or(sd_window::TYPE_STAFETO)
+}
+
+/// Whether the service turns the slot's bus power on when it finds it off: the byte of the
+/// record's own bytes after the type of the partition. A machine whose firmware powers the slot
+/// says no, and so does a record that says nothing.
+pub fn power_when_off(own: &[u8]) -> bool {
+    own.get(ADDRESS_BYTES + 16) == Some(&1)
+}
+
+/// The window the service serves: the partition `found` on the card. The build with the feature
+/// `whole-card` serves the whole card of `sectors` sectors for reading.
+pub fn served(found: Option<Extent>, sectors: u64) -> Option<Extent> {
+    #[cfg(feature = "whole-card")]
+    {
+        let _ = found;
+        Some(Extent::whole_for_reading(sectors))
+    }
+    #[cfg(not(feature = "whole-card"))]
+    {
+        let _ = sectors;
+        found
+    }
 }
 
 /// The requests of the protocol that wait for the driver: at most one in each cell and a flush.
@@ -100,8 +123,15 @@ pub fn send<P: Platform>(sd: &mut Sd<P>, window: &Extent, request: Pending) -> S
     let cell = request.place as u8;
     let taken = match request.kind {
         Kind::Read => window
-            .place_read(request.sector, request.count)
+            .place_read(
+                request.sector + u64::from(cfg!(feature = "break-sd-blk-read-shift")),
+                request.count,
+            )
             .is_some_and(|b| sd.read(cell, b).is_ok()),
+        // The reading build has no call that writes.
+        #[cfg(feature = "read-only")]
+        Kind::Write => false,
+        #[cfg(not(feature = "read-only"))]
         Kind::Write => {
             let shift = u64::from(cfg!(feature = "break-sd-blk-write-offset"));
             window
@@ -150,11 +180,86 @@ mod tests {
         }
     }
 
+    /// Without the feature `whole-card` the service reads its partition and nothing else.
+    #[cfg(not(feature = "whole-card"))]
+    #[test]
+    fn a_read_outside_the_partition_is_refused() {
+        use sdhci::model::{Model, Setup};
+
+        const SECTOR: usize = 512;
+        const FIRST: u64 = 8192;
+        const SECTORS: u64 = 4096;
+
+        struct Raw<'a>(&'a Model);
+        impl gpt::Device for Raw<'_> {
+            fn sectors(&self) -> u64 {
+                FIRST + SECTORS + 64
+            }
+            fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), gpt::DeviceError> {
+                for (i, block) in out.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
+                    *block = self.0.block(sector as u32 + i as u32);
+                }
+                Ok(())
+            }
+            fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), gpt::DeviceError> {
+                for (i, block) in data.as_chunks::<SECTOR>().0.iter().enumerate() {
+                    self.0.put_block(sector as u32 + i as u32, *block);
+                }
+                Ok(())
+            }
+            fn flush(&mut self) -> Result<(), gpt::DeviceError> {
+                Ok(())
+            }
+        }
+
+        let model = Model::new(Setup::default());
+        let part = [gpt::New {
+            kind: sd_window::TYPE_STAFETO,
+            first: FIRST,
+            last: FIRST + SECTORS - 1,
+            name: "stafeto",
+        }];
+        gpt::create(&mut Raw(&model), &part, 9).expect("a table");
+        let config = sdhci::Config {
+            irq: true,
+            power_when_off: true,
+        };
+        let mut sd = Sd::new(&model, config, model.table(), model.cells());
+        loop {
+            match sd.poll() {
+                sdhci::Event::Up => break,
+                sdhci::Event::Idle => model.pass(sd.wake()),
+                sdhci::Event::Working => {}
+                other => panic!("the start: {other:?}"),
+            }
+        }
+        let sectors = sd.info().expect("up").sectors;
+        let found = sd_window::find(&mut sd, sectors, &sd_window::TYPE_STAFETO).expect("found");
+        let window = served(Some(found), sectors).expect("a window");
+        assert_eq!(window.sectors(), SECTORS);
+        let sent = model.commands().len();
+        for sector in [SECTORS, sectors - FIRST - 1, u64::MAX] {
+            let outside = Pending { sector, ..read(0) };
+            assert_eq!(send(&mut sd, &window, outside), Sent::Answered(false));
+        }
+        assert_eq!(model.commands().len(), sent, "a command reached the card");
+        let last = Pending {
+            sector: SECTORS - 1,
+            ..read(0)
+        };
+        assert_eq!(send(&mut sd, &window, last), Sent::Taken);
+    }
+
     #[test]
     fn the_record_names_the_type_of_the_partition() {
         let mut own = [0u8; 32];
         own[16..].fill(7);
         assert_eq!(wanted(&own), [7; 16]);
         assert_eq!(wanted(&own[..16]), sd_window::TYPE_STAFETO);
+        assert!(!power_when_off(&own));
+        let mut own = [0u8; 33];
+        assert!(!power_when_off(&own));
+        own[32] = 1;
+        assert!(power_when_off(&own));
     }
 }

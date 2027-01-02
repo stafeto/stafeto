@@ -117,7 +117,7 @@ pub(crate) fn send(
     };
     let mine = cfg!(feature = "break-posix-record-first") || finish(token, owner);
     if let Some(place) = place() {
-        // A record of another thread, sent for it, was never counted here.
+        // `record` counted this send, or `pay_one` when it claimed an orphan.
         let _ = IN_FLIGHT[place].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             count.checked_sub(1)
         });
@@ -238,6 +238,11 @@ fn pay_one(own: bool) -> bool {
                 })
                 .is_ok();
             debug_assert!(counted, "a record with no owner that nothing counted");
+            // The claimed record is now one of this thread's sends, and `send` takes it off
+            // the count: without this a send inside another takes the outer one off.
+            if let Some(place) = place() {
+                IN_FLIGHT[place].fetch_add(1, Ordering::Relaxed);
+            }
         } else if own {
             found = files.releases().own(owner, frame);
         }

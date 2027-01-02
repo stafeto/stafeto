@@ -925,7 +925,7 @@ static int names_volley(void) {
 }
 
 /* As BOUNDS_ROUNDS of src/change_stages.rs. */
-#define FILES_BOUNDS_ROUNDS 3
+#define FILES_BOUNDS_ROUNDS 20
 
 static int bounds_fill(int stage, int round);
 

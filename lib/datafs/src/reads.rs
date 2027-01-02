@@ -30,8 +30,8 @@ pub const READS_CEILING: u32 = 256;
 /// The rows are for directories of a few metadata pairs, which the probes have. A look through a
 /// directory cannot be cut, so a wide one passes them: 1,023 names of 255 bytes are about 684
 /// reads. A walk step then reads `WALK_STEP_READS` and one look at the most, and the step that
-/// carries a job out reads its looks at the parent and grandparent of each path, two or three of one
-/// directory for a call that creates or removes a name (`docs/data.md`).
+/// carries a job out reads its look at the parent of each path, two or three looks of one directory
+/// for a call that creates or removes a name (`docs/data.md`).
 pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::Open, WALK_STEP_READS),
     (Method::Close, 8),

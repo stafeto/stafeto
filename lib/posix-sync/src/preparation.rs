@@ -7,9 +7,13 @@ use posix_thread::{Block, flag};
 pub(crate) fn leave_block(block: &Block) -> bool {
     let old = block.flags.fetch_sub(flag::DEPTH_ONE, Ordering::SeqCst);
     debug_assert!(old >> flag::DEPTH_SHIFT != 0, "balanced critical sections");
-    if old >> flag::DEPTH_SHIFT != 1
-        || block.scope.load(Ordering::SeqCst) & posix_thread::scope::DELIVERY_PREPARING != 0
-    {
+    old >> flag::DEPTH_SHIFT == 1 && take_deferred(block)
+}
+
+/// The end of the outermost section, once its depth is gone: whether an entry
+/// that came inside it is to be delivered now.
+pub(crate) fn take_deferred(block: &Block) -> bool {
+    if block.scope.load(Ordering::SeqCst) & posix_thread::scope::DELIVERY_PREPARING != 0 {
         return false;
     }
     if block

@@ -209,6 +209,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/datakey/", DATA),
     ("services/nvme/", DATA),
     ("services/sd-blk/", DATA),
+    ("tests/sd-read/", DATA),
     ("services/virtio-blk/", DATA),
     ("services/mem-blk/", DATA),
     ("services/ramfs/", DATA),
@@ -230,6 +231,9 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // is there, and the host tests judge them.
     ("lib/bthci/", TOOLING),
     ("lib/uart16550/", TOOLING),
+    // The protocol of the Wi-Fi chip: no guest links it until its service is there, and the
+    // host tests judge it.
+    ("lib/cyw/", TOOLING),
     // The other services: a service with no row runs everything until it gets one (a host test).
     ("services/clock/", SERVICE),
     ("services/entropy/", SERVICE),
@@ -242,6 +246,11 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/uart/", SERVICE),
     ("services/screen/", SERVICE),
     ("lib/gpio-bank/", SERVICE),
+    ("lib/radio-lines/", SERVICE),
+    ("proto/radio/", SERVICE),
+    ("services/radio-power/", SERVICE),
+    ("tests/radio-power-probe/", SERVICE),
+    ("services/wlan/", SERVICE),
     ("services/gpio/", SERVICE),
     ("proto/gpio/", SERVICE),
     ("proto/v3d/", SERVICE),
@@ -249,6 +258,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/wdog/", SERVICE),
     ("services/rp1/", SERVICE),
     ("lib/gem-hw/", SERVICE),
+    ("lib/v3d/", SERVICE),
     ("services/virtio-console/", SERVICE),
     ("services/virtio-rng/", SERVICE),
 ];

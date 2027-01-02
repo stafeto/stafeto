@@ -64,8 +64,16 @@ static int save(void) {
     return 0;
 }
 
+/* storm.c */
+int storm(void);
+int storm_child(void);
+
 int main(int argc, char **argv) {
     const char *mode = argc >= 2 ? argv[1] : "handle";
+    if (strcmp(mode, "storm") == 0)
+        return storm();
+    if (strcmp(mode, "storm-child") == 0)
+        return storm_child();
     if (strcmp(mode, "save") == 0) {
         set_action(on_term);
         printf("relibc-stop: saver ready\n");

@@ -341,12 +341,30 @@ break-park-return-once = []
 break-exec-drops-held = []
 # A thread still parked joins the next stop with what it could not return (posix-jobs).
 break-park-again-kept = []
+# The stopper returns nothing for a thread made and not started (posix-jobs).
+break-exec-skips-unstarted = []
 # Deliberate breaks (`cargo xtask sched-recipe signal breaks`): a thread that ends leaves its opens
 # to the collector; an open that finds every place of a job taken pays nothing; `dup2` waits for the
 # open of the calling thread itself.
 break-end-leaves-opens = []
 break-full-place-unpaid = []
 break-own-open-waited = []
+# Deliberate breakage (cargo xtask sched-recipe signal breaks): a long jump out of an open leaves its
+# record with the thread.
+break-jump-keeps-opens = []
+# The same command: the end of a thread leaves the records that a jump took from it.
+break-end-skips-jumped = []
+# fork by a handler inside a read (inflight): the child gets no copy of the memory the read uses,
+# the child resets the cache under it, a jump out leaves the record.
+# The probe's hook in the reads and its failing copy in fork (data-posix cache-fork).
+read-probe = []
+break-posix-fork-pieces = []
+break-posix-fork-cache-reset = []
+break-posix-fork-record-kept = []
+break-posix-fork-lock-kept = []
+break-posix-fork-cell-kept = []
+break-posix-fork-fill-kept = []
+break-posix-fork-generation-late = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

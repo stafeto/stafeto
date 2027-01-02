@@ -20,6 +20,7 @@ stream step: netd quota
 stream step: debug rule breaks
 stream step: init reserve
 stream step: init tests with layered-root
+stream step: init tests of the radio tables
 stream step: image variants aws
 stream step: image variants otel
 stream step: image variants captures
@@ -77,6 +78,12 @@ tail step: pi5-rp1 beat fifo
 tail step: pi5-rp1 beat fifo break
 tail step: pi5-dialog
 tail step: pi5-dialog-break
+tail step: radio-power
+tail step: radio-power break
+tail step: radio-power board
+tail step: radio-power board break
+tail step: wlan-probe
+tail step: wlan-breaks
 tail step: gpio-probe
 tail step: gpio-probe break
 tail step: gpio-probe measure
@@ -341,6 +348,8 @@ lane 0: init end reset
 lane 0: watchdog probe
 lane 0: watchdog breaks
 lane 0: watchdog breaks kernel
+lane 0: cpu held
+lane 0: cpu held breaks
 lane 0: power button
 lane 0: power button seen break
 lane 0: power button GICv3
@@ -357,6 +366,8 @@ lane 0: kernel tests 2G icount
 lane 0: tty
 lane 0: console-lines
 lane 0: console-flood
+lane 0: timer-storm
+lane 0: timer-storm breaks
 lane 0: pc-profile
 lane 0: pc-breaks
 lane 0: pc-identity break
@@ -391,6 +402,8 @@ lane 1: store-crash
 lane 0: data-probe
 lane 0: sd-probe
 lane 0: sd-breaks
+lane 0: sd-read-probe
+lane 0: sd-read-breaks
 lane 0: data-probe lease
 lane 0: data-probe lease break
 lane 0: data-probe lease turns break
@@ -441,6 +454,7 @@ lane 0: data-fast
 lane 0: data-fast breaks
 lane 0: data-atomic
 lane 0: data-posix atomic-break
+lane 0: data-posix atomic-ended-break
 lane 0: data-posix walk
 lane 0: data-posix walk breaks
 lane 0: data-posix walk-lend

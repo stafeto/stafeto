@@ -457,6 +457,7 @@ pub unsafe fn attach_main(block: *mut Block) {
     unsafe { (*block).thread_id = 1 };
     router::made_on(0, 0);
     crate::signals::reset_taken_before_live(1);
+    crate::inflight::reset_place(1);
     place.block.store(block as usize, Ordering::Relaxed);
     place.state.main();
     // The page's mask of live threads: the main thread alone (an exec
@@ -961,6 +962,7 @@ pub unsafe fn create(
     stack: usize,
     block: *mut Block,
 ) -> Result<u64, i32> {
+    debug_assert!(!posix_sync::critical(), "a thread is made inside a section");
     let me = crate::threads::own_block();
     // relibc maps the ABI page, the TLS and the TCB page in one piece
     // (`Tcb::os_new`) and gives it to the platform: the layer frees it
@@ -1098,6 +1100,7 @@ pub unsafe fn create(
     place.floating.store(floating(), Ordering::Relaxed);
     STACK_AT[index].store(stack, Ordering::Relaxed);
     crate::signals::reset_taken_before_live(id);
+    crate::inflight::reset_place(id);
     router::made_on(index, cpu);
     place.state.set_flags(LIVE);
     // The routing thread is none of the program's threads.
@@ -1391,10 +1394,44 @@ pub fn leaving() {
 /// a handler ended it inside one.
 fn end_own_opens(own: u64) {
     crate::close_record::pay_own();
-    if OPEN_DETACH.load(Ordering::Acquire) != 0
+    // A thread with no open in flight has nothing to pay and asks for no lock.
+    if let Some(opens) = opens_of(own)
+        && opens.load(Ordering::Relaxed) != 0
+        && OPEN_DETACH.load(Ordering::Acquire) != 0
         && let Some(owner) = owner_token(own)
     {
         crate::open_driver::end_own(owner);
+        opens.store(0, Ordering::Relaxed);
+    }
+}
+
+/// The opens of each thread that have not returned, by its place. A thread ended
+/// inside an open, or one that jumped out of it, leaves the count above zero. A
+/// count too high costs the thread a look at the table at its end.
+static OPENS_IN_FLIGHT: [AtomicUsize; PLACES] = [const { AtomicUsize::new(0) }; PLACES];
+
+fn opens_of(id: u64) -> Option<&'static AtomicUsize> {
+    OPENS_IN_FLIGHT.get(usize::try_from(id).ok()?.checked_sub(1)?)
+}
+
+/// One open of the calling thread, from before its record to its return.
+pub(crate) struct OpenInFlight(Option<&'static AtomicUsize>);
+
+impl OpenInFlight {
+    pub(crate) fn enter() -> Self {
+        let opens = opens_of(current());
+        if let Some(opens) = opens {
+            opens.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(opens)
+    }
+}
+
+impl Drop for OpenInFlight {
+    fn drop(&mut self) {
+        if let Some(opens) = self.0 {
+            opens.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 

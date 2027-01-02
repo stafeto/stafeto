@@ -25,6 +25,8 @@ break-board-range-handed-out = []
 # kernel reads it, the loader of the VPN image checks the tree with it, and the other loaders
 # leave the parser as it was.
 identity = []
+# The word of the command line that picks the planted hang of a probe kernel (stafeto#1905).
+hold-cpu-probe = []
 
 [dev-dependencies]
 # The tests of the parser include the identity properties.
