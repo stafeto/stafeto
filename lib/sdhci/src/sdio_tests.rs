@@ -50,8 +50,8 @@ fn the_chip_of_the_board_is_recognised() {
         result,
         Ok(Found {
             maker: 0x02D0,
-            device: 0xA9BF,
-            functions: 2,
+            device: 0x4345,
+            functions: 3,
             word: Word::Expected,
         }),
         "{:?}",
@@ -150,7 +150,7 @@ fn another_maker_gets_no_write() {
         failure,
         Failure::Other {
             maker: 0x0211,
-            device: 0xA9BF
+            device: 0x4345
         }
     );
 }
@@ -233,7 +233,9 @@ fn the_registers_of_the_board_are_those_the_start_expects() {
         "sdio: capabilities 0x55eec832 0x8000a527 version 0x10020000",
         "sdio: cfg 0x40003c03 0x00000000, written and read back 0x80003c03 0x00000002",
         "sdio: before CMD5: HOST 0x00800f10 CLOCK 0x0003fa07 PRESENT 0x01f70000",
-        "sdio: OCR 0x20ff8000",
+        "sdio: OCR 0x30ffff00",
+        "sdio: OCR 0xb0ffff00",
+        "sdio: maker 0x02d0 device 0x4345",
         "sdio: CMD3 answer 0x00010000",
         "sdio: CLOCK after the stop 0x0003fa03",
     ] {
@@ -390,6 +392,28 @@ fn the_sleep_register_takes_the_opened_value_alone() {
 }
 
 #[test]
+fn the_clock_register_is_forced_with_the_opened_value_alone() {
+    let write = |value: u32| (1 << 31) | (1 << 28) | (0x1000E << 9) | value;
+    let open = Open {
+        force_ht: Some(0x52),
+        ..Open::default()
+    };
+    assert!(may_write(write(0x52), &open));
+    assert!(
+        !may_write(write(0x12), &open),
+        "another value of the forced clock"
+    );
+    assert!(
+        !may_write(write(0x52), &Open::default()),
+        "an unopened force"
+    );
+    // The requests that force nothing stay free.
+    assert!(may_write(write(0x28), &Open::default()));
+    assert!(may_write(write(0x21), &Open::default()));
+    assert!(may_write(write(0x10), &Open::default()));
+}
+
+#[test]
 fn the_gate_lets_no_other_transfer_through() {
     let m = raised();
     let mut d = Sdio::new(&m, MACHINE);
@@ -404,6 +428,7 @@ fn the_gate_lets_no_other_transfer_through() {
         vector: true,
         function2: false,
         keep_awake: None,
+        force_ht: None,
     };
     rules.open.registers[0] = 0x18_1408;
     let sent = m.commands().len();

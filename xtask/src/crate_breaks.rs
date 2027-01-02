@@ -61,6 +61,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a changed file was taken",
     ),
     (
+        "cyw/break-cyw-force-ht-late",
+        "load::tests::the_firmware_and_the_settings_are_written_and_the_chip_is_started",
+        "before the fast clock is forced",
+    ),
+    (
         "cyw/break-cyw-forecast-only",
         "load::tests::an_upload_that_grows_slow_stops_at_the_piece_that_passes_the_limit",
         "the passed time was not looked at",
@@ -1096,6 +1101,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-sdio-awake-open",
         "sdio::tests::the_sleep_register_takes_the_opened_value_alone",
         "another value of the sleep register",
+    ),
+    (
+        "sdhci/break-sdio-force-ht-open",
+        "sdio::tests::the_clock_register_is_forced_with_the_opened_value_alone",
+        "another value of the forced clock",
     ),
     (
         "sdhci/break-sdio-window-open",

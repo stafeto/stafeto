@@ -94,6 +94,8 @@ break-sdio-vector-long = []
 break-sdio-function2-open = []
 # The gate lets any value into the sleep register of function 1.
 break-sdio-awake-open = []
+# The gate lets any value force the fast clock of the chip.
+break-sdio-force-ht-open = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

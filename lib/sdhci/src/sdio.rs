@@ -42,7 +42,7 @@ pub const CFG_MODE_SD: u32 = 1 << 1;
 /// The chip of the board: the maker and the device of its information structure, and the word
 /// at 0x1800_0000 (chip 0x4345, revision 6).
 pub const MAKER: u16 = 0x02D0;
-pub const DEVICE: u16 = 0xA9BF;
+pub const DEVICE: u16 = 0x4345;
 pub const CHIP_WORD: u32 = 0x1526_4345;
 
 const SLOW_HZ: u64 = 400_000;
@@ -72,6 +72,9 @@ const TUPLE_END: u8 = 0xFF;
 const WINDOW_LOW: u32 = 0x1000A;
 /// The sleep register of function 1.
 const SLEEP_CSR: u32 = 0x1001F;
+/// The clock register of function 1 and its bit that keeps the fast clock on.
+const CLOCK_CSR: u32 = 0x1000E;
+const FORCE_HT: u8 = 0x02;
 const CHIP_BASE: u32 = 0x1800_0000;
 /// Set in an address of function 1 for an access of 4 bytes of the backplane.
 const ACCESS_4: u32 = 0x8000;
@@ -113,7 +116,8 @@ pub struct Expect {
     pub clock_stopped: u32,
 }
 
-/// The Raspberry Pi 5 of the design, as its probe and this crate's settings make it.
+/// The Raspberry Pi 5 of the design. The capabilities and the words of the block as the
+/// read-only probe read them, the rest as the runs of this driver on the board printed them.
 pub const PI5: Expect = Expect {
     caps: [0x55EE_C832, 0x8000_A527],
     cfg_before: [0x4000_3C03, 0],
@@ -263,6 +267,8 @@ pub struct Open {
     pub function2: bool,
     /// The one value the sleep register of function 1 may be given.
     pub keep_awake: Option<u8>,
+    /// The one value with the force HT bit the clock register of function 1 may be given.
+    pub force_ht: Option<u8>,
 }
 
 impl Open {
@@ -312,7 +318,11 @@ fn may_write(arg: u32, open: &Open) -> bool {
                 && (arg as u8 == FUNCTION_1 || second && arg as u8 == FUNCTION_1 | FUNCTION_2)
         }
         1 => {
+            let forces = address == CLOCK_CSR && arg as u8 & FORCE_HT != 0;
             (WINDOW_LOW..WINDOW_LOW + 6).contains(&address)
+                && (!forces
+                    || open.force_ht == Some(arg as u8)
+                    || cfg!(feature = "break-sdio-force-ht-open"))
                 || address == SLEEP_CSR
                     && (open.keep_awake == Some(arg as u8)
                         || cfg!(feature = "break-sdio-awake-open"))

@@ -168,6 +168,7 @@ impl load::Target for Chip<'_, '_> {
             vector: gate.vector,
             function2: gate.function2,
             keep_awake: gate.keep_awake,
+            force_ht: gate.force_ht,
         });
     }
 

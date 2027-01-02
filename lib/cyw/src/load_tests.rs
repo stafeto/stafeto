@@ -174,6 +174,12 @@ impl Target for Model {
             return Ok(());
         }
         let word = u32::from_le_bytes(data.try_into().unwrap());
+        if address == SDIO_BASE + TO_CHIP_MAILBOX_DATA {
+            assert!(
+                self.csr & FORCE_HT != 0,
+                "the mailbox before the fast clock is forced"
+            );
+        }
         self.registers.insert(address, word);
         if address == ARM_WRAPPER + IOCTL && self.running() && self.memory.contains_key(&0) {
             self.released = true;
@@ -194,6 +200,10 @@ impl Target for Model {
             }
             (1, CLOCK_CSR) => {
                 if let Some(value) = value {
+                    if value & FORCE_HT != 0 {
+                        assert_eq!(self.gate.force_ht, Some(value), "an unopened force");
+                        assert!(self.csr & HT_REQUEST != 0, "forced before HT was asked");
+                    }
                     self.csr = value;
                 }
                 let mut read = self.csr;
@@ -210,6 +220,10 @@ impl Target for Model {
                 let value = value.expect("a read of the enable");
                 if value & FUNCTION_2 != 0 {
                     assert!(self.gate.function2, "function 2 through a closed gate");
+                    assert!(
+                        self.csr & FORCE_HT != 0,
+                        "function 2 before the fast clock is forced"
+                    );
                     assert_eq!(
                         self.register_of(SDIO_BASE + TO_CHIP_MAILBOX_DATA),
                         PROTOCOL,

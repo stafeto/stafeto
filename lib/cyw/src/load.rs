@@ -14,7 +14,8 @@
 use crate::erom::{self, CORE_80211, CORE_ARM_CR4, CORE_SDIO, Core};
 use core::fmt;
 
-/// The word of the chip of the board: chip 4345, revision 6, on an AXI bus.
+/// The word of the chip of the board: chip 4345, revision 6, on an AXI bus, as the board's own
+/// Linux reports it.
 pub const CHIP_WORD: u32 = 0x1526_4345;
 
 /// The bytes of one piece of the upload; a heartbeat goes between two.
@@ -38,6 +39,7 @@ const HT_REQUEST: u8 = 0x10;
 const NO_HW_CLKREQ: u8 = 0x20;
 const ALP_THERE: u8 = 0x40;
 const HT_THERE: u8 = 0x80;
+const FORCE_HT: u8 = 0x02;
 const CCCR_ENABLE: u32 = 0x02;
 const CCCR_READY: u32 = 0x03;
 const FUNCTION_1: u8 = 1 << 1;
@@ -80,6 +82,8 @@ pub struct Gate {
     pub function2: bool,
     /// The one value the sleep register may be given.
     pub keep_awake: Option<u8>,
+    /// The one value with the force HT bit the clock register may be given.
+    pub force_ht: Option<u8>,
 }
 
 /// The card and the machine the load runs on.
@@ -309,6 +313,17 @@ impl<T: Target> Load<'_, T> {
         Ok(())
     }
 
+    /// The fast clock stays on: the clock could drop while function 2 starts.
+    fn force_ht(&mut self) -> Result<(), Failure<T::Error>> {
+        let forced = self.t.register(1, CLOCK_CSR, None)? | FORCE_HT;
+        self.gate.force_ht = Some(forced);
+        self.t.open(&self.gate);
+        self.t.register(1, CLOCK_CSR, Some(forced))?;
+        self.gate.force_ht = None;
+        self.t.open(&self.gate);
+        Ok(())
+    }
+
     fn run(
         &mut self,
         firmware: &[u8],
@@ -431,6 +446,9 @@ impl<T: Target> Load<'_, T> {
         self.until(Wait::Ht, HT_NS, |l| {
             Ok(l.t.register(1, CLOCK_CSR, None)? & HT_THERE != 0)
         })?;
+        if !cfg!(feature = "break-cyw-force-ht-late") {
+            self.force_ht()?;
+        }
         // The firmware reads the version when the second function is enabled.
         if !cfg!(feature = "break-cyw-function2-early") {
             self.set(bus.base + TO_CHIP_MAILBOX_DATA, PROTOCOL)?;
@@ -441,6 +459,9 @@ impl<T: Target> Load<'_, T> {
             .register(0, CCCR_ENABLE, Some(FUNCTION_1 | FUNCTION_2))?;
         if cfg!(feature = "break-cyw-function2-early") {
             self.set(bus.base + TO_CHIP_MAILBOX_DATA, PROTOCOL)?;
+        }
+        if cfg!(feature = "break-cyw-force-ht-late") {
+            self.force_ht()?;
         }
         self.until(Wait::Function2, FUNCTION_NS, |l| {
             Ok(l.t.register(0, CCCR_READY, None)? & FUNCTION_2 != 0)

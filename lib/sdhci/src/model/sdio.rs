@@ -16,14 +16,15 @@ use crate::sdio::{Bus, CFG_MODE, CFG_MODE_SD, CFG_PRESENT, CFG_PRESENT_CLEAR, CF
 use std::collections::BTreeMap;
 
 /// The maker and device tuple, after a function tuple.
-const CIS: [u8; 11] = [0x21, 2, 0x0C, 0, 0x20, 4, 0xD0, 0x02, 0xBF, 0xA9, 0xFF];
+const CIS: [u8; 11] = [0x21, 2, 0x0C, 0, 0x20, 4, 0xD0, 0x02, 0x45, 0x43, 0xFF];
 const CIS_AT: u32 = 0x1000;
 const CHIP: u32 = 0x1526_4345;
 /// Where the chip word stands on the chip's bus.
 const CHIP_BUS: u32 = 0x1800_0000;
 const RCA: u32 = 1;
-/// The OCR of the card: two functions, 2.7 to 3.6 V.
-const OCR: u32 = 0x20FF_8000;
+/// The OCR of the card as the board read it before it was ready: three functions, the window
+/// of voltages. Ready sets bit 31.
+const OCR: u32 = 0x30FF_FF00;
 
 /// What goes wrong with the SDIO card.
 #[derive(Clone, Debug)]
