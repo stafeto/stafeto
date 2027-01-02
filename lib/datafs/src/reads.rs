@@ -95,12 +95,15 @@ pub fn reads_per_step(method: Method) -> u32 {
     READS_PER_STEP[method as usize - 1].1
 }
 
-/// The components from which a path is walked in steps before its job runs (`Server::prewalk`): a
-/// cold walk reads two blocks for each, and the walks of one job (a rename makes two paths) add up.
+/// A path of more components than this has a call of `Server::prewalk` to itself, and the jobs of a
+/// native client with such a path wait while another owns the chains: a cold walk reads two blocks
+/// for each component, and the walks of one job (a rename makes two paths) add up. Every path with
+/// a directory above its parent's entry is walked in steps, whatever its length.
 pub const DEEP_COMPS: usize = 32;
 
-/// The device reads one step of a walk in steps may make (`Fs::walk_chain`): the ceiling less the
-/// reads the step's own call may add before it checks its budget.
+/// The device reads after which a step of a walk in steps begins no other directory
+/// (`Fs::walk_chain`). A step looks through one directory at the least, so a directory of more
+/// blocks than this is the whole of its step and the budget is passed by that look at the most.
 pub const WALK_STEP_READS: u32 = 192;
 
 #[cfg(test)]

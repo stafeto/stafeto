@@ -7,7 +7,7 @@
 //! so a client waits behind the longest step ahead of it; `READS_PER_STEP` is the ceiling of a step
 //! (256 reads, about 85 ms at 0.33 ms a read on an EBS gp3 volume).
 
-use crate::reads::{DEEP_COMPS, READS_CEILING, reads_per_step};
+use crate::reads::{DEEP_COMPS, READS_CEILING, WALK_STEP_READS, reads_per_step};
 use crate::server::Prewalk;
 use crate::tests_perm::{ROOT, Rig};
 use proto_data as p;
@@ -1017,4 +1017,86 @@ fn a_chain_is_dropped_when_a_commit_moves_a_pair() {
     m.rig.fs.stat(leaf.as_bytes()).unwrap();
     let cold = m.reads() - before;
     assert!(cold > 300, "{cold} reads after a relocation");
+}
+
+/// `path` gets `n` files with names of `len` bytes, before which a directory beside them is found
+/// only after all of them.
+fn widen(rig: &mut Rig, path: &str, n: usize, len: usize) {
+    for i in 0..n {
+        // The mount walks the volume and fills the window of the allocator again.
+        if i % 128 == 127 {
+            rig.fs.unmount().unwrap();
+            rig.fs.mount().unwrap();
+            rig.call(ROOT, p::statfs).unwrap();
+        }
+        rig.put(ROOT, format!("{path}/{i:0>len$}").as_bytes(), 0o644, b"");
+    }
+}
+
+/// Walks the request of an ordinary client in steps from a cold cache: the steps that answered
+/// `More` and the most reads of one of them, the last included.
+fn walk_out(rig: &mut Rig, request: &[u8]) -> (usize, u64) {
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    rig.call(ROOT, p::statfs).unwrap();
+    rig.fs.set_cache(true);
+    let (mut steps, mut worst) = (0, 0);
+    loop {
+        let before = rig.fs.device().reads;
+        let more = rig.server.prewalk(&mut rig.fs, OWNER, request, JOB);
+        worst = worst.max(rig.fs.device().reads - before);
+        if more == Prewalk::Run {
+            return (steps, worst);
+        }
+        steps += 1;
+        assert!(steps < 200, "the walk does not end: {worst} reads a step");
+    }
+}
+
+/// The reads of one look through a directory of 1,023 names of 255 bytes, and room.
+const WIDE_LOOK: u64 = 700;
+
+/// A directory on the way of a deep path whose look reads more blocks than the cache of metadata
+/// blocks keeps: the walk in steps still ends (stafeto#1894).
+#[test]
+fn a_walk_through_a_directory_wider_than_the_cache_ends() {
+    let mut rig = Rig::on(crate::mem::MemDevice::new(SECTORS_1023_MIB));
+    rig.server.set_dirs_max(1_000_000);
+    rig.server.set_pairs_max(1_000_000);
+    rig.mkdir(ROOT, b"/w", 0o755).unwrap();
+    widen(&mut rig, "/w", 1023, 255);
+    let mut path = String::from("/w/z");
+    rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
+    for _ in 0..33 {
+        path.push_str("/a");
+        rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
+    }
+    let req = request(|w| p::path_call(p::Method::Stat, path.as_bytes(), w));
+    let (_, worst) = walk_out(&mut rig, &req);
+    assert!(
+        worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
+        "a step of {worst} reads"
+    );
+}
+
+/// A short path through several wide directories is walked in steps too: about one look through a
+/// wide directory a step, where the job alone would make all of them in one.
+#[test]
+fn a_short_path_through_wide_directories_is_walked_in_steps() {
+    let mut rig = Rig::on(crate::mem::MemDevice::new(SECTORS_1023_MIB));
+    rig.server.set_dirs_max(1_000_000);
+    rig.server.set_pairs_max(1_000_000);
+    let mut path = String::new();
+    for _ in 0..6 {
+        // 320 names of 255 bytes: a look just over the budget of a step, and quick to make.
+        widen(&mut rig, &path, 320, 255);
+        path.push_str("/z");
+        rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
+    }
+    let req = request(|w| p::path_call(p::Method::Stat, path.as_bytes(), w));
+    let (steps, worst) = walk_out(&mut rig, &req);
+    assert!(
+        steps >= 3 && worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
+        "{steps} steps, the worst of {worst} reads"
+    );
 }
