@@ -27,6 +27,8 @@ break-no-raise-ceiling = ["posix-abi/break-no-raise-ceiling"]
 signal-rows = ["posix-abi/router-claim-hook"]
 # The same command: posix-abi/break-kept-return-waits.
 break-kept-return-waits = ["posix-abi/break-kept-return-waits"]
+# The same command: posix-abi/break-kept-mark-stays.
+break-kept-mark-stays = ["posix-abi/break-kept-mark-stays"]
 # Deliberate break (`cargo xtask sched-recipe signal breaks`): posix-abi/break-next-while-waiting.
 break-next-while-waiting = ["posix-abi/break-next-while-waiting"]
 # The same command: posix-abi/break-no-second-look.

@@ -57,6 +57,9 @@ pub(crate) const HEIR_PROGRAMS: [ImageProgram; 10] =
 pub(crate) const KEPT_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-kept-return-waits"]);
 
+pub(crate) const STALE_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-kept-mark-stays"]);
+
 /// Fails when an image other than those of the signal rows would hold the process service with
 /// `return-probe`, which hands a process its child's session.
 pub(crate) fn keep_return_probe_to_the_signal_rows(
@@ -83,7 +86,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 14] = [
+const BREAKS: [Break; 15] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -192,6 +195,13 @@ const BREAKS: [Break; 14] = [
         programs: &KEPT_PROGRAMS,
         cpus: 1,
         caught: &["held-kept"],
+    },
+    Break {
+        name: "break-kept-mark-stays",
+        image: "boot-sched-signal-stale.img",
+        programs: &STALE_PROGRAMS,
+        cpus: 1,
+        caught: &["held-kept-anew"],
     },
     Break {
         name: "break-record-keeps-queue",

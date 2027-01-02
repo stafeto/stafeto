@@ -1705,6 +1705,51 @@ static int held_kept_row(void) {
     return !(held_got("held-kept", 2, both) && ok);
 }
 
+/* A kept signal goes with SIG_IGN; the next occurrence that the holder keeps is a new one, so
+ * the block call waits about a second for it again. */
+static int held_kept_anew_row(void) {
+    static const int both[] = {3, 4};
+    block_twice = 1;
+    struct sigaction a = {.sa_sigaction = on_usr2, .sa_flags = SA_SIGINFO};
+    CHECK(sigemptyset(&a.sa_mask) == 0 && sigaddset(&a.sa_mask, SIGRTMIN) == 0);
+    CHECK(sigaction(SIGUSR2, &a, NULL) == 0);
+    block_all();
+    int taken = 0;
+    while (taken < 40 && recipe_raw_return(SIGRTMIN + 1, getpid(), SI_QUEUE, 0, 0) == 0) taken++;
+    if (taken != 33) {
+        printf("signal: held-kept-anew: %d returns were taken\n", taken);
+        return 1;
+    }
+    hold_start(SIGRTMIN);
+    send_value(SIGUSR2, 0);
+    send_value(SIGRTMIN, 1);
+    /* The second stays on the page, so the first has to wait for a place in the queue. */
+    send_value(SIGRTMIN, 2);
+    hold_end();
+    for (int i = 0; i < 400 && !blocked_twice; i++) sleep_ms(10);
+    int ok = blocked_twice && first_block_ms >= 900;
+    struct sigaction ignore = {.sa_handler = SIG_IGN};
+    CHECK(sigemptyset(&ignore.sa_mask) == 0 && sigaction(SIGRTMIN, &ignore, NULL) == 0);
+    held_action(SIGRTMIN);
+    release_kept = 1;
+    sleep_ms(100);
+    /* The holder is back in its loop: the same once more. */
+    blocked_twice = release_kept = spinner_release = 0;
+    spinner = fifo_thread(spin_body, NULL, SPINNER);
+    send_value(SIGUSR2, 0);
+    send_value(SIGRTMIN, 3);
+    send_value(SIGRTMIN, 4);
+    hold_end();
+    for (int i = 0; i < 400 && !blocked_twice; i++) sleep_ms(10);
+    ok = ok && blocked_twice && first_block_ms >= 900 && first_block_ms <= 3000;
+    if (!ok)
+        printf("signal: held-kept-anew: blocked %d, the call took %lld ms\n", blocked_twice,
+               first_block_ms);
+    release_kept = 1;
+    sleep_ms(100);
+    return !(held_got("held-kept-anew", 2, both) && ok);
+}
+
 extern int recipe_aio_notice(int signal, unsigned long long value);
 
 /* The notice of an aio request, held over a fork: its code, sender and value come back. */
@@ -1822,6 +1867,7 @@ static int run(const char *row) {
     if (strcmp(row, "forged") == 0) return forged_row();
     if (strcmp(row, "held-again") == 0) return held_again_row();
     if (strcmp(row, "held-kept") == 0) return held_kept_row();
+    if (strcmp(row, "held-kept-anew") == 0) return held_kept_anew_row();
     if (strcmp(row, "held-aio") == 0) return held_aio_row();
     if (strcmp(row, "held-zombie") == 0) return held_zombie_row();
     if (strcmp(row, "held-exec-image") == 0) return held_exec_image();
@@ -1877,7 +1923,7 @@ int signal_rows(int argc, char **argv) {
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
         "held-fork", "held-later", "held-later-usr1", "held-end", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
-        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie", "held-kept", "held-aio",
+        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie", "held-kept", "held-kept-anew", "held-aio",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

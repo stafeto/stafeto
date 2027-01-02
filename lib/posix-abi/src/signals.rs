@@ -540,6 +540,11 @@ fn page_info(signal: i32) -> Option<(u64, SigInfo)> {
 
 /// Keep the claimed sender before publishing its thread bit, under INFO_LOCK.
 fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
+    // A mark of a kept signal is of one assignment: a new one starts without it.
+    if !cfg!(feature = "break-kept-mark-stays") {
+        let bit = 1u64 << (signal - 1);
+        KEPT[block.thread_id as usize].fetch_and(!bit, Ordering::SeqCst);
+    }
     let slot = &taken_row(block)[signal as usize - 1];
     // A signal with a value has no status of its own: the word holds the value, and
     // the top bit of the PID (PIDs stay below 2^31) says so. A timer has no
@@ -772,10 +777,7 @@ fn claim_thread_snapshot(block: &Block, signal: i32) -> Option<(u64, Option<SigI
     }
     let _guard = INFO_LOCK.lock();
     let ticket = claim_thread(block, signal)?;
-    let info = process_origin(block, signal, ticket).then(|| {
-        KEPT[block.thread_id as usize].fetch_and(!bit, Ordering::SeqCst);
-        taken(block, signal)
-    });
+    let info = process_origin(block, signal, ticket).then(|| taken(block, signal));
     Some((ticket, info))
 }
 
@@ -837,8 +839,9 @@ fn give_back(block: &Block, bits: u64, ends: bool) -> Result<(), i32> {
                 // The service refuses the request itself: asking again changes nothing.
                 EINVAL => panic!("the return of signal {signal} was refused"),
                 // A limit of the moment (the receiver's 32 places, or the pool): it is asked
-                // again for RETURN_WAIT_NS, once for a signal that was kept before.
-                EAGAIN if !kept && patience.lasts(crate::threads::sleep::now_ns()) => {
+                // again for RETURN_WAIT_NS, once for a signal that was kept before. At the
+                // thread's end the try is the last one and waits in both cases.
+                EAGAIN if (!kept || ends) && patience.lasts(crate::threads::sleep::now_ns()) => {
                     back_off(&mut pause);
                     continue;
                 }
@@ -2166,7 +2169,7 @@ pub(crate) unsafe fn after_fork() -> Result<(), i32> {
     }
     // The child has no pending signal of the parent's (XSH fork): not the
     // repeats of real-time signals either, nor the codes that went with them.
-    for word in &TKILLED {
+    for word in TKILLED.iter().chain(&KEPT) {
         word.store(0, Ordering::Relaxed);
     }
     for row in &REPEATS {
