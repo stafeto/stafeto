@@ -284,6 +284,10 @@ pub fn version_word(answer: &[u8]) -> Option<&str> {
         .filter(|w| !w.is_empty())
 }
 
+/// The version word the board's own Linux reports for the firmware of `slot`. Another word is
+/// worth a line and changes nothing.
+pub const BOARD_VERSION: &str = "7.45.265";
+
 /// The version of the firmware, as the first command of a talk asks it. `None` when the answer
 /// holds no word of a version.
 pub fn ask_version<'a, T: Frames>(

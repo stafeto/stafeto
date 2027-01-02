@@ -218,6 +218,12 @@ fn ask_version(chip: &mut Chip<'_, '_>, bus: u32) -> bool {
         Ok(Ok(word)) => {
             let word = word.unwrap_or("with no version in it");
             rt::println!("wlan: the firmware answers, version {word}");
+            if word != talk::BOARD_VERSION {
+                rt::println!(
+                    "wlan: notice: the board's Linux reports version {}",
+                    talk::BOARD_VERSION
+                );
+            }
             true
         }
         Ok(Err(status)) => {

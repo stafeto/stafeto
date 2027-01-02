@@ -39,7 +39,7 @@ impl Model {
     /// A frame of the control channel with the answer to the command `sent`.
     fn answer(&mut self, sent: &[u8]) {
         let body = &sent[sdpcm::HEADER..];
-        let mut data = b"wl0: made up version 7.45.0 (test) FWID 01-0\n\0".to_vec();
+        let mut data = b"wl0: made up version 7.45.265 (test) FWID 01-0\n\0".to_vec();
         data.resize(le32(body, 4) as usize, 0);
         let mut reply = body[..command::HEADER].to_vec();
         reply.extend(&data);
@@ -160,7 +160,7 @@ fn the_version_is_asked_with_one_command_and_its_word_alone_is_told() {
         status: MAILBOX_HOLDS,
         ..Model::default()
     };
-    assert_eq!(version(&mut model), Ok(Ok(Some("7.45.0".into()))));
+    assert_eq!(version(&mut model), Ok(Ok(Some(BOARD_VERSION.into()))));
     assert_eq!(model.sent.len(), 1, "one command");
     let sent = &model.sent[0];
     // The channel of commands, the code of a read of a variable, its name.
@@ -181,7 +181,7 @@ fn a_frame_is_found_with_no_word_of_the_chip() {
     };
     assert_eq!(
         version(&mut model),
-        Ok(Ok(Some("7.45.0".into()))),
+        Ok(Ok(Some(BOARD_VERSION.into()))),
         "a frame with no word of the chip was left"
     );
 }

@@ -55,7 +55,7 @@ The load is tested on the host against a model of the chip.
 
 `cyw::talk` sends a command as one frame of function 2 and waits for its answer. No interrupt is used: it reads the word of the bus's core that says what the chip has for the host, clears it, answers the word of the mailbox, and reads frames until one read finds no header, and also every 50 ms with no word. A frame is read at one address and written from it on, in pieces of 64 bytes by CMD53. From the first command on the gate lets the card write two registers of that core and frames of at most 2 KiB at its addresses.
 
-The one command the driver sends is the read of the variable `ver`, and of the answer it prints the word behind "version " alone. It asks for no country and does not start the radio. This is tested on the host against a model of a firmware; it has not run on the board.
+The one command the driver sends is the read of the variable `ver`, and of the answer it prints the word behind "version " alone, with a notice when it is another than the 7.45.265 the board's own Linux reports. It asks for no country and does not start the radio. This is tested on the host against a model of a firmware; it has not run on the board.
 
 ### The runs on the board
 
