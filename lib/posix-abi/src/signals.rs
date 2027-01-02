@@ -829,11 +829,12 @@ fn give_back(block: &Block, bits: u64, ends: bool) -> Result<(), i32> {
         let bit = back.isolate_lowest_one();
         back &= !bit;
         let signal = bit.trailing_zeros() as i32 + 1;
-        let kept =
-            marks.load(Ordering::SeqCst) & bit != 0 && !cfg!(feature = "break-kept-return-waits");
         let Some((ticket, Some(info))) = claim_thread_info(block, signal) else {
             continue;
         };
+        // After the claim: the mark is that of the assignment claimed.
+        let kept =
+            marks.load(Ordering::SeqCst) & bit != 0 && !cfg!(feature = "break-kept-return-waits");
         let mut pause = FIRST_PAUSE_NS;
         while let Err(error) = crate::process::return_signal(signal, ticket, &info) {
             match error {
