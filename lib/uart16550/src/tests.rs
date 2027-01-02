@@ -26,6 +26,10 @@ fn drain(port: &mut Port<Model>, late: u64) -> Result<Vec<u8>, Fault> {
             let mut buf = [0; FIFO];
             let served = port.interrupt(&mut buf)?;
             got.extend_from_slice(&buf[..served.received]);
+            if let Some(wait) = served.empty_timeout {
+                port.bus().advance(wait + late);
+                port.end_empty_timeout();
+            }
         } else {
             quiet += u32::from(port.bus().peer_done());
             port.bus().advance(1_000);
@@ -130,17 +134,25 @@ fn a_wrong_speed_is_an_error_of_the_line() {
 
 #[test]
 fn a_timeout_with_nothing_received_ends() {
-    let mut port = port(FAST);
+    let mut port = port(115_200);
     port.bus().raise_empty_timeout();
     assert!(port.bus().irq());
-    let served = port.interrupt(&mut [0; FIFO]);
-    assert_eq!(served, Ok(Serviced::default()));
+    let served = port.interrupt(&mut [0; FIFO]).unwrap();
+    assert_eq!(
+        served.empty_timeout,
+        Some(347_222),
+        "the line of the empty timeout stays up"
+    );
+    assert!(!port.bus().rts(), "RTS is up during the wait");
+    assert_eq!(port.bus().now(), 0, "the driver waited itself");
+    port.bus().advance(347_222);
+    port.end_empty_timeout();
     assert!(!port.bus().irq(), "the line of the empty timeout stays up");
     assert_eq!(port.empty_timeouts(), 1);
     assert!(port.bus().rts());
 }
 
-/// Bytes that arrive while the driver looks at an empty timeout reach the caller.
+/// Bytes that arrive while the driver waits out an empty timeout reach the caller.
 #[test]
 fn an_empty_timeout_takes_no_byte_of_the_stream() {
     let mut port = port(FAST);
@@ -148,6 +160,49 @@ fn an_empty_timeout_takes_no_byte_of_the_stream() {
     port.bus().peer_sends(&[9, 8, 7]);
     assert_eq!(drain(&mut port, 0).as_deref(), Ok(&[9, 8, 7][..]));
     assert_eq!(port.bus().lost, 0);
+}
+
+/// An overrun that the status read of a send clears reaches the next service all the same,
+/// and stays until the port is set up again.
+#[test]
+fn an_error_seen_by_a_send_is_not_forgotten() {
+    for through_interrupt in [true, false] {
+        let mut port = port(FAST);
+        port.bus().rts_off_level = 40;
+        port.bus().peer_sends(&long_answer()[..40]);
+        port.bus().advance(1_000_000);
+        assert_eq!(port.send(&[1]), 1);
+        assert_eq!(port.errors().overrun, 1);
+        for _ in 0..2 {
+            let mut buf = [0; 64];
+            let next = if through_interrupt {
+                port.interrupt(&mut buf).map(|s| s.received)
+            } else {
+                port.receive(&mut buf)
+            };
+            assert_eq!(next, Err(Fault::Line), "the overrun was forgotten");
+        }
+        port.set_up(FAST).unwrap();
+        assert_eq!(port.receive(&mut [0; 4]), Ok(0));
+    }
+}
+
+/// A port that was in use is taken over with RTS down, and nothing of before stays.
+#[test]
+fn setting_up_again_starts_clean() {
+    let mut port = port(115_200);
+    port.bus().peer_speed = FAST;
+    port.bus().peer_sends(&[1; 8]);
+    port.bus().advance(1_000_000);
+    port.bus().peer_speed = 115_200;
+    port.bus().divided_with_rts = false;
+    port.set_up(115_200).unwrap();
+    assert!(
+        !port.bus().divided_with_rts,
+        "the speed changed with RTS up"
+    );
+    assert_eq!(port.receive(&mut [0; 16]), Ok(0));
+    assert!(port.bus().rts());
 }
 
 #[test]

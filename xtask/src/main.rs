@@ -5741,6 +5741,11 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-bt-length", "bt_h4"),
     ("break-bt-vendor-open", "bt_h4"),
     ("break-bt-hcd-tail", "bt_hcd"),
+    ("break-bt-gap", "bt_h4"),
+    ("break-bt-deadline", "bt_h4"),
+    ("break-bt-credit-wait", "bt_h4"),
+    ("break-bt-scan-address", "bt_h4"),
+    ("break-bt-sum", "bt_hcd"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its

@@ -18,5 +18,6 @@ model = []
 # The deliberate breaks of the host tests (`cargo xtask crate-breaks`).
 break-uart-no-afe = []
 break-uart-false-timeout = []
+break-uart-line-forgotten = []
 
 [dependencies]

@@ -561,6 +561,13 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "bthci/break-bt-length",
     "bthci/break-bt-vendor-open",
     "bthci/break-bt-hcd-tail",
+    "bthci/break-bt-deadline",
+    "bthci/break-bt-credit-wait",
+    "bthci/break-bt-gap",
+    "bthci/break-bt-sum",
+    "bthci/break-bt-status",
+    "bthci/break-bt-scan-address",
+    "uart16550/break-uart-line-forgotten",
 ];
 
 #[cfg(test)]

@@ -97,8 +97,7 @@ fn reset_name_and_a_passive_scan() {
     let answer = chip.run(filter::READ_LOCAL_NAME, &[]);
     assert_eq!(event::local_name(&answer), Ok(&name[..]));
 
-    let (acl, _) = event::le_buffer_size(&chip.run(filter::LE_READ_BUFFER_SIZE, &[])).unwrap();
-    chip.decoder.limit_acl(acl);
+    event::le_buffer_size(&chip.run(filter::LE_READ_BUFFER_SIZE, &[])).unwrap();
     // LE events are off after a reset: bit 61 here, and the report in the mask of LE.
     chip.run(
         filter::SET_EVENT_MASK,

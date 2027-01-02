@@ -17,6 +17,12 @@ bench = false
 break-bt-length = []
 break-bt-vendor-open = []
 break-bt-hcd-tail = []
+break-bt-deadline = []
+break-bt-credit-wait = []
+break-bt-gap = []
+break-bt-sum = []
+break-bt-status = []
+break-bt-scan-address = []
 
 [dependencies]
 sha2 = { version = "0.11", default-features = false }

@@ -4,16 +4,21 @@
 //! The check of a firmware file of the Bluetooth chip (`lib/bthci::hcd`) over any bytes. The
 //! seed is made up by hand; no real file is used.
 //!
-//! No panic. A file that passes holds writes and one start, the start last, fills the length
-//! it reports, and only zeros follow it.
+//! No panic. A file that is accepted holds writes and one start, the start last, fills the
+//! length it reports, and only zeros follow it. With no sum known, no file is accepted.
 
 #![no_main]
 
-use bthci::hcd::{Firmware, LAUNCH, MAX, WRITE};
+use bthci::hcd::{LAUNCH, MAX, Sums, WRITE, accept};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let Ok(firmware) = Firmware::parse(data) else {
+    let mut copy = vec![0; data.len()];
+    assert!(
+        accept(data, &mut copy, Sums::Known(&[])).is_err(),
+        "a file of an unknown sum was taken"
+    );
+    let Ok(firmware) = accept(data, &mut copy, Sums::Any) else {
         return;
     };
     assert!(data.len() <= MAX);

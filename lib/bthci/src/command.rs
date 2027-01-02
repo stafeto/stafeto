@@ -4,6 +4,11 @@
 //! One command out at a time (Core Specification, Vol 4, Part E, 4.4): the chip says in each
 //! Command Complete and Command Status how many commands it takes, and the driver waits for
 //! the answer, and for the chip to take a command again, for [`DEADLINE_NS`] at the most.
+//! The driver arms a timer from [`Commands::until`] and makes a new [`Commands`] after each
+//! reset of the chip.
+//!
+//! Every command sent through here ends in a Command Complete: a Command Status answers one
+//! with a failure alone.
 
 use crate::event::{Bad, Event};
 use crate::h4;
@@ -45,7 +50,7 @@ pub struct Answer<'a> {
 pub enum Fault {
     /// An answer to a command that is not out.
     Unasked(u16),
-    /// A Command Complete without a status.
+    /// A Command Complete without a status, or a Command Status that says success.
     Bad,
 }
 
@@ -111,7 +116,10 @@ impl Commands {
                 status,
                 credits,
                 opcode,
-            } => (credits, opcode, Some(status), &[][..]),
+            } => {
+                let failure = (status != 0 || cfg!(feature = "break-bt-status")).then_some(status);
+                (credits, opcode, failure, &[][..])
+            }
             _ => return Ok(None),
         };
         self.credits = credits;
@@ -132,7 +140,9 @@ impl Commands {
         if self.out.is_none() {
             // The wait for a credit starts once and no later event puts it off.
             self.until = match self.credits {
-                0 => self.until.or(Some(now.saturating_add(DEADLINE_NS))),
+                0 if !cfg!(feature = "break-bt-credit-wait") => {
+                    self.until.or(Some(now.saturating_add(DEADLINE_NS)))
+                }
                 _ => None,
             };
         }
@@ -146,7 +156,7 @@ impl Commands {
 
     /// Whether the chip has let the deadline pass: the driver resets it then.
     pub fn overdue(&self, now: u64) -> bool {
-        self.until.is_some_and(|until| now >= until)
+        !cfg!(feature = "break-bt-deadline") && self.until.is_some_and(|until| now >= until)
     }
 }
 
@@ -170,7 +180,7 @@ mod tests {
         assert_eq!(p[..6], [1, 0x0c, 0x20, 2, 1, 0]);
         assert_eq!(c.send(0x0c03, &[], 5, &mut p), Err(Refused::Busy));
         assert!(!c.overdue(5 + DEADLINE_NS - 1));
-        assert!(c.overdue(5 + DEADLINE_NS));
+        assert!(c.overdue(5 + DEADLINE_NS), "the wait has no end");
         // A credit alone is no answer and puts the deadline off by nothing.
         assert_eq!(c.event(&complete(1, 0, &[]), 100), Ok(None));
         assert_eq!(c.until(), Some(5 + DEADLINE_NS));
@@ -193,7 +203,11 @@ mod tests {
         c.event(&complete(0, 0x0c03, &[0]), 10).unwrap().unwrap();
         assert_eq!(c.send(0x0c03, &[], 10, &mut p), Err(Refused::NoCredit));
         assert_eq!(c.event(&complete(0, 0, &[]), 500), Ok(None));
-        assert_eq!(c.until(), Some(10 + DEADLINE_NS));
+        assert_eq!(
+            c.until(),
+            Some(10 + DEADLINE_NS),
+            "no end of the wait for a credit"
+        );
         assert_eq!(c.event(&complete(1, 0, &[]), 600), Ok(None));
         assert_eq!(c.until(), None);
         assert!(c.send(0x0c03, &[], 700, &mut p).is_ok());
@@ -213,12 +227,17 @@ mod tests {
             Err(Fault::Unasked(0x0c03))
         );
         assert_eq!(c.event(&complete(1, 0x0406, &[]), 0), Err(Fault::Bad));
-        let status = Event::CommandStatus {
-            status: 1,
+        let status = |status| Event::CommandStatus {
+            status,
             credits: 1,
             opcode: 0x0406,
         };
-        assert_eq!(c.event(&status, 0).unwrap().unwrap().status, 1);
+        assert_eq!(
+            c.event(&status(0), 0),
+            Err(Fault::Bad),
+            "a status passed for the end of a command"
+        );
+        assert_eq!(c.event(&status(1), 0).unwrap().unwrap().status, 1);
         assert_eq!(c.send(0, &[0; 256], 0, &mut p), Err(Refused::TooLong));
     }
 }

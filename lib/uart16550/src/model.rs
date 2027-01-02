@@ -41,6 +41,8 @@ pub struct Model {
     /// CTS: whether the other end takes bytes.
     pub peer_ready: bool,
     empty_timeout: bool,
+    /// A divisor was written while RTS was up.
+    pub divided_with_rts: bool,
 }
 
 impl Model {
@@ -66,6 +68,7 @@ impl Model {
             lag_left: 1,
             peer_ready: true,
             empty_timeout: false,
+            divided_with_rts: false,
         }
     }
 
@@ -228,7 +231,10 @@ impl Bus for Model {
     fn write(&mut self, reg: usize, value: u32) {
         let latch = self.lcr & LCR_DLAB != 0;
         match reg {
-            DATA if latch => self.divisor = self.divisor & 0xff00 | value as u16 & 0xff,
+            DATA if latch => {
+                self.divided_with_rts |= self.rts();
+                self.divisor = self.divisor & 0xff00 | value as u16 & 0xff;
+            }
             DATA => {
                 if self.tx.is_empty() {
                     self.tx_due = self.now + self.char_ns();
@@ -251,9 +257,5 @@ impl Bus for Model {
             MCR => self.mcr = value,
             _ => {}
         }
-    }
-
-    fn pause(&mut self, ns: u64) {
-        self.advance(ns);
     }
 }

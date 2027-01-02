@@ -94,15 +94,22 @@ fn entry(op: u8, f: &[u8]) -> Vec<u8> {
     [&[op][..], &(f.len() as u16).to_le_bytes(), f].concat()
 }
 
-/// The Bluetooth chip: a limit of ACL data and a stream of packets; a firmware file made up
+/// The Bluetooth chip: a limit of ACL data and a timed stream of packets; a firmware file made up
 /// by hand, never a real one.
 fn bluetooth(root: &Path) {
+    // Each byte of a stream after a step of time.
+    let timed = |limit: u16, stream: &[u8]| -> Vec<u8> {
+        let mut input = limit.to_le_bytes().to_vec();
+        input.extend(stream.iter().flat_map(|&b| [1, b]));
+        input
+    };
     let events = [
-        4, 0x0e, 4, 1, 0x03, 0x0c, 0, 4, 0x0f, 4, 0, 1, 0x0c, 0x20, 4, 0x3e, 3, 2, 1, 0,
+        4, 0x0e, 4, 1, 0x03, 0x0c, 0, 4, 0x0e, 4, 0, 0x03, 0x0c, 0, 4, 0x3e, 3, 2, 1, 0,
     ];
-    put(root, "bt_h4", "events", &[&[27, 0][..], &events].concat());
-    let acl = [2, 1, 0, 2, 0, 7, 8];
-    put(root, "bt_h4", "acl", &[&[27, 0][..], &acl].concat());
+    put(root, "bt_h4", "events", &timed(u16::MAX, &events));
+    put(root, "bt_h4", "acl", &timed(27, &[2, 1, 0, 2, 0, 7, 8]));
+    // A command of a client, which the filter takes.
+    put(root, "bt_h4", "scan", &[1, 0x0b, 0x20, 7, 0, 160, 0, 48, 0, 1, 0]);
     let file = [
         0x4c, 0xfc, 6, 0, 0x10, 0x20, 0, 0xaa, 0xbb, 0x4e, 0xfc, 4, 0xff, 0xff, 0xff, 0xff, 0, 0,
     ];

@@ -7,8 +7,9 @@
 //! the first record goes to the chip. Zeros may follow the last record: a place in a boot
 //! image is longer than the file in it.
 //!
-//! The parser reads the bytes its caller gives it; where they come from, and which sums the
-//! caller accepts, is the caller's business.
+//! [`accept`] copies the bytes into memory of the caller's own and checks, sums and gives out
+//! that copy, so that a source that changes under it changes nothing. Where the bytes come
+//! from, and which sums the caller knows, is the caller's business.
 
 use sha2::{Digest, Sha256};
 
@@ -32,6 +33,8 @@ pub enum Bad {
     Short(usize),
     /// A byte other than zero after the last record, at this offset.
     Tail(usize),
+    /// A sound file with a sum the caller does not know.
+    Sum([u8; 32]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +43,15 @@ pub struct Record<'a> {
     pub params: &'a [u8],
 }
 
-/// A file that passed the check.
+/// The sums of the files a caller takes.
+#[derive(Clone, Copy, Debug)]
+pub enum Sums<'a> {
+    Known(&'a [[u8; 32]]),
+    /// Any sound file, for an explicit line of configuration.
+    Any,
+}
+
+/// A file that passed every check, made by [`accept`] alone.
 #[derive(Clone, Copy, Debug)]
 pub struct Firmware<'a> {
     /// The records alone, without the zeros after them.
@@ -55,11 +66,26 @@ fn record(bytes: &[u8]) -> Option<(Record<'_>, &[u8])> {
     Some((Record { opcode, params }, rest))
 }
 
-impl<'a> Firmware<'a> {
-    pub fn parse(bytes: &'a [u8]) -> Result<Firmware<'a>, Bad> {
-        if bytes.len() > MAX {
-            return Err(Bad::TooLarge);
+/// Copies `source` into `copy` and takes the copy when it is a sound file with a sum of
+/// `sums`.
+pub fn accept<'a>(source: &[u8], copy: &'a mut [u8], sums: Sums) -> Result<Firmware<'a>, Bad> {
+    if source.len() > MAX {
+        return Err(Bad::TooLarge);
+    }
+    let copy = copy.get_mut(..source.len()).ok_or(Bad::TooLarge)?;
+    copy.copy_from_slice(source);
+    let firmware = Firmware::parse(copy)?;
+    let sum = firmware.sha256();
+    match sums {
+        Sums::Known(known) if !known.contains(&sum) && !cfg!(feature = "break-bt-sum") => {
+            Err(Bad::Sum(sum))
         }
+        _ => Ok(firmware),
+    }
+}
+
+impl<'a> Firmware<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Firmware<'a>, Bad> {
         if bytes.iter().all(|&b| b == 0) {
             return Err(Bad::Empty);
         }
@@ -130,12 +156,17 @@ mod tests {
         file
     }
 
+    fn check(bytes: &[u8]) -> Option<Bad> {
+        accept(bytes, &mut vec![0; bytes.len()], Sums::Any).err()
+    }
+
     #[test]
     fn a_file_gives_its_records_and_its_sum() {
         let mut place = file();
-        let alone = Firmware::parse(&place).unwrap().sha256();
+        let mut copy = vec![0; 4096];
+        let alone = accept(&place, &mut copy, Sums::Any).unwrap().sha256();
         place.resize(4096, 0);
-        let firmware = Firmware::parse(&place).unwrap();
+        let firmware = accept(&place, &mut copy, Sums::Known(&[alone])).unwrap();
         assert_eq!(firmware.len(), 23);
         assert_eq!(firmware.sha256(), alone);
         let records: Vec<_> = firmware.records().collect();
@@ -145,9 +176,28 @@ mod tests {
         );
         assert_eq!(records[0].params, [0, 0x10, 0x20, 0, 0xaa, 0xbb]);
         assert_eq!(records[2].params, [0xff; 4]);
+    }
+
+    #[test]
+    fn a_file_with_a_changed_byte_has_a_sum_nobody_knows() {
+        let mut copy = [0; 64];
+        let known = [accept(&file(), &mut copy, Sums::Any).unwrap().sha256()];
         let mut changed = file();
         changed[7] ^= 1;
-        assert_ne!(Firmware::parse(&changed).unwrap().sha256(), alone);
+        let refused = accept(&changed, &mut copy, Sums::Known(&known));
+        assert!(
+            matches!(refused, Err(Bad::Sum(sum)) if sum != known[0]),
+            "an unknown sum was taken"
+        );
+        assert!(matches!(
+            accept(&file(), &mut copy, Sums::Known(&[])),
+            Err(Bad::Sum(_))
+        ));
+        assert!(accept(&changed, &mut copy, Sums::Any).is_ok());
+        assert_eq!(
+            accept(&file(), &mut copy[..10], Sums::Any).err(),
+            Some(Bad::TooLarge)
+        );
     }
 
     #[test]
@@ -157,36 +207,29 @@ mod tests {
             place.resize(100, 0);
             place[at] = 1;
             assert_eq!(
-                Firmware::parse(&place).err(),
+                check(&place),
                 Some(Bad::Tail(at)),
                 "a tail after the start was taken"
             );
         }
         let mut twice = file();
         twice.extend(file());
-        assert_eq!(Firmware::parse(&twice).err(), Some(Bad::Tail(23)));
+        assert_eq!(check(&twice), Some(Bad::Tail(23)));
     }
 
     #[test]
     fn a_damaged_file_is_refused() {
-        assert_eq!(Firmware::parse(&[]).err(), Some(Bad::Empty));
-        assert_eq!(Firmware::parse(&[0; 64]).err(), Some(Bad::Empty));
-        assert_eq!(
-            Firmware::parse(&vec![0; MAX + 1]).err(),
-            Some(Bad::TooLarge)
-        );
+        assert_eq!(check(&[]), Some(Bad::Empty));
+        assert_eq!(check(&[0; 64]), Some(Bad::Empty));
+        assert_eq!(check(&vec![0; MAX + 1]), Some(Bad::TooLarge));
         let file = file();
         for cut in 1..file.len() {
-            assert_eq!(
-                Firmware::parse(&file[..cut]).err(),
-                Some(Bad::Truncated),
-                "{cut}"
-            );
+            assert_eq!(check(&file[..cut]), Some(Bad::Truncated), "{cut}");
         }
         let with = |at: usize, value: u8| {
             let mut f = file.clone();
             f[at] = value;
-            Firmware::parse(&f).err()
+            check(&f)
         };
         // A command that resets the chip, one that sets the speed.
         assert_eq!(with(0, 0x03), Some(Bad::Opcode(0)));
@@ -195,15 +238,16 @@ mod tests {
         assert_eq!(with(18, 3), Some(Bad::Short(16)));
     }
 
-    /// Every byte of the file in turn takes every value, and the parser answers each.
+    /// Every byte of the file in turn takes every value, and the check answers each.
     #[test]
     fn every_damaged_byte_has_an_answer() {
         let file = file();
+        let mut copy = [0; 64];
         for at in 0..file.len() {
             for value in 0..=255 {
                 let mut damaged = file.clone();
                 damaged[at] = value;
-                if let Ok(firmware) = Firmware::parse(&damaged) {
+                if let Ok(firmware) = accept(&damaged, &mut copy, Sums::Any) {
                     assert_eq!(firmware.records().last().unwrap().opcode, LAUNCH);
                 }
             }

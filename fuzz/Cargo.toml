@@ -33,6 +33,11 @@ break-text-split = ["textscreen/break-text-split"]
 break-bt-length = ["bthci/break-bt-length"]
 break-bt-vendor-open = ["bthci/break-bt-vendor-open"]
 break-bt-hcd-tail = ["bthci/break-bt-hcd-tail"]
+break-bt-gap = ["bthci/break-bt-gap"]
+break-bt-deadline = ["bthci/break-bt-deadline"]
+break-bt-credit-wait = ["bthci/break-bt-credit-wait"]
+break-bt-scan-address = ["bthci/break-bt-scan-address"]
+break-bt-sum = ["bthci/break-bt-sum"]
 
 [dependencies]
 bthci = { path = "../lib/bthci" }

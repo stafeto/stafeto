@@ -6,13 +6,17 @@
 //! the board gives the reference clock (96 MHz), the FIFOs and the flow control; the
 //! registers are those of a 16550, four bytes apart, which is the business of the [`Bus`].
 //!
-//! The driver polls nothing and blocks nowhere but in one place: the port can raise the
-//! interrupt of the receive timeout with an empty FIFO, and the line stays up until the
-//! receive register is read. [`Port::interrupt`] then drops RTS, waits a few characters,
-//! looks again and reads the register once.
+//! The driver polls nothing and waits nowhere. The port can raise the interrupt of the
+//! receive timeout with an empty FIFO, and the line stays up until the receive register is
+//! read: [`Port::interrupt`] then drops RTS and asks its caller for a timer of a few
+//! characters, after which [`Port::end_empty_timeout`] looks again and reads the register
+//! once. A byte that lands between that last look and the read is lost with no trace in the
+//! line status.
 //!
 //! A byte lost on the wire leaves the packet stream of the chip with no boundary to find
-//! again, so every error of the line is returned to the caller, which resets the chip.
+//! again. Reading the line status clears its error bits, so the port keeps the fault of the
+//! first one: every later [`Port::receive`] and [`Port::interrupt`] returns it, until
+//! [`Port::set_up`] takes the port over again after a reset of the chip.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -76,12 +80,10 @@ pub mod regs {
 
 use regs::*;
 
-/// The access to the registers, and the one wait the driver needs.
+/// The access to the registers.
 pub trait Bus {
     fn read(&mut self, reg: usize) -> u32;
     fn write(&mut self, reg: usize, value: u32);
-    /// Returns once `ns` have passed.
-    fn pause(&mut self, ns: u64);
 }
 
 /// The divisor that gives `baud`, or None where the nearest one is off by more than 3 %.
@@ -122,6 +124,9 @@ pub struct Serviced {
     pub received: usize,
     /// The transmit FIFO is empty.
     pub room: bool,
+    /// A timeout with nothing received: RTS is down, the caller keeps the interrupt masked
+    /// and calls [`Port::end_empty_timeout`] after this many ns.
+    pub empty_timeout: Option<u64>,
 }
 
 pub struct Port<B: Bus> {
@@ -130,6 +135,10 @@ pub struct Port<B: Bus> {
     mcr: u32,
     ier: u32,
     errors: Errors,
+    /// An error of the line was seen since the port was set up.
+    failed: bool,
+    /// RTS is down for an empty timeout.
+    waiting: bool,
     empty_timeouts: u32,
 }
 
@@ -141,6 +150,8 @@ impl<B: Bus> Port<B> {
             mcr: 0,
             ier: 0,
             errors: Errors::default(),
+            failed: false,
+            waiting: false,
             empty_timeouts: 0,
         }
     }
@@ -159,12 +170,19 @@ impl<B: Bus> Port<B> {
     }
 
     /// Takes the port over: the speed, 8N1, clear FIFOs, flow control, and the interrupts
-    /// of reception and of line errors.
+    /// of reception and of line errors. RTS is down until the port is ready, and what the
+    /// line and modem status held from before is thrown away.
     pub fn set_up(&mut self, baud: u32) -> Result<(), Fault> {
         let divisor = divisor(baud).ok_or(Fault::Speed)?;
         self.bus.write(IER, 0);
+        self.bus.write(MCR, 0);
         self.divide(divisor, baud);
         self.bus.write(IIR_FCR, FCR_SETUP);
+        for stale in [LSR, DATA, MSR] {
+            self.bus.read(stale);
+        }
+        self.failed = false;
+        self.waiting = false;
         let flow = if cfg!(feature = "break-uart-no-afe") {
             0
         } else {
@@ -177,7 +195,9 @@ impl<B: Bus> Port<B> {
         Ok(())
     }
 
-    /// Changes the speed of a port that is set up, with RTS down for the change.
+    /// Changes the speed of a port that is set up, with RTS down for the change. The chip
+    /// moves to a new speed after it has answered the command that asks for it (0xFC18): call
+    /// this after that answer, and let the chip settle for a moment before sending.
     pub fn set_speed(&mut self, baud: u32) -> Result<(), Fault> {
         let divisor = divisor(baud).ok_or(Fault::Speed)?;
         if self.line_status() & LSR_IDLE == 0 {
@@ -221,6 +241,7 @@ impl<B: Bus> Port<B> {
         ] {
             if lsr & bit != 0 {
                 *count = count.saturating_add(1);
+                self.failed = !cfg!(feature = "break-uart-line-forgotten");
             }
         }
         lsr
@@ -255,7 +276,7 @@ impl<B: Bus> Port<B> {
         let mut n = 0;
         while n < buf.len() {
             let lsr = self.line_status();
-            if self.errors != before {
+            if self.failed || self.errors != before {
                 return Err(Fault::Line);
             }
             if lsr & LSR_DATA == 0 {
@@ -269,6 +290,11 @@ impl<B: Bus> Port<B> {
 
     /// Serves the interrupt of the port.
     pub fn interrupt(&mut self, buf: &mut [u8]) -> Result<Serviced, Fault> {
+        // The status that showed an error may have been read on the way to a send, and the
+        // interrupt of the line went with it.
+        if self.failed {
+            return Err(Fault::Line);
+        }
         let cause = self.bus.read(IIR_FCR) & IIR_MASK;
         if cause == IIR_NONE {
             return Ok(Serviced::default());
@@ -276,25 +302,39 @@ impl<B: Bus> Port<B> {
         if cause == IIR_MODEM {
             self.bus.read(MSR);
         }
-        if cause == IIR_TIMEOUT && !cfg!(feature = "break-uart-false-timeout") {
-            self.empty_timeout();
-        }
+        let empty_timeout = if cause == IIR_TIMEOUT && !cfg!(feature = "break-uart-false-timeout") {
+            self.begin_empty_timeout()
+        } else {
+            None
+        };
         Ok(Serviced {
-            received: self.receive(buf)?,
+            received: if empty_timeout.is_some() {
+                0
+            } else {
+                self.receive(buf)?
+            },
             room: cause == IIR_TRANSMIT,
+            empty_timeout,
         })
     }
 
-    /// A timeout with an empty FIFO ends only at a read of the receive register. RTS is down
-    /// for the read, so that it takes no byte of the stream.
-    fn empty_timeout(&mut self) {
+    /// Drops RTS for a timeout with an empty FIFO and says how long to wait.
+    fn begin_empty_timeout(&mut self) -> Option<u64> {
         if self.line_status() & LSR_DATA != 0 {
-            return;
+            return None;
         }
+        self.waiting = true;
         self.bus.write(MCR, self.mcr & !MCR_RTS);
         // Four characters of ten bits.
-        self.bus
-            .pause(40 * 1_000_000_000 / u64::from(self.baud.max(1)));
+        Some(40 * 1_000_000_000 / u64::from(self.baud.max(1)))
+    }
+
+    /// The end of the wait of an empty timeout: a FIFO that is still empty is read once,
+    /// which ends the timeout, and RTS goes up again.
+    pub fn end_empty_timeout(&mut self) {
+        if !core::mem::take(&mut self.waiting) {
+            return;
+        }
         if self.line_status() & LSR_DATA == 0 {
             self.bus.read(DATA);
             self.empty_timeouts = self.empty_timeouts.saturating_add(1);
