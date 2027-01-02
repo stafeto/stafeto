@@ -69,6 +69,8 @@ pub(crate) const FULL_UNPAID_PROGRAMS: [ImageProgram; 10] = with(&[
 ]);
 pub(crate) const OWN_WAITED_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-own-open-waited"]);
+pub(crate) const JUMP_KEEPS_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-jump-keeps-opens"]);
 
 pub(crate) const JUMP_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-jump-leaves-every-handler"]);
@@ -105,7 +107,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 22] = [
+const BREAKS: [Break; 23] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -287,6 +289,13 @@ const BREAKS: [Break; 22] = [
         programs: &OWN_WAITED_PROGRAMS,
         cpus: 1,
         caught: &["past-dup-handler"],
+    },
+    Break {
+        name: "break-jump-keeps-opens",
+        image: "boot-sched-signal-jump-keeps.img",
+        programs: &JUMP_KEEPS_PROGRAMS,
+        cpus: 1,
+        caught: &["past-jump-open"],
     },
 ];
 

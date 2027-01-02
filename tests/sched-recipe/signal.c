@@ -2327,6 +2327,48 @@ static void past_dup_exit_body(void) {
     _exit(24);
 }
 
+static sigjmp_buf past_jump;
+
+static void past_jump_out(int signal) {
+    (void)signal;
+    siglongjmp(past_jump, 1);
+}
+
+#define PAST_JUMPS 20
+
+/* A handler leaves a waiting open of a FIFO by siglongjmp, more often than there are places of
+ * jobs: each later open works, and the number that the open held is free at once. */
+static void past_jump_open_body(void) {
+    past_make_fifo();
+    past_find_number();
+    for (volatile int i = 0; i < PAST_JUMPS; i++) {
+        if (sigsetjmp(past_jump, 1) == 0) {
+            past_alarm_in(past_jump_out);
+            int fd = open(PAST_FIFO, O_RDONLY);
+            printf("signal: past-jump-open: jump %d: open gave %d, errno %d\n", i, fd, errno);
+            fflush(stdout);
+            _exit(29);
+        }
+        int file = open("/tmp/past-number", O_WRONLY);
+        int copy = file >= 0 ? dup2(file, past_number + 1) : -1;
+        if (file != past_number || copy != past_number + 1) {
+            printf("signal: past-jump-open: jump %d: the next open took %d, not %d (errno %d)\n", i,
+                   file, past_number, errno);
+            fflush(stdout);
+            _exit(30);
+        }
+        CHECK(close(file) == 0 && close(copy) == 0);
+    }
+    int writer = open(PAST_FIFO, O_WRONLY | O_NONBLOCK);
+    if (writer >= 0 || errno != ENXIO) {
+        printf("signal: past-jump-open: a reader stayed (fd %d, errno %d)\n", writer, errno);
+        fflush(stdout);
+        _exit(27);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
 static int run(const char *row) {
     if (strcmp(row, "held-fork") == 0) return held_fork_row(row, SIGRTMIN, 0);
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
@@ -2394,6 +2436,7 @@ static int run(const char *row) {
     if (strcmp(row, "past-dead-reader") == 0) return past_ends(past_dead_reader_body);
     if (strcmp(row, "past-dup-handler") == 0) return past_ends(past_dup_handler_body);
     if (strcmp(row, "past-dup-exit") == 0) return past_ends(past_dup_exit_body);
+    if (strcmp(row, "past-jump-open") == 0) return past_ends_within(past_jump_open_body, 8000 * MS);
     if (strcmp(row, "past-atexit-end") == 0) return past_ends(past_atexit_end_body);
     if (strcmp(row, "past-atexit-exit") == 0) return past_ends(past_atexit_exit_body);
     if (strcmp(row, "full") == 0) return full_row();
@@ -2425,6 +2468,7 @@ int signal_rows(int argc, char **argv) {
         "past-dead-reader",
         "past-dup-handler",
         "past-dup-exit",
+        "past-jump-open",
         "past-atexit-end",
         "past-atexit-exit",
         "handler-jump",

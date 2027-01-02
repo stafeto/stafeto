@@ -65,3 +65,5 @@ break-end-leaves-opens = ["posix-abi/break-end-leaves-opens"]
 break-full-place-unpaid = ["posix-abi/break-full-place-unpaid"]
 # The same command: posix-abi/break-own-open-waited.
 break-own-open-waited = ["posix-abi/break-own-open-waited"]
+# The same command: posix-abi/break-jump-keeps-opens.
+break-jump-keeps-opens = ["posix-abi/break-jump-keeps-opens"]

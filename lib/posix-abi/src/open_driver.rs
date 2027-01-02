@@ -4,6 +4,7 @@
 //! Resident Open ownership precedes every request; final handoff has a bounded defer.
 
 use crate::constants::*;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use posix_fs::open::{
     Abandoned, Claim, ClaimToken, FinalizeRecovery, FinalizeResult, OpenPhase, OpenToken,
     OwnerToken, Phase, Recovery, WaitValue,
@@ -76,6 +77,20 @@ pub(crate) struct Options {
     pub descriptor_flags: DescriptorFlags,
 }
 
+/// The frame of the `open` that took the place of each open record, for the jump
+/// that leaves it (`abandon_jumped`): written and read under FILES_LOCK.
+static FRAME_SP: [AtomicU64; posix_fd::JOBS_MAX] =
+    [const { AtomicU64::new(0) }; posix_fd::JOBS_MAX];
+static FRAME_Z: [AtomicU8; posix_fd::JOBS_MAX] = [const { AtomicU8::new(0) }; posix_fd::JOBS_MAX];
+/// A jump left a record that is still to be paid.
+static JUMPED: AtomicBool = AtomicBool::new(false);
+
+/// The place of `token` in the frame tables: the slots of the opens follow one
+/// another, `JOBS_MAX` of them.
+fn frame_place(token: OpenToken) -> usize {
+    token.slot() % posix_fd::JOBS_MAX
+}
+
 /// All closure bodies inspect local state; requests execute after releasing FILES_LOCK.
 pub(crate) fn open(
     transport: Transport,
@@ -95,7 +110,10 @@ pub(crate) fn open(
     // sixteen is taken first, and waited for when none is free.
     let here = crate::change::frame();
     let (token, mut claim) = crate::change::take_place(owner, here, |files| {
-        files.begin_open_record(owner, flags & 3, descriptor_flags)
+        let taken = files.begin_open_record(owner, flags & 3, descriptor_flags)?;
+        FRAME_SP[frame_place(taken.0)].store(here.sp, Ordering::Relaxed);
+        FRAME_Z[frame_place(taken.0)].store(here.z, Ordering::Relaxed);
+        Ok(taken)
     })?;
     let mut recovery = Recovery::starting(flags & 3, descriptor_flags).map_err(crate::error)?;
     recovery.fifo_flags = (if nonblock { proto_pipe::NONBLOCK } else { 0 }
@@ -348,6 +366,79 @@ pub(crate) fn end_own(owner: u64) {
     }
 }
 
+/// The record loses its owner; what it owes stays in it for whoever pays.
+fn abandon(
+    files: &mut posix_fs::PosixFs,
+    token: OpenToken,
+    recovery: Option<Recovery>,
+    entry: Option<posix_fs::open::EntryToken>,
+) {
+    // Exact key cleanup remains available if the entry has already disappeared.
+    let recovery =
+        recovery.unwrap_or_else(|| files.published_open_recovery(entry).unwrap_or_default());
+    let _ = files.abandon_open_record(token, recovery);
+}
+
+/// A long jump of the thread `owner` to `target` (under FILES_LOCK): the records
+/// of the opens whose frames the jump leaves lose their owner. The next
+/// operation that takes a place pays them (`pay_abandoned`).
+pub(crate) fn abandon_jumped(
+    files: &mut posix_fs::PosixFs,
+    owner: OwnerToken,
+    target: entries::Frame,
+) {
+    // The deliberate break `break-jump-keeps-opens`: the record keeps its owner.
+    if cfg!(feature = "break-jump-keeps-opens") {
+        return;
+    }
+    let mut tokens = [None; posix_fd::JOBS_MAX];
+    for (place, token) in tokens.iter_mut().zip(files.open_tokens()) {
+        *place = Some(token);
+    }
+    for token in tokens.into_iter().flatten() {
+        let Ok(snapshot) = files.open_snapshot(token) else {
+            continue;
+        };
+        let frame = entries::Frame {
+            z: FRAME_Z[frame_place(token)].load(Ordering::Relaxed),
+            sp: FRAME_SP[frame_place(token)].load(Ordering::Relaxed),
+        };
+        if snapshot.owner == Some(owner) && entries::nested(frame, target) {
+            abandon(files, token, snapshot.recovery, snapshot.entry);
+            JUMPED.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// After a jump left a record, pays the cancel of every record that no
+/// operation owns: the numbers they hold are free when this returns.
+pub(crate) fn pay_abandoned() {
+    if !JUMPED.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let pending = crate::shared::try_with_files(|files| {
+        let mut tokens = [None; posix_fd::JOBS_MAX];
+        let abandoned = files.open_tokens().filter(|&token| {
+            files
+                .open_snapshot(token)
+                .is_ok_and(|snapshot| snapshot.owner.is_none())
+        });
+        for (place, token) in tokens.iter_mut().zip(abandoned) {
+            *place = Some(token);
+        }
+        Ok((tokens, files.transport()))
+    });
+    match pending {
+        Ok((tokens, transport)) => {
+            for token in tokens.into_iter().flatten() {
+                cancel_pending(transport, token);
+            }
+        }
+        // The next operation that takes a place asks again.
+        Err(_) => JUMPED.store(true, Ordering::Relaxed),
+    }
+}
+
 /// Local lifetime detachment leaves every remote debt in its prepaid hold.
 pub(crate) fn detach(owner: u64) -> bool {
     let Ok(owner) = OwnerToken::new(owner) else {
@@ -362,18 +453,9 @@ pub(crate) fn detach(owner: u64) -> bool {
             let Ok(snapshot) = files.open_snapshot(token) else {
                 continue;
             };
-            if snapshot.owner != Some(owner) {
-                continue;
+            if snapshot.owner == Some(owner) {
+                abandon(files, token, snapshot.recovery, snapshot.entry);
             }
-            let recovery = if let Some(recovery) = snapshot.recovery {
-                recovery
-            } else {
-                // Exact key cleanup remains available if the entry has already disappeared.
-                files
-                    .published_open_recovery(snapshot.entry)
-                    .unwrap_or_default()
-            };
-            let _ = files.abandon_open_record(token, recovery);
         }
         while let Some(outcome) = files.detach_open_helper(owner) {
             match outcome {
