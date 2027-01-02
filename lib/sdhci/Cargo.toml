@@ -15,10 +15,18 @@ bench = false
 [features]
 # The model of the controller and the card for the tests of a service (`sdhci::model`).
 model = []
+# A build that only reads the card: no call, variant or command that writes it
+# (`cargo test -p sdhci --features read-only`).
+read-only = []
+# A start prints what its steps left and, when CMD13 fails after the fast clock, asks the card
+# again (stafeto#1616).
+diagnose = []
 # The deliberate breaks of the host tests (`cargo xtask crate-breaks sdhci`): each makes the
 # driver do one wrong thing that a named test of the model catches.
 # A cell is not written back before a write to the card.
 break-no-clean = []
+# A build that only reads lets a command that writes through to the card.
+break-read-only-open = ["read-only"]
 # A cell is not dropped from the cache after the card filled it.
 break-no-invalidate = []
 # The barrier between the descriptor and the command that reads it is missing.
@@ -72,6 +80,10 @@ break-clock-at-once = []
 [dependencies]
 sd-window = { path = "../sd-window" }
 gpt = { path = "../gpt" }
+
+# The tests of the reading build read anywhere on the card of the model.
+[dev-dependencies]
+sd-window = { path = "../sd-window", features = ["whole-card"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
 rt = { path = "../rt" }

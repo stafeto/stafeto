@@ -6432,7 +6432,8 @@ mod tests {
             Some((8, 3, 2 * crate::restart::WINDOW_NS))
         );
         // No other record names an exit code but the data file service's stuck exit, the early
-        // stop of the Pi 5's `rp1` and the pin service that finds no bank.
+        // stop of the Pi 5's `rp1`, the pin service that finds no bank and the SD card driver's
+        // controller that does not reset.
         let named: Vec<&str> = table()
             .iter()
             .filter(|r| r.broken_after.is_some())
@@ -6441,7 +6442,7 @@ mod tests {
         assert!(
             named
                 .iter()
-                .all(|n| ["layerd", "datafs", "rp1", "gpio"].contains(n)),
+                .all(|n| ["layerd", "datafs", "rp1", "gpio", "datadisk"].contains(n)),
             "{named:?}"
         );
     }

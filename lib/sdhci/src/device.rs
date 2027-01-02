@@ -20,7 +20,9 @@ use crate::card::{self, Scr, Switch};
 use crate::regs::*;
 use core::fmt;
 use gpt::{DeviceError, SECTOR};
-use sd_window::{CardRead, ReadBlocks, WriteBlocks};
+#[cfg(not(feature = "read-only"))]
+use sd_window::WriteBlocks;
+use sd_window::{CardRead, ReadBlocks};
 
 /// What the controller and the owner give the driver.
 pub trait Platform {
@@ -67,6 +69,11 @@ pub const CELLS_BYTES: usize = CELL * CELLS;
 /// for what the card says about itself at `SCRATCH_AT`.
 pub const TABLE_BYTES: usize = 4096;
 pub const SCRATCH_AT: usize = 512;
+
+/// The commands of a build that only reads (the feature `read-only`): the start of the card,
+/// its registers and state, the reads and the stop. ACMD6, ACMD41 and ACMD51 share their
+/// numbers with CMD6, CMD41 and CMD51.
+const READING_COMMANDS: [u8; 15] = [0, 2, 3, 6, 7, 8, 9, 12, 13, 17, 18, 41, 48, 51, 55];
 
 /// The tries of one request.
 pub const TRIES: u8 = 3;
@@ -177,6 +184,9 @@ pub enum Failure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Read(u8),
+    /// Absent from a build with the feature `read-only`, as are the call that makes it and the
+    /// commands that carry it.
+    #[cfg(not(feature = "read-only"))]
     Write(u8),
     Flush,
     /// One block of the partition table (`CardRead`).
@@ -340,6 +350,14 @@ enum Step {
     Switched,
     FastClock,
     Status,
+    #[cfg(feature = "diagnose")]
+    DiagPause,
+    #[cfg(feature = "diagnose")]
+    DiagStatus,
+    #[cfg(feature = "diagnose")]
+    DiagSlowClock,
+    #[cfg(feature = "diagnose")]
+    DiagSlowStatus,
     General,
     Register,
     Sector0,
@@ -376,6 +394,23 @@ enum Mode {
     Starting,
     Running,
     Down,
+}
+
+/// What a start leaves to read when the CMD13 after the fast clock fails (feature `diagnose`,
+/// stafeto#1616).
+#[cfg(feature = "diagnose")]
+#[derive(Clone, Copy, Debug, Default)]
+struct Diag {
+    entry_clock: u32,
+    entry_present: u32,
+    /// The reads of CLOCK until CLK_STABLE, of the last change of the clock.
+    stable_reads: u32,
+    /// When CLK_SD was last set, and when the last command was written.
+    clock_on_at: u64,
+    command_at: u64,
+    /// From CLK_SD to the first command after it, of the last change of the clock.
+    gap_ns: u64,
+    settled: bool,
 }
 
 /// The facts of one start of the card.
@@ -428,6 +463,10 @@ pub struct Sd<P: Platform> {
     lost: bool,
     crc_streak: u8,
     errors: u32,
+    /// The last word of the response registers after the last transfer of several blocks.
+    stop_word: Option<u32>,
+    #[cfg(feature = "diagnose")]
+    diag: Diag,
 }
 
 impl<P: Platform> Sd<P> {
@@ -461,11 +500,21 @@ impl<P: Platform> Sd<P> {
             lost: false,
             crc_streak: 0,
             errors: 0,
+            stop_word: None,
+            #[cfg(feature = "diagnose")]
+            diag: Diag::default(),
         }
     }
 
     pub fn info(&self) -> Option<Info> {
         self.info
+    }
+
+    /// The last word of the response registers after the last transfer of several blocks: the
+    /// card's answer to the CMD12 the controller sent by itself, where the controller keeps it
+    /// (SD Host Controller 4.20, 2.2.7). A controller that does not keep it shows 0.
+    pub fn stop_response(&self) -> Option<u32> {
+        self.stop_word
     }
 
     pub fn failure(&self) -> Option<Failure> {
@@ -489,6 +538,7 @@ impl<P: Platform> Sd<P> {
     }
 
     /// Writes cell `cell` to the blocks, which only `sd-window` makes.
+    #[cfg(not(feature = "read-only"))]
     pub fn write(&mut self, cell: u8, blocks: WriteBlocks) -> Result<(), Reject> {
         self.check(cell, blocks.count())?;
         self.begin(Kind::Write(cell), blocks.block(), blocks.count())
@@ -620,6 +670,11 @@ impl<P: Platform> Sd<P> {
         };
         if !fits(&self.table, TABLE_BYTES) || !fits(&self.cells, CELLS_BYTES) {
             return self.fail(Failure::Region);
+        }
+        #[cfg(feature = "diagnose")]
+        {
+            self.diag.entry_clock = self.p.read32(CLOCK);
+            self.diag.entry_present = self.p.read32(PRESENT);
         }
         let caps = self.p.read32(CAPS);
         self.version = (self.p.read32(VERSION) >> 16) & 0xFF;
@@ -784,6 +839,122 @@ impl<P: Platform> Sd<P> {
         self.set_clock(hz.min(self.limit_hz));
     }
 
+    #[cfg(feature = "diagnose")]
+    fn issued_now(&mut self) {
+        let now = self.p.now_ns();
+        self.diag.command_at = now;
+        let clock_on_at = core::mem::take(&mut self.diag.clock_on_at);
+        if clock_on_at != 0 {
+            self.diag.gap_ns = now - clock_on_at;
+        }
+    }
+
+    /// The registers as a command of a start left them, before the lines are reset.
+    #[cfg(feature = "diagnose")]
+    fn tell_fault(&self, index: u8, fault: Fault) {
+        self.p.log(format_args!(
+            "sd-diag: {:?} CMD{index} {fault:?} after {} ns: STATUS {:#010x} PRESENT {:#010x} HOST {:#010x} CLOCK {:#010x} HOST2 {:#010x} COMMAND {:#010x} RESPONSE {:#010x}",
+            self.step,
+            self.p.now_ns() - self.diag.command_at,
+            self.p.read32(STATUS),
+            self.p.read32(PRESENT),
+            self.p.read32(HOST),
+            self.p.read32(CLOCK),
+            self.p.read32(HOST2),
+            self.p.read32(COMMAND),
+            self.p.read32(RESPONSE),
+        ));
+    }
+
+    #[cfg(feature = "diagnose")]
+    fn tell_start(&self) {
+        let d = self.diag;
+        self.p.log(format_args!(
+            "sd-diag: start: high speed {}, {} Hz, CLK_STABLE after {} reads, {} ns from CLK_SD to CMD13, DAT0 settled {}, on entry CLOCK {:#010x} PRESENT {:#010x}",
+            self.found.high_speed,
+            self.clock_hz,
+            d.stable_reads,
+            d.gap_ns,
+            d.settled,
+            d.entry_clock,
+            d.entry_present,
+        ));
+    }
+
+    /// The steps after a CMD13 that failed at the fast clock: true when this result was one of
+    /// them.
+    #[cfg(feature = "diagnose")]
+    fn diagnosing(&mut self, result: Result<[u32; 4], Fault>) -> bool {
+        let status_cmd = |arg| {
+            let mut cmd = Cmd::new(13, arg, Response::R1);
+            cmd.ignore = u32::MAX;
+            cmd
+        };
+        let arg = self.rca_arg();
+        match (self.step, result) {
+            (Step::Settle, r) => {
+                self.diag.settled = r.is_ok();
+                false
+            }
+            (Step::Status, Err(fault))
+                if !matches!(fault, Fault::ResetStuck | Fault::ClockStuck) =>
+            {
+                self.p
+                    .log(format_args!("sd: start failed at Status: {fault:?}"));
+                self.tell_start();
+                self.step = Step::DiagPause;
+                self.pause(1_000 * US);
+                true
+            }
+            (Step::DiagPause, _) => {
+                self.step = Step::DiagStatus;
+                self.send(status_cmd(arg));
+                true
+            }
+            (Step::DiagStatus, Ok(response)) => {
+                self.p.log(format_args!(
+                    "sd-diag: CMD13 again at {} Hz: R1 {:#010x}",
+                    self.clock_hz, response[0]
+                ));
+                self.fail(Failure::Start);
+                true
+            }
+            (Step::DiagStatus, Err(fault)) => {
+                self.p.log(format_args!(
+                    "sd-diag: CMD13 again at {} Hz: {fault:?}",
+                    self.clock_hz
+                ));
+                let host = self.p.read32(HOST) & !HC_HIGH_SPEED;
+                self.p.write32(HOST, host);
+                let host2 = self.p.read32(HOST2) & !H2_UHS;
+                self.p.write32(HOST2, host2);
+                self.step = Step::DiagSlowClock;
+                self.set_clock(SLOW_HZ);
+                true
+            }
+            (Step::DiagSlowClock, _) => {
+                self.step = Step::DiagSlowStatus;
+                self.send(status_cmd(arg));
+                true
+            }
+            (Step::DiagSlowStatus, result) => {
+                match result {
+                    Ok(response) => self.p.log(format_args!(
+                        "sd-diag: CMD13 at {} Hz: R1 {:#010x}",
+                        self.clock_hz, response[0]
+                    )),
+                    Err(fault) => self.p.log(format_args!(
+                        "sd-diag: CMD13 at {} Hz: {fault:?}",
+                        self.clock_hz
+                    )),
+                }
+                self.fail(Failure::Start);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The next step of a start after `result`; an error ends the driver.
     fn starting(&mut self, result: Result<[u32; 4], Fault>) {
         if self.expired(self.start_deadline) {
@@ -799,6 +970,10 @@ impl<P: Platform> Sd<P> {
                 Failure::NoCard
             };
             return self.fail(failure);
+        }
+        #[cfg(feature = "diagnose")]
+        if self.diagnosing(result) {
+            return;
         }
         let response = match (self.step, result) {
             // A card that is busy programming is stopped by CMD0 below.
@@ -997,7 +1172,11 @@ impl<P: Platform> Sd<P> {
                 }
                 self.sector0();
             }
-            Step::Sector0 => self.started(),
+            Step::Sector0 => {
+                #[cfg(feature = "diagnose")]
+                self.tell_start();
+                self.started()
+            }
             _ => self.fail(Failure::Start),
         }
     }
@@ -1058,6 +1237,7 @@ impl<P: Platform> Sd<P> {
         let len = usize::from(r.count) * SECTOR;
         let (cell, read) = match r.kind {
             Kind::Read(cell) => (Some(cell), true),
+            #[cfg(not(feature = "read-only"))]
             Kind::Write(cell) => (Some(cell), false),
             Kind::Table => (None, true),
             Kind::Flush => {
@@ -1081,12 +1261,15 @@ impl<P: Platform> Sd<P> {
             }
             None => self.table.pa + SCRATCH_AT as u64,
         };
+        #[cfg(not(feature = "read-only"))]
         let index = match (read, r.count > 1) {
             (true, false) => 17,
             (true, true) => 18,
             (false, false) => 24,
             (false, true) => 25,
         };
+        #[cfg(feature = "read-only")]
+        let index = if r.count > 1 { 18 } else { 17 };
         let mut cmd = Cmd::new(index, r.block, Response::R1);
         cmd.data = Some(Data {
             pa,
@@ -1120,6 +1303,7 @@ impl<P: Platform> Sd<P> {
         if core::mem::take(&mut self.lost) {
             match r.kind {
                 Kind::Flush => outcome = Outcome::Io,
+                #[cfg(not(feature = "read-only"))]
                 Kind::Write(_) if outcome == Outcome::Ok => {}
                 _ => self.flush_owed = true,
             }
@@ -1230,6 +1414,7 @@ impl<P: Platform> Sd<P> {
         match (self.step, result) {
             (Step::Retune, Ok(_)) => self.attempt(),
             (Step::Transfer, Ok(_)) => match r.kind {
+                #[cfg(not(feature = "read-only"))]
                 Kind::Write(_) if !cfg!(feature = "break-write-unchecked") => {
                     r.program_deadline = now + PROGRAM_NS;
                     self.request = Some(r);
@@ -1338,6 +1523,10 @@ impl<P: Platform> Sd<P> {
             (((d / 2) << 8) as u32, self.base_hz / d)
         };
         self.clock_hz = actual;
+        #[cfg(feature = "diagnose")]
+        {
+            self.diag.stable_reads = 0;
+        }
         self.p.write32(CLOCK, self.clock & !CLK_SD);
         let timeout = self.clock & (0xF << TIMEOUT_SHIFT);
         self.clock = timeout | field | CLK_INTERNAL;
@@ -1363,6 +1552,14 @@ impl<P: Platform> Sd<P> {
 
     /// The registers of a command, the command last.
     fn issue(&mut self, cmd: &Cmd) {
+        // A build that only reads sends nothing outside the commands of the start and of a
+        // read, and no data towards the card: the last gate before the command register.
+        if cfg!(feature = "read-only")
+            && !cfg!(feature = "break-read-only-open")
+            && !(READING_COMMANDS.contains(&cmd.index) && cmd.data.is_none_or(|d| d.read))
+        {
+            return;
+        }
         // Status left over from before is not this command's.
         self.take_status();
         let mut mode = 0;
@@ -1448,9 +1645,17 @@ impl<P: Platform> Sd<P> {
                 }
             }
             Op::Clock { deadline } => {
+                #[cfg(feature = "diagnose")]
+                {
+                    self.diag.stable_reads += 1;
+                }
                 if self.p.read32(CLOCK) & CLK_STABLE != 0 {
                     self.clock |= CLK_SD;
                     self.p.write32(CLOCK, self.clock);
+                    #[cfg(feature = "diagnose")]
+                    {
+                        self.diag.clock_on_at = self.p.now_ns();
+                    }
                     if cfg!(feature = "break-clock-at-once") {
                         Ok([0; 4])
                     } else {
@@ -1496,6 +1701,8 @@ impl<P: Platform> Sd<P> {
                 }
                 if self.p.read32(PRESENT) & inhibit == 0 {
                     self.issue(&cmd);
+                    #[cfg(feature = "diagnose")]
+                    self.issued_now();
                     if cfg!(feature = "break-late-barrier") {
                         self.p.wmb();
                     }
@@ -1555,6 +1762,7 @@ impl<P: Platform> Sd<P> {
                         && data.blocks > 1
                     {
                         let stop = response[3];
+                        self.stop_word = Some(stop);
                         self.observe(stop);
                         let mut errors = card::R1_ERRORS;
                         if data.read {
@@ -1608,6 +1816,10 @@ impl<P: Platform> Sd<P> {
             }
         };
         if let Some(fault) = fault {
+            #[cfg(feature = "diagnose")]
+            if self.mode == Mode::Starting {
+                self.tell_fault(cmd.index, fault);
+            }
             let bits = if cfg!(feature = "break-reset-all") {
                 RESET_ALL
             } else if cfg!(feature = "break-no-dat-reset") {
@@ -1654,3 +1866,7 @@ impl<P: Platform> CardRead for Sd<P> {
         }
     }
 }
+
+#[cfg(all(test, feature = "read-only"))]
+#[path = "read_only_tests.rs"]
+mod read_only_tests;

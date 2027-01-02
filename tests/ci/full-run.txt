@@ -391,6 +391,8 @@ lane 1: store-crash
 lane 0: data-probe
 lane 0: sd-probe
 lane 0: sd-breaks
+lane 0: sd-read-probe
+lane 0: sd-read-breaks
 lane 0: data-probe lease
 lane 0: data-probe lease break
 lane 0: data-probe lease turns break

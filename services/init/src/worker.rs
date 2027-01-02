@@ -1896,7 +1896,7 @@ fn stop(place: usize, mut gone: Instance) {
     if cfg!(feature = "probe-walk-stuck") && resolve::looking(place) {
         stopped = false;
     }
-    if !record.release.is_empty() {
+    if !record.quiesce.is_empty() || !record.release.is_empty() {
         let what = if stopped {
             "stopped and confirmed"
         } else {

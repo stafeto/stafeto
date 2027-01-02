@@ -143,6 +143,71 @@ pub fn gem_net_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The image of the first run of the SD card driver on the board (`cargo xtask pi5 --sd-read`):
+/// the shell, the driver built so that it cannot write the card, and its reader.
+pub const SD_IMAGE: &str = "boot-pi5-sd-read.img";
+pub const SD_QEMU_IMAGE: &str = "boot-pi5-sd-read-qemu.img";
+pub const SD_BREAK_IMAGE: &str = "boot-pi5-sd-read-break.img";
+pub const SD_PART_IMAGE: &str = "boot-pi5-sd-read-part.img";
+
+/// The shell's programs with init's table of the features `init`, the driver with `driver` and
+/// the reader.
+fn sd_programs(
+    init: &'static [&'static str],
+    driver: &'static [&'static str],
+) -> Vec<ImageProgram> {
+    let mut programs = programs().to_vec();
+    programs[0] = ("init", "init", INIT_STACK_SIZE, init);
+    programs.push(("sd-blk", "sd-blk", crate::blk_probe::BLK_STACK_SIZE, driver));
+    programs.push(("sd-read", "sd-read", SVC_STACK_SIZE, &[]));
+    programs
+}
+
+/// The programs of the board's image.
+pub fn sd_read_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-sd-read"],
+            &["whole-card", "crash", "diagnose"],
+        )
+    })
+}
+
+/// The programs of the image for QEMU.
+pub fn sd_read_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-qemu", "pi5-sd-read"],
+            &["whole-card", "crash", "diagnose"],
+        )
+    })
+}
+
+/// The programs of the image for QEMU whose driver serves its partition (`read-only` without
+/// `whole-card`).
+pub fn sd_read_part_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-qemu", "pi5-sd-read"],
+            &["read-only", "crash", "diagnose"],
+        )
+    })
+}
+
+/// The programs of the image for QEMU with the break of the driver.
+pub fn sd_read_break_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-qemu", "pi5-sd-read"],
+            &["whole-card", "crash", "break-sd-blk-read-shift"],
+        )
+    })
+}
+
 /// `aa:bb:cc:dd:ee:ff`, the form the build of init takes in `STAFETO_PI5_MAC`.
 fn is_mac(text: &str) -> bool {
     text.split(':').count() == 6
@@ -227,6 +292,7 @@ pub const RELEASE_FILES: [&str; 7] = [
 /// Builds the image of the release and writes `RELEASE_FILES` into `dir`, which is made anew. The
 /// image takes no MAC address at its build. `release-build` and `pi5 --release-image` use it.
 pub fn release_boot_files(dir: &std::path::Path) -> Result<(), String> {
+    crate::release_programs_check(shell_net_programs())?;
     network_boot_files(dir, SHELL_NET_IMAGE, shell_net_programs(), CMDLINE)?;
     for (file, from) in [("README.md", None)]
         .into_iter()
@@ -808,7 +874,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -826,6 +892,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut gem_variant = None;
     let mut mac = None::<String>;
     let mut read_only = false;
+    let mut sd_read = false;
     let mut fixed_clock = false;
     let mut stop_probe = None;
     let mut break_init = false;
@@ -891,6 +958,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "--read-only" => read_only = true,
+            "--sd-read" => sd_read = true,
             "--break-init-hang" => break_init = true,
             "--break-power-hang" => break_power = true,
             "--fixed-clock" => fixed_clock = true,
@@ -908,7 +976,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
@@ -939,6 +1007,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(
             "pi5: --rp1 and --rp1-phy stand alone: each is an image of its own kind".into(),
         );
+    }
+    if sd_read
+        && (with_screen
+            || with_pins
+            || wake
+            || break_init
+            || break_power
+            || rp1
+            || rp1_phy
+            || gem_probe
+            || gem_net)
+    {
+        return Err("pi5: --sd-read stands alone: it is an image of its own kind".into());
     }
     if with_pins
         && (with_screen
@@ -986,6 +1067,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if rp1_phy => "pi5-rp1-phy",
             _ if gem_probe => "pi5-gem-probe",
             _ if gem_net => "pi5-gem-net",
+            _ if sd_read => "pi5-sd-read",
             _ if with_screen => "pi5-hdmi",
             _ if with_loop => "pi5-ctl-loop",
             _ if pins_measured => "pi5-gpio-measure",
@@ -1043,6 +1125,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             None => gem_net_programs(),
         };
         build_boot_image(GEM_IMAGE, programs, BOOT_PROFILE)?
+    } else if sd_read {
+        build_boot_image(SD_IMAGE, sd_read_programs(), BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else if with_screen {
