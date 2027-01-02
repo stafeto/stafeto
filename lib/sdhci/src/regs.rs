@@ -32,6 +32,8 @@ pub const SIGNAL_ENABLE: u32 = 0x38;
 pub const HOST2: u32 = 0x3C;
 /// Capabilities, the lower word, 2.2.26.
 pub const CAPS: u32 = 0x40;
+/// The upper word of the capabilities (2.2.26).
+pub const CAPS_1: u32 = 0x44;
 /// ADMA system address, two words, 2.2.31.
 pub const ADMA: u32 = 0x58;
 pub const ADMA_HIGH: u32 = 0x5C;

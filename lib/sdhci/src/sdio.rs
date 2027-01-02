@@ -80,6 +80,32 @@ const R1_ERRORS: u32 = (1 << 23) | (1 << 22) | (1 << 19);
 /// The commands of an SDIO card that this module sends.
 const SDIO_COMMANDS: [u8; 4] = [3, 5, 7, 52];
 
+/// The registers a board is known to show when the controller is ready for its first command.
+/// A start that reads others stops there, before CMD5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expect {
+    /// The two words of the capabilities.
+    pub caps: [u32; 2],
+    /// The words of the block of the board, as they are found and as they read back.
+    pub cfg_before: [u32; 2],
+    pub cfg_after: [u32; 2],
+    /// Host Control 1 with the power: at 3.3 V, with the DMA choice of the crate.
+    pub host: u32,
+    /// The clock register at 400 kHz, and after the card's clock is stopped.
+    pub clock: u32,
+    pub clock_stopped: u32,
+}
+
+/// The Raspberry Pi 5 of the design, as its probe and this crate's settings make it.
+pub const PI5: Expect = Expect {
+    caps: [0x55EE_C832, 0x8000_A527],
+    cfg_before: [0x4000_3C03, 0],
+    cfg_after: [0x8000_3C03, 0x2],
+    host: 0x0000_0F10,
+    clock: 0x0003_FA07,
+    clock_stopped: 0x0003_FA03,
+};
+
 /// The choices of the owner.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Config {
@@ -87,6 +113,8 @@ pub struct Config {
     pub irq: bool,
     /// The board has the block of `Bus`. A machine without it has no such words.
     pub cfg: bool,
+    /// What the registers must read on the way.
+    pub expect: Option<Expect>,
 }
 
 /// What ended a command.
@@ -96,6 +124,8 @@ pub enum Cause {
     Timeout,
     /// An answer with a wrong CRC.
     Crc,
+    /// Both at once, a conflict on the command line: the error bits as read.
+    Conflict(u32),
     /// The controller saw the card leave.
     Removed,
     /// Other error bits of the interrupt status.
@@ -111,6 +141,11 @@ impl From<Fault> for Cause {
     fn from(fault: Fault) -> Cause {
         match fault {
             Fault::Timeout => Cause::Timeout,
+            Fault::Host(bits)
+                if bits & (ERR_CMD_TIMEOUT | ERR_CMD_CRC) == ERR_CMD_TIMEOUT | ERR_CMD_CRC =>
+            {
+                Cause::Conflict(bits)
+            }
             Fault::Host(bits) if bits & ERR_CMD_TIMEOUT != 0 => Cause::Timeout,
             Fault::Host(bits) if bits & ERR_CMD_CRC != 0 => Cause::Crc,
             Fault::Host(bits) => Cause::Host(bits),
@@ -141,6 +176,11 @@ pub enum Failure {
     },
     /// A line of the bus is low with the power on: the present state word.
     Lines(u32),
+    /// A register reads another value than the board is known to show (`Expect`).
+    Unexpected {
+        what: &'static str,
+        found: u32,
+    },
     /// CMD5 has no answer, twice: what ended the second.
     NoAnswer(Cause),
     /// The card takes no voltage of this host: its OCR.
@@ -264,12 +304,27 @@ impl<P: Bus> Sdio<P> {
     /// of the chip and waited for it. The clock of the card is stopped at the end, whatever
     /// the end is.
     pub fn identify(&mut self) -> Result<Found, Failure> {
-        let result = self.start();
+        let mut result = self.start();
         if let Err(failure) = result {
             self.tell(failure);
         }
         self.engine.mute();
         self.engine.stop_card_clock();
+        let clock = self.engine.p.read32(CLOCK);
+        self.engine
+            .p
+            .log(format_args!("sdio: CLOCK after the stop {clock:#010x}"));
+        if let Some(expect) = self.config.expect
+            && result.is_ok()
+            && clock != expect.clock_stopped
+        {
+            let failure = Failure::Unexpected {
+                what: "CLOCK after the stop",
+                found: clock,
+            };
+            self.tell(failure);
+            result = Err(failure);
+        }
         result
     }
 
@@ -317,9 +372,19 @@ impl<P: Bus> Sdio<P> {
         self.engine.probe(0).map_err(|unfit| match unfit {
             Unfit::NoAdma | Unfit::NoBaseClock | Unfit::AddressReach => Failure::Controller,
         })?;
+        let (caps, version) = (
+            [self.engine.p.read32(CAPS), self.engine.p.read32(CAPS_1)],
+            self.engine.p.read32(VERSION),
+        );
+        self.engine.p.log(format_args!(
+            "sdio: capabilities {:#010x} {:#010x} version {version:#010x}",
+            caps[0], caps[1]
+        ));
         self.step("reset all");
         self.engine.reset_all();
         self.wait().map_err(|_| Failure::ResetStuck)?;
+        // A removal latched before the reset may be read while its end is polled for.
+        self.engine.forget_removal();
         let host2 = self.engine.p.read32(HOST2);
         if host2 & H2_SIGNAL_18 != 0 {
             return Err(Failure::Signal18(host2));
@@ -327,9 +392,10 @@ impl<P: Bus> Sdio<P> {
         self.step("status enables and host defaults");
         self.engine.enable_status(false);
         self.engine.host_defaults();
+        let mut cfg = None;
         if self.config.cfg {
             self.step("cfg");
-            self.cfg()?;
+            cfg = Some(self.cfg()?);
         }
         self.step("power 3.3 V");
         if !cfg!(feature = "break-reset-no-restore") {
@@ -349,18 +415,64 @@ impl<P: Bus> Sdio<P> {
         if present & high != high {
             return Err(Failure::Lines(present));
         }
+        let (host, clock) = (self.engine.p.read32(HOST), self.engine.p.read32(CLOCK));
+        self.engine.p.log(format_args!(
+            "sdio: before CMD5: HOST {host:#010x} CLOCK {clock:#010x} PRESENT {present:#010x}"
+        ));
+        self.compare(caps, cfg, host, clock)?;
         let ocr = self.select()?;
         self.recognise(ocr)
     }
 
+    /// Holds what was read against what the board is known to show.
+    fn compare(
+        &self,
+        caps: [u32; 2],
+        cfg: Option<[[u32; 2]; 2]>,
+        host: u32,
+        clock: u32,
+    ) -> Result<(), Failure> {
+        let Some(expect) = self.config.expect else {
+            return Ok(());
+        };
+        if cfg!(feature = "break-sdio-no-expect") {
+            return Ok(());
+        }
+        let [before, after] = cfg.map_or([[None; 2]; 2], |words| words.map(|w| w.map(Some)));
+        let rows = [
+            ("capabilities", Some(caps[0]), expect.caps[0]),
+            ("capabilities 1", Some(caps[1]), expect.caps[1]),
+            ("cfg 0x00", before[0], expect.cfg_before[0]),
+            ("cfg 0x44", before[1], expect.cfg_before[1]),
+            ("cfg 0x00 written", after[0], expect.cfg_after[0]),
+            ("cfg 0x44 written", after[1], expect.cfg_after[1]),
+            ("HOST", Some(host), expect.host),
+            ("CLOCK", Some(clock), expect.clock),
+        ];
+        for (what, found, wanted) in rows {
+            if let Some(found) = found
+                && found != wanted
+            {
+                return Err(Failure::Unexpected { what, found });
+            }
+        }
+        Ok(())
+    }
+
     /// The words of the block of the board: read, changed in the named bits alone, read back.
-    fn cfg(&mut self) -> Result<(), Failure> {
+    /// The words as found and as read back come back.
+    fn cfg(&mut self) -> Result<[[u32; 2]; 2], Failure> {
         let p = &self.engine.p;
-        let present = (p.cfg_read32(CFG_PRESENT) | CFG_PRESENT_SET) & !CFG_PRESENT_CLEAR;
-        let mode = p.cfg_read32(CFG_MODE) | CFG_MODE_SD;
+        let before = (p.cfg_read32(CFG_PRESENT), p.cfg_read32(CFG_MODE));
+        let present = (before.0 | CFG_PRESENT_SET) & !CFG_PRESENT_CLEAR;
+        let mode = before.1 | CFG_MODE_SD;
         p.cfg_write32(CFG_PRESENT, present);
         p.cfg_write32(CFG_MODE, mode);
         let read = (p.cfg_read32(CFG_PRESENT), p.cfg_read32(CFG_MODE));
+        p.log(format_args!(
+            "sdio: cfg {:#010x} {:#010x}, written and read back {:#010x} {:#010x}",
+            before.0, before.1, read.0, read.1
+        ));
         // The other bits of the words are the board's own and may move.
         if read.0 & (CFG_PRESENT_SET | CFG_PRESENT_CLEAR) != CFG_PRESENT_SET
             || read.1 & CFG_MODE_SD == 0
@@ -370,7 +482,7 @@ impl<P: Bus> Sdio<P> {
                 mode: read.1,
             });
         }
-        Ok(())
+        Ok([[before.0, before.1], [read.0, read.1]])
     }
 
     fn send_op_cond(&mut self, arg: u32) -> Result<u32, Fault> {
@@ -390,6 +502,8 @@ impl<P: Bus> Sdio<P> {
                 fault => Failure::NoAnswer(fault.into()),
             })?,
         };
+        self.engine.p.log(format_args!("sdio: OCR {first:#010x}"));
+        let mut last = first;
         let window = first & WINDOW_33;
         if window == 0 {
             return Err(Failure::Voltage(first));
@@ -400,6 +514,10 @@ impl<P: Bus> Sdio<P> {
             let ocr = self
                 .send_op_cond(window)
                 .map_err(|fault| failed(5, fault))?;
+            if ocr != last {
+                self.engine.p.log(format_args!("sdio: OCR {ocr:#010x}"));
+                last = ocr;
+            }
             if ocr & OCR_READY != 0 {
                 break ocr;
             }
@@ -412,6 +530,9 @@ impl<P: Bus> Sdio<P> {
         let response = self
             .command(Cmd::new(3, 0, Response::R6))
             .map_err(|fault| failed(3, fault))?;
+        self.engine
+            .p
+            .log(format_args!("sdio: CMD3 answer {:#010x}", response[0]));
         if response[0] & R6_ERRORS != 0 || response[0] >> 16 == 0 {
             return Err(Failure::Answer(3, response[0]));
         }

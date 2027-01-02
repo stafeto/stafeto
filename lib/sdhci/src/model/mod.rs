@@ -38,6 +38,8 @@ const ACCESS_NS: u64 = 100;
 /// The capabilities the board of the design read: 200 MHz, ADMA2, High Speed, 3.3 V, 64-bit
 /// addresses of version 3, a timeout clock of 50 kHz.
 pub const CAPS_BOARD: u32 = 0x55EE_C832;
+/// The upper word of the same.
+pub const CAPS_1_BOARD: u32 = 0x8000_A527;
 
 /// The machine and the card of one test.
 #[derive(Clone, Copy, Debug)]
@@ -940,6 +942,9 @@ impl State {
             self.command = None;
             self.transfer = None;
             self.dma_alive = false;
+            if self.sdio.as_ref().is_some_and(|c| c.faults.removal_latched) {
+                self.status = INT_REMOVAL;
+            }
         }
         if bits & RESET_CMD != 0 {
             self.command = None;
@@ -1006,6 +1011,7 @@ impl State {
             SIGNAL_ENABLE => self.signal_enable,
             HOST2 => self.host2,
             CAPS => self.setup.caps,
+            CAPS_1 => CAPS_1_BOARD,
             VERSION => self.setup.version << 16,
             _ => panic!("a read of the register {offset:#x}"),
         }

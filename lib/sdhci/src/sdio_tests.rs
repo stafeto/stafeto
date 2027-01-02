@@ -9,6 +9,12 @@ use crate::model::Model;
 const MACHINE: Config = Config {
     irq: true,
     cfg: true,
+    expect: None,
+};
+
+const BOARD: Config = Config {
+    expect: Some(PI5),
+    ..MACHINE
 };
 
 fn raised() -> Model {
@@ -102,9 +108,8 @@ fn a_chip_without_power_gets_no_command() {
     assert!(m.commands().is_empty());
     assert!(
         m.log_lines()
-            .last()
-            .expect("a line")
-            .starts_with("sdio: failed: Lines("),
+            .iter()
+            .any(|l| l.starts_with("sdio: failed: Lines(")),
         "{:?}",
         m.log_lines()
     );
@@ -190,6 +195,99 @@ fn a_removal_latched_by_the_write_of_the_block_does_not_end_the_start() {
     m.sdio_faults(|f| f.cfg_removes = true);
     let (result, _) = identify(&m);
     assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
+}
+
+#[test]
+fn a_removal_latched_before_the_reset_does_not_end_the_start() {
+    let m = raised();
+    m.sdio_faults(|f| f.removal_latched = true);
+    let (result, _) = identify(&m);
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
+}
+
+#[test]
+fn a_time_out_with_a_wrong_crc_keeps_the_bits() {
+    let m = raised();
+    m.faults(|f| {
+        f.no_answer = std::vec![(3, 1)];
+        f.response_crc = std::vec![(3, 1)];
+    });
+    let bits = (1 << 16) | (1 << 17);
+    assert_eq!(
+        identify(&m).0,
+        Err(Failure::Command(3, Cause::Conflict(bits)))
+    );
+    assert!(
+        m.log_lines().iter().any(|l| l.contains("Conflict(196608)")),
+        "{:?}",
+        m.log_lines()
+    );
+}
+
+#[test]
+fn the_registers_of_the_board_are_those_the_start_expects() {
+    let m = raised();
+    let result = Sdio::new(&m, BOARD).identify();
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
+    for wanted in [
+        "sdio: capabilities 0x55eec832 0x8000a527 version 0x00020000",
+        "sdio: cfg 0x40003c03 0x00000000, written and read back 0x80003c03 0x00000002",
+        "sdio: before CMD5: HOST 0x00000f10 CLOCK 0x0003fa07 PRESENT 0x01ff0000",
+        "sdio: OCR 0x20ff8000",
+        "sdio: CMD3 answer 0x00010000",
+        "sdio: CLOCK after the stop 0x0003fa03",
+    ] {
+        assert!(
+            m.log_lines().iter().any(|l| l == wanted),
+            "no line {wanted:?}: {:?}",
+            m.log_lines()
+        );
+    }
+}
+
+#[test]
+fn a_register_that_differs_from_the_board_ends_the_start_before_cmd5() {
+    type Change = fn(&mut Expect);
+    let rows: [(&str, Change); 8] = [
+        ("capabilities", |e| e.caps[0] ^= 1),
+        ("capabilities 1", |e| e.caps[1] ^= 1),
+        ("cfg 0x00", |e| e.cfg_before[0] ^= 1),
+        ("cfg 0x44", |e| e.cfg_before[1] ^= 1),
+        ("cfg 0x00 written", |e| e.cfg_after[0] ^= 1),
+        ("cfg 0x44 written", |e| e.cfg_after[1] ^= 1),
+        ("HOST", |e| e.host ^= 1),
+        ("CLOCK", |e| e.clock ^= 1),
+    ];
+    for (wanted, change) in rows {
+        let m = raised();
+        let mut expect = PI5;
+        change(&mut expect);
+        let config = Config {
+            expect: Some(expect),
+            ..MACHINE
+        };
+        let result = Sdio::new(&m, config).identify();
+        assert!(
+            matches!(result, Err(Failure::Unexpected { what, .. }) if what == wanted),
+            "{wanted}: {result:?}"
+        );
+        assert!(m.commands().is_empty(), "{wanted}: {:?}", m.commands());
+        assert!(!m.clock_and_power().0, "{wanted}");
+    }
+    let m = raised();
+    let mut expect = PI5;
+    expect.clock_stopped ^= 4;
+    let config = Config {
+        expect: Some(expect),
+        ..MACHINE
+    };
+    assert_eq!(
+        Sdio::new(&m, config).identify(),
+        Err(Failure::Unexpected {
+            what: "CLOCK after the stop",
+            found: 0x0003_FA03,
+        })
+    );
 }
 
 #[test]

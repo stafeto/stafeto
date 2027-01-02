@@ -784,6 +784,7 @@ pub const RADIO_POWER: Row = row(
     "services/init/src/table/pi5.rs",
 );
 /// The Wi-Fi driver of the Raspberry Pi 5 (services/wlan): it recognises the chip and ends.
+/// Level 44 with a budget comes with the data path.
 pub const WLAN: Row = row(
     "wlan",
     31,

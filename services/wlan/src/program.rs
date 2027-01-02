@@ -11,7 +11,7 @@ use proto_wire::{Header, Reader, Status, Writer};
 use rt::handle::{Channel, Memory, Resource, Timer};
 use rt::{Handle, sys, time};
 use sdhci::mmio::Window;
-use sdhci::sdio::{Bus, Config, Sdio};
+use sdhci::sdio::{Bus, Config, PI5, Sdio};
 use sdhci::{Platform, Wake};
 
 rt::entry!(main);
@@ -179,6 +179,8 @@ fn main(_: u64) -> u64 {
     let config = Config {
         irq: false,
         cfg: board,
+        // The board alone has registers that are known.
+        expect: board.then_some(PI5),
     };
     let mut power = Some(power);
     if cfg!(feature = "break-wlan-early-close") {

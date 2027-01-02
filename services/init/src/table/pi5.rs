@@ -36,6 +36,15 @@ pub const CONSOLE_LINE: u32 = 32 + 0x78;
 )]
 const DIALOG: &[Record] = super::ramfs::BUSYBOX_DIALOG_TABLE;
 
+/// The table is that of a probe of the radio on QEMU (`cargo xtask radio-power` and
+/// `wlan-probe`): the console and the programs of the radio alone, with no shell and none of its
+/// services. Host tests of the shell's table say by this name where such a table departs.
+#[cfg(test)]
+pub(crate) const RADIO_PROBE_TABLE: bool = cfg!(any(
+    feature = "pi5-radio-probe",
+    all(feature = "pi5-wlan", feature = "pi5-qemu")
+));
+
 /// The driver of the PL011 with the board's port and line.
 #[cfg(not(feature = "pi5-qemu"))]
 pub const CONSOLE: Record = Record {
@@ -177,6 +186,7 @@ pub const WLAN: Record = Record {
         period_ns: 2_000_000_000,
         deadline_ns: 8_000_000_000,
     }),
+    // One pass with no budget, beside `radio-power`. The data path brings level 44 and a budget.
     priority: levels::WLAN.level,
     ceiling: levels::WLAN.ceiling,
     quota: 48 * crate::PAGE,

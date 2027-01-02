@@ -35,6 +35,9 @@ pub struct SdioFaults {
     pub error_flag: bool,
     /// The words of the board block do not keep what is written.
     pub cfg_stuck: bool,
+    /// A removal latched before the reset of the controller is still read while the reset is
+    /// polled for.
+    pub removal_latched: bool,
     /// The write of "present" makes the controller see the card leave its slot, as a change
     /// of the detection does.
     pub cfg_removes: bool,
@@ -58,6 +61,7 @@ impl Default for SdioFaults {
             function_stuck: false,
             error_flag: false,
             cfg_stuck: false,
+            removal_latched: false,
             cfg_removes: false,
             cfg_live_bit: false,
             power_stuck: false,
@@ -139,7 +143,10 @@ impl State {
         };
         self.sdio = Some(card);
         let Some(response) = response else {
-            self.command = Some((done, ERR_CMD_TIMEOUT));
+            // A command with both faults sees a conflict on the line.
+            let crc = take(&mut self.faults.response_crc, index);
+            let bits = ERR_CMD_TIMEOUT | if crc { ERR_CMD_CRC } else { 0 };
+            self.command = Some((done, bits));
             return;
         };
         if take(&mut self.faults.response_crc, index) {

@@ -20,6 +20,7 @@ stream step: netd quota
 stream step: debug rule breaks
 stream step: init reserve
 stream step: init tests with layered-root
+stream step: init tests of the radio tables
 stream step: image variants aws
 stream step: image variants otel
 stream step: image variants captures

@@ -2264,6 +2264,26 @@ fn all_steps(njobs: usize) -> Vec<Step> {
             "layered-root",
         ]))
     }));
+    // The tables of the Raspberry Pi 5 with the radio (the features `pi5-radio` and `pi5-wlan`),
+    // of the board and of the probes on QEMU.
+    steps.push(step("host", "init tests of the radio tables", &[], || {
+        for features in [
+            "table-pi5,pi5-radio",
+            "table-pi5,pi5-radio-probe,pi5-qemu",
+            "table-pi5,pi5-wlan",
+            "table-pi5,pi5-wlan,pi5-qemu",
+        ] {
+            super::run_cmd(super::cargo().args([
+                "test",
+                "--package",
+                "init",
+                "--lib",
+                "--features",
+                features,
+            ]))?;
+        }
+        Ok(())
+    }));
     for (name, variants) in super::image_variants::UNITS {
         steps.push(step(
             "host",

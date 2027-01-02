@@ -821,6 +821,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the register 0x7 of function 0",
     ),
     (
+        "sdhci/break-sdio-no-expect",
+        "sdio::tests::a_register_that_differs_from_the_board_ends_the_start_before_cmd5",
+        "capabilities: Ok(",
+    ),
+    (
         "sdhci/break-read-only-open",
         "card::driver::read_only_tests::a_command_that_writes_does_not_reach_the_card",
         "CMD32 must never be sent",

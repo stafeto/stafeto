@@ -82,6 +82,8 @@ break-sdio-no-limit = []
 break-reset-no-restore = []
 # The gate lets any write of an SDIO register through.
 break-sdio-write-open = []
+# The start goes on to CMD5 with registers that differ from the board's.
+break-sdio-no-expect = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

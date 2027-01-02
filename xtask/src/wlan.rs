@@ -173,7 +173,7 @@ pub fn breaks() -> Result<(), String> {
         BREAK_IMAGE,
         break_programs(),
         Slot::Memory,
-        "wlan: not recognised",
+        Slot::Memory.failure(),
     )?;
     match judge(&lines, Slot::Memory) {
         Err(why) if why.contains("ended before the recognition") => {
