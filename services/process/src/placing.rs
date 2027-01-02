@@ -14,11 +14,36 @@ pub const MAX_CPUS: usize = 32;
 /// it was put.
 pub const BOOT_CPU: usize = 0;
 
+/// A CPU awake this much of a window, in thousandths, was full in it.
+pub const FULL_LOAD: u32 = 900;
+
+/// The windows in a row, the newest among them, in which a CPU was full
+/// before it counts as held by a program that never waits.
+pub const FULL_WINDOWS: u8 = 3;
+
+/// What such a CPU weighs on top of its load and its marks. An addition
+/// keeps the marks telling the CPUs apart when every CPU is held.
+pub const HELD_WEIGHT: u32 = 2;
+
+/// The count of full windows in a row after a window with `load`, from the
+/// count `before` it: 0 after any window that was not full.
+pub const fn full_windows(before: u8, load: u32) -> u8 {
+    if load < FULL_LOAD {
+        0
+    } else if before < FULL_WINDOWS {
+        before + 1
+    } else {
+        FULL_WINDOWS
+    }
+}
+
 /// What the service knows of the CPUs when it places an image: whether
 /// each was awake enough over the last window (`load` at or above 250 of
 /// 1000), and the images put on each in this window and the one before.
 pub struct Crowd<'a> {
     pub load: &'a [u32; MAX_CPUS],
+    /// The full windows in a row of each CPU (`full_windows`).
+    pub full: &'a [u8; MAX_CPUS],
     pub issued: [&'a [u32; MAX_CPUS]; 2],
     /// The CPU the service put the parent of the image placed on (None for a
     /// parent it never placed). The mark of the parent's own placement does
@@ -38,12 +63,18 @@ pub struct Crowd<'a> {
 
 impl Crowd<'_> {
     /// How busy the CPU `c` is: one when it was awake a quarter of the
-    /// last window, and one for each image put on it lately but for the
-    /// parent's own.
+    /// last window, one for each image put on it lately but for the
+    /// parent's own, and `HELD_WEIGHT` more when it has been full for
+    /// `FULL_WINDOWS` windows up to the last.
     pub fn busy(&self, c: usize) -> u32 {
         let marks = self.issued[0][c] + self.issued[1][c];
         let own = u32::from(self.parent == Some(c));
-        u32::from(self.load[c] >= 250) + marks.saturating_sub(own)
+        let held = if self.full[c] >= FULL_WINDOWS {
+            HELD_WEIGHT
+        } else {
+            0
+        };
+        u32::from(self.load[c] >= 250) + marks.saturating_sub(own) + held
     }
 }
 
@@ -137,6 +168,7 @@ mod tests {
         for worker in &mut out {
             let crowd = Crowd {
                 load: &load,
+                full: &[0; MAX_CPUS],
                 issued: [&issued, &before],
                 parent,
                 kin: [0; MAX_CPUS],
@@ -169,6 +201,7 @@ mod tests {
         let none = [0; MAX_CPUS];
         let crowd = Crowd {
             load: &load,
+            full: &[0; MAX_CPUS],
             issued: [&issued, &none],
             parent: Some(1),
             kin: [0; MAX_CPUS],
@@ -221,6 +254,7 @@ mod tests {
         }
         let crowd = Crowd {
             load: &load,
+            full: &[0; MAX_CPUS],
             issued: [&issued[0], &issued[1]],
             parent: None,
             kin: [0; MAX_CPUS],
@@ -265,6 +299,7 @@ mod tests {
         let none = [0; MAX_CPUS];
         let crowd = Crowd {
             load: &load,
+            full: &[0; MAX_CPUS],
             issued: [&none, &none],
             parent: None,
             kin: [0; MAX_CPUS],
@@ -295,6 +330,7 @@ mod tests {
         for place in &mut out {
             let crowd = Crowd {
                 load: &load,
+                full: &[0; MAX_CPUS],
                 issued: [&issued, &none],
                 parent: None,
                 kin: [0; MAX_CPUS],
@@ -312,6 +348,7 @@ mod tests {
         let none = [0; MAX_CPUS];
         let crowd = Crowd {
             load: &load,
+            full: &[0; MAX_CPUS],
             issued: [&none, &none],
             parent: None,
             kin: [0; MAX_CPUS],
@@ -338,6 +375,7 @@ mod tests {
         kin[1] = 1;
         let crowd = Crowd {
             load: &load,
+            full: &[0; MAX_CPUS],
             issued: [&none, &none],
             parent: None,
             kin,
@@ -361,6 +399,7 @@ mod tests {
         let out = [(); 4].map(|()| {
             let crowd = Crowd {
                 load: &load,
+                full: &[0; MAX_CPUS],
                 issued: [&none, &none],
                 parent: None,
                 kin,
@@ -370,5 +409,117 @@ mod tests {
             last
         });
         assert_eq!(out, [1, 2, 3, 0]);
+    }
+
+    /// The crowd of two CPUs with a loop on CPU 0: its windows are full.
+    fn beside_a_loop(load_of_cpu_1: u32, marks_of_cpu_1: u32, last: usize) -> usize {
+        let mut load = [0; MAX_CPUS];
+        load[..2].copy_from_slice(&[1000, load_of_cpu_1]);
+        let mut full = [0; MAX_CPUS];
+        full[0] = FULL_WINDOWS;
+        let mut issued = [0; MAX_CPUS];
+        issued[1] = marks_of_cpu_1;
+        let none = [0; MAX_CPUS];
+        let crowd = Crowd {
+            load: &load,
+            full: &full,
+            issued: [&issued, &none],
+            parent: None,
+            kin: [0; MAX_CPUS],
+        };
+        choose(2, 0, last, &crowd)
+    }
+
+    /// The two placements beside a loop that a count of installs showed: a free CPU with the
+    /// two marks of the program that starts the child, and a tie of one to one.
+    #[test]
+    fn a_held_cpu_loses_to_the_free_one() {
+        assert_eq!(beside_a_loop(43, 2, 1), 1);
+        assert_eq!(beside_a_loop(336, 0, 1), 1);
+    }
+
+    /// With marks enough on the free CPU the held one is taken: three marks and a load
+    /// of its own against one and the held weight.
+    #[test]
+    fn a_burst_still_spreads_to_a_held_cpu() {
+        assert_eq!(beside_a_loop(1000, 3, 1), 0);
+    }
+
+    #[test]
+    fn four_images_spread_over_four_held_cpus() {
+        let load = [1000; MAX_CPUS];
+        let full = [FULL_WINDOWS; MAX_CPUS];
+        let none = [0; MAX_CPUS];
+        let mut issued = [0; MAX_CPUS];
+        let mut last = 3;
+        let out = [(); 4].map(|()| {
+            let crowd = Crowd {
+                load: &load,
+                full: &full,
+                issued: [&issued, &none],
+                parent: None,
+                kin: [0; MAX_CPUS],
+            };
+            last = choose(4, 0, last, &crowd);
+            issued[last] += 1;
+            last
+        });
+        assert_eq!(out, [1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn a_loop_that_ended_is_forgotten_at_the_next_window() {
+        let mut full = 0;
+        for _ in 0..5 {
+            full = full_windows(full, 1000);
+        }
+        assert_eq!(full, FULL_WINDOWS);
+        assert_eq!(full_windows(full, FULL_LOAD - 1), 0);
+        // Two full windows and an idle one start the count again.
+        let two = full_windows(full_windows(0, FULL_LOAD), FULL_LOAD);
+        assert!(two < FULL_WINDOWS);
+        assert_eq!(full_windows(full_windows(two, 0), 1000), 1);
+    }
+
+    #[test]
+    fn a_mask_of_one_held_cpu_takes_it() {
+        let load = [1000; MAX_CPUS];
+        let full = [FULL_WINDOWS; MAX_CPUS];
+        let none = [0; MAX_CPUS];
+        let crowd = Crowd {
+            load: &load,
+            full: &full,
+            issued: [&none, &none],
+            parent: None,
+            kin: [0; MAX_CPUS],
+        };
+        assert_eq!(choose(4, 0b0100, 0, &crowd), 2);
+    }
+
+    /// The workers of `workers` with every CPU of their mask held.
+    #[test]
+    fn three_workers_of_a_master_spread_over_held_cpus() {
+        let mut load = [0; MAX_CPUS];
+        load[1..4].copy_from_slice(&[1000; 3]);
+        let mut full = [0; MAX_CPUS];
+        full[1..4].copy_from_slice(&[FULL_WINDOWS; 3]);
+        let mut issued = [0; MAX_CPUS];
+        issued[1] = 1;
+        let none = [0; MAX_CPUS];
+        let mut last = 1;
+        let mut out = [(); 3].map(|()| {
+            let crowd = Crowd {
+                load: &load,
+                full: &full,
+                issued: [&issued, &none],
+                parent: Some(1),
+                kin: [0; MAX_CPUS],
+            };
+            last = choose(4, 0b1110, last, &crowd);
+            issued[last] += 1;
+            last
+        });
+        out.sort_unstable();
+        assert_eq!(out, [1, 2, 3]);
     }
 }
