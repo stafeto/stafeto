@@ -1480,6 +1480,20 @@ impl Init {
                 return;
             };
             if stopping.over(now()) {
+                // A held CPU keeps the worker in a kill that never comes back: nothing more
+                // can be stopped. The deliberate break `break-stop-awaits-held`: the stop
+                // waits for it.
+                if !cfg!(feature = "break-stop-awaits-held")
+                    && let Some(job) = self.jobs.current()
+                    && job.work == Work::Kill
+                    && self.entries[job.record].ending.as_ref().is_some_and(|e| {
+                        !e.ended
+                            && !e.returned
+                            && time::reached(e.asked_at.saturating_add(END_LINE_NS))
+                    })
+                {
+                    self.stop_without_worker(stopping);
+                }
                 for place in 0..table::table().len() {
                     let what = format_args!("did not stop within the whole stop, killed");
                     self.kill_stopping(place, what);
@@ -3030,10 +3044,14 @@ impl Init {
     /// broken or ended gets what is left of the kernel log shown by the
     /// worker at WORKER_IDLE (spec 13.4, 16.3).
     fn torn_down(&mut self, place: usize) {
+        // While the system stops nothing starts again: a record that was killed before the
+        // stop began is done once torn down.
+        // The deliberate break `break-stop-keeps-pause`: its pause goes on.
+        let stops = self.stopping.is_some() && !cfg!(feature = "break-stop-keeps-pause");
         if let Some(ending) = self.entries[place].ending.take() {
             match ending.restart_at {
-                Some(at) => self.set_deadline(place, at),
-                None => self.entries[place].deadline = None,
+                Some(at) if !stops => self.set_deadline(place, at),
+                _ => self.entries[place].deadline = None,
             }
         }
         if crate::worker::take_stuck(place) {
@@ -3059,6 +3077,11 @@ impl Init {
             return;
         }
         if entry.state != State::Stopping {
+            return;
+        }
+        if stops {
+            entry.state = State::Ended;
+            entry.deadline = None;
             return;
         }
         // The device of the function before is stopped and confirmed here (a stuck one left the
@@ -4362,6 +4385,8 @@ impl Service<1> for Init {
             }
             Source::Timer if self.ending_timer.as_ref().is_some_and(|t| t.0 == n.label) => {
                 self.say_not_ended();
+                // A kill that the limit of the stop found young is old enough now.
+                self.advance();
             }
             Source::Timer => {
                 if let Some(place) = self.timed(n.label) {

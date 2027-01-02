@@ -44,7 +44,7 @@ const AFTER_OBJ: Duration = Duration::from_secs(12);
 const IN_FLIGHT: usize = 4;
 
 /// The images of the cases; they have the files of the board's image (`rootfs::twin`).
-pub const IMAGES: [&str; 13] = [
+pub const IMAGES: [&str; 15] = [
     "boot-cpu-held-driver.img",
     "boot-cpu-held-worker.img",
     "boot-cpu-held-shared.img",
@@ -58,6 +58,8 @@ pub const IMAGES: [&str; 13] = [
     "boot-cpu-held-mute-break.img",
     "boot-cpu-held-mute-stop.img",
     "boot-cpu-held-end-stop.img",
+    "boot-cpu-held-mute-stop-break.img",
+    "boot-cpu-held-end-stop-break.img",
 ];
 
 struct Case {
@@ -129,6 +131,16 @@ const STOP_HELD: Case = Case {
     init: UNWATCHED_STOP,
     rp1: &["probe-stay", "probe-hold-cpu"],
 };
+const STOP_MUTE_BROKEN: Case = Case {
+    image: 13,
+    init: UNWATCHED_STOP_KEEPS,
+    rp1: &["probe-stay", "probe-mute"],
+};
+const STOP_HELD_BROKEN: Case = Case {
+    image: 14,
+    init: UNWATCHED_STOP_AWAITS,
+    rp1: &["probe-stay", "probe-hold-cpu"],
+};
 const NONE_HELD: Case = Case {
     image: 5,
     init: AWAY,
@@ -143,6 +155,22 @@ const UNWATCHED_STOP: &[&str] = &[
     "pi5-rp1-phy",
     "probe-rp1-cpu1",
     "probe-stop-at-kill",
+];
+const UNWATCHED_STOP_KEEPS: &[&str] = &[
+    "table-pi5",
+    "pi5-qemu",
+    "pi5-rp1-phy",
+    "probe-rp1-cpu1",
+    "probe-stop-at-kill",
+    "break-stop-keeps-pause",
+];
+const UNWATCHED_STOP_AWAITS: &[&str] = &[
+    "table-pi5",
+    "pi5-qemu",
+    "pi5-rp1-phy",
+    "probe-rp1-cpu1",
+    "probe-stop-at-kill",
+    "break-stop-awaits-held",
 ];
 const UNWATCHED_BROKEN: &[&str] = &[
     "table-pi5",
@@ -428,6 +456,16 @@ pub fn breaks(build_only: bool) -> Result<(), String> {
         "break-end-not-awaited with a silent driver",
         ENDED,
         end_comes(&END_MUTE_BROKEN, build_only),
+    )?;
+    caught(
+        "break-stop-keeps-pause",
+        STOPPED,
+        stop_ends(&STOP_MUTE_BROKEN, build_only),
+    )?;
+    caught(
+        "break-stop-awaits-held",
+        STOPPED,
+        stop_ends(&STOP_HELD_BROKEN, build_only),
     )?;
     reset_call_stuck(build_only)
 }

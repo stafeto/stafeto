@@ -667,6 +667,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/probe-rp1-cpu1",
     "init/break-end-not-awaited",
     "init/probe-stop-at-kill",
+    "init/break-stop-keeps-pause",
+    "init/break-stop-awaits-held",
     "rp1/probe-mute",
     "init/break-search-unbounded",
     "init/break-rp1-plain",
