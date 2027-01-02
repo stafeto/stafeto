@@ -1128,6 +1128,14 @@ fn a_short_path_through_wide_directories_is_walked_in_steps() {
         worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
         "a turn of {worst} reads after a change"
     );
+    // A change of the directory the walk ends at cuts the chain there alone.
+    let change = request(|w| p::chmod(b"/z/z/z/z", 0o711, w));
+    walk_out(&mut rig, &req, &change, turns);
+    assert_eq!(
+        rig.server.test_walks_again(),
+        1,
+        "the walk of a changed target was not made again"
+    );
 }
 
 /// A job of a client with the mark of a service (`layerd` opens the files of every program) is

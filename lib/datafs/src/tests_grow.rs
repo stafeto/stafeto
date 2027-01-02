@@ -1068,3 +1068,28 @@ fn a_walk_counts_one_growing_file_in_a_step() {
         assert!(read <= ceiling + 16, "a step of the walk read {read}");
     }
 }
+
+/// A client that goes between the steps of a growth: the end of its session waits for the job.
+#[test]
+fn a_client_gone_between_the_steps_of_a_growth_ends_after_its_job() {
+    let mut rig = rig();
+    let h = open(&mut rig, OWNER, b"/d/f");
+    let mut queue = Queue::new();
+    queue.add(0, OWNER, |w| p::truncate(h, 1 << 20, w));
+    assert!(queue.run(&mut rig, false).answer.is_none(), "a step ran");
+    let job = &queue.jobs[0];
+    let cand = |id, ticket, request| Candidate {
+        id,
+        ticket,
+        owner: OWNER,
+        queued_at: 0,
+        request,
+    };
+    // The end arrived before the step ran, so its ticket is the earlier one.
+    let cands = [
+        cand(0, job.ticket, &job.request[..]),
+        cand(1, job.ticket - 1, crate::server::GONE_REQUEST),
+    ];
+    assert_eq!(rig.server.pick(&cands).run, Some(0));
+    queue.drain(&mut rig);
+}

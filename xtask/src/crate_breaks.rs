@@ -289,7 +289,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "datafs/break-datafs-hint-any-chain",
-        "tests_deep::a_directory_opened_between_the_walks_of_a_job_is_open_for_both_paths",
+        "tests_deep::a_directory_opened_after_a_walk_that_failed_shows_the_missing_name",
         "left: Err(1217)",
     ),
     (
