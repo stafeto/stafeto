@@ -743,7 +743,9 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
     Record {
         name: "posix-procs",
         program: "posix-procs",
-        args: if cfg!(feature = "procs-free") {
+        args: if cfg!(feature = "procs-levels") {
+            b"posix-procs\0levels\0"
+        } else if cfg!(feature = "procs-free") {
             b"posix-procs\0free\0"
         } else if cfg!(feature = "procs-users") {
             b"posix-procs\0users\0"
@@ -757,17 +759,26 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
         // `procs-free`: level 32, ceiling 33, `free` 30, and a budget no
         // thread binds, so that every thread of the probe and of its
         // descendants has none.
-        priority: if cfg!(feature = "procs-free") {
+        priority: if cfg!(feature = "procs-levels") {
+            33
+        } else if cfg!(feature = "procs-free") {
             32
         } else {
             POSIX.priority
         },
-        ceiling: if cfg!(feature = "procs-free") {
+        ceiling: if cfg!(feature = "procs-levels") {
+            34
+        } else if cfg!(feature = "procs-free") {
             33
         } else {
             POSIX.ceiling
         },
-        free: if cfg!(feature = "procs-free") { 30 } else { 0 },
+        // `procs-levels` leaves `free` out: a child has a thread at 32.
+        free: if cfg!(feature = "procs-free") && !cfg!(feature = "procs-levels") {
+            30
+        } else {
+            0
+        },
         budgets: if cfg!(feature = "procs-free") {
             &[Budget::of("serve", levels::CWRELAY.budget())]
         } else {

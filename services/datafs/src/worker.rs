@@ -1190,7 +1190,7 @@ extern "C" fn work(_: u64) -> ! {
         volume = open_volume(found, &mut tries);
         mount_work(&mut volume, &mut clock, began);
     }
-    TALLY.started(disk, volume.as_ref().map(|fs| fs.blocks()));
+    let blocks = volume.as_ref().map(|fs| fs.blocks());
     tell_pairs();
     if let Some(fs) = volume.as_mut() {
         // The time from the connection to the disk service to READY: the mount of littlefs and the
@@ -1201,6 +1201,15 @@ extern "C" fn work(_: u64) -> ! {
             fs.device().device.reads
         );
     }
+    // A start past its limit sheds the held requests: the worker takes no job until that is done
+    // (the request thread kicks then).
+    let kicks = Handle::<Channel>::borrowed(abi::Handle(JOBS_CHANNEL.load(Acquire)));
+    while !START.open() {
+        let _ = sys::receive(&kicks);
+    }
+    // STATS says `starting` until the gate is open, so that a client that waits for that word never
+    // meets the refusal of a start past its limit.
+    TALLY.started(disk, blocks);
     // A volume of a later format is refused: every request answers NOT_READY.
     READY.store(volume.is_some(), Release);
     STARTING.store(false, Release);
@@ -1545,8 +1554,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             }
             // The handle of a WINDOW the request thread passed on is the worker's from here: it is
             // kept, or it closes at the end of this job.
-            let offered = (job.kind == REQUEST && window_method(request) && job.aux != 0)
-                .then(|| Handle::<Memory>::from_raw(abi::Handle(job.aux)));
+            let offered = datafs::admit::held_window(job.kind == REQUEST, request, job.aux)
+                .map(|raw| Handle::<Memory>::from_raw(abi::Handle(raw)));
             #[cfg(feature = "read-cost")]
             let mut cost_reply = 0u64;
             #[cfg(feature = "probe-slow-change")]
@@ -2347,16 +2356,18 @@ fn tail_slice(server: &mut Server, fs: &mut Volume) -> bool {
 }
 
 /// A step of a job in the steps build, in microseconds and device reads (the probe of the steps of
-/// the loop reads the lines): the longest step of each method so far, `datafs: job <method>
-/// longest <us> us (<reads> disk reads)`, said when a step takes longer than the last of its method
-/// or reads more (the gate of the reads of a step, `datafs::reads`), and the most reads a whole job
-/// of the method made over its steps, `datafs: job <method> most <reads> disk reads in <steps>
-/// steps`, said when it grows (told only, no gate). The time is the worker's whole
-/// step, disk waits included, from the pick-up to the reply or to the end of the walk's step.
+/// the loop reads the lines): the longest of each method so far, said when a step takes longer than
+/// the last of its method or reads more (the gate of the reads of a step, `datafs::reads`). A step
+/// that walks a path is told apart, `datafs: walk step <method> longest <us> us (<reads> disk
+/// reads)`, from the step that carries the job out (`last`), `datafs: job <method> longest <us> us
+/// (<reads> disk reads)`. The most reads a whole job of the method made over its steps is `datafs:
+/// job <method> most <reads> disk reads in <steps> steps`, said when it grows (told only, no gate).
+/// The time is the worker's whole step, disk waits included, from the pick-up to the reply or to the
+/// end of the walk's step.
 #[cfg(feature = "steps")]
 fn job_step(request: &[u8], job: usize, began: u64, reads: u64, last: bool) {
-    static LONGEST: [[core::sync::atomic::AtomicU64; 2]; 64] =
-        [const { [const { core::sync::atomic::AtomicU64::new(0) }; 2] }; 64];
+    static LONGEST: [[[core::sync::atomic::AtomicU64; 2]; 64]; 2] =
+        [const { [const { [const { core::sync::atomic::AtomicU64::new(0) }; 2] }; 64] }; 2];
     static MOST: [core::sync::atomic::AtomicU64; 64] =
         [const { core::sync::atomic::AtomicU64::new(0) }; 64];
     static TOTAL: [[core::sync::atomic::AtomicU64; 2]; JOBS] =
@@ -2372,11 +2383,16 @@ fn job_step(request: &[u8], job: usize, began: u64, reads: u64, last: bool) {
     total[1].fetch_add(1, Relaxed);
     let us = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 1000;
     let slot = usize::from(number) % 64;
-    let (time, most) = (&LONGEST[slot][0], &LONGEST[slot][1]);
+    let longest = &LONGEST[usize::from(last)][slot];
+    let (time, most) = (&longest[0], &longest[1]);
     if us > time.load(Relaxed) || reads > most.load(Relaxed) {
         time.fetch_max(us, Relaxed);
         most.fetch_max(reads, Relaxed);
-        rt::println!("datafs: job {method:?} longest {us} us ({reads} disk reads)");
+        if last {
+            rt::println!("datafs: job {method:?} longest {us} us ({reads} disk reads)");
+        } else {
+            rt::println!("datafs: walk step {method:?} longest {us} us ({reads} disk reads)");
+        }
     }
     if last {
         let (all, steps) = (total[0].swap(0, Relaxed), total[1].swap(0, Relaxed));
@@ -2990,11 +3006,6 @@ fn oldest() -> Option<usize> {
         }
     }
     best.map(|(_, i)| i)
-}
-
-/// Whether the request is WINDOW.
-fn window_method(request: &[u8]) -> bool {
-    request.get(..2) == Some(&proto_data::Method::Window.number().to_le_bytes()[..])
 }
 
 /// WINDOW: `offered` is the memory object the session sent. It is the session's window when it is a

@@ -530,6 +530,8 @@ pub struct Fs<'a, D: Device> {
     budget: Option<u32>,
     /// Whether the last call stopped at the end of its budget.
     budget_spent: bool,
+    /// The device reads of the last step of a walk in steps (`walk_chain`).
+    walk_used: u32,
     /// The chain a walk of `path_attrs_chain` may take its hint from, and the deepest directory it
     /// may begin at.
     chain_slot: usize,
@@ -571,6 +573,10 @@ pub struct Fs<'a, D: Device> {
     live_prep: bool,
     last_restarts: [u32; 3],
 }
+
+/// The reads a look through a directory of one pair takes: a step of the walk with less of its
+/// budget left begins no other directory (`Fs::walk_chain`).
+const LOOK_SLACK: u32 = 4;
 
 /// A device that lets `left` reads through and fails the next: the budget of a step.
 struct Limited<'x> {
@@ -643,6 +649,7 @@ impl<'a, D: Device> Fs<'a, D> {
             chains: [Chain::EMPTY, Chain::EMPTY],
             budget: None,
             budget_spent: false,
+            walk_used: 0,
             chain_slot: 0,
             chain_limit: 0,
             chains_at: 0,
@@ -733,6 +740,11 @@ impl<'a, D: Device> Fs<'a, D> {
     /// The reads left of the budget, None with no budget.
     pub fn budget_left(&self) -> Option<u32> {
         self.budget
+    }
+
+    /// The device reads of the last step of a walk in steps (`walk_chain`).
+    pub fn walk_used(&self) -> u32 {
+        self.walk_used
     }
 
     /// Whether a call stopped at the end of the budget since it was set.
@@ -2069,11 +2081,15 @@ impl<D: Device> Fs<'_, D> {
     }
 
     /// One step of the walk toward the directory `target` that fills the chain `slot`: it begins at
-    /// the deepest directory the chain knows and reads at most `budget` blocks from the device. The
-    /// places of `entries` before `start` are the caller's from the steps before. The step is over
-    /// when `status` is Ok (the chain holds the pair of every directory of `target`), when the walk
-    /// stopped at the end of its budget (`budget_spent`: the chain holds what it entered) or when the
-    /// walk failed (a missing name, a file in the path).
+    /// the deepest directory the chain knows and looks through one directory after another while
+    /// fewer than `budget` blocks came from the device. The budget is read between directories
+    /// only, and the first is always looked through, so every step ends further down: a look that
+    /// stopped within a directory would begin it again, and one wider than the cache of metadata
+    /// blocks would never end (stafeto#1894). A step reads `budget` blocks and one look at the
+    /// most. The places of `entries` before `start` are the caller's from the steps before. The
+    /// step is over when `status` is Ok (the chain holds the pair of every directory of `target`),
+    /// when the walk stopped at the end of its budget (`budget_spent`: the chain holds what it
+    /// entered) or when the walk failed (a missing name, a file in the path).
     #[allow(clippy::too_many_arguments)]
     pub fn walk_chain(
         &mut self,
@@ -2087,11 +2103,45 @@ impl<D: Device> Fs<'_, D> {
     ) -> Walked {
         self.check_relocations();
         self.chains[slot].aim(target);
-        self.set_budget(Some(budget));
+        if cfg!(feature = "break-datafs-walk-cut-inside") {
+            self.set_budget(Some(budget));
+            let w = self.path_walk(target, attr, entries, bytes, each, false, Some(slot));
+            // The budget is over; whether the walk ran into it stays to be read (`budget_spent`).
+            self.budget = None;
+            return w;
+        }
+        // The whole path in one call when the cache holds all of it: no read is let through.
+        self.set_budget(Some(0));
         let w = self.path_walk(target, attr, entries, bytes, each, false, Some(slot));
-        // The budget is over; whether the walk ran into it stays to be read (`budget_spent`).
         self.budget = None;
-        w
+        if !self.budget_spent {
+            self.walk_used = 0;
+            return w;
+        }
+        self.budget_spent = false;
+        let comps = components(target);
+        // One directory more at each turn, from the deepest the chain knows.
+        let mut depth = self.chains[slot].known().max(1).min(comps);
+        let mut used = 0;
+        loop {
+            let len = prefix_len(target, depth).unwrap_or(target.len());
+            let prefix = if depth == 0 { target } else { &target[..len] };
+            // The budget only counts here: no read of the look fails.
+            self.set_budget(Some(u32::MAX));
+            let mut w = self.path_walk(prefix, attr, entries, bytes, each, false, Some(slot));
+            used += u32::MAX - self.budget.take().unwrap_or(u32::MAX);
+            self.budget_spent = false;
+            self.walk_used = used;
+            if w.status.is_err() || depth >= comps {
+                return w;
+            }
+            if used.saturating_add(LOOK_SLACK) > budget {
+                self.budget_spent = true;
+                w.status = Err(Error::Io);
+                return w;
+            }
+            depth += 1;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1,0 +1,19 @@
+v3d: build the lower layer of stafeto and its host tests with -DV3D_STAFETO
+(tools/build-mesa.py --v3d-test). The build that ships has no v3d and never
+reads this file.
+
+SPDX-License-Identifier: MIT
+Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+diff --git a/src/gallium/drivers/v3d/meson.build b/src/gallium/drivers/v3d/meson.build
+index d228bdd..1552c09 100644
+--- a/src/gallium/drivers/v3d/meson.build
++++ b/src/gallium/drivers/v3d/meson.build
+@@ -80,3 +80,7 @@ driver_v3d = declare_dependency(
+   link_with : [libv3d, libv3dwinsys, libbroadcom_cle, libbroadcom_v3d],
+   dependencies : [idep_nir, idep_broadcom_perfcntrs],
+ )
++
++if get_option('c_args').contains('-DV3D_STAFETO')
++  subdir('stafeto')
++endif

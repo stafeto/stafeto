@@ -29,6 +29,7 @@ use posix_process_service::image_probe::{self, Terminal};
 use posix_process_service::images::{self, Images};
 use posix_process_service::listing;
 use posix_process_service::loaders::{self, LOADERS, Loaders, Stage};
+use posix_process_service::orders;
 use posix_process_service::placing::{self, Crowd};
 use posix_process_service::queue::Queue;
 use posix_process_service::queued::{Queued, Waiting};
@@ -161,7 +162,8 @@ const TRACE_METHODS: [u16; proto_process::METHODS.len() + 1] = {
 #[cfg(any(
     feature = "tty-probe",
     feature = "image-probe",
-    feature = "lifetime-probe"
+    feature = "lifetime-probe",
+    feature = "return-probe"
 ))]
 const PROBE_METHODS: [u16; proto_process::METHODS.len()
     + if cfg!(feature = "tty-probe") { 2 } else { 0 }
@@ -170,7 +172,8 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
         1
     } else {
         0
-    }] = {
+    }
+    + if cfg!(feature = "return-probe") { 1 } else { 0 }] = {
     let mut methods = [0; proto_process::METHODS.len()
         + if cfg!(feature = "tty-probe") { 2 } else { 0 }
         + if cfg!(feature = "image-probe") { 3 } else { 0 }
@@ -178,7 +181,8 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
             1
         } else {
             0
-        }];
+        }
+        + if cfg!(feature = "return-probe") { 1 } else { 0 }];
     let mut i = 0;
     while i < proto_process::METHODS.len() {
         methods[i] = proto_process::METHODS[i];
@@ -202,6 +206,10 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
             + if cfg!(feature = "tty-probe") { 2 } else { 0 }
             + if cfg!(feature = "image-probe") { 3 } else { 0 };
         methods[offset] = 0xfff0;
+    }
+    #[cfg(feature = "return-probe")]
+    {
+        methods[methods.len() - 1] = proto_process::PROBE_CHILD_SESSION;
     }
     methods
 };
@@ -1031,6 +1039,10 @@ impl Processes {
             create.ceiling,
             Join::Inherit,
         );
+        // A new record starts with nothing queued, whatever its index had.
+        if !cfg!(feature = "break-record-keeps-queue") {
+            self.queued.clear(index);
+        }
         if let Some(record) = self.records.get_mut(index) {
             #[cfg(feature = "trace")]
             {
@@ -1069,7 +1081,7 @@ impl Processes {
         // The second portion makes the page and the sessions and answers.
         let Some(pending) = r.defer() else {
             let record = self.records.get(index).expect("a new record");
-            let _ = sys::process_kill(&record.process);
+            jobs::end_process(&record.process, 0);
             return Answer::Status(Status::BadSize);
         };
         self.creating = Some(Creating {
@@ -1138,7 +1150,7 @@ impl Processes {
         let (copy, session, who) = match (copy, session, who) {
             (Ok(copy), Ok(session), Ok(who)) => (copy, session, who),
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                let _ = sys::process_kill(&record.process);
+                jobs::end_process(&record.process, 0);
                 return answer(pending, Status::Kernel(e));
             }
         };
@@ -1152,11 +1164,11 @@ impl Processes {
                 let sent =
                     pending.answer(w.as_bytes(), [copy.erase(), session.erase(), who.erase()]);
                 if sent.is_err() {
-                    let _ = sys::process_kill(&record.process);
+                    jobs::end_process(&record.process, 0);
                 }
             }
             Err(status) => {
-                let _ = sys::process_kill(&copy);
+                jobs::end_process(&copy, 0);
                 answer(pending, status);
             }
         }
@@ -1212,7 +1224,7 @@ impl Processes {
         else {
             return refuse(proto_process::UNREGISTERED);
         };
-        let _ = sys::process_kill(&record.process);
+        jobs::end_process(&record.process, 0);
         Answer::Status(Status::Ok)
     }
 }
@@ -2165,6 +2177,46 @@ impl Processes {
         posted
     }
 
+    /// The occurrence `info` of `signal`, no job signal, that a thread of the process of the
+    /// record in `target` gives back. It goes to the page; where the page has one of the signal
+    /// already, one of sigqueue or of a real-time signal waits at the head of the queue and may
+    /// come after that one. False when no place of the pool is left: the caller asks again.
+    fn take_back(&mut self, target: usize, signal: u8, mut info: Info) -> bool {
+        let Some(page) = self.pages.page(target) else {
+            return true;
+        };
+        // The receiver names what it gives back: a mark of another's timer is none, and no
+        // sender is charged for a sigqueue.
+        if info.code == SI_TIMER {
+            let owner = target as u8;
+            let mark = self.timers.own_mark(owner, info.status as u32);
+            info.status = mark as i32;
+            // A later signal of the timer waits: one is enough (XSH timer_settime).
+            if self.timer_waiting(page, signal, mark) {
+                self.timers.merge_returned(owner, mark);
+                return true;
+            }
+        } else if by_queue(info.code) {
+            info.status = 0;
+        }
+        let by_sigqueue = by_queue(info.code) || signal >= REALTIME_MIN;
+        match signals::return_signal(page, signal, 0, info) {
+            Some(Posted::Pending) => self.request_router(target),
+            Some(Posted::Merged) if by_sigqueue => {
+                if !self.queued.push_front(target, signal, info) {
+                    return false;
+                }
+                page.more.fetch_or(signals::bit(signal), Ordering::SeqCst);
+                // The page may have been emptied meanwhile: nobody would ask for it.
+                if page.pending.load(Ordering::SeqCst) & signals::bit(signal) == 0 {
+                    self.promote(target, signal);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// Whether the occurrence `held` of the process `sender` is still on the
     /// page of its receiver: the bit is set and the information is that
     /// occurrence's (a sigqueue of that sender with that serial number).
@@ -2187,10 +2239,11 @@ impl Processes {
     /// the timer) or queued behind.
     fn timer_waiting(&self, page: &Page, signal: u8, mark: u32) -> bool {
         let slot = &page.info[usize::from(signal - 1)];
-        (page.pending.load(Ordering::Acquire) & signals::bit(signal) != 0
+        // Mark 0 is no timer's.
+        let on_page = page.pending.load(Ordering::Acquire) & signals::bit(signal) != 0
             && slot.code.load(Ordering::Acquire) == SI_TIMER
-            && slot.status.load(Ordering::Acquire) as u32 == mark)
-            || self.queued.timer_queued(mark)
+            && slot.status.load(Ordering::Acquire) as u32 == mark;
+        mark != 0 && (on_page || self.queued.timer_queued(mark))
     }
 
     /// The occurrence `info` of sigqueue is on the page of the record
@@ -2221,7 +2274,7 @@ impl Processes {
             && let Some(info) = self.queued.take(target, signal)
             && signals::post(page, signal, info) == Posted::Pending
         {
-            if by_queue(info.code) {
+            if by_queue(info.code) && info.status != 0 {
                 // It moved from the queue to the page: still waiting for its
                 // sender.
                 self.hold_on_page(target, signal, info);
@@ -2236,13 +2289,12 @@ impl Processes {
     /// record in `target`: Denied past kill's rule (`signals::may_signal`),
     /// Refused for a signal outside the supported range; signal 0 and a
     /// zombie take nothing; SIGKILL
-    /// ends the process from the service at the target's base level
-    /// (process_kill_at). The kernel's teardown level R is the higher of that
-    /// level and the priority of the exit notification, which `exit_place`
-    /// puts at the ceiling, so every stage runs at the ceiling; the base
-    /// level changes when the call returns; the reaper closes the image
-    /// objects at its own level, whatever the target's. Any other signal is
-    /// posted on the target's page
+    /// ends the process from the service (`jobs::end_process`). The kernel's
+    /// teardown level R is the higher of the level named and the priority of
+    /// the exit notification, which `exit_place` puts at the ceiling, so
+    /// every stage runs at the ceiling (`orders::level`); the reaper closes
+    /// the image objects at its own level, whatever the target's. Any other
+    /// signal is posted on the target's page
     /// (`signal`). O(1).
     fn deliver(&mut self, sender: usize, target: usize, signal: u8) -> Delivery {
         self.deliver_with(sender, target, signal, SI_USER, 0)
@@ -2275,7 +2327,7 @@ impl Processes {
             return Delivery::Done;
         }
         if signal == SIGKILL {
-            let _ = sys::process_kill_at(&record.process, record.level);
+            jobs::end_process(&record.process, record.level);
             self.abort_exec_in_flight(target);
             return Delivery::Done;
         }
@@ -2304,7 +2356,8 @@ impl Processes {
             if waiting >= proto_process::SIGQUEUE_MAX {
                 return Delivery::Again;
             }
-            self.sigqueue_serial = self.sigqueue_serial.wrapping_add(1);
+            // Serial 0 is that of no sigqueue: a returned one has it.
+            self.sigqueue_serial = self.sigqueue_serial.wrapping_add(1).max(1);
             info.status = self.sigqueue_serial as i32;
         }
         match self.signal(target, signal, info) {
@@ -2761,7 +2814,7 @@ impl Processes {
     fn timer_signal(&mut self, owner: usize, signal: u8, info: Info) -> Posted {
         if signal == SIGKILL {
             if let Some(record) = self.records.get(owner) {
-                let _ = sys::process_kill_at(&record.process, record.level);
+                jobs::end_process(&record.process, record.level);
                 self.abort_exec_in_flight(owner);
             }
             return Posted::Pending;
@@ -3470,7 +3523,7 @@ impl Processes {
             return Delivery::Done;
         }
         if signal == SIGKILL {
-            let _ = sys::process_kill_at(&record.process, record.level);
+            jobs::end_process(&record.process, record.level);
             self.abort_exec_in_flight(target);
             return Delivery::Done;
         }
@@ -4028,6 +4081,9 @@ impl Processes {
             create.ceiling,
             join,
         );
+        if !cfg!(feature = "break-record-keeps-queue") {
+            self.queued.clear(child);
+        }
         self.rejoin.born(child);
         if let Some(record) = self.records.get_mut(child) {
             #[cfg(feature = "trace")]
@@ -4063,7 +4119,7 @@ impl Processes {
         // level of the one who asked (`next_portion`).
         let Some(pending) = r.defer() else {
             let record = self.records.get(child).expect("a new record");
-            let _ = sys::process_kill(&record.process);
+            jobs::end_process(&record.process, 0);
             return Answer::Status(Status::BadSize);
         };
         let held = Held {
@@ -4081,7 +4137,7 @@ impl Processes {
         };
         let Some(slot) = self.loaders.take(child, index, proto_process::IMAGE, held) else {
             let record = self.records.get(child).expect("a new record");
-            let _ = sys::process_kill(&record.process);
+            jobs::end_process(&record.process, 0);
             return Answer::Deferred;
         };
         self.loaders.get_mut(slot).expect("a new place").stage = Stage::Making;
@@ -4560,7 +4616,7 @@ impl Processes {
                 .store(start.sched, core::sync::atomic::Ordering::Release);
         }
         let Some(pending) = r.defer() else {
-            let _ = sys::process_kill(&process);
+            jobs::end_process(&process, 0);
             return Answer::Status(Status::BadSize);
         };
         let held = Held {
@@ -4708,7 +4764,7 @@ impl Processes {
             self.dispatch_replace();
             return Answer::Deferred;
         }
-        let _ = sys::process_kill_at(&old, level);
+        jobs::end_process(&old, level);
         if let Some(ready) = ready.as_ref() {
             let _ = sys::notify(ready, 1);
         }
@@ -4776,7 +4832,7 @@ impl Processes {
         };
         if let Some(old) = replacing.old.as_ref() {
             let level = self.records.get(index).map_or(0, |r| r.level);
-            let _ = sys::process_kill_at(old, level);
+            jobs::end_process(old, level);
         }
         if let Some(ready) = replacing.ready.as_ref() {
             let _ = sys::notify(ready, 1);
@@ -4846,7 +4902,7 @@ impl Processes {
                     let level = self.records.get(child).map_or(1, |r| r.level);
                     let _ = sys::process_kill_at(&incoming, level);
                 } else if !cfg!(feature = "break-abort-no-kill") {
-                    let _ = sys::process_kill(&incoming);
+                    jobs::end_process(&incoming, 0);
                 }
                 return;
             }
@@ -4854,7 +4910,7 @@ impl Processes {
         if let Some(record) = self.records.get(child)
             && record.state == State::Loading
         {
-            let _ = sys::process_kill(&record.process);
+            jobs::end_process(&record.process, 0);
         }
     }
 
@@ -5297,6 +5353,32 @@ impl Processes {
     }
 }
 impl Processes {
+    /// A copy of the session of a child of `index`, for a row that keeps it past the child's end
+    /// (sched-recipe signal, held-zombie).
+    #[cfg(feature = "return-probe")]
+    fn child_session(&mut self, index: usize, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let (Ok(pid), Ok(())) = (body.u32(), body.finish()) else {
+            return Answer::Status(Status::BadSize);
+        };
+        let child = self.records.find_pid(pid).filter(|&child| {
+            self.records
+                .get(child)
+                .is_some_and(|record| record.parent_index == Some(index as u16))
+        });
+        let Some(label) = child.and_then(|child| self.records.session_label(child)) else {
+            return refuse(proto_process::PERMISSION);
+        };
+        let rights = Rights::SEND | Rights::TRANSFER;
+        let Ok(copy) = sys::handle_label(&self.channel, rights, label, self.level) else {
+            return Answer::Status(Status::Kernel(abi::Error::NoMemory));
+        };
+        let _ = r.reply().u32(0);
+        let mut out = Outgoing::new();
+        let _ = out.push(copy.erase());
+        Answer::Reply(out)
+    }
+
     /// Method::Budget: in 0.5.0 every operation is refused, so that no
     /// program binds, unbinds or reports on a budget of its own
     /// (`posix_process_service::budget`).
@@ -5330,7 +5412,8 @@ impl Service<0> for Processes {
         #[cfg(any(
             feature = "tty-probe",
             feature = "image-probe",
-            feature = "lifetime-probe"
+            feature = "lifetime-probe",
+            feature = "return-probe"
         ))]
         {
             &PROBE_METHODS
@@ -5340,7 +5423,8 @@ impl Service<0> for Processes {
             not(any(
                 feature = "tty-probe",
                 feature = "image-probe",
-                feature = "lifetime-probe"
+                feature = "lifetime-probe",
+                feature = "return-probe"
             ))
         ))]
         {
@@ -5350,6 +5434,7 @@ impl Service<0> for Processes {
             feature = "tty-probe",
             feature = "image-probe",
             feature = "lifetime-probe",
+            feature = "return-probe",
             feature = "trace"
         )))]
         {
@@ -5424,7 +5509,9 @@ impl Service<0> for Processes {
         if loaders_own.map(|m| m as u16).contains(&method) {
             return refuse(proto_process::PERMISSION);
         }
-        let Some(index) = self.records.find(r.label()) else {
+        // A zombie's session asks for nothing: its parent waits for it, and /proc reads it,
+        // through sessions of their own.
+        let Some(index) = self.records.find_running(r.label()) else {
             return refuse(proto_process::UNREGISTERED);
         };
         #[cfg(feature = "lifetime-probe")]
@@ -5461,6 +5548,10 @@ impl Service<0> for Processes {
         #[cfg(feature = "trace")]
         if method == proto_process::SERIALS {
             return self.serials(index, r);
+        }
+        #[cfg(feature = "return-probe")]
+        if method == proto_process::PROBE_CHILD_SESSION {
+            return self.child_session(index, r);
         }
         if method == Method::WaitTake as u16 {
             return self.wait_take(index, s, r);

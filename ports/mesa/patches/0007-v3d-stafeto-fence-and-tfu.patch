@@ -1,0 +1,47 @@
+v3d: on stafeto a fence is a sequence number of the session, and there is no
+TFU queue, so a copy it would do is drawn (V3D_STAFETO).
+
+SPDX-License-Identifier: MIT
+Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+diff --git a/src/gallium/drivers/v3d/v3d_context.c b/src/gallium/drivers/v3d/v3d_context.c
+index d639c68..e7006fe 100644
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -60,6 +60,13 @@ v3d_pipe_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence,
+ 
+         v3d_flush(pctx);
+ 
++#ifdef V3D_STAFETO
++        if (fence) {
++                struct v3d_fence *f = v3d_stafeto_fence_create(v3d);
++                pctx->screen->fence_reference(pctx->screen, fence, NULL);
++                *fence = (struct pipe_fence_handle *)f;
++        }
++#else
+         if (fence) {
+                 int fd = -1;
+                 /* Snapshot the last V3D rendering's out fence.  We'd rather
+@@ -79,6 +86,7 @@ v3d_pipe_flush(struct pipe_context *pctx, struct pipe_fence_handle **fence,
+                 screen->fence_reference(screen, fence, NULL);
+                 *fence = (struct pipe_fence_handle *)f;
+         }
++#endif
+ }
+ 
+ /* We can't flush the texture cache within rendering a tile, so we have to
+diff --git a/src/gallium/drivers/v3d/v3dx_tfu.c b/src/gallium/drivers/v3d/v3dx_tfu.c
+index 45ae1d9..851f838 100644
+--- a/src/gallium/drivers/v3d/v3dx_tfu.c
++++ b/src/gallium/drivers/v3d/v3dx_tfu.c
+@@ -37,6 +37,10 @@ v3dX(tfu)(struct pipe_context *pctx,
+           unsigned int dst_layer,
+           bool for_mipmap)
+ {
++#ifdef V3D_STAFETO
++        /* The service has no TFU queue; the caller draws the copy. */
++        return false;
++#endif
+         struct v3d_context *v3d = v3d_context(pctx);
+         struct v3d_screen *screen = v3d->screen;
+         struct v3d_resource *src = v3d_resource(psrc);

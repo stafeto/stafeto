@@ -112,6 +112,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bthci"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "budget-hog"
 version = "0.1.0"
 dependencies = [
@@ -2131,6 +2138,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "proto-v3d"
+version = "0.1.0"
+dependencies = [
+ "proto-wire",
+]
+
+[[package]]
 name = "proto-wire"
 version = "0.1.0"
 dependencies = [
@@ -2800,6 +2814,10 @@ dependencies = [
  "rt",
  "trace",
 ]
+
+[[package]]
+name = "uart16550"
+version = "0.1.0"
 
 [[package]]
 name = "ucs2"

@@ -353,15 +353,23 @@ pub unsafe fn abandon_frames(leaves: impl FnOnce(u64) -> bool) {
     }
 }
 
-/// Sets or removes the hook `sys::thread_exit` runs, once, before its call.
-/// The POSIX layer hands its role on there.
+/// Sets or removes the hook `sys::thread_exit` runs before its call. The POSIX
+/// layer hands its role on there. The hook stays set while it runs: a signal
+/// handler that ends the thread inside the hook runs it again from its start.
+/// The hook removes itself once no handler can run.
 pub fn set_exit_hook(hook: Option<fn()>) {
     word(ENTRY_HOOK).store(hook.map_or(0, |f| f as usize as u64), Ordering::Relaxed);
 }
 
-/// Runs and clears the exit hook of this thread.
+/// Runs the exit hook of this thread.
 pub(crate) fn run_exit_hook() {
-    let hook = word(ENTRY_HOOK).swap(0, Ordering::Relaxed);
+    // The deliberate break `break-exit-hook-swap`: the hook is gone before it
+    // ran, and an end from a handler inside it skips all of it.
+    let hook = if cfg!(feature = "break-exit-hook-swap") {
+        word(ENTRY_HOOK).swap(0, Ordering::Relaxed)
+    } else {
+        word(ENTRY_HOOK).load(Ordering::Relaxed)
+    };
     if hook != 0 {
         // SAFETY: the word holds an `fn()` that `set_exit_hook` stored.
         let hook: fn() = unsafe { core::mem::transmute(hook as usize) };

@@ -252,6 +252,40 @@ impl Thread {
     }
 }
 
+/// How long a thread asks a service that has no place for a signal it returns: `limit` from the
+/// first refusal, one span for all the signals of a call.
+pub struct Patience {
+    limit: u64,
+    until: Option<u64>,
+}
+
+impl Patience {
+    pub const fn new(limit: u64) -> Self {
+        Self { limit, until: None }
+    }
+
+    /// Whether a refusal at `now` is asked again. The first one starts the span.
+    pub fn lasts(&mut self, now: u64) -> bool {
+        now < *self.until.get_or_insert(now.saturating_add(self.limit))
+    }
+}
+
+#[cfg(test)]
+mod patience_tests {
+    use super::Patience;
+
+    #[test]
+    fn a_call_waits_for_its_limit_from_the_first_refusal() {
+        const SECOND: u64 = 1_000_000_000;
+        let mut patience = Patience::new(SECOND);
+        assert!(patience.lasts(5));
+        assert!(patience.lasts(SECOND + 4));
+        assert!(!patience.lasts(SECOND + 5));
+        // A later signal of the same call finds the span over.
+        assert!(!patience.lasts(2 * SECOND));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

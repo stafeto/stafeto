@@ -313,7 +313,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # close and dup2 retire the aio queue of the number, a refused notice holds no request back and
 # carries SI_ASYNCIO (#1882, #1883), and a stored $7$ or $8$ hash takes its password (#1843);
 # tagged pin-1ffa89f2.
-COMMIT = "1ffa89f2c2946bd87b12cd50fc31bbbf2d41a179"
+# glob: a trailing slash, the root, a leading or escaped period and a pattern with no match as
+# POSIX has them, and a deep pattern or tree takes no stack (#1876); tagged pin-913b2370.
+COMMIT = "913b2370b3c4c4bbb0f2407c620bf5c3d2a8aedf"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

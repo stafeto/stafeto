@@ -143,13 +143,12 @@ pub struct Record<P> {
     /// Exec keeps it.
     pub free: u8,
     /// The base level of its process: the priority of its first thread at
-    /// the start (the ceiling until the service sets it). The service kills
-    /// the process at this level (process_kill_at) and the reaper closes the
-    /// image objects of its end at it. The teardown stages all run at the
-    /// ceiling: the kernel's R is the higher of the kill level and the
-    /// priority of the exit notification (`set_exit`), and `exit_place` puts
-    /// that at the ceiling. The base level only decides when the kill call
-    /// returns and at what level the reaper works.
+    /// the start (the ceiling until the service sets it). The service gives it
+    /// to `jobs::end_process`, which names the level 1 to the kernel
+    /// (`orders::level`): the teardown stages all run at the ceiling, since
+    /// the kernel's R is at least the priority of the exit notification
+    /// (`set_exit`), and `exit_place` puts that at the ceiling. The reaper is
+    /// given it with an image object and closes the object at its own level.
     pub level: u8,
     /// The quota and the room for handles of its process, which a child
     /// it spawns from a file gets too (5c).
@@ -465,6 +464,15 @@ impl<P> Records<P> {
     pub fn session_label(&self, index: usize) -> Option<u64> {
         let r = self.get(index)?;
         Some(r.label.raw_at(r.image))
+    }
+
+    /// `find`, and none for a zombie: the process is gone, and a session of it that another
+    /// process still holds speaks for nobody. Its record goes to another process after the
+    /// parent's wait, with what was queued for it.
+    pub fn find_running(&self, label: u64) -> Option<usize> {
+        let index = self.find(label)?;
+        let zombie = matches!(self.get(index)?.state, State::Zombie(_));
+        (!zombie || cfg!(feature = "break-zombie-requests")).then_some(index)
     }
 
     /// The index of the record whose session has `label`, if it lives.
@@ -1782,6 +1790,21 @@ mod tests {
 
     fn state(t: &Records<u32>, label: Label) -> Option<State> {
         t.find(label.raw()).map(|i| t.get(i).unwrap().state)
+    }
+
+    #[test]
+    fn a_zombie_answers_to_no_request_of_its_session() {
+        let mut t = Records::<u32>::new();
+        let parent = add(&mut t).unwrap();
+        let gone = child(&mut t, parent);
+        let index = usize::from(gone.index);
+        assert_eq!(t.find_running(gone.raw()), Some(index));
+        assert!(matches!(
+            end(&mut t, gone, End::Exited(0)).0,
+            Exit::Zombie { .. }
+        ));
+        assert_eq!(t.find(gone.raw()), Some(index));
+        assert_eq!(t.find_running(gone.raw()), None);
     }
 
     #[test]

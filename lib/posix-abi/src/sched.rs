@@ -248,6 +248,11 @@ pub fn thread_set(id: u64, policy: i32, priority: i32, tail: bool) -> Result<i32
         }
         Ok(old_policy)
     })?
+    .inspect(|_| {
+        // The first thread of real time of a process of more than one thread
+        // brings the routing thread with it.
+        crate::relibc::ensure_router();
+    })
 }
 
 /// The level a new process image starts at and the scheduling word its
