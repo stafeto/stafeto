@@ -60,7 +60,7 @@ extern "C" fn level_spin() -> i32 {
         // SAFETY: each stack and buffer is of one thread.
         unsafe {
             rt::sys::thread_create(
-                posix_abi::allocation::process(),
+                posix_crt::own_process(),
                 spins,
                 STACKS[n].top(),
                 0,
@@ -109,7 +109,7 @@ extern "C" fn level_by_syscall() -> i32 {
         rt::sys::thread_exit()
     }
     static STACKS: [rt::Stack<4096>; 4] = [const { rt::Stack::new() }; 4];
-    let process = posix_abi::allocation::process();
+    let process = posix_crt::own_process();
     let make = |n: usize, priority: u8, policy: Policy| {
         // SAFETY: each stack and buffer is of one thread, which ends at once.
         unsafe {
