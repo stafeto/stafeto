@@ -1267,6 +1267,9 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
             }
             Err(errno) => return Err(errno),
         };
+        // The service has done the open's work and the handlers are held still.
+        #[cfg(feature = "probe-place-hook")]
+        probe_open_answered();
         match &number {
             None => return insert_description(target, flags),
             Some(number) => {
@@ -1539,6 +1542,28 @@ static PLACE_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicU
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_place_hook(hook: Option<extern "C" fn()>) {
     PLACE_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+/// The same for an `open` of `/data` or of the root that the service answered, before the
+/// number is published.
+#[cfg(feature = "probe-place-hook")]
+static ANSWERED_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Sets or takes away the function `ANSWERED_HOOK` calls.
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_answered_hook(hook: Option<extern "C" fn()>) {
+    ANSWERED_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+#[cfg(feature = "probe-place-hook")]
+pub(crate) fn probe_open_answered() {
+    let hook = ANSWERED_HOOK.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: a value other than 0 was stored from a function of this type.
+        let hook = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
 }
 
 #[cfg(feature = "probe-place-hook")]
