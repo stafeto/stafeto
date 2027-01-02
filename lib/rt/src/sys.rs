@@ -1330,6 +1330,15 @@ pub fn irq_bind_event(
 /// object (spec 9). Returns the number of the pin, below abi::DMA_PINS_MAX.
 /// The kernel does not check that the device only reads: a driver whose device
 /// writes to the object checks MAP_WRITE on the handle it pins.
+///
+/// A driver that pins an object another program made closes its own handle
+/// to it right after this call. The unpin queues the cleanup no higher than
+/// the ceiling of the payer only where the pin is the last reference; a
+/// handle closed after the unpin queues it at the level of the driver.
+///
+/// A device with events pins any object, cleaned or not, so such a pin
+/// suits a device coherent with the caches alone, also on a board with an
+/// ITS.
 pub fn dma_pin(device: &Handle<MsiDevice>, memory: &Handle<Memory>) -> Result<u32, Error> {
     let x = call::<{ Call::DmaPin.number() }>(&[device.raw().0, memory.raw().0])?;
     Ok(x[1] as u32)

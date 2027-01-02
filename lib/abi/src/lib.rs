@@ -336,8 +336,9 @@ pub const MEM_CONTIGUOUS: u64 = 1 << 0;
 /// 7.3, 7.4): every mapping of the object is Normal Non-cacheable, so a
 /// device and the program see the same bytes without cache maintenance.
 /// Such memory takes plain loads and stores alone: an exclusive or an atomic
-/// instruction on it may fault (a synchronous abort under HVF), so a program
-/// places no lock and no atomic counter there.
+/// instruction on it may fault (a synchronous abort under HVF and on a
+/// Raspberry Pi 5, where `stadd` gives an SError that stops the
+/// kernel), so a program places no lock and no atomic counter there.
 pub const MEM_UNCACHED: u64 = 1 << 1;
 
 /// Bit 2 of the flags of `mem_create`, alone (spec 7.3, kernel decision
