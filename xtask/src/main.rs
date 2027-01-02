@@ -5246,6 +5246,7 @@ fn main() {
         Some("posix-pty") => posix_pty_probe(),
         Some("posix-tty-control-steps") => posix_tty_control_steps(),
         Some("posix-pty-steps") => posix_pty_probe_in(true),
+        Some("posix-jobs") if args.get(1).is_some_and(|a| a == "breaks") => posix_jobs_breaks(),
         Some("posix-jobs") => posix_jobs_probe(),
         Some("process-steps") => match &args[1..] {
             [] => process_steps(&qemu::VIRT_2G, 7, false),
@@ -10587,27 +10588,69 @@ fn check_watch_steps(lines: &[String]) -> Result<(), String> {
     Ok(())
 }
 fn posix_jobs_probe() -> Result<(), String> {
+    let outcome = posix_jobs_boot(&POSIX_JOBS_PROGRAMS, 0)?;
+    qemu::expect_marker(&outcome, "posix-jobs: ok")
+}
+
+/// Each break of the return of signals around an exec, caught by its row of `posix-jobs`.
+fn posix_jobs_breaks() -> Result<(), String> {
+    for (name, programs, row) in [
+        (
+            "break-park-return-once",
+            &POSIX_JOBS_ONCE_PROGRAMS,
+            "multithread exec retries return and preserves sender",
+        ),
+        (
+            "break-exec-drops-held",
+            &POSIX_JOBS_DROPS_PROGRAMS,
+            "exec beside a thread that cannot return is refused and keeps the signal",
+        ),
+        (
+            "break-park-again-kept",
+            &POSIX_JOBS_AGAIN_PROGRAMS,
+            "exec beside a thread that cannot return is refused and keeps the signal",
+        ),
+    ] {
+        let outcome = posix_jobs_boot(programs, 1)?;
+        let failed = format!("posix-procs: {row} ended with status");
+        qemu::expect_marker(&outcome, &failed)?;
+        println!("posix-jobs breaks: {name} is caught");
+    }
+    Ok(())
+}
+
+/// The image of the process probe with its job-control part, and with each break.
+const fn posix_jobs_programs(features: &'static [&'static str]) -> [ImageProgram; 10] {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = features;
+    programs
+}
+const POSIX_JOBS_PROGRAMS: [ImageProgram; 10] = posix_jobs_programs(&["jobs"]);
+const POSIX_JOBS_ONCE_PROGRAMS: [ImageProgram; 10] =
+    posix_jobs_programs(&["break-park-return-once"]);
+const POSIX_JOBS_DROPS_PROGRAMS: [ImageProgram; 10] =
+    posix_jobs_programs(&["break-exec-drops-held"]);
+const POSIX_JOBS_AGAIN_PROGRAMS: [ImageProgram; 10] =
+    posix_jobs_programs(&["break-park-again-kept"]);
+
+fn posix_jobs_boot(
+    programs: &'static [ImageProgram; 10],
+    code: u32,
+) -> Result<qemu::Outcome, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     busybox_build()?;
-    let kernel = probe_kernel(&PROGRAMS)?;
-    const PROGRAMS: [ImageProgram; 10] = {
-        let mut programs = POSIX_PROCS_PROGRAMS;
-        programs[5].3 = &["jobs"];
-        programs
-    };
-    let image = build_boot_image("boot-posix-jobs.img", &PROGRAMS, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-posix-jobs.img", programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
-    let ended = run.expect_seen(
-        "init: posix-procs ended: exit code 0, not restarted",
-        BOOT_TIMEOUT,
-    );
+    let line = format!("init: posix-procs ended: exit code {code}, not restarted");
+    let ended = run.expect_seen(&line, BOOT_TIMEOUT);
     let outcome = run.stop();
     ended?;
-    qemu::expect_marker(&outcome, "posix-jobs: ok")
+    Ok(outcome)
 }
 
 fn loader_channels_probe() -> Result<(), String> {
@@ -16584,6 +16627,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_lifetimes_run(&qemu::VIRT, LifetimeProbe::Fifo)
         }),
         job("posix-jobs", posix_jobs_probe),
+        job("posix-jobs breaks", posix_jobs_breaks),
         job("loader-channels", loader_channels_probe),
         job("image-gates", || image_gates_probe(false, false)),
         job("ramfs-cleanup", ramfs_cleanup_probe),

@@ -1910,6 +1910,7 @@ static void jump_out(int sig) {
 
 /* The library calls the function set here once an open has recorded its empty place. */
 void stafeto_probe_place_hook(void (*hook)(void));
+void stafeto_probe_answered_hook(void (*hook)(void));
 
 /* One fork for each open under way: a handler armed for it. Signals that came during a fork would
  * otherwise fork again at the same place. */
@@ -1988,7 +1989,7 @@ static int fork_cut;
 
 static void fork_at_open(int sig) {
     (void)sig;
-    if (!armed || forks >= 20) return;
+    if (!armed || (forks >= 20 && done_forks > 0)) return;
     armed = 0;
     int saved = errno;
     struct stat st;
@@ -2000,6 +2001,25 @@ static void fork_at_open(int sig) {
     if (pid == 0) in_child = 1;
     else if (pid > 0) forked++;
     errno = saved;
+}
+
+/* A fork at a sure place, after the service did the open's work: the handlers are held there,
+ * so the sleep leaves a signal of the sender waiting and its handler runs once the number is
+ * published. Without this the signals land where they will: on a slow machine each may come
+ * before the service has the request. */
+static void wait_answered(void) {
+    stafeto_probe_answered_hook(NULL);
+    armed = 1;
+    struct timespec pause = {0, 10000000};
+    nanosleep(&pause, NULL);
+}
+
+/* Both halves of what the rows of a create and a cut ask, with the numbers when one fails. */
+static int enough_forks(int rounds) {
+    if (forks >= 20 && done_forks > 0) return 1;
+    printf("layer-posix: %d forks, %d of them after the work, in %d rounds\n", (int)forks,
+           (int)done_forks, rounds);
+    return 0;
 }
 
 /* The exit code of the child that ends next, as `wait_ok` gives it. */
@@ -2018,14 +2038,19 @@ static int fork_inside_creates_in(const char *dir) {
     LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
     pid_t sender = signal_me();
     LP_CHECK(sender > 0);
-    int bad = 0;
-    for (int i = 0; forks < 20 && i < 3000 && bad == 0; i++) {
+    int bad = 0, rounds = 0;
+    for (int i = 0; (forks < 20 || done_forks == 0) && i < 3000 && bad == 0; i++) {
+        rounds = i + 1;
         snprintf(fork_name, sizeof fork_name, "%s/w-forked-%d", dir, i);
         int before = forked;
-        armed = 1;
+        if (forks >= 20)
+            stafeto_probe_answered_hook(wait_answered);
+        else
+            armed = 1;
         int fd = open(fork_name, O_WRONLY | O_CREAT | O_EXCL, 0644);
         int refused = errno;
         armed = 0;
+        stafeto_probe_answered_hook(NULL);
         /* A child forked before the service had the request starts the open itself, and one of
          * the two then finds the file of the other. */
         int second = fd < 0 && refused == EEXIST && !done_at_fork && (in_child || forked != before);
@@ -2041,7 +2066,7 @@ static int fork_inside_creates_in(const char *dir) {
     if (bad != 0) printf("layer-posix: a create beside a fork in %s: %d\n", dir, bad);
     LP_CHECK(bad == 0);
     /* The rows ask about forks after the service had done the work: some must have been. */
-    LP_CHECK(forks >= 20 && done_forks > 0);
+    LP_CHECK(enough_forks(rounds));
     return 0;
 }
 
@@ -2054,13 +2079,18 @@ static int fork_inside_cuts_of(const char *path) {
     LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
     pid_t sender = signal_me();
     LP_CHECK(sender > 0);
-    int bad = 0;
-    for (int i = 0; forks < 20 && i < 3000 && bad == 0; i++) {
+    int bad = 0, rounds = 0;
+    for (int i = 0; (forks < 20 || done_forks == 0) && i < 3000 && bad == 0; i++) {
+        rounds = i + 1;
         if (put_file(path, "old bytes\n", 0644) != 0) bad = 1;
         int before = forked;
-        armed = 1;
+        if (forks >= 20)
+            stafeto_probe_answered_hook(wait_answered);
+        else
+            armed = 1;
         int fd = open(path, O_WRONLY | O_TRUNC);
         armed = 0;
+        stafeto_probe_answered_hook(NULL);
         if (in_child) _exit(fd < 0 ? 1 : done_at_fork ? 0 : 3);
         if (fd < 0 || pwrite(fd, "new", 3, 0) != 3 || close(fd) != 0) bad = 2;
         for (; before < forked; before++) {
@@ -2072,8 +2102,9 @@ static int fork_inside_cuts_of(const char *path) {
     LP_CHECK(stop_signals(sender));
     LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
     if (bad != 0) printf("layer-posix: a cut beside a fork of %s: %d\n", path, bad);
+
     LP_CHECK(bad == 0);
-    LP_CHECK(forks >= 20 && done_forks > 0);
+    LP_CHECK(enough_forks(rounds));
     return 0;
 }
 
@@ -2230,9 +2261,13 @@ static int hold_a_place(void) {
 
 /* The role "places": the image an exec starts holds as many files as the role was told. */
 static int places_role(char **argv) {
-    int all = count_opens();
+    int all = count_opens(), why = errno;
     if (all != atoi(argv[2])) {
         printf("layer-posix: %d opens after the exec, %s before\n", all, argv[2]);
+        /* Whether the place comes back late or is lost. */
+        printf("layer-posix: uid %d, errno %d after the last open\n", (int)getuid(), why);
+        sleep(1);
+        printf("layer-posix: %d opens one second later\n", count_opens());
         return 1;
     }
     return 0;

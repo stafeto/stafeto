@@ -182,6 +182,7 @@ lane 0: posix-lock-core
 lane 2: posix-lock-pages
 lane 0: posix-lock-queue-core
 lane 0: posix-jobs
+lane 0: posix-jobs breaks
 lane 0: loader-channels
 lane 0: image-gates
 lane 0: ramfs-cleanup
