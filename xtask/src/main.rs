@@ -4667,7 +4667,7 @@ commands:
   ctl-loop [break | kept | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
             a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times;
             hang stops the service inside a call, and init has to end it
-  radio-power [break] the power service of the radio chip of the Raspberry Pi 5 in QEMU, on a model
+  radio-power [break | board [break]] the power service of the radio chip of the Raspberry Pi 5 in QEMU, on a model
                of its words; with break a line stays up after its session, which the rows see
   gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
             gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service

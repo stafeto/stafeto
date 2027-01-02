@@ -138,10 +138,28 @@ pub enum Page {
     Gio,
 }
 
-/// The words of the device.
+/// How long the pad of an output is given to follow its latch, in ns.
+pub const SETTLE_NS: u64 = 10_000;
+
+/// The words of the device, and a clock for the pads.
 pub trait Bus {
     fn read(&mut self, word: Word) -> u32;
     fn write(&mut self, word: Word, value: u32);
+    /// A monotonic time in ns.
+    fn now_ns(&mut self) -> u64;
+}
+
+/// Reads `Data` until the bits `mask` hold `value`, for [`SETTLE_NS`] at least: a slow pad is
+/// no fault.
+fn settle(bus: &mut impl Bus, mask: u32, value: u32) -> u32 {
+    let until = bus.now_ns().saturating_add(SETTLE_NS);
+    loop {
+        let late = bus.now_ns() >= until;
+        let levels = bus.read(Word::Data);
+        if levels & mask == value & mask || late {
+            return levels;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,12 +261,12 @@ fn change(bus: &mut impl Bus, word: Word, mask: u32, value: u32) -> Result<(), F
         return Ok(());
     }
     bus.write(word, new);
-    let back = bus.read(word);
     // An input reads its pad whatever was written: its latch shows once it is an output.
-    let checked = if word == Word::Data {
-        mask & !directions
+    let (back, checked) = if word == Word::Data {
+        let checked = mask & !directions;
+        (settle(bus, checked, new), checked)
     } else {
-        u32::MAX
+        (bus.read(word), u32::MAX)
     };
     if back & checked != new & checked {
         return Err(Fault::ReadBack(word, back));
@@ -313,7 +331,7 @@ impl<B: Bus> Lines<B> {
         // The levels before the drivers, and both drivers in one write.
         change(&mut bus, Word::Data, WL_ON | BT_ON, 0)?;
         change(&mut bus, Word::IoDir, WL_ON | BT_ON, 0)?;
-        let levels = bus.read(Word::Data);
+        let levels = settle(&mut bus, WL_ON | BT_ON, 0);
         if levels & (WL_ON | BT_ON) != 0 {
             return Err(Fault::ReadBack(Word::Data, levels));
         }
@@ -370,6 +388,13 @@ impl<B: Bus> Lines<B> {
             change(&mut self.bus, Word::Data, bits, 0)?;
             self.states[line as usize] = State::Down { since: now };
         }
+        Ok(())
+    }
+
+    /// The owner stops in order: both lines go down, held or not.
+    pub fn stop(&mut self, now: u64) -> Result<(), Fault> {
+        change(&mut self.bus, Word::Data, WL_ON | BT_ON, 0)?;
+        self.states = [State::Down { since: now }; 2];
         Ok(())
     }
 

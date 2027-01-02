@@ -669,6 +669,14 @@ pub fn screen_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The parts of the shell image that are built before the programs.
+pub fn shell_parts() -> Result<(), String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()
+}
+
 /// The time limit of the image of the probe `name`, set once in a run of xtask.
 pub fn probe_limit(name: &str) -> Result<(), String> {
     let limit = limit_bytes(DEFAULT_LIMIT);
@@ -686,6 +694,8 @@ pub const GPIO_IMAGE: &str = "boot-pi5-gpio.img";
 /// release image has it, and it takes a time limit: a read of the chip's blocks that never ends
 /// is not yet shown to be ended by the watchdog (stafeto#1905).
 pub const RADIO_IMAGE: &str = "boot-pi5-radio.img";
+/// The board's probe of that service (`--radio-board`), with the same time limit.
+pub const RADIO_BOARD_IMAGE: &str = "boot-pi5-radio-board.img";
 
 pub fn radio_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -831,6 +841,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut limit = None;
     let mut wake = false;
     let mut with_radio = false;
+    let mut radio_board = false;
     let mut with_screen = false;
     let mut with_pins = false;
     let mut pins_measured = false;
@@ -888,6 +899,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--gpio-measure" => (with_pins, pins_measured) = (true, true),
             "--ctl-loop" => (with_pins, with_loop) = (true, true),
             "--radio" => with_radio = true,
+            "--radio-board" => (with_radio, radio_board) = (true, true),
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
@@ -925,7 +937,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board, with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
@@ -1021,6 +1033,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if gem_probe => "pi5-gem-probe",
             _ if gem_net => "pi5-gem-net",
             _ if with_screen => "pi5-hdmi",
+            _ if radio_board => "pi5-radio-board",
             _ if with_radio => "pi5-radio",
             _ if with_loop => "pi5-ctl-loop",
             _ if pins_measured => "pi5-gpio-measure",
@@ -1046,10 +1059,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     LIMIT_FILE
         .set(limit_bytes(limit))
         .map_err(|_| "pi5: the limit is set twice")?;
-    relibc()?;
-    busybox_build()?;
-    nano_build()?;
-    bash_build()?;
+    shell_parts()?;
     let kernel = build(if marks {
         Variant::Pi5Marks
     } else {
@@ -1080,6 +1090,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(GEM_IMAGE, programs, BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
+    } else if radio_board {
+        build_boot_image(
+            RADIO_BOARD_IMAGE,
+            crate::radio_power::board_programs(),
+            BOOT_PROFILE,
+        )?
     } else if with_radio {
         build_boot_image(RADIO_IMAGE, radio_programs(), BOOT_PROFILE)?
     } else if with_screen {

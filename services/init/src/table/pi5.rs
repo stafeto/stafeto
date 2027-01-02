@@ -181,7 +181,79 @@ const fn radio_client(name: &'static str, args: &'static [u8], restart: Restart)
     }
 }
 
-#[cfg(all(feature = "pi5-radio", not(feature = "pi5-radio-probe")))]
+/// The agent of the board's probe of `radio-power` (tests/radio-power-probe), of the record
+/// `wlan`: it raises and closes the line of Wi-Fi when the driver of the probe tells it.
+#[cfg(feature = "pi5-radio-board")]
+const RADIO_AGENT: Record = Record {
+    name: "wlan",
+    program: "radio-power-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 6_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: false,
+    windows: &[],
+    bindings: &[],
+    connects: &[super::RADIO_SERVICE],
+    args: b"agent",
+    budgets: &[],
+    free: 0,
+    cpus: super::ALL_CPUS,
+    ..super::aws::CONSOLE
+};
+
+/// The driver of that probe, of the record `bthci`.
+#[cfg(feature = "pi5-radio-board")]
+const RADIO_DRIVER: Record = Record {
+    name: "bthci",
+    program: "radio-power-probe",
+    kind: super::Kind::Client,
+    priority: 30,
+    ceiling: 30,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: false,
+    windows: &[],
+    bindings: &[],
+    connects: &[super::RADIO_SERVICE, "wlan"],
+    args: b"board",
+    budgets: &[],
+    free: 0,
+    cpus: super::ALL_CPUS,
+    ..super::aws::CONSOLE
+};
+
+/// The image of the board's probe: the shell's, whose power service keeps the time limit, with
+/// `radio-power` and the two clients.
+#[cfg(feature = "pi5-radio-board")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 3];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RADIO_POWER;
+    out[N + 1] = RADIO_AGENT;
+    out[N + 2] = RADIO_DRIVER;
+    out
+};
+
+#[cfg(all(
+    feature = "pi5-radio",
+    not(any(feature = "pi5-radio-probe", feature = "pi5-radio-board"))
+))]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
     let mut out = [BASE_TABLE[0]; N + 1];

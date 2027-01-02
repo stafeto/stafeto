@@ -278,6 +278,8 @@ all-cpus = []
 pi5-radio = ["table-pi5"]
 # The probe of that service on QEMU, with `pi5-qemu` (`cargo xtask radio-power`).
 pi5-radio-probe = ["pi5-radio"]
+# The probe of that service for the board (`cargo xtask pi5 --radio-board`).
+pi5-radio-board = ["pi5-radio"]
 # The shell on a Raspberry Pi 5 (table/pi5.rs).
 table-pi5 = []
 # The table of the Raspberry Pi 5 on QEMU's virt machine: its console and no watchdog window.

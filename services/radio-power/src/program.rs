@@ -61,6 +61,10 @@ mod registers {
             // SAFETY: as in `read`.
             unsafe { mmio::write32(address(word), value) }
         }
+
+        fn now_ns(&mut self) -> u64 {
+            super::now_ns()
+        }
     }
 
     /// Maps the two windows of the record.
@@ -95,19 +99,91 @@ fn refused(why: impl core::fmt::Debug) -> ! {
     sys::process_exit(REFUSED)
 }
 
+/// The words before the service takes them over, and after.
+enum Words {
+    /// The build for the probe waits for START.
+    #[cfg(feature = "probe")]
+    Held(Device),
+    Taken(Lines<Device>),
+    /// For the moment of the take-over.
+    #[cfg(feature = "probe")]
+    None,
+}
+
 struct Server {
-    lines: Lines<Device>,
+    words: Words,
+    /// The time of the last rise and of the last fall of each line.
+    #[cfg(feature = "probe")]
+    times: [[u64; 2]; 2],
     /// The RAISE of each line that waits for its half.
     waiting: [Option<Pending>; 2],
     timer: Handle<Timer>,
 }
 
+fn take(device: Device) -> Lines<Device> {
+    let lines = match Lines::start(device, now_ns()) {
+        Ok(lines) => lines,
+        Err(fault) => refused(fault),
+    };
+    rt::println!("radio-power: both lines down");
+    lines
+}
+
 impl Server {
+    /// The lines, once they are taken over.
+    fn lines(&mut self) -> Option<&mut Lines<Device>> {
+        match &mut self.words {
+            Words::Taken(lines) => Some(lines),
+            #[cfg(feature = "probe")]
+            _ => None,
+        }
+    }
+
+    /// Notes the time of a rise (0) or of a fall (1) of `line` for the probe.
+    fn note(&mut self, line: Line, fall: usize) {
+        #[cfg(feature = "probe")]
+        {
+            self.times[line as usize][fall] = now_ns();
+        }
+        #[cfg(not(feature = "probe"))]
+        let _ = (line, fall);
+    }
+
+    #[cfg(feature = "probe")]
+    fn words_of(&mut self, r: &mut Request<'_>) -> Answer {
+        use radio_lines::Bus;
+        let mut words = [0; proto_radio::WORDS_COUNT];
+        for (to, word) in words.iter_mut().zip(radio_lines::Word::ALL) {
+            *to = match &mut self.words {
+                Words::Held(device) => device.read(word),
+                Words::Taken(lines) => lines.bus().read(word),
+                Words::None => 0,
+            };
+        }
+        let times = self.times;
+        let w = r.reply();
+        let mut put = || {
+            w.u32(Status::Ok.code())?;
+            words.iter().try_for_each(|&word| w.u32(word))?;
+            times.iter().flatten().try_for_each(|&at| w.u64(at))
+        };
+        match put() {
+            Ok(()) => Answer::Reply(Outgoing::new()),
+            Err(status) => Answer::Status(status),
+        }
+    }
+
     /// Does what is due and arms the timer for what comes next.
     fn settle(&mut self) {
         loop {
-            match self.lines.tick(now_ns()) {
-                Ok(Some(Event::Rose(line))) => rt::println!("radio-power: {} up", name(line)),
+            let Some(lines) = self.lines() else {
+                return;
+            };
+            match lines.tick(now_ns()) {
+                Ok(Some(Event::Rose(line))) => {
+                    self.note(line, 0);
+                    rt::println!("radio-power: {} up", name(line));
+                }
                 Ok(Some(Event::Ready(line, _))) => {
                     rt::println!("radio-power: {} ready", name(line));
                     if let Some(pending) = self.waiting[line as usize].take() {
@@ -118,7 +194,7 @@ impl Server {
                 Err(fault) => refused(fault),
             }
         }
-        if let Some(at) = self.lines.next() {
+        if let Some(at) = self.lines().and_then(|lines| lines.next()) {
             let _ = sys::timer_set(&self.timer, at.max(now_ns() + 1_000));
         }
     }
@@ -128,7 +204,11 @@ impl Server {
         if self.waiting[i].is_some() {
             return Answer::Status(code(BUSY));
         }
-        match self.lines.raise(line, r.label(), now_ns()) {
+        let label = r.label();
+        let Some(lines) = self.lines() else {
+            return Answer::Status(code(BUSY));
+        };
+        match lines.raise(line, label, now_ns()) {
             Ok(true) => Answer::Status(Status::Ok),
             Ok(false) => {
                 self.waiting[i] = r.defer();
@@ -149,12 +229,32 @@ impl Server {
 
 impl Service<0> for Server {
     const VERSION: u16 = VERSION;
+    #[cfg(not(feature = "probe"))]
     const METHODS: &'static [u16] = &[RAISE];
+    #[cfg(feature = "probe")]
+    const METHODS: &'static [u16] = &[RAISE, proto_radio::WORDS, proto_radio::START];
     type Data = ();
 
     fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         if !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);
+        }
+        #[cfg(feature = "probe")]
+        if r.method() == proto_radio::WORDS {
+            return self.words_of(r);
+        }
+        #[cfg(feature = "probe")]
+        if r.method() == proto_radio::START {
+            self.words = match core::mem::replace(&mut self.words, Words::None) {
+                Words::Held(device) => {
+                    let lines = take(device);
+                    self.times[0][1] = now_ns();
+                    self.times[1][1] = now_ns();
+                    Words::Taken(lines)
+                }
+                taken => taken,
+            };
+            return Answer::Status(Status::Ok);
         }
         #[cfg(feature = "crash")]
         if r.body().u32() == Ok(u32::MAX) {
@@ -177,22 +277,39 @@ impl Service<0> for Server {
     }
 
     fn closed(&mut self, label: u64) {
+        let mut held = [false; 2];
         for line in [Line::Wlan, Line::Bluetooth] {
-            if self.lines.holds(line, label) {
+            held[line as usize] = self.lines().is_some_and(|l| l.holds(line, label));
+            if held[line as usize] {
                 // The reply that waited goes with its session.
                 self.waiting[line as usize] = None;
                 rt::println!("radio-power: {}: its session ended", name(line));
             }
         }
-        if let Err(fault) = self.lines.release(label, now_ns()) {
+        let Some(lines) = self.lines() else {
+            return;
+        };
+        if let Err(fault) = lines.release(label, now_ns()) {
             refused(fault);
         }
         for line in [Line::Wlan, Line::Bluetooth] {
-            if self.lines.holds(line, label) {
+            if self.lines().is_some_and(|l| l.holds(line, label)) {
                 rt::println!("radio-power: {} is still up", name(line));
+            } else if held[line as usize] {
+                self.note(line, 1);
             }
         }
         self.settle();
+    }
+
+    /// The system stops in order: both lines go down.
+    fn stop(&mut self) {
+        if let Some(lines) = self.lines() {
+            if let Err(fault) = lines.stop(now_ns()) {
+                refused(fault);
+            }
+            rt::println!("radio-power: stopping: both lines down");
+        }
     }
 
     fn notification(&mut self, n: Notice) {
@@ -232,20 +349,26 @@ fn main(_: u64) -> u64 {
     }
     #[cfg(not(feature = "model"))]
     let device = registers::Registers;
+    // A model lives in its process: a later instance starts from what a dead one leaves.
     #[cfg(feature = "model")]
-    let device = radio_lines::model::Model::of(radio_lines::model::FIRMWARE);
+    let device = radio_lines::model::Model::of(if args.instance == 0 {
+        radio_lines::model::FIRMWARE
+    } else {
+        radio_lines::model::LEFT_UP
+    });
     let timer = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, LEVEL)
         .and_then(|view| sys::timer_create(&view, LEVEL));
     let Ok(timer) = timer else {
         return NOT_REGISTERED;
     };
-    let lines = match Lines::start(device, now_ns()) {
-        Ok(lines) => lines,
-        Err(fault) => refused(fault),
-    };
-    rt::println!("radio-power: both lines down");
+    #[cfg(feature = "probe")]
+    let words = Words::Held(device);
+    #[cfg(not(feature = "probe"))]
+    let words = Words::Taken(take(device));
     let mut server = Server {
-        lines,
+        words,
+        #[cfg(feature = "probe")]
+        times: [[0; 2]; 2],
         waiting: [None, None],
         timer,
     };

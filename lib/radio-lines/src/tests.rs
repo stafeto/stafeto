@@ -264,6 +264,37 @@ fn a_line_is_never_driven_with_what_its_latch_held() {
 }
 
 #[test]
+fn a_slow_pad_is_no_fault() {
+    let mut model = Model::of(FIRMWARE);
+    model.lag = 5;
+    let mut lines = Lines::start(model, 0).unwrap();
+    up(&mut lines, Line::Wlan, 1);
+    lines.release(1, LATER).unwrap();
+}
+
+/// A pad that stays behind past the time it is given stops the owner.
+#[test]
+fn a_pad_that_never_follows_is_a_fault() {
+    let mut lines = Lines::start(Model::of(FIRMWARE), 0).unwrap();
+    lines.bus().lag = 1_000_000;
+    assert_eq!(lines.raise(Line::Wlan, 1, LATER), Ok(false));
+    assert!(matches!(
+        lines.tick(2 * LATER),
+        Err(Fault::ReadBack(Word::Data, _))
+    ));
+}
+
+#[test]
+fn an_orderly_stop_lowers_both_lines() {
+    let mut lines = started();
+    up(&mut lines, Line::Wlan, 1);
+    up(&mut lines, Line::Bluetooth, 2);
+    lines.stop(LATER).unwrap();
+    assert_eq!(data(&mut lines), 0, "a line stayed up after the stop");
+    assert!(!lines.holds(Line::Wlan, 1) && !lines.holds(Line::Bluetooth, 2));
+}
+
+#[test]
 fn an_unknown_word_stops_the_start_before_any_write() {
     let cases = [
         // Another function on a pin of the UART, on WL_ON, a pull that is none, a dead block.

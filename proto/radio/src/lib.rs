@@ -27,6 +27,14 @@ pub const NAME: &str = "radio-power";
 /// The one method.
 pub const RAISE: u16 = 1;
 
+/// The methods of the build for the probe alone (feature `probe` of the service). WORDS gives
+/// the [`WORDS_COUNT`] words the service reaches (mux 0x108, mux 0x10c, pulls 0x114, pulls
+/// 0x118, data, directions), then for `WL_ON` and `BT_ON` the time of the last rise and of the
+/// last fall in ns. START lets the service take the words over: until then it writes nothing.
+pub const WORDS: u16 = 2;
+pub const START: u16 = 3;
+pub const WORDS_COUNT: usize = 6;
+
 /// The marks of the labels of the sessions.
 pub const BT_MARK: u64 = 1 << 52;
 pub const WLAN_MARK: u64 = 1 << 51;

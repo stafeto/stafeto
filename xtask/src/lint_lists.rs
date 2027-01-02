@@ -141,6 +141,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "radio-lines/break-pin-rewrite",
     "radio-power/model",
     "radio-power/crash",
+    "radio-power/probe",
     "radio-power/break-power-kept",
     "gpio/hang",
     "gpio/count",
