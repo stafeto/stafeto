@@ -62,6 +62,11 @@ pub struct Crowd<'a> {
 }
 
 impl Crowd<'_> {
+    /// Whether the CPU `c` has been full for `FULL_WINDOWS` windows up to the last.
+    pub fn held(&self, c: usize) -> bool {
+        self.full[c] >= FULL_WINDOWS
+    }
+
     /// How busy the CPU `c` is: one when it was awake a quarter of the
     /// last window, one for each image put on it lately but for the
     /// parent's own, and `HELD_WEIGHT` more when it has been full for
@@ -69,18 +74,15 @@ impl Crowd<'_> {
     pub fn busy(&self, c: usize) -> u32 {
         let marks = self.issued[0][c] + self.issued[1][c];
         let own = u32::from(self.parent == Some(c));
-        let held = if self.full[c] >= FULL_WINDOWS {
-            HELD_WEIGHT
-        } else {
-            0
-        };
+        let held = if self.held(c) { HELD_WEIGHT } else { 0 };
         u32::from(self.load[c] >= 250) + marks.saturating_sub(own) + held
     }
 }
 
 /// The CPU for an image among the `cpus` of the machine, those of the
 /// mask `allowed` (all when 0): the one with the fewest siblings of the
-/// image, then the least busy, and among equals the first after `last`, the
+/// image, then the least busy, and among equals one that is not held by a
+/// program that never waits, then the first after `last`, the
 /// CPU of the last placement, so that images made one after the other go to
 /// different CPUs. With more than two CPUs to choose from, `BOOT_CPU` is the
 /// last among equals: it is taken when it is less busy than every other, and
@@ -96,7 +98,13 @@ pub fn choose(cpus: usize, allowed: u64, last: usize, crowd: &Crowd<'_>) -> usiz
         .filter(|&c| open(c))
         .min_by_key(|&c| {
             let boot = boot_last && c == BOOT_CPU;
-            (crowd.kin[c], any_kin && boot, crowd.busy(c), boot)
+            (
+                crowd.kin[c],
+                any_kin && boot,
+                crowd.busy(c),
+                crowd.held(c),
+                boot,
+            )
         })
         .unwrap_or(0)
 }
@@ -436,6 +444,14 @@ mod tests {
     fn a_held_cpu_loses_to_the_free_one() {
         assert_eq!(beside_a_loop(43, 2, 1), 1);
         assert_eq!(beside_a_loop(336, 0, 1), 1);
+    }
+
+    /// A free CPU with three marks weighs as much as the held one with none: the free one
+    /// is taken, though the held one comes first after the last placement.
+    #[test]
+    fn a_tie_goes_to_the_cpu_that_is_not_held() {
+        assert_eq!(beside_a_loop(0, 3, 1), 1);
+        assert_eq!(beside_a_loop(0, 3, 0), 1);
     }
 
     /// With marks enough on the free CPU the held one is taken: three marks and a load
