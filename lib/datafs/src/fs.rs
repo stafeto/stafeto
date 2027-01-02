@@ -546,6 +546,9 @@ pub struct Fs<'a, D: Device> {
     pub(crate) lazy_walk: bool,
     #[cfg(test)]
     pub(crate) fail_after_truncate: bool,
+    /// The syncs of a file that answer NoSpace from now on, for the tests.
+    #[cfg(test)]
+    pub(crate) syncs_without_room: u32,
     /// The record of the window on the volume says it is clean (the window was saved at a clean
     /// stop and no change has been made since the mount): the first change marks it dirty first.
     window_clean: bool,
@@ -657,6 +660,8 @@ impl<'a, D: Device> Fs<'a, D> {
             lazy_walk: true,
             #[cfg(test)]
             fail_after_truncate: false,
+            #[cfg(test)]
+            syncs_without_room: 0,
             window_clean: false,
             live_walk: false,
             live_rewinds: 0,
@@ -816,6 +821,12 @@ impl<'a, D: Device> Fs<'a, D> {
     #[cfg(test)]
     pub(crate) fn chain_pair(&self, slot: usize, depth: usize) -> Option<DirPair> {
         self.chains[slot].pair(depth).map(DirPair)
+    }
+
+    /// How many components of its path the chain `slot` still knows.
+    pub fn chain_depth(&mut self, slot: usize) -> usize {
+        self.check_relocations();
+        self.chains[slot].known()
     }
 
     /// The chains made before a relocation of a pair are forgotten.
@@ -1428,6 +1439,11 @@ impl<'a, D: Device> Fs<'a, D> {
 
     /// The file's data and the metadata that names them are on the medium when this returns.
     pub fn sync(&mut self, file: File) -> Res<()> {
+        #[cfg(test)]
+        if self.syncs_without_room > 0 {
+            self.syncs_without_room -= 1;
+            return Err(Error::NoSpace);
+        }
         // SAFETY: as above.
         check(self.call(|d, ctx| unsafe { datafs_sync(d, ctx, c_int::from(file.0)) })).map(drop)
     }
@@ -1495,11 +1511,10 @@ impl<'a, D: Device> Fs<'a, D> {
         // SAFETY: as above.
         let r = self.call(|d, ctx| unsafe { datafs_remove(d, ctx, path.ptr()) });
         self.unhint();
-        // A directory that was removed is no place on a chain, and one that was not removed leaves
-        // the chains as they were.
-        if r >= 0 {
-            self.cut_chains(bytes);
-        }
+        // A directory that was removed is no place on a chain. The chains are cut after a failure
+        // too: the commit that takes the pair of the directory off the list may fail with NO_SPACE
+        // when the name is gone already.
+        self.cut_chains(bytes);
         self.after_change(check(r).map(drop))
     }
 
@@ -1514,11 +1529,9 @@ impl<'a, D: Device> Fs<'a, D> {
         let r = self.call(|d, ctx| unsafe { datafs_rename(d, ctx, from.ptr(), to.ptr()) });
         self.unhint();
         // The directories under the two names are not where the chains say: the one moved and the
-        // one it replaced.
-        if r >= 0 {
-            self.cut_chains(from_bytes);
-            self.cut_chains(to_bytes);
-        }
+        // one it replaced. They are cut after a failure too, as in `remove`.
+        self.cut_chains(from_bytes);
+        self.cut_chains(to_bytes);
         // A move that failed half way has its entry at the new place as well.
         self.walk_entries_moved();
         self.after_change(check(r).map(drop))
@@ -2059,11 +2072,19 @@ impl<D: Device> Fs<'_, D> {
     }
 
     /// `path_attrs_pair` that may begin at the deepest directory of the path the chain `slot` knows
-    /// (at least two components from the end, so that the entry of the parent is walked): the
-    /// places of `entries` and `bytes` before `start` are not written, and the caller has them from
-    /// the walk that made that chain. No other chain gives the beginning: a change of a directory
-    /// between two walks cuts both, and the later walk learns it again with its new record in its
-    /// own table only.
+    /// (the parent of the entry at the deepest, `max_depth` at the most): the places of `entries`
+    /// and `bytes` before `start` are not written, and the caller has them from the walk that made
+    /// that chain. No other chain gives the beginning: a change of a directory between two walks
+    /// cuts both, and the later walk learns it again with its new record in its own table only.
+    ///
+    /// A walk that begins at the parent takes the record of the parent from the table, and that
+    /// record is never stale where it counts: every change of a directory's mode, owner or access
+    /// time (`forget_pairs_at`) and every rename and removal of one (`cut_chains`, whatever their
+    /// result) cuts the chains at it, and a pair that moved clears them (`check_relocations`). The
+    /// modification and change times may be old: `Server::touch` sets them anew. A cut chain gives no beginning at or below the cut. A
+    /// change of a new kind to what a lookup reads of a directory has to cut the chains too.
+    /// `break-datafs-chain-stale-mode` shows the guard of the mode, the owner and the access time
+    /// (stafeto#1894).
     #[allow(clippy::too_many_arguments)]
     pub fn path_attrs_chain(
         &mut self,
@@ -2185,7 +2206,13 @@ impl<D: Device> Fs<'_, D> {
         } else if chain_hint {
             let limit = self.chain_limit;
             let only = (!cfg!(feature = "break-datafs-hint-any-chain")).then_some(self.chain_slot);
-            self.hints_from(only, &[path], |c| c.saturating_sub(2).min(limit))
+            // The deliberate break `break-datafs-parent-looked` looks the parent up again.
+            let above = if cfg!(feature = "break-datafs-parent-looked") {
+                2
+            } else {
+                1
+            };
+            self.hints_from(only, &[path], |c| c.saturating_sub(above).min(limit))
                 .map_or(0, |d| d + 1)
         } else {
             self.unhint();

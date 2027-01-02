@@ -316,6 +316,7 @@ pub(crate) fn take_place<R>(
     loop {
         collect(Some(owner), here, None, true);
         crate::drain_hooks::collect(owner, here);
+        crate::open_driver::pay_abandoned();
         let step = crate::shared::with_files(|files| match files.job_place(owner) {
             // Every job kind has custody separate from ordinary I/O holds.
             JobPlace::Free => match begin(files) {

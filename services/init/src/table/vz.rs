@@ -93,6 +93,7 @@ pub const CONSOLE: Record = Record {
     // while the function decodes its BARs (Write::only_if), then the
     // command word 0: VZ keeps a device's DMA going with bus mastering off
     // alone.
+    pin_holders: 0,
     quiesce: &[
         Write {
             window: "bar",

@@ -1,0 +1,18 @@
+[package]
+name = "uc-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Runs exclusives, atomics, DC ZVA and an unaligned load at EL0 on uncached memory, one process each (stafeto#1900)"
+
+[[bin]]
+name = "uc-probe"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+proto-init = { path = "../../proto/init" }
+rt = { path = "../../lib/rt" }

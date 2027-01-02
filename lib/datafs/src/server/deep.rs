@@ -16,8 +16,8 @@
 //! A lookup does not write the entries above the directory it begins at, so it reads a table only
 //! where the walk of that table made them: for the job that owns the chains while it is the job in
 //! hand, under a path that was walked, no deeper than the walk came (`deep_slot`, stafeto#1892). A
-//! change of the mode or the owner of a directory cuts the chains there (`write_changed`), so that
-//! no later job takes the record from before the change.
+//! change of the mode, the owner or the access time of a directory cuts the chains there
+//! (`write_changed`), so that no later job takes the record from before the change.
 //!
 //! One job at a time owns the chains (`Deep::job`): the jobs with a deep path that come while it
 //! walks wait in the queue (`Server::pick`), so the steps of two walks never undo each other.
@@ -40,6 +40,8 @@ pub(super) struct Deep {
     /// How deep the walk made for this job filled the table of each path. None for a path that has
     /// had no walk: a short one of a job that has a deep one, or a walk that is not over.
     pub reach: [Option<usize>; 2],
+    /// How many walks of the job were made again.
+    pub again: u8,
     /// Whether the job that runs is the one that owns the chains.
     pub in_hand: bool,
     /// The entries of the walk of each path, filled by the steps and kept for the job.
@@ -54,11 +56,15 @@ impl Deep {
             n: 0,
             done: [false; 2],
             reach: [None; 2],
+            again: 0,
             in_hand: false,
             walks: [PathWalk::EMPTY, PathWalk::EMPTY],
         }
     }
 }
+
+/// How many walks of a job are made again at the most after a cut of their chains.
+const WALKS_AGAIN: u8 = 3;
 
 /// What a call of `prewalk` decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,13 +103,13 @@ impl JobPaths {
     }
 }
 
-/// Whether the path has a directory above the entry of its parent, which the walk in steps looks
-/// for before the job runs.
+/// Whether the path has a parent below the root, which the walk in steps looks for before the job
+/// runs: its lookup then begins at the parent (`Fs::path_attrs_chain`).
 fn walked(path: &[u8]) -> bool {
     if cfg!(feature = "break-datafs-walk-deep-only") {
         return components(path) > DEEP_COMPS;
     }
-    components(without_last(path, 2)) > 0
+    components(without_last(path, 1)) > 0
 }
 
 impl Server {
@@ -225,15 +231,16 @@ impl Server {
                 self.deep.job = Some(job);
                 self.deep.n = jp.n;
                 self.deep.done = [false; 2];
+                self.deep.again = 0;
                 self.deep.reach = [None; 2];
                 for i in 0..jp.n {
-                    let target = without_last(jp.get(i), 2);
+                    let target = without_last(jp.get(i), 1);
                     self.deep.targets[i].set(target);
                     // A path with nothing above its parent's entry needs no walk.
                     self.deep.done[i] = !walked(jp.get(i));
                 }
             }
-            Some(owner_job) if owner_job == job => {}
+            Some(owner_job) if owner_job == job => self.walk_again(fs),
             // The queue parks the jobs of a deep path while another owns the chains, so this does
             // not happen; if it does, the job runs and walks cold.
             Some(_) => return Prewalk::Run,
@@ -243,8 +250,6 @@ impl Server {
         } else {
             WALK_STEP_READS
         };
-        // A change of the mode of a directory or a pair that moved cuts the chains, and the walk
-        // goes on from above it: nothing limits how often.
         // The paths of a job share the budget of the step.
         let mut left = budget;
         let mut used = 0;
@@ -291,6 +296,34 @@ impl Server {
         } else {
             Prewalk::More
         }
+    }
+
+    /// A walk that ended at its target is made once more when the chain no longer reaches it: a
+    /// change of the mode of a directory or of its name, or a pair that moved, cut it between the
+    /// turns, and the job would walk everything below the cut in its own turn. `WALKS_AGAIN` times
+    /// at the most for a job. A walk whose target is a file never gets past its last directory
+    /// and is made again as often, to the same end.
+    fn walk_again<D: Device>(&mut self, fs: &mut Fs<'_, D>) {
+        for i in 0..self.deep.n {
+            let comps = components(self.deep.targets[i].get());
+            if self.deep.done[i]
+                && self.deep.reach[i] == Some(comps)
+                && comps > 0
+                // A chain that reached its target knows the root and each component.
+                && fs.chain_depth(i) <= comps
+                && self.deep.again < WALKS_AGAIN
+                && !cfg!(feature = "break-datafs-walk-cut-kept")
+            {
+                self.deep.again += 1;
+                self.deep.done[i] = false;
+            }
+        }
+    }
+
+    /// How many walks of the last job with the chains were made again.
+    #[cfg(test)]
+    pub(crate) fn test_walks_again(&self) -> u8 {
+        self.deep.again
     }
 
     /// The job `job` was answered: it gives the chains up.

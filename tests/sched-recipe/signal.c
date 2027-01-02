@@ -42,8 +42,8 @@
  * a handler that interrupts its open of a FIFO. past-atexit-*: the handlers of exit(0) that the
  * end of the last thread runs open and remove a file. past-full*: threads that ended inside opens
  * hold all the places of jobs, and an open waits for none of them. past-dead-reader: a FIFO reader
- * that ended takes no writer. past-dup-*: dup2 onto the number that an open of the calling thread
- * holds answers without a wait.
+ * that ended takes no writer. past-dup-*: close, dup2 onto and from the number that an open of the
+ * calling thread holds answer without a wait.
  *
  * On two CPUs: the six ways with the receiver on each CPU; high-router (the
  * receiver on a free CPU, a higher thread on a busy one, made first);
@@ -1318,6 +1318,8 @@ static volatile int held_count, held_values[HELD_MAX], held_codes[HELD_MAX], hel
 static volatile int holder_quit, spinner_release;
 static pthread_t held_by;
 static int held_signal;
+/* A second signal the holder lets through, 0 for none. */
+static int held_also;
 
 static void note_held(int signal, siginfo_t *info, void *context) {
     (void)signal;
@@ -1347,6 +1349,7 @@ static void *spin_body(void *unused) {
 static void *holder_body(void *unused) {
     mask(SIG_UNBLOCK, held_signal);
     mask(SIG_UNBLOCK, SIGUSR2);
+    if (held_also != 0) mask(SIG_UNBLOCK, held_also);
     /* The handlers of the rows end a sleep with EINTR. */
     struct timespec t = {0, 1000000};
     while (!holder_quit) nanosleep(&t, NULL);
@@ -1425,7 +1428,9 @@ static int held_fork_row(const char *row, int signal, int later) {
 
 /* The handler of SIGUSR2 runs in the holder with the held signal not yet delivered (the lower
  * number goes first, and its sa_mask holds the other back). */
+/* 1: pthread_exit; 2: the call of rt (recipe_end_thread), which gives nothing to join. */
 static volatile int usr2_exits;
+extern _Noreturn void recipe_end_thread(void);
 
 static volatile int block_twice, blocked_twice, release_kept;
 static volatile long long first_block_ms, second_block_ms;
@@ -1444,7 +1449,8 @@ static void on_usr2(int signal, siginfo_t *info, void *context) {
         while (!release_kept) sleep_ms(1);
         return;
     }
-    if (usr2_exits) pthread_exit(NULL);
+    if (usr2_exits == 1) pthread_exit(NULL);
+    if (usr2_exits == 2) recipe_end_thread();
     ucontext_t *interrupted = context;
     CHECK(sigaddset(&interrupted->uc_sigmask, held_signal) == 0);
     mask(SIG_BLOCK, held_signal);
@@ -1462,7 +1468,7 @@ static int held_leaves_row(const char *row, int exits) {
     send_value(SIGUSR2, 0);
     send_value(SIGRTMIN, 1);
     hold_end();
-    if (exits) CHECK(pthread_join(holder, NULL) == 0);
+    if (exits == 1) CHECK(pthread_join(holder, NULL) == 0);
     mask(SIG_UNBLOCK, SIGRTMIN);
     sleep_ms(20);
     int ok = held_got(row, 1, one);
@@ -1494,6 +1500,43 @@ static int held_exec_image(void) {
                info.si_value.sival_int, info.si_code, (int)info.si_pid);
         return 1;
     }
+    return sigtimedwait(&set, &info, &none) != -1;
+}
+
+extern unsigned recipe_holders(int signal);
+
+/* An ordinary and a real-time signal held by one other thread at exec: the new image takes both,
+ * each with its value and sender. */
+static int held_exec_both_row(void) {
+    held_also = SIGUSR1;
+    held_action(SIGUSR1);
+    hold_start(SIGRTMIN);
+    send_value(SIGUSR1, 1);
+    send_value(SIGRTMIN, 2);
+    CHECK(recipe_holders(SIGUSR1) == 1 && recipe_holders(SIGRTMIN) == 1);
+    char *argv[] = {"procs-child", "row", "held-exec-both-image", NULL};
+    execv("/bin/procs-child", argv);
+    return 1;
+}
+
+static int held_exec_both_image(void) {
+    sigset_t set;
+    siginfo_t info;
+    struct timespec limit = {1, 0}, none = {0, 0};
+    CHECK(sigemptyset(&set) == 0 && sigaddset(&set, SIGUSR1) == 0 && sigaddset(&set, SIGRTMIN) == 0);
+    int seen = 0;
+    for (int i = 0; i < 2; i++) {
+        int got = sigtimedwait(&set, &info, &limit);
+        int value = got == SIGUSR1 ? 1 : 2;
+        if (got < 0 || info.si_value.sival_int != value || info.si_code != SI_QUEUE ||
+            info.si_pid != getpid()) {
+            printf("signal: held-exec-both: sigtimedwait gave %d, value %d, code %d, sender %d\n",
+                   got, info.si_value.sival_int, info.si_code, (int)info.si_pid);
+            return 1;
+        }
+        seen |= value;
+    }
+    CHECK(seen == 3);
     return sigtimedwait(&set, &info, &none) != -1;
 }
 
@@ -2279,22 +2322,29 @@ static void past_alarm_in(void (*handler)(int)) {
     CHECK(setitimer(ITIMER_REAL, &once, NULL) == 0);
 }
 
-static volatile int past_duped, past_dup_errno;
+static volatile int past_duped, past_dup_errno, past_closed, past_close_errno, past_copied,
+    past_copy_errno;
 
 static void past_dup_on_the_open(int signal) {
     (void)signal;
     past_duped = dup2(0, past_number);
     past_dup_errno = errno;
+    past_closed = close(past_number);
+    past_close_errno = errno;
+    past_copied = dup2(past_number, 50);
+    past_copy_errno = errno;
 }
 
 /* A handler asks for the number that the open it interrupted holds: the wait would be for the
- * thread itself. */
+ * thread itself. The number is not open yet for close and as the source of a dup. */
 static void past_dup_handler_body(void) {
     past_make_fifo();
     past_find_number();
     past_alarm_in(past_dup_on_the_open);
     CHECK(open(PAST_FIFO, O_RDONLY) == -1 && errno == EINTR);
     CHECK(past_duped == -1 && past_dup_errno == EBUSY);
+    CHECK(past_closed == -1 && past_close_errno == EBADF);
+    CHECK(past_copied == -1 && past_copy_errno == EBADF);
     past_armed = 1;
     pthread_exit(NULL);
 }
@@ -2320,13 +2370,134 @@ static void past_dup_exit_body(void) {
     _exit(24);
 }
 
+static sigjmp_buf past_jump;
+
+static void past_jump_out(int signal) {
+    (void)signal;
+    siglongjmp(past_jump, 1);
+}
+
+#define PAST_JUMPS 20
+
+/* A handler leaves a waiting open of a FIFO by siglongjmp, more often than there are places of
+ * jobs: each later open works, and the number that the open held is free at once. */
+static void past_jump_open_body(void) {
+    past_make_fifo();
+    past_find_number();
+    for (volatile int i = 0; i < PAST_JUMPS; i++) {
+        if (sigsetjmp(past_jump, 1) == 0) {
+            past_alarm_in(past_jump_out);
+            int fd = open(PAST_FIFO, O_RDONLY);
+            printf("signal: past-jump-open: jump %d: open gave %d, errno %d\n", i, fd, errno);
+            fflush(stdout);
+            _exit(29);
+        }
+        int file = open("/tmp/past-number", O_WRONLY);
+        int copy = file >= 0 ? dup2(file, past_number + 1) : -1;
+        if (file != past_number || copy != past_number + 1) {
+            printf("signal: past-jump-open: jump %d: the next open took %d, not %d (errno %d)\n", i,
+                   file, past_number, errno);
+            fflush(stdout);
+            _exit(30);
+        }
+        CHECK(close(file) == 0 && close(copy) == 0);
+    }
+    int writer = open(PAST_FIFO, O_WRONLY | O_NONBLOCK);
+    if (writer >= 0 || errno != ENXIO) {
+        printf("signal: past-jump-open: a reader stayed (fd %d, errno %d)\n", writer, errno);
+        fflush(stdout);
+        _exit(27);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+/* Right after the jump, with no open in between: close of the number answers EBADF, and dup2 onto
+ * it works, as the first call on the number or after that close. */
+static void past_jump_number_body(void) {
+    past_make_fifo();
+    past_find_number();
+    int source = fcntl(1, F_DUPFD, past_number + 2);
+    CHECK(source > past_number);
+    for (volatile int i = 0; i < PAST_JUMPS; i++) {
+        if (sigsetjmp(past_jump, 1) == 0) {
+            past_alarm_in(past_jump_out);
+            int fd = open(PAST_FIFO, O_RDONLY);
+            printf("signal: past-jump-number: jump %d: open gave %d, errno %d\n", i, fd, errno);
+            fflush(stdout);
+            _exit(29);
+        }
+        if (i % 2 == 0) {
+            int closed = close(past_number);
+            if (closed != -1 || errno != EBADF) {
+                printf("signal: past-jump-number: jump %d: close gave %d, errno %d\n", i, closed,
+                       errno);
+                fflush(stdout);
+                _exit(30);
+            }
+        }
+        int copy = dup2(source, past_number);
+        if (copy != past_number) {
+            printf("signal: past-jump-number: jump %d: dup2 gave %d, errno %d\n", i, copy, errno);
+            fflush(stdout);
+            _exit(30);
+        }
+        CHECK(close(copy) == 0);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static void *past_jumps_and_ends(void *arg) {
+    sigset_t alarm_set;
+    CHECK(sigemptyset(&alarm_set) == 0 && sigaddset(&alarm_set, SIGALRM) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &alarm_set, NULL) == 0);
+    if (sigsetjmp(past_jump, 1) == 0) {
+        past_alarm_in(past_jump_out);
+        open(PAST_FIFO, O_RDONLY);
+        _exit(29);
+    }
+    return arg;
+}
+
+/* A thread jumps out of a waiting open of a FIFO and ends with no other call on a file: its end
+ * pays the reader, and a writer of another process, which asks while this process lives, meets
+ * none. */
+static void past_jump_end_body(void) {
+    past_make_fifo();
+    pid_t writer = fork();
+    CHECK(writer >= 0);
+    if (!writer) {
+        sleep_ms(500);
+        int fd = open(PAST_FIFO, O_WRONLY | O_NONBLOCK);
+        _exit(fd < 0 && errno == ENXIO ? 0 : 1);
+    }
+    sigset_t alarm_set;
+    CHECK(sigemptyset(&alarm_set) == 0 && sigaddset(&alarm_set, SIGALRM) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &alarm_set, NULL) == 0);
+    pthread_t opener = past_thread(past_jumps_and_ends, NULL, 0);
+    CHECK(pthread_join(opener, NULL) == 0);
+    int status = 0;
+    CHECK(waitpid(writer, &status, 0) == writer);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        printf("signal: past-jump-end: a writer paired with an ended reader (status %d)\n", status);
+        fflush(stdout);
+        _exit(27);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
 static int run(const char *row) {
     if (strcmp(row, "held-fork") == 0) return held_fork_row(row, SIGRTMIN, 0);
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
     if (strcmp(row, "held-later-usr1") == 0) return held_fork_row(row, SIGUSR1, 1);
     if (strcmp(row, "held-end") == 0) return held_leaves_row(row, 1);
+    if (strcmp(row, "held-past") == 0) return held_leaves_row(row, 2);
     if (strcmp(row, "held-block") == 0) return held_leaves_row(row, 0);
     if (strcmp(row, "held-exec") == 0) return held_exec_row();
+    if (strcmp(row, "held-exec-both") == 0) return held_exec_both_row();
+    if (strcmp(row, "held-exec-both-image") == 0) return held_exec_both_image();
     if (strcmp(row, "held-exec-self") == 0) return held_exec_self_row();
     if (strcmp(row, "held-exec-failed") == 0) return held_exec_failed_row();
     if (strcmp(row, "held-two") == 0) return held_two_row();
@@ -2387,6 +2558,10 @@ static int run(const char *row) {
     if (strcmp(row, "past-dead-reader") == 0) return past_ends(past_dead_reader_body);
     if (strcmp(row, "past-dup-handler") == 0) return past_ends(past_dup_handler_body);
     if (strcmp(row, "past-dup-exit") == 0) return past_ends(past_dup_exit_body);
+    if (strcmp(row, "past-jump-open") == 0) return past_ends_within(past_jump_open_body, 8000 * MS);
+    if (strcmp(row, "past-jump-number") == 0)
+        return past_ends_within(past_jump_number_body, 8000 * MS);
+    if (strcmp(row, "past-jump-end") == 0) return past_ends_within(past_jump_end_body, 8000 * MS);
     if (strcmp(row, "past-atexit-end") == 0) return past_ends(past_atexit_end_body);
     if (strcmp(row, "past-atexit-exit") == 0) return past_ends(past_atexit_exit_body);
     if (strcmp(row, "full") == 0) return full_row();
@@ -2405,9 +2580,9 @@ int signal_rows(int argc, char **argv) {
         "worker-chld", "cancel", "polled", "timer-sigwait", "timer-handler", "timer-signalfd", "itimer",
         "kill", "sigqueue", "pthread-kill", "nanosleep", "raise-self", "raise-other", "fork", "exec",
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
-        "held-fork", "held-later", "held-later-usr1", "held-end", "held-block", "held-exec", "held-ignored",
+        "held-fork", "held-later", "held-later-usr1", "held-end", "held-past", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
-        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie",
+        "held-exec-self", "held-exec-failed", "held-exec-both", "held-two", "forged", "held-again", "held-zombie",
         "held-kept", "held-kept-anew", "held-aio",
         "past-detached", "past-joinable", "past-last", "past-fork", "past-routed", "past-router",
         "past-leaving",
@@ -2418,6 +2593,9 @@ int signal_rows(int argc, char **argv) {
         "past-dead-reader",
         "past-dup-handler",
         "past-dup-exit",
+        "past-jump-open",
+        "past-jump-number",
+        "past-jump-end",
         "past-atexit-end",
         "past-atexit-exit",
         "handler-jump",

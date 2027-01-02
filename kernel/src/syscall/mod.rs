@@ -242,6 +242,67 @@ pub fn dispatch(thread: NonNull<Thread>, number: u16) {
     record_call(number);
 }
 
+/// The planted hang of `hold-cpu-probe` (stafeto#1905): the CPU stays in the kernel with
+/// interrupts masked and takes no timer interrupt and no SGI.
+#[cfg(feature = "hold-cpu-probe")]
+fn hold_cpu() -> ! {
+    let cpu = crate::arch::cpu::this().index();
+    kprintln!("stafeto: probe: CPU {cpu} is held with interrupts masked");
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// The CPUs that are to hang at their next `SGI_ALIVE`, one bit for a CPU.
+#[cfg(feature = "hold-cpu-probe")]
+static HOLD_ALSO: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The hang the command line picked (`BootInfo::probe_hold`).
+#[cfg(feature = "hold-cpu-probe")]
+static BOOT_HOLD: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+#[cfg(feature = "hold-cpu-probe")]
+pub fn probe_hold_from_boot(how: u8) {
+    BOOT_HOLD.store(how, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The hang of the call: 0 of this CPU alone, 1 with `OBJ` taken, 2 of CPU 2 as well, 3 of
+/// this CPU with a reset call that never returns. A call with 0 takes the hang of the command
+/// line, so that one image serves every run on a board.
+#[cfg(feature = "hold-cpu-probe")]
+fn probe_hold(how: u64) -> ! {
+    use core::sync::atomic::Ordering;
+    let how = match how {
+        0 => u64::from(BOOT_HOLD.load(Ordering::Relaxed)),
+        named => named,
+    };
+    match how {
+        1 => {
+            let _section = crate::obj::lock();
+            kprintln!("stafeto: probe: OBJ is taken and stays");
+            hold_cpu()
+        }
+        2 => {
+            HOLD_ALSO.store(1 << 2, Ordering::Release);
+            crate::arch::gic::send_sgi(2, kcore::gic::SGI_ALIVE);
+            hold_cpu()
+        }
+        3 => {
+            crate::psci::stick();
+            hold_cpu()
+        }
+        _ => hold_cpu(),
+    }
+}
+
+#[cfg(feature = "hold-cpu-probe")]
+pub fn held_if_asked() {
+    let me = crate::arch::cpu::this().index();
+    if HOLD_ALSO.load(core::sync::atomic::Ordering::Acquire) & 1 << me != 0 {
+        hold_cpu();
+    }
+}
+
 fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
     if crate::testpoint::test_call(thread, number) {
         return;
@@ -302,7 +363,13 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::ThreadUpcallControl) => return thread_upcall_control(thread, &args),
         Some(Call::ThreadUpcallRequest) => objects(|| thread_upcall_request(thread, &args)),
         Some(Call::ThreadUpcallReturn) => return thread_upcall_return(thread),
-        Some(Call::Yield) => yield_now(),
+        Some(Call::Yield) => {
+            #[cfg(feature = "hold-cpu-probe")]
+            if args[0] == 0x686f_6c64 {
+                probe_hold(args[1]);
+            }
+            yield_now()
+        }
         Some(Call::DeviceWindowCreate) => objects(|| device_window_create(thread, &args)),
         Some(Call::IrqBind) => irq_bind(thread, &args),
         Some(Call::MsiCreate) => msi_create(thread, &args),
@@ -312,7 +379,11 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::ThreadBindBudget) => objects(|| thread_bind_budget(thread, &args)),
         Some(Call::IrqAck) => irq_ack(thread, &args),
         Some(Call::ClockNow) => clock_now(),
-        Some(Call::Watchdog) => objects(|| watchdog(thread, &args)),
+        Some(Call::Watchdog) => {
+            let armed = objects(|| watchdog(thread, &args));
+            crate::watchdog::after_feed();
+            armed
+        }
         Some(Call::TimerCreate) => {
             // The probe holds the thread here, with no section, until its
             // process ended: the call takes its section after the end.

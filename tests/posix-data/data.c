@@ -721,6 +721,7 @@ static void run_check(const char *name, int (*check)(void)) {
 
 /* ---- the checks of the write role (a volume made writable by the layer's write paths) ---- */
 
+#include <pthread.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -973,6 +974,68 @@ static int fsync_returns(void) {
     int sync_fd = open("/data/w-sync", O_WRONLY | O_SYNC);
     DATA_CHECK(sync_fd >= 0 && write(sync_fd, "x", 1) == 1 && close(sync_fd) == 0);
     DATA_CHECK(unlink("/data/w-sync") == 0);
+    return 0;
+}
+
+static volatile sig_atomic_t cut_signals;
+static volatile int cut_stop;
+static void on_cut_signal(int sig) {
+    (void)sig;
+    cut_signals++;
+}
+static void *cut_kicker(void *arg) {
+    pthread_t target = *(pthread_t *)arg;
+    while (!cut_stop) {
+        pause_ms(5);
+        if (!cut_stop) pthread_kill(target, SIGUSR1);
+    }
+    return NULL;
+}
+
+/* Large writes with O_SYNC and O_APPEND under a caught signal without SA_RESTART: each call
+ * answers the bytes it added to the file, or EINTR with none added. The layer sends an
+ * interrupted part again, so the row proves the bytes; the path of a call that a signal cuts is
+ * covered by the host tests of the layer (posix-fs). */
+static int sync_writes_under_signals(void) {
+    enum { SIZE = 128 * 1024, CALLS = 12 };
+    static unsigned char out[SIZE], back[SIZE];
+    make_pattern(out, 0, SIZE, 9);
+    int fd = open("/data/w-cut", O_RDWR | O_CREAT | O_EXCL | O_SYNC | O_APPEND, 0644);
+    DATA_CHECK(fd >= 0);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_cut_signal;
+    sigemptyset(&sa.sa_mask);
+    DATA_CHECK(sigaction(SIGUSR1, &sa, NULL) == 0);
+    pthread_t me = pthread_self(), kicker_thread;
+    cut_stop = 0;
+    cut_signals = 0;
+    DATA_CHECK(pthread_create(&kicker_thread, NULL, cut_kicker, &me) == 0);
+    int wrong = 0, cut = 0;
+    for (int i = 0; i < CALLS; i++) {
+        struct stat before, after;
+        if (ftruncate(fd, 0) != 0 && errno != EINTR) wrong++;
+        if (fstat(fd, &before) != 0) wrong++;
+        errno = 0;
+        ssize_t n = write(fd, out, SIZE);
+        int failed = errno;
+        if (fstat(fd, &after) != 0) wrong++;
+        if (n < SIZE) cut++;
+        if (n < 0) {
+            if (failed != EINTR || after.st_size != before.st_size) wrong++;
+        } else if (after.st_size - before.st_size != n ||
+                   pread(fd, back, n, before.st_size) != n || memcmp(back, out, n) != 0) {
+            wrong++;
+        }
+    }
+    cut_stop = 1;
+    DATA_CHECK(pthread_join(kicker_thread, NULL) == 0);
+    sa.sa_handler = SIG_DFL;
+    DATA_CHECK(sigaction(SIGUSR1, &sa, NULL) == 0);
+    printf("posix-data: %d signals during %d synced writes, %d of them cut\n", (int)cut_signals,
+           CALLS, cut);
+    DATA_CHECK(wrong == 0 && cut_signals > 0);
+    DATA_CHECK(close(fd) == 0 && unlink("/data/w-cut") == 0);
     return 0;
 }
 
@@ -1664,12 +1727,14 @@ static int access_w_utimensat_and_o_excl(void) {
 
 /* Renames between paths that the service walks in steps (more than 32 names) and short ones
  * (#1892). The first rename walks two deep paths below /dw/w, the second ends at a short path
- * whose third name is a file, and the last one ends at a short path below /dw/w again: its third
- * name is a directory, whatever a table of the service held at that depth before. */
+ * whose parent is the root, and the third one ends at a path below /dw/w again whose walk
+ * begins below /dw/w: its third name is a directory, whatever a table of the service held at
+ * that depth before. */
 static int rename_deep_and_short(void) {
     char deep[160] = "/data/dw/w/t", one[170], two[170];
     DATA_CHECK(mkdir("/data/dw", 0755) == 0 && mkdir("/data/dw/w", 0755) == 0);
-    DATA_CHECK(mkdir("/data/dw/w/v", 0755) == 0 && mkdir("/data/dr", 0755) == 0);
+    DATA_CHECK(mkdir("/data/dw/w/v", 0755) == 0);
+    DATA_CHECK(mkdir("/data/dw/w/v/u", 0755) == 0 && mkdir("/data/dw/w/v/u/s", 0755) == 0);
     DATA_CHECK(mkdir(deep, 0755) == 0);
     for (int i = 0; i < 40; i++) {
         strcat(deep, "/a");
@@ -1677,21 +1742,22 @@ static int rename_deep_and_short(void) {
     }
     snprintf(one, sizeof one, "%s/f", deep);
     snprintf(two, sizeof two, "%s/g", deep);
-    int fd = open("/data/dr/file", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    int fd = open("/data/dr-file", O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
     fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
     DATA_CHECK(rename(one, two) == 0);
-    DATA_CHECK(rename(two, "/data/dr/file") == 0);
+    DATA_CHECK(rename(two, "/data/dr-file") == 0);
     fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
-    DATA_CHECK(rename(one, "/data/dw/w/v/f") == 0);
-    DATA_CHECK(rename("/data/dw/w/v/f", one) == 0 && unlink(one) == 0);
+    DATA_CHECK(rename(one, "/data/dw/w/v/u/s/f") == 0);
+    DATA_CHECK(rename("/data/dw/w/v/u/s/f", one) == 0 && unlink(one) == 0);
     for (int i = 0; i < 40; i++) {
         DATA_CHECK(rmdir(deep) == 0);
         deep[strlen(deep) - 2] = 0;
     }
-    DATA_CHECK(rmdir(deep) == 0 && unlink("/data/dr/file") == 0 && rmdir("/data/dr") == 0);
+    DATA_CHECK(rmdir(deep) == 0 && unlink("/data/dr-file") == 0);
+    DATA_CHECK(rmdir("/data/dw/w/v/u/s") == 0 && rmdir("/data/dw/w/v/u") == 0);
     DATA_CHECK(rmdir("/data/dw/w/v") == 0 && rmdir("/data/dw/w") == 0 && rmdir("/data/dw") == 0);
     return 0;
 }
@@ -1709,6 +1775,7 @@ static int write_run(void) {
     run_check("fork shares the write position", fork_shares_the_write_position);
     run_check("ftruncate grows with zeros", ftruncate_grows_with_zeros);
     run_check("fsync returns", fsync_returns);
+    run_check("synced writes under signals", sync_writes_under_signals);
     run_check("unlink while open reads on", unlink_while_open);
     run_check("rename over an open file", rename_over_an_open_file);
     run_check("rename of directories and across", rename_directories_and_across);
@@ -3551,6 +3618,58 @@ static int check_lapse(void) { return lapse_rewrite(0, 2500); }
  * slices. */
 static int check_lapse_tail(void) { return lapse_rewrite(2, LAPSE_BOUND_MS(2)); }
 
+/* A program killed while its request waits for the lease of a stopped writer: the service drops the
+ * request (the line `a waiting read of an ended program dropped`, judged by xtask), and a file that a
+ * killed program was growing stays whole (stafeto#1950). A reader with no answer after 200 ms is
+ * taken to wait for a lease. A slow host can make that wrong in a round, so readers are killed in
+ * several rounds and one line is required of the run. */
+static int check_killed_waiter(void) {
+    unlink("/data/lapse");
+    int fd = open("/data/lapse", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0);
+    pid_t writer = fork();
+    DATA_CHECK(writer >= 0);
+    if (writer == 0) _exit(lapse_writer());
+    int killed = 0;
+    for (int attempts = 0; attempts < 40 && killed < 5; attempts++) {
+        pause_ms(30 + (unsigned)(attempts * 13 % 47));
+        DATA_CHECK(kill(writer, SIGSTOP) == 0);
+        pid_t reader = fork();
+        DATA_CHECK(reader >= 0);
+        if (reader == 0) {
+            char b;
+            _exit(pread(fd, &b, 1, 0) >= 0 ? 0 : 1);
+        }
+        pause_ms(200);
+        int status = 0;
+        pid_t ended = waitpid(reader, &status, WNOHANG);
+        DATA_CHECK(ended == 0 || ended == reader);
+        if (ended == 0) {
+            DATA_CHECK(kill(reader, SIGKILL) == 0 && waitpid(reader, &status, 0) == reader);
+            killed++;
+            pause_ms(100);
+        }
+        DATA_CHECK(kill(writer, SIGCONT) == 0);
+    }
+    DATA_CHECK(killed >= 3);
+    int status = 0;
+    DATA_CHECK(kill(writer, SIGKILL) == 0 && waitpid(writer, &status, 0) == writer);
+    DATA_CHECK(ftruncate(fd, 0) == 0);
+    /* The kill may land before the growth, in the middle of it or after it: the check does not show
+     * which, only that the file is whole in each case. The host test of the dropped jobs covers the
+     * middle (`tests_grow`). */
+    pid_t grower = fork();
+    DATA_CHECK(grower >= 0);
+    if (grower == 0) _exit(ftruncate(fd, (off_t)(4 * MIB)) == 0 ? 0 : 1);
+    pause_ms(20);
+    DATA_CHECK(kill(grower, SIGKILL) == 0 && waitpid(grower, &status, 0) == grower);
+    pause_ms(2000);
+    struct stat st;
+    DATA_CHECK(fstat(fd, &st) == 0 && (st.st_size == 0 || st.st_size == (off_t)(4 * MIB)));
+    DATA_CHECK(close(fd) == 0 && unlink("/data/lapse") == 0);
+    return 0;
+}
+
 /* The vector forms of the lapse: a child calls writev or readv of 16 buffers of 64 KiB (1 MiB)
  * again and again until the count of lapsed calls rises (the lease lapsed while the child was
  * stopped): a writev then comes back short, a readv goes on without the lease and returns all of
@@ -4310,6 +4429,7 @@ static int atomic_run(void) {
     run_check("writev lease lapses after 1 s", check_lapse_writev);
     run_check("readv lease lapses after 1 s", check_lapse_readv);
     run_check("lease lapse waits for its tail", check_lapse_tail);
+    run_check("the request of a killed program is dropped", check_killed_waiter);
     run_check("siglongjmp out of a handler returns the cell", check_jump);
     run_check("thread exit mid-call returns the cell", check_exit);
     run_check("an end by rt mid-call returns the cell", check_end);
@@ -4889,6 +5009,8 @@ static int child_closed(char **argv) {
 /* The program init starts has no code in its map to copy, so it cannot fork (the layer answers
  * ENOSYS); a program the loader starts can. The first role is therefore a launcher: it starts the
  * program from /bin with posix_spawn and passes on how it ended. */
+int cache_fork_run(void);
+
 static int launcher(void) {
     /* The role the image was built for: DATA_POSIX_MODE is "run" (the read checks) or the name of
      * another role; the host may have written one into the image. */
@@ -4920,6 +5042,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "fast-run") == 0) return fast_run();
     if (argc > 1 && strcmp(argv[1], "atomic-run") == 0) return atomic_run();
     if (argc > 1 && strcmp(argv[1], "steps-run") == 0) return steps_run();
+    if (argc > 1 && strcmp(argv[1], "cache-fork-run") == 0) return cache_fork_run();
     if (argc > 1 && strcmp(argv[1], "window-child") == 0) return window_child();
     if (argc > 1 && strcmp(argv[1], "restart-run") == 0) return restart_run();
     if (argc > 1 && strcmp(argv[1], "crash-run") == 0) return crash_run();

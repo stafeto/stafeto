@@ -556,8 +556,10 @@ static int t_c_overrun(void) {
     if (timer_settime(t, 0, &its, NULL)) return 2;
     t_nap(90);
     siginfo_t info;
-    if (t_take(SIGUSR1, &info, 1000) != SIGUSR1) return 3;
+    /* Before the call: the service takes the signal during it, and a host that holds the
+     * probe on the way back lets the next expirations come before the probe reads a clock. */
     long long taken = t_now(CLOCK_MONOTONIC);
+    if (t_take(SIGUSR1, &info, 1000) != SIGUSR1) return 3;
     /* About 17 expirations met one waiting signal. */
     int first = timer_getoverrun(t);
     if (first < 8) return 10 + first % 80;

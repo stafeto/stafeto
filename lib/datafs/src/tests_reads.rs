@@ -1034,9 +1034,10 @@ fn widen(rig: &mut Rig, path: &str, n: usize, len: usize) {
 }
 
 /// Runs the request of an ordinary client as the worker does, from a cold cache, with the request
-/// `between` of another client after each turn that ends in `More`: the count of those turns, the
+/// `between` of another client after each turn that ends in `More` (after turn `only` alone, when
+/// that is not 0): the count of those turns, the
 /// most reads of a turn of this job and the reads the walk made in the turn that carried it out.
-fn walk_out(rig: &mut Rig, request: &[u8], between: &[u8]) -> (usize, u64, u64) {
+fn walk_out(rig: &mut Rig, request: &[u8], between: &[u8], only: usize) -> (usize, u64, u64) {
     rig.fs.unmount().unwrap();
     rig.fs.mount().unwrap();
     rig.call(ROOT, p::statfs).unwrap();
@@ -1055,7 +1056,7 @@ fn walk_out(rig: &mut Rig, request: &[u8], between: &[u8]) -> (usize, u64, u64) 
         worst = worst.max(walked);
         turns += 1;
         assert!(turns < 200, "the walk does not end: {worst} reads a turn");
-        if !between.is_empty() {
+        if !between.is_empty() && (only == 0 || turns == only) {
             rig.server.handle(&mut rig.fs, ROOT, 0, between);
         }
     }
@@ -1083,7 +1084,7 @@ fn a_walk_through_a_directory_wider_than_the_cache_ends() {
     // Another client looks through the wide directory between the turns, which takes the cache.
     let other = request(|w| p::path_call(p::Method::Stat, b"/w/nothing", w));
     for between in [&b""[..], &other] {
-        let (_, worst, walked) = walk_out(&mut rig, &req, between);
+        let (_, worst, walked) = walk_out(&mut rig, &req, between, 0);
         assert!(
             worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
             "a turn of {worst} reads"
@@ -1110,7 +1111,7 @@ fn a_short_path_through_wide_directories_is_walked_in_steps() {
         rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
     }
     let req = request(|w| p::path_call(p::Method::Stat, path.as_bytes(), w));
-    let (turns, worst, walked) = walk_out(&mut rig, &req, b"");
+    let (turns, worst, walked) = walk_out(&mut rig, &req, b"", 0);
     assert!(
         turns >= 3 && worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
         "{turns} steps, the worst of {worst} reads"
@@ -1119,6 +1120,22 @@ fn a_short_path_through_wide_directories_is_walked_in_steps() {
         walked <= u64::from(TURN_READS),
         "the job ran in the turn of its walk: {walked} reads of the walk"
     );
+    // The mode of the top directory changes before the turn of the job: what the walk knew below
+    // it is walked again, in turns.
+    let change = request(|w| p::chmod(b"/z", 0o711, w));
+    let (_, worst, _) = walk_out(&mut rig, &req, &change, turns);
+    assert!(
+        worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
+        "a turn of {worst} reads after a change"
+    );
+    // A change of the directory the walk ends at cuts the chain there alone.
+    let change = request(|w| p::chmod(b"/z/z/z/z/z", 0o711, w));
+    walk_out(&mut rig, &req, &change, turns);
+    assert_eq!(
+        rig.server.test_walks_again(),
+        1,
+        "the walk of a changed target was not made again"
+    );
 }
 
 /// A job of a client with the mark of a service (`layerd` opens the files of every program) is
@@ -1126,10 +1143,57 @@ fn a_short_path_through_wide_directories_is_walked_in_steps() {
 #[test]
 fn a_job_of_a_service_waits_for_the_chains_with_a_short_path() {
     let rig = Rig::new();
-    let short = request(|w| p::path_call(p::Method::Stat, b"/a/b/c", w));
-    let top = request(|w| p::path_call(p::Method::Stat, b"/a/b", w));
+    let short = request(|w| p::path_call(p::Method::Stat, b"/a/b", w));
+    let top = request(|w| p::path_call(p::Method::Stat, b"/a", w));
     for owner in [p::SERVICE | 7, OWNER] {
         assert!(rig.server.is_deep(owner, &short), "{owner:#x}");
         assert!(!rig.server.is_deep(owner, &top), "{owner:#x}");
     }
 }
+
+/// Walks a rename of an ordinary client to its end, empties the cache and runs it: the reads of
+/// the turn of the job, as after other jobs took the cache.
+fn job_reads(rig: &mut Rig, job: &[u8]) -> u64 {
+    rig.fs.set_cache(true);
+    let mut turns = 0;
+    while rig.server.prewalk(&mut rig.fs, ROOT, job, JOB) == Prewalk::More {
+        turns += 1;
+        assert!(turns < 200, "the walk does not end");
+    }
+    rig.fs.set_cache(true);
+    let before = rig.fs.device().reads;
+    let reply = rig.server.handle(&mut rig.fs, ROOT, 0, job);
+    assert!(p::reply(reply.as_bytes()).is_ok());
+    rig.server.prewalk_end(JOB);
+    rig.fs.device().reads - before
+}
+
+/// Two wide directories with a small one in each: a job whose walk found its parent does not look
+/// through the directory above it again (stafeto#1894). The rename is between the wide
+/// directories, whose looks the job has to make.
+#[test]
+fn a_job_begins_at_the_parent_its_walk_found() {
+    let mut rig = Rig::on(crate::mem::MemDevice::new(SECTORS_1023_MIB));
+    rig.server.set_dirs_max(1_000_000);
+    rig.server.set_pairs_max(1_000_000);
+    for wide in ["/u", "/v"] {
+        rig.mkdir(ROOT, wide.as_bytes(), 0o755).unwrap();
+        widen(&mut rig, wide, 320, 255);
+        let below = std::format!("{wide}/z");
+        rig.mkdir(ROOT, below.as_bytes(), 0o755).unwrap();
+    }
+    rig.put(ROOT, b"/u/z/f", 0o644, b"");
+    rig.put(ROOT, b"/u/f", 0o644, b"");
+    let stat = request(|w| p::path_call(p::Method::Stat, b"/u/z/f", w));
+    let below = job_reads(&mut rig, &stat);
+    let rename = request(|w| p::rename(b"/u/f", b"/v/g", w));
+    let wide = job_reads(&mut rig, &rename);
+    std::println!("P | stat below a small parent: {below} | rename between wide parents: {wide}");
+    assert!(
+        below <= PARENT_JOB_READS,
+        "the job looked through a grandparent: {below} reads"
+    );
+}
+
+/// The reads of a stat in a small directory whose record the walk kept, and room.
+const PARENT_JOB_READS: u64 = 64;

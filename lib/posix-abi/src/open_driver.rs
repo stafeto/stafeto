@@ -4,6 +4,7 @@
 //! Resident Open ownership precedes every request; final handoff has a bounded defer.
 
 use crate::constants::*;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use posix_fs::open::{
     Abandoned, Claim, ClaimToken, FinalizeRecovery, FinalizeResult, OpenPhase, OpenToken,
     OwnerToken, Phase, Recovery, WaitValue,
@@ -34,9 +35,9 @@ fn pipe_protocol(error: Status) -> i32 {
 /// service it calls. A signal waits for at most three such calls in a grant
 /// pass (the grant and two attaches) and four in the cleanup (payer witness,
 /// cancel, ack and close). The rendezvous wait for the peer is never masked.
-struct Masked(bool);
+pub(crate) struct Masked(bool);
 impl Masked {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         Self(rt::upcall::mask().unwrap_or(true))
     }
 }
@@ -76,6 +77,20 @@ pub(crate) struct Options {
     pub descriptor_flags: DescriptorFlags,
 }
 
+/// The frame of the `open` that took the place of each open record, for the jump
+/// that leaves it (`abandon_jumped`): written and read under FILES_LOCK.
+static FRAME_SP: [AtomicU64; posix_fd::JOBS_MAX] =
+    [const { AtomicU64::new(0) }; posix_fd::JOBS_MAX];
+static FRAME_Z: [AtomicU8; posix_fd::JOBS_MAX] = [const { AtomicU8::new(0) }; posix_fd::JOBS_MAX];
+/// A jump left a record that is still to be paid.
+static JUMPED: AtomicBool = AtomicBool::new(false);
+
+/// The place of `token` in the frame tables: the slots of the opens follow one
+/// another, `JOBS_MAX` of them.
+fn frame_place(token: OpenToken) -> usize {
+    token.slot() % posix_fd::JOBS_MAX
+}
+
 /// All closure bodies inspect local state; requests execute after releasing FILES_LOCK.
 pub(crate) fn open(
     transport: Transport,
@@ -91,11 +106,15 @@ pub(crate) fn open(
         descriptor_flags,
     } = options;
     let owner = OwnerToken::new(crate::relibc::open_owner()?).map_err(|_| EIO)?;
+    let _in_flight = crate::relibc::OpenInFlight::enter();
     // The record stands for one job of the session: a place of the table of
     // sixteen is taken first, and waited for when none is free.
     let here = crate::change::frame();
     let (token, mut claim) = crate::change::take_place(owner, here, |files| {
-        files.begin_open_record(owner, flags & 3, descriptor_flags)
+        let taken = files.begin_open_record(owner, flags & 3, descriptor_flags)?;
+        FRAME_SP[frame_place(taken.0)].store(here.sp, Ordering::Relaxed);
+        FRAME_Z[frame_place(taken.0)].store(here.z, Ordering::Relaxed);
+        Ok(taken)
     })?;
     let mut recovery = Recovery::starting(flags & 3, descriptor_flags).map_err(crate::error)?;
     recovery.fifo_flags = (if nonblock { proto_pipe::NONBLOCK } else { 0 }
@@ -286,10 +305,17 @@ fn save(claim: ClaimToken, recovery: Recovery) -> Result<(), i32> {
     })
 }
 
+/// How often an ending thread asks for the lock of the files, and its pause in
+/// between.
+const END_TRIES: usize = 20;
+const END_PAUSE_NS: i64 = 100_000;
+
 /// The thread `owner`, the caller, ends: it pays the cancel of its opens while
 /// it still has its owner, so no writer meets a reader of a FIFO that is gone
-/// and no handler of `exit(0)` meets a number this thread reserved. What it
-/// cannot pay here stays for the collector.
+/// and no handler of `exit(0)` meets a number this thread reserved. The lock of
+/// the files is tried `END_TRIES` times: the thread may end where it must not
+/// wait for it. A record that stays after that waits for the collector, and
+/// until then a writer can pair with its reader.
 pub(crate) fn end_own(owner: u64) {
     // The deliberate break `break-end-leaves-opens`: the records wait for the collector.
     if cfg!(feature = "break-end-leaves-opens") {
@@ -298,26 +324,153 @@ pub(crate) fn end_own(owner: u64) {
     let Ok(token_owner) = OwnerToken::new(owner) else {
         return;
     };
-    let mine = crate::shared::try_with_files(|files| {
+    // A thread that leaves with its entries deferred and a request for an entry
+    // pending would have every pause and send interrupted at once: the entries
+    // are masked around the tries, as in the return of held signals.
+    let was_masked = rt::upcall::mask().unwrap_or(true);
+    end_own_tries(owner, token_owner);
+    if !was_masked {
+        // SAFETY: the entries were open when the call began; with a deferral
+        // held a pending request enters when it ends.
+        let _ = unsafe { rt::upcall::enable() };
+    }
+}
+
+fn end_own_tries(owner: u64, token_owner: OwnerToken) {
+    // The records of the thread, known once they lost their owner.
+    let mut detached = None;
+    for _ in 0..END_TRIES {
+        if detached.is_none() {
+            let mine = crate::shared::try_with_files(|files| {
+                let mut tokens = [None; posix_fd::JOBS_MAX];
+                let mine = files.open_tokens().filter(|&token| {
+                    files
+                        .open_snapshot(token)
+                        // A record with no owner is the one a jump left, or
+                        // one that any thread may pay.
+                        .is_ok_and(|snapshot| {
+                            snapshot.owner == Some(token_owner)
+                                // The deliberate break `break-end-skips-jumped`.
+                                || snapshot.owner.is_none()
+                                    && !cfg!(feature = "break-end-skips-jumped")
+                        })
+                });
+                for (place, token) in tokens.iter_mut().zip(mine) {
+                    *place = Some(token);
+                }
+                Ok((tokens, files.transport()))
+            });
+            if let Ok((tokens, transport)) = mine {
+                if tokens.iter().all(Option::is_none) {
+                    return;
+                }
+                if detach(owner) {
+                    detached = Some((tokens, transport));
+                }
+            }
+        }
+        if let Some((tokens, transport)) = detached {
+            for token in tokens.into_iter().flatten() {
+                cancel_pending(transport, token);
+            }
+            let paid = crate::shared::try_with_files(|files| {
+                Ok(tokens
+                    .into_iter()
+                    .flatten()
+                    .all(|token| files.open_snapshot(token).is_err()))
+            });
+            if paid == Ok(true) {
+                return;
+            }
+        }
+        let _ = crate::threads::sleep::pause(END_PAUSE_NS);
+    }
+}
+
+/// The record loses its owner; what it owes stays in it for whoever pays.
+fn abandon(
+    files: &mut posix_fs::PosixFs,
+    token: OpenToken,
+    recovery: Option<Recovery>,
+    entry: Option<posix_fs::open::EntryToken>,
+) {
+    // Exact key cleanup remains available if the entry has already disappeared.
+    let recovery =
+        recovery.unwrap_or_else(|| files.published_open_recovery(entry).unwrap_or_default());
+    let _ = files.abandon_open_record(token, recovery);
+}
+
+/// A long jump of the thread `owner` to `target` (under FILES_LOCK): the records
+/// of the opens whose frames the jump leaves lose their owner. The next
+/// operation that takes a place pays them (`pay_abandoned`), or the end of a
+/// thread that jumped (`end_own`). As for the records of descriptor changes, the
+/// frames of two ordinary stacks of the program's own are compared by their
+/// addresses alone.
+pub(crate) fn abandon_jumped(
+    files: &mut posix_fs::PosixFs,
+    owner: OwnerToken,
+    target: entries::Frame,
+) {
+    // The deliberate break `break-jump-keeps-opens`: the record keeps its owner.
+    if cfg!(feature = "break-jump-keeps-opens") {
+        return;
+    }
+    let mut tokens = [None; posix_fd::JOBS_MAX];
+    for (place, token) in tokens.iter_mut().zip(files.open_tokens()) {
+        *place = Some(token);
+    }
+    for token in tokens.into_iter().flatten() {
+        let Ok(snapshot) = files.open_snapshot(token) else {
+            continue;
+        };
+        let frame = entries::Frame {
+            z: FRAME_Z[frame_place(token)].load(Ordering::Relaxed),
+            sp: FRAME_SP[frame_place(token)].load(Ordering::Relaxed),
+        };
+        if snapshot.owner == Some(owner) && entries::nested(frame, target) {
+            abandon(files, token, snapshot.recovery, snapshot.entry);
+            JUMPED.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// After a jump left a record, pays the cancel of every record that no
+/// operation owns: the numbers they hold are free when this returns.
+pub(crate) fn pay_abandoned() {
+    if !JUMPED.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let pending = crate::shared::try_with_files(|files| {
         let mut tokens = [None; posix_fd::JOBS_MAX];
-        let mine = files.open_tokens().filter(|&token| {
+        let abandoned = files.open_tokens().filter(|&token| {
             files
                 .open_snapshot(token)
-                .is_ok_and(|snapshot| snapshot.owner == Some(token_owner))
+                .is_ok_and(|snapshot| snapshot.owner.is_none())
         });
-        for (place, token) in tokens.iter_mut().zip(mine) {
+        for (place, token) in tokens.iter_mut().zip(abandoned) {
             *place = Some(token);
         }
         Ok((tokens, files.transport()))
     });
-    let Ok((tokens, transport)) = mine else {
-        return;
-    };
-    if tokens.iter().all(Option::is_none) || !detach(owner) {
-        return;
-    }
-    for token in tokens.into_iter().flatten() {
-        cancel_pending(transport, token);
+    match pending {
+        Ok((tokens, transport)) => {
+            for token in tokens.into_iter().flatten() {
+                cancel_pending(transport, token);
+            }
+            // A record that another thread is paying, or that could not be
+            // paid now, is asked for again.
+            let paid = crate::shared::try_with_files(|files| {
+                Ok(tokens
+                    .into_iter()
+                    .flatten()
+                    .all(|token| files.open_snapshot(token).is_err()))
+            });
+            if paid != Ok(true) {
+                JUMPED.store(true, Ordering::Relaxed);
+            }
+        }
+        // The next operation that takes a place asks again.
+        Err(_) => JUMPED.store(true, Ordering::Relaxed),
     }
 }
 
@@ -335,18 +488,9 @@ pub(crate) fn detach(owner: u64) -> bool {
             let Ok(snapshot) = files.open_snapshot(token) else {
                 continue;
             };
-            if snapshot.owner != Some(owner) {
-                continue;
+            if snapshot.owner == Some(owner) {
+                abandon(files, token, snapshot.recovery, snapshot.entry);
             }
-            let recovery = if let Some(recovery) = snapshot.recovery {
-                recovery
-            } else {
-                // Exact key cleanup remains available if the entry has already disappeared.
-                files
-                    .published_open_recovery(snapshot.entry)
-                    .unwrap_or_default()
-            };
-            let _ = files.abandon_open_record(token, recovery);
         }
         while let Some(outcome) = files.detach_open_helper(owner) {
             match outcome {
@@ -501,8 +645,8 @@ pub(crate) fn wait_pending(token: OpenToken) -> Result<(), i32> {
     };
     if let Some(owner) = snapshot.owner {
         // The open of the calling thread itself cannot go on while it waits: a
-        // handler inside it, a jump out of it. The number is busy, as it is for
-        // another system's `dup2` onto a number that an open reserved.
+        // handler inside it, a jump out of it. EBUSY here tells the caller so; it
+        // answers by the part the number plays in its call.
         // The deliberate break `break-own-open-waited`: it waits.
         if !cfg!(feature = "break-own-open-waited")
             && snapshot.phase != OpenPhase::Canceling

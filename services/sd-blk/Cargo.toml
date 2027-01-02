@@ -21,6 +21,15 @@ bench = false
 # the probe catches.
 [features]
 crash = []
+# A service that cannot write the card: it serves the partition of this system for reading.
+read-only = ["sdhci/read-only"]
+# The reading service serves the whole card. The image of `cargo xtask pi5 --sd-read` alone
+# sets it: a client of it reads every partition of the card.
+whole-card = ["read-only", "sd-window/whole-card"]
+# The driver prints what a start left (`sdhci/diagnose`).
+diagnose = ["sdhci/diagnose"]
+# A read is placed one sector past where it was asked.
+break-sd-blk-read-shift = []
 # A range past the partition is placed on the card (with the window's own check off).
 break-sd-blk-range = ["sd-window/break-sd-window"]
 # A write is answered when it is taken and never reaches the card.

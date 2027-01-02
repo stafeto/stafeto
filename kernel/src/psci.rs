@@ -72,6 +72,29 @@ pub fn system_off() -> ! {
     }
 }
 
+/// Set by the probe of a board whose command line asks for a reset call that sticks.
+#[cfg(feature = "hold-cpu-probe")]
+static STUCK: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "hold-cpu-probe")]
+pub fn stick() {
+    STUCK.store(true, Ordering::Relaxed);
+}
+
+/// The planted fault `break-psci-reset-hangs`, and the same asked at run time
+/// (`stick`): the call that resets never comes back.
+fn stuck_call() {
+    #[cfg(feature = "hold-cpu-probe")]
+    let asked = STUCK.load(Ordering::Relaxed);
+    #[cfg(not(feature = "hold-cpu-probe"))]
+    let asked = false;
+    if cfg!(feature = "break-psci-reset-hangs") || asked {
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+}
+
 /// Resets the machine through PSCI SYSTEM_RESET once the console's
 /// transmitter is idle, up to 10 ms. When no conduit is known the CPU
 /// parks (system_off). A call that returns (SYSTEM_RESET returns only with an error)
@@ -81,6 +104,7 @@ pub fn system_off() -> ! {
 /// parked CPU.
 pub fn system_reset() -> ! {
     crate::console::drain();
+    stuck_call();
     let mut status = SYSTEM_RESET;
     // SAFETY: SYSTEM_RESET does not return when it succeeds; the SMC calling
     // convention clobbers x0-x17, which clobber_abi("C") covers.
@@ -109,6 +133,7 @@ pub fn system_reset() -> ! {
 /// last step, for a machine whose report stuck. A call that returns parks
 /// the CPU.
 pub fn reset_quietly() -> ! {
+    stuck_call();
     // SAFETY: as in `system_reset`.
     unsafe {
         match CONDUIT.load(Ordering::Relaxed) {
