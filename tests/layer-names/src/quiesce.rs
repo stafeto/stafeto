@@ -55,7 +55,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// The raw handle of the session of each writer, and the writers that run.
 static SESSIONS: [AtomicU64; SESSION_COUNT] = [const { AtomicU64::new(0) }; SESSION_COUNT];
 
-fn now_ns() -> u64 {
+pub fn now_ns() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
 }
 
