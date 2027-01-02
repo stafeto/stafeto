@@ -1911,12 +1911,15 @@ pub fn feed(args: &[String]) -> Result<(), String> {
         run.expect("# ", BOOT_TIMEOUT)?;
         run.send("while :; do :; done &")?;
         run.send("while :; do :; done &")?;
+        // The power service asks for a reset when ten looks in a row have found the file service
+        // gone, some 13 s after its end: the wait stops short of that, so that no second boot is
+        // needed, and an image that arms the watchdog runs with `-no-reboot`.
         run.expect_line(
-            "a feed after 44 s of the boot",
+            "a feed after 41 s of the boot",
             |l| {
                 fed_times(&[l.to_string()])
                     .first()
-                    .is_some_and(|&t| t >= 44_000)
+                    .is_some_and(|&t| t >= 41_000)
             },
             std::time::Duration::from_secs(150),
         )
