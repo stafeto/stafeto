@@ -291,6 +291,10 @@ The data service bounds the device reads of each step of its loop (`lib/datafs/s
 
 When the last commit fails with `LFS_ERR_NOSPC` in a parent of several metadata pairs, the pair of the new directory is on the list already, as with `lfs_mkdir` of the release. The count of orphans is 0 in memory then and 1 on the disk, so the next commit that succeeds clears the mark on the disk and `lfs_fs_deorphan` returns at once: the pair (2 blocks) stays until a later repair finds the mark set, and the count of pairs of the service does not hold it meanwhile (stafeto#1958).
 
+## A file and its attribute in one commit
+
+`lfs_file_opencfg_attr(lfs, file, path, flags, config, created)` is `lfs_file_opencfg`, and when the open creates the file, the attribute `created` goes in the commit that creates the name, so a power cut leaves the name with the attribute or no name. `lfs_file_opencfg_` takes it as a last argument, and `lfs_file_open` and `lfs_file_opencfg` pass none. The attribute stays out of `config->attrs` on purpose: every sync of the open file writes those, and an old record would then replace a newer one. The tag stands after `CREATE` in the commit, as for a directory. A size over `attr_max` is `LFS_ERR_NOSPC` before the commit, and a commit that finds no room with an attribute stays `LFS_ERR_NOSPC` (without one, the release turns it into `LFS_ERR_NAMETOOLONG`). Nothing changes on the disk.
+
 ## A known defect of the release that the service works around
 
 With `inline_max = -1` (no inlined files) littlefs 2.11.3, with or without this change, loses a write at the start or in the middle of an existing inline file (a file that an earlier configuration kept inside the pair of its directory): moving the file out (`lfs_file_outline`, `lfs_file_relocate`) copies only the bytes before the write position, flushing the rest then fails, and the close answers `LFS_ERR_CORRUPT`; the write is lost and the old bytes stay. Appending, `O_TRUNC` and truncating down work. The service moves every inline file out before a write can meet this: open for writing, seek to the end and write no byte (one commit, the whole file moves), by the conversion job after the mount and, for a file the job has not reached, at the first open of the path for writing or truncation. The test that reproduces the defect is `without_the_move_out_a_write_in_the_middle_of_an_old_inline_file_is_lost` in `lib/datafs/src/tests_perm.rs`: it fails when a release stops losing the write, and then the move-out can go. The release's own message about it is not sent yet.
@@ -308,8 +312,8 @@ f2fbde533670560434bd9f5a547174cc7c5a4670a02c47b4bd85180dced8b2ec  lfs_util.c
 0cb4ff1daf5fdc1359c6a6ee3116092f08fc100c9d58b1b77ab17bfd801f856d  LICENSE.md
 6dd74dfc58ac93589f8e002bb73c0830a59206912cfe8c951c07eb2bd5fccad0  SPEC.md
 2a8b3459d74b9fa8bdd947738522c46331739405b1fc3d70f057f636a1dea768  DESIGN.md
-fe91fae5ac4844370b020c5f634271622f258d3ff39ebd908a80cd814fc7c7a7  lfs.c (with the change)
-5396dde89d606209255432e059f300a329eb84566a63b154d29e40351b04143f  lfs.h (with the change)
+cebab0ffaec7d92ce5d0178cc1711df3ef38dcb6388dd8f04dfe624125643765  lfs.c (with the change)
+8a33197b16b0ff20e2b288e6345cfa5953cc4282edf05ff3a0a59fd62e5c84d4  lfs.h (with the change)
 ```
 
 `tools/check-littlefs.py` (run by `cargo xtask ci` as "littlefs sources") fails when a file of the

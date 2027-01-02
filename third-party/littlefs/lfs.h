@@ -837,6 +837,19 @@ int lfs_file_opencfg(lfs_t *lfs, lfs_file_t *file,
         const char *path, int flags,
         const struct lfs_file_config *config);
 
+#ifndef LFS_READONLY
+// lfs_file_opencfg, and when the open creates the file, the custom attribute
+// `created` goes in the commit that creates the name, so a power cut leaves
+// the name with the attribute or no name.
+//
+// The attribute is written this once: the open file does not keep it. It is
+// ignored when the file exists. Returns LFS_ERR_NOSPC when it is larger than
+// attr_max or the commit has no room, and any other error of lfs_file_opencfg.
+int lfs_file_opencfg_attr(lfs_t *lfs, lfs_file_t *file,
+        const char *path, int flags,
+        const struct lfs_file_config *config, const struct lfs_attr *created);
+#endif
+
 // Close a file
 //
 // Any pending writes are written out to storage as though

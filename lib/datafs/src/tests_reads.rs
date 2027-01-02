@@ -1029,7 +1029,11 @@ fn widen(rig: &mut Rig, path: &str, n: usize, len: usize) {
             rig.fs.mount().unwrap();
             rig.call(ROOT, p::statfs).unwrap();
         }
-        rig.put(ROOT, format!("{path}/{i:0>len$}").as_bytes(), 0o644, b"");
+        let name = format!("{path}/{i:0>len$}");
+        rig.put(ROOT, name.as_bytes(), 0o644, b"");
+        // A second commit for each entry: the pairs of the directory hold about half as many
+        // names as those of files never changed, so a look through it is at its longest.
+        rig.ok(ROOT, |w| p::chmod(name.as_bytes(), 0o644, w));
     }
 }
 

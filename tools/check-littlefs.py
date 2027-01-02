@@ -37,8 +37,8 @@ UPSTREAM = {
 }
 # The two files the change touches, with the change.
 CHANGED = {
-    "lfs.c": "fe91fae5ac4844370b020c5f634271622f258d3ff39ebd908a80cd814fc7c7a7",
-    "lfs.h": "5396dde89d606209255432e059f300a329eb84566a63b154d29e40351b04143f",
+    "lfs.c": "cebab0ffaec7d92ce5d0178cc1711df3ef38dcb6388dd8f04dfe624125643765",
+    "lfs.h": "8a33197b16b0ff20e2b288e6345cfa5953cc4282edf05ff3a0a59fd62e5c84d4",
 }
 PATCH = "stafeto-changes.patch"
 DOCS = ("README.md", "STAFETO-CHANGES.md")

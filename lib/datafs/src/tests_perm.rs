@@ -3707,3 +3707,19 @@ fn a_mkdir_refused_in_a_parent_of_several_pairs_leaves_no_name() {
         0o755
     );
 }
+
+/// The record a file is made with is written once: a later sync of the open file leaves a newer
+/// mode (stafeto#1894).
+#[test]
+fn a_sync_of_a_new_file_leaves_the_mode_a_chmod_gave_it() {
+    let mut rig = Rig::new();
+    let h = rig.open(ROOT, b"/f", p::WRITE | p::CREATE, 0o644).unwrap();
+    rig.chmod(ROOT, b"/f", 0o600).unwrap();
+    rig.write(ROOT, h, b"bytes").unwrap();
+    rig.close(ROOT, h);
+    let mode = rig.stat(ROOT, b"/f").unwrap().mode & 0o7777;
+    assert_eq!(
+        mode, 0o600,
+        "the sync wrote the record of the creation again"
+    );
+}
