@@ -550,6 +550,14 @@ fn bytes_written_to_the_bus_are_read_back_in_pieces() {
     assert_eq!(m.bus_bytes(0x1800_2000, 4), [1, 2, 3, 4]);
     assert_eq!(m.bus_bytes(start, 200), data);
     assert!(!m.clock_and_power().0);
+    // The clock of 25 MHz, stopped, as the board printed it after a load.
+    assert!(
+        m.log_lines()
+            .iter()
+            .any(|l| l == "sdio: CLOCK after the stop 0x00030403"),
+        "{:?}",
+        m.log_lines()
+    );
 }
 
 #[test]
