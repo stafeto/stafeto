@@ -1020,7 +1020,7 @@ impl Timers {
 
     /// One step's walk at `now`: root's records, then those of the other users
     /// while the pace is open and one of theirs may be due.
-    fn walk(&self, now: Now) -> Pass {
+    pub fn pass(&self, now: Now) -> Pass {
         let mut pass = Pass {
             list: [0; EXPIRY_BUDGET],
             count: 0,
@@ -1049,20 +1049,6 @@ impl Timers {
             if taken < pass.opened[k].due.count {
                 nearer(&mut pass.opened[k].looks.0, now.mono);
             }
-        }
-        pass
-    }
-
-    /// The due places a step takes at `now` and the looks at the rest. A step
-    /// that opens a record of another user closes the pace for PACE_NS, whether
-    /// it takes a timer or finds an early look with nothing due.
-    pub fn pass(&mut self, now: Now) -> Pass {
-        let pass = self.walk(now);
-        if pass.opened[..pass.open_count]
-            .iter()
-            .any(|o| o.class == OTHERS)
-        {
-            self.paced_until = now.mono.saturating_add(PACE_NS);
         }
         pass
     }
@@ -1148,10 +1134,27 @@ impl Timers {
                 nearer(&mut looks[class].0, now.mono);
             }
         }
+        self.close_pace(pass, taken, now);
         if pass.walked_others {
             self.others_next = looks[OTHERS];
         }
         self.joined(looks[ROOT], looks[OTHERS], now)
+    }
+
+    /// The step of `pass` closes the pace for PACE_NS when it is a step of the
+    /// other users: it took a timer of theirs, or it opened a record of theirs
+    /// and found nothing due there, an early look. A step whose budget root's
+    /// signals spent leaves their due timers to the next one (stafeto#1944).
+    fn close_pace(&mut self, pass: &Pass, taken: usize, now: Now) {
+        let opened = &pass.opened[..pass.open_count];
+        let theirs = |o: &Opened| o.class == OTHERS;
+        let took = pass.from[..taken.min(pass.count)]
+            .iter()
+            .any(|&k| theirs(&opened[k]));
+        let due = opened.iter().any(|o| theirs(o) && o.due.count > 0);
+        if took || (!due && opened.iter().any(theirs)) {
+            self.paced_until = now.mono.saturating_add(PACE_NS);
+        }
     }
 
     /// The nearest looks at the armed timers, on the kernel's scale and on the
@@ -2101,6 +2104,22 @@ mod tests {
         assert_eq!(take(&mut t, PACE_NS), Vec::<u8>::new());
         assert_eq!(t.earliest(both(PACE_NS)).0, Some(2 * PACE_NS));
         assert_eq!(take(&mut t, PACE_NS + 1), Vec::<u8>::new());
+    }
+
+    /// A step that spends its budget on a signal of root's timer takes no
+    /// timer of another user though one is due: it is not their step, and the
+    /// next one takes theirs.
+    #[test]
+    fn a_step_that_root_fills_leaves_the_pace_of_the_others_open() {
+        let mut t = mixed();
+        let root = (0..=u8::MAX).find(|&owner| t.is_root(owner)).unwrap();
+        once(&mut t, root, 100);
+        once(&mut t, 1, 100);
+        let mut pass = t.pass(both(200));
+        assert_eq!(pass.count, 2);
+        assert_eq!(t.expire(pass.list[0], both(200)).owner, root);
+        t.nearest_after(&mut pass, 1, both(200));
+        assert_eq!(take(&mut t, 201), vec![1]);
     }
 
     #[test]
