@@ -65,19 +65,22 @@ pub fn track() {
     TRACKING.store(true, Ordering::Release);
 }
 
-/// The calling thread calls a handler: whether it was noted (the caller then calls `leave`).
+/// Calls a handler, noted when the layer notes them. A process that notes none pays one load and a
+/// branch: the noted call stands out of line, so the caller keeps the call of the handler in its own
+/// frame (the rows S5 of rtbench count it).
 #[inline(always)]
-pub(crate) fn enter() -> bool {
-    if !TRACKING.load(Ordering::Relaxed) {
-        return false;
+pub(crate) fn call(handler: impl FnOnce()) {
+    if TRACKING.load(Ordering::Relaxed) {
+        return call_noted(handler);
     }
-    noted();
-    true
+    handler();
 }
 
 #[inline(never)]
-fn noted() {
+fn call_noted(handler: impl FnOnce()) {
     enter_from(crate::change::frame());
+    handler();
+    leave();
 }
 
 /// The calling thread calls a handler from the frame `frame`.
@@ -93,7 +96,7 @@ fn enter_from(frame: Frame) {
 }
 
 /// The handler returned.
-pub(crate) fn leave() {
+fn leave() {
     let _ = row()
         .depth
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));

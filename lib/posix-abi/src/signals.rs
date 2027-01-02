@@ -556,6 +556,7 @@ fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
 }
 
 /// Copy one owned sender under INFO_LOCK before a new assignment can replace it.
+#[inline(never)]
 fn taken(block: &Block, signal: i32) -> SigInfo {
     let slot = &taken_row(block)[signal as usize - 1];
     let from = slot.from.load(Ordering::Acquire);
@@ -2770,6 +2771,22 @@ fn take(block: &Block, held: u64) -> Option<(i32, SigAction, Option<SigInfo>, u6
     }
 }
 
+/// Calls a handler with the entries of the thread open, when this delivery is an entry. Always in
+/// the frame of its caller: the rows S5 of rtbench count this path to the instruction.
+#[inline(always)]
+fn call_handler(entered: bool, handler: impl FnOnce()) {
+    if entered {
+        // SAFETY: the entry of this delivery is masked, and its handler may be interrupted.
+        unsafe { upcall::enable() }.expect("nested signal entry");
+    }
+    marks::mark(4);
+    crate::handlers::call(handler);
+    marks::report();
+    if entered {
+        upcall::mask().expect("signal handler mask restoration");
+    }
+}
+
 /// The place of a handler with `flags` for a delivery with the entry frame
 /// `native` (null for a delivery with no entry). One load for a thread with
 /// no alternate stack.
@@ -3096,21 +3113,13 @@ unsafe fn deliver_signal(
             let place = handler_place(action.flags, native, entered);
             // The calls of the handler are operations of their own (`posix_thread::restart`).
             let depth = posix_thread::restart::suspend(&block.flags);
-            crate::altstack::run(place, || {
-                if entered {
-                    unsafe { upcall::enable() }.expect("nested signal entry");
-                }
-                marks::mark(4);
-                let noted = crate::handlers::enter();
-                unsafe { callback(signal) };
-                if noted {
-                    crate::handlers::leave();
-                }
-                marks::report();
-                if entered {
-                    upcall::mask().expect("signal handler mask restoration");
-                }
-            });
+            let call = || unsafe { callback(signal) };
+            if place == crate::altstack::Place::Plain {
+                // The path of every signal of a thread with no alternate stack, in this frame.
+                call_handler(entered, call);
+            } else {
+                crate::altstack::run(place, || call_handler(entered, call));
+            }
             posix_thread::restart::resume(&block.flags, depth);
             preparation = Some(SignalPreparation::begin(entered));
             block.handled.fetch_add(1, Ordering::SeqCst);
@@ -3222,11 +3231,9 @@ unsafe fn with_context(
             unsafe { upcall::enable() }.expect("nested signal entry");
         }
         marks::mark(4);
-        let noted = crate::handlers::enter();
-        unsafe { callback(signal, &raw mut *info, (&raw mut context).cast()) };
-        if noted {
-            crate::handlers::leave();
-        }
+        crate::handlers::call(|| unsafe {
+            callback(signal, &raw mut *info, (&raw mut context).cast())
+        });
         marks::report();
         if entered {
             upcall::mask().expect("signal handler mask restoration");
