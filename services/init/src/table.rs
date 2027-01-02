@@ -939,7 +939,13 @@ pub fn on_cpus(cpus: u64, up: u64) -> (u64, bool) {
 /// for none, so that the kernel puts it on the CPU of the caller or the
 /// lowest of the mask. An explicit CPU outside the mask is ACCESS_DENIED.
 pub fn first_cpu(log: bool, mask: u64) -> u8 {
-    if log && mask & 0b0010 != 0 { 2 } else { 0 }
+    // The probe of a held CPU (`probe-rp1-cpu1`) keeps the console driver away from CPU 1, which it
+    // holds: the lines of the run have to come out.
+    if log && mask & 0b0010 != 0 && !cfg!(feature = "probe-rp1-cpu1") {
+        2
+    } else {
+        0
+    }
 }
 
 /// The CPU a budget of `record` is made on for an instance with the mask `mask` of CPUs that are

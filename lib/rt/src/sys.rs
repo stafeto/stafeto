@@ -595,6 +595,13 @@ pub fn yield_now() -> Result<(), Error> {
     call::<{ Call::Yield.number() }>(&[]).map(drop)
 }
 
+/// The planted hang of a probe kernel (`hold-cpu-probe`): the caller's CPU is held with
+/// interrupts masked and never comes back. Any other kernel takes it as a `yield`.
+#[cfg(feature = "hold-cpu-probe")]
+pub fn probe_hold_cpu() {
+    let _ = call::<{ Call::Yield.number() }>(&[0x686f_6c64]);
+}
+
 /// object_info(PROCESS_STATE): whether the process lives and, if not,
 /// why it ended; a state of a later kernel comes back as `Unknown`.
 pub fn process_state(process: &Handle<Process>) -> Result<ProcessState, Error> {

@@ -8,6 +8,9 @@ license = "GPL-3.0-or-later"
 description = "The RP1 service of the Raspberry Pi 5: the clocks, the PHY reset pin and the management port of the Ethernet controller (stafeto#1230, step 2)"
 
 [features]
+# A planted hang (stafeto#1905, `cargo xtask cpu-held`): 10 s after its run the service holds
+# its CPU, as a register of the board that never answers would.
+probe-hold-cpu = ["rt/hold-cpu-probe"]
 # Read and print the state, write nothing (the first boot of a step on the board).
 read-only = []
 # Stop after the link came up: no power-down cycle (the image that runs the Ethernet driver

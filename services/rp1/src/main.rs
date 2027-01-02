@@ -185,6 +185,9 @@ fn main(_: u64) -> u64 {
     stay(&s, &channel)
 }
 
+/// When the planted hang of `probe-hold-cpu` begins, from the end of the run.
+const HOLD_NS: u64 = 10_000_000_000;
+
 /// The service after its run: it beats for init until init stops it. A stop ends it at once
 /// (the default of `Service::stop`): after its run it writes no register, and the driver of the
 /// controller uses nothing of it. Work for this service after its start would have to end after
@@ -204,6 +207,11 @@ impl Stay {
             rt::println!("rp1: probe: ending");
             sys::process_exit(PROBE_END);
         }
+        #[cfg(feature = "probe-hold-cpu")]
+        if now - self.began >= HOLD_NS {
+            rt::println!("rp1: probe: holding the CPU");
+            sys::probe_hold_cpu();
+        }
         let follow = cfg!(feature = "probe-rp1-follow");
         if follow {
             let at_work = rp1::in_use(&Board);
@@ -217,6 +225,8 @@ impl Stay {
             now + LOOK_NS
         } else if cfg!(feature = "probe-rp1-cycle") {
             self.began + CYCLE_NS
+        } else if cfg!(feature = "probe-hold-cpu") {
+            self.began + HOLD_NS
         } else {
             return;
         };

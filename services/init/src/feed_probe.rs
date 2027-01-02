@@ -62,6 +62,8 @@ pub fn worker_job() {
         sys::receive(&channel).expect("the probe's channel");
     };
     println!("init: the probe's job begins");
+    #[cfg(feature = "probe-hold-worker")]
+    sys::probe_hold_cpu();
     if cfg!(feature = "wdog-hang-worker") {
         let _ = sys::receive(&channel);
     }

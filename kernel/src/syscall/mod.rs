@@ -242,6 +242,17 @@ pub fn dispatch(thread: NonNull<Thread>, number: u16) {
     record_call(number);
 }
 
+/// The planted hang of `hold-cpu-probe` (stafeto#1905): the CPU stays in the kernel with
+/// interrupts masked, takes no timer interrupt and no SGI, and holds no lock.
+#[cfg(feature = "hold-cpu-probe")]
+fn hold_cpu() -> ! {
+    let cpu = crate::arch::cpu::this().index();
+    kprintln!("stafeto: probe: CPU {cpu} is held with interrupts masked");
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
     if crate::testpoint::test_call(thread, number) {
         return;
@@ -302,7 +313,13 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::ThreadUpcallControl) => return thread_upcall_control(thread, &args),
         Some(Call::ThreadUpcallRequest) => objects(|| thread_upcall_request(thread, &args)),
         Some(Call::ThreadUpcallReturn) => return thread_upcall_return(thread),
-        Some(Call::Yield) => yield_now(),
+        Some(Call::Yield) => {
+            #[cfg(feature = "hold-cpu-probe")]
+            if args[0] == 0x686f_6c64 {
+                hold_cpu();
+            }
+            yield_now()
+        }
         Some(Call::DeviceWindowCreate) => objects(|| device_window_create(thread, &args)),
         Some(Call::IrqBind) => irq_bind(thread, &args),
         Some(Call::MsiCreate) => msi_create(thread, &args),

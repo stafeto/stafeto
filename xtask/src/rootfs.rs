@@ -1083,6 +1083,7 @@ pub fn twin(name: &str) -> &str {
         || crate::pi5::FEED_IMAGES.contains(&name)
         || crate::user_flood::IMAGES.contains(&name)
         || crate::pi5::STOP_IMAGES.contains(&name)
+        || crate::cpu_held::IMAGES.contains(&name)
     {
         return crate::pi5::IMAGE;
     }

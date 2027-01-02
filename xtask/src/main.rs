@@ -87,6 +87,7 @@ mod comp_probe;
 mod console_flood;
 mod console_lines;
 mod core_dump;
+mod cpu_held;
 mod cpus_dialog;
 mod crate_breaks;
 mod ctl_loop;
@@ -2650,6 +2651,7 @@ enum Variant {
     CpuOnRefused,
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
+    HoldCpuProbe,
     /// The reader of the queue of commands steps over a position not yet
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
@@ -3171,7 +3173,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 261] = [
+    const ALL: [Variant; 262] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3197,6 +3199,7 @@ impl Variant {
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
+        Variant::HoldCpuProbe,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
         Variant::TestFpSwitchSkipped,
@@ -3466,6 +3469,7 @@ impl Variant {
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
+            Variant::HoldCpuProbe => Some("hold-cpu-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
             Variant::TestFpSwitchSkipped => Some("ktest,break-fp-switch-skipped"),
@@ -3729,6 +3733,7 @@ impl Variant {
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
+            Variant::HoldCpuProbe => "stafeto-hold-cpu",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
             Variant::TestFpSwitchSkipped => "stafeto-ktest-fp-switch-skipped",
@@ -4820,6 +4825,7 @@ fn main() {
         Some("its-mapped") => its_mapped(),
         Some("lpi-gate") => lpi_gate::run(),
         Some("llq-kernel") => llq_kernel(),
+        Some("cpu-held") => cpu_held::command(&args[1..]),
         Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
             Some("breaks") => watchdog_probe::breaks(),

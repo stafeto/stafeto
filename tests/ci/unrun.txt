@@ -16,6 +16,7 @@ command build-kit
 command checked-lld
 command ci-weights
 command core
+command cpu-held
 command data-image
 command data-save
 command debug
