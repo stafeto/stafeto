@@ -2900,6 +2900,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "v3d"
+version = "0.12.0-pre.0"
+
+[[package]]
 name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

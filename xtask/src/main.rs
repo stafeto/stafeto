@@ -18420,6 +18420,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "gpio-bank",
         "--package",
+        "v3d",
+        "--package",
         "proto-gpio",
         "--package",
         "gpio",
