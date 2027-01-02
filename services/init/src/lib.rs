@@ -17,6 +17,7 @@ pub mod budgets;
 #[cfg(feature = "cost")]
 pub mod cost;
 pub mod device;
+pub mod die;
 pub mod ethernet;
 pub mod feed;
 pub mod framebuffer;

@@ -606,6 +606,32 @@ fn release_refuses_private_capture_programs() {
 
 /// The command `logburst` is for the probes: no release image list has
 /// a program built with the feature `log-burst`.
+/// The radio's power service is in the image of its probe and of `pi5 --radio` alone.
+#[test]
+fn no_release_image_has_the_radio() {
+    for programs in [
+        crate::pi5::programs(),
+        crate::pi5::shell_net_programs(),
+        crate::pi5::gpio_programs(),
+    ] {
+        assert!(
+            programs
+                .iter()
+                .all(|p| p.1 != "radio-power" && !p.3.contains(&"pi5-radio"))
+        );
+    }
+    assert!(
+        crate::radio_power::board_programs()
+            .iter()
+            .any(|p| p.1 == "radio-power" && p.3 == ["probe"])
+    );
+    assert!(
+        crate::pi5::radio_programs()
+            .iter()
+            .any(|p| p.1 == "radio-power" && p.3.is_empty())
+    );
+}
+
 #[test]
 fn no_release_image_has_the_log_burst_shell() {
     let lists: [(&str, &[super::ImageProgram]); 4] = [

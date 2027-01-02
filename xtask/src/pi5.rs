@@ -780,6 +780,14 @@ pub fn screen_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The parts of the shell image that are built before the programs.
+pub fn shell_parts() -> Result<(), String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()
+}
+
 /// The time limit of the image of the probe `name`, set once in a run of xtask.
 pub fn probe_limit(name: &str) -> Result<(), String> {
     let limit = limit_bytes(DEFAULT_LIMIT);
@@ -792,6 +800,23 @@ pub fn probe_limit(name: &str) -> Result<(), String> {
 
 /// The shell image with the pins of the header (`--gpio`, stafeto#1774).
 pub const GPIO_IMAGE: &str = "boot-pi5-gpio.img";
+
+/// The shell image with the power service of the radio chip (`--radio`, stafeto#1928). No
+/// release image has it, and it takes a time limit: a read of the chip's blocks that never ends
+/// is not yet shown to be ended by the watchdog (stafeto#1905).
+pub const RADIO_IMAGE: &str = "boot-pi5-radio.img";
+/// The board's probe of that service (`--radio-board`), with the same time limit.
+pub const RADIO_BOARD_IMAGE: &str = "boot-pi5-radio-board.img";
+
+pub fn radio_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-radio"]);
+        programs.push(("radio-power", "radio-power", SVC_STACK_SIZE, &[]));
+        programs
+    })
+}
 
 /// The same with a service that times the registers and the program `gpio-measure` (`--gpio-measure`).
 pub const GPIO_MEASURE_IMAGE: &str = "boot-pi5-gpio-measure.img";
@@ -926,6 +951,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut out = None::<PathBuf>;
     let mut limit = None;
     let mut wake = false;
+    let mut with_radio = false;
+    let mut radio_board = false;
     let mut with_screen = false;
     let mut with_pins = false;
     let mut pins_measured = false;
@@ -986,6 +1013,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--gpio" => with_pins = true,
             "--gpio-measure" => (with_pins, pins_measured) = (true, true),
             "--ctl-loop" => (with_pins, with_loop) = (true, true),
+            "--radio" => with_radio = true,
+            "--radio-board" => (with_radio, radio_board) = (true, true),
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
@@ -1024,7 +1053,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board, with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
@@ -1081,6 +1110,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
     {
         return Err("pi5: --gpio is an image of its own".into());
     }
+    if with_radio
+        && (stop_probe.is_some()
+            || with_pins
+            || with_screen
+            || wake
+            || break_init
+            || break_power
+            || rp1
+            || rp1_phy
+            || gem_probe
+            || gem_net)
+    {
+        return Err("pi5: --radio is an image of its own".into());
+    }
+    if with_radio && limit.is_none_or(|l| l == 0) {
+        return Err("pi5: --radio takes a time limit: give --limit SECONDS".into());
+    }
     if with_screen && (wake || break_init || break_power || rp1 || rp1_phy || gem_probe || gem_net)
     {
         return Err("pi5: --hdmi stands alone: it is the shell image with the screen".into());
@@ -1117,6 +1163,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if gem_net => "pi5-gem-net",
             _ if sd_read => "pi5-sd-read",
             _ if with_screen => "pi5-hdmi",
+            _ if radio_board => "pi5-radio-board",
+            _ if with_radio => "pi5-radio",
             _ if with_loop => "pi5-ctl-loop",
             _ if pins_measured => "pi5-gpio-measure",
             _ if with_pins => "pi5-gpio",
@@ -1141,10 +1189,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     LIMIT_FILE
         .set(limit_bytes(limit))
         .map_err(|_| "pi5: the limit is set twice")?;
-    relibc()?;
-    busybox_build()?;
-    nano_build()?;
-    bash_build()?;
+    shell_parts()?;
     let kernel = build(if marks {
         Variant::Pi5Marks
     } else {
@@ -1177,6 +1222,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(SD_IMAGE, sd_read_programs(), BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
+    } else if radio_board {
+        build_boot_image(
+            RADIO_BOARD_IMAGE,
+            crate::radio_power::board_programs(),
+            BOOT_PROFILE,
+        )?
+    } else if with_radio {
+        build_boot_image(RADIO_IMAGE, radio_programs(), BOOT_PROFILE)?
     } else if with_screen {
         build_boot_image(SCREEN_IMAGE, screen_programs(), BOOT_PROFILE)?
     } else if with_loop {

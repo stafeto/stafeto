@@ -339,6 +339,23 @@ pub const SET_ID_VOUCHERS: &[&str] = &[RAM_SERVICE];
 pub const PACKAGE_SERVICE: &str = "pkgd";
 /// The service of the pins of the Raspberry Pi 5's header (services/gpio).
 pub const PIN_SERVICE: &str = "gpio";
+
+/// The power service of the radio chip (services/radio-power), which init tells the die of the
+/// board (`die::d0`) in one byte after its arguments.
+pub const RADIO_SERVICE: &str = "radio-power";
+
+/// The label mark of the session that `client` gets by asking for `service`: the power service
+/// of the radio chip gives the line of one half to the record of its driver alone.
+pub fn radio_mark(client: &Record, service: &[u8]) -> Option<u64> {
+    if service != RADIO_SERVICE.as_bytes() || client.is_posix() {
+        return None;
+    }
+    match client.name {
+        "bthci" => Some(proto_radio::BT_MARK),
+        "wlan" => Some(proto_radio::WLAN_MARK),
+        _ => None,
+    }
+}
 /// The name of the terminal service (5f): its notary session may send
 /// TtySignal, SetCtty and DropCtty (proto_process::TERMINAL).
 pub const TERMINAL_SERVICE: &str = "tty";
@@ -2004,6 +2021,7 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
         0
     };
     let address = r.mac_alias.map_or(0, |_| crate::ethernet::ADDRESS_LEN);
+    let die = usize::from(r.name == RADIO_SERVICE);
     let key = if r.ssh_key {
         crate::ssh_key::LINE_LEN + 1
     } else {
@@ -2014,7 +2032,7 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     } else {
         0
     };
-    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key + buffer;
+    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + die + key + buffer;
     if own > OWN_ARGS_MAX {
         return Err(TableError::Args { record, len: own });
     }
@@ -6485,17 +6503,18 @@ mod tests {
             Some((8, 3, 2 * crate::restart::WINDOW_NS))
         );
         // No other record names an exit code but the data file service's stuck exit, the early
-        // stop of the Pi 5's `rp1`, the pin service that finds no bank and the SD card driver's
-        // controller that does not reset.
+        // stop of the Pi 5's `rp1`, the pin service that finds no bank, the SD card driver's
+        // controller that does not reset and the power service of the radio chip, whose refusal a
+        // new start would repeat.
         let named: Vec<&str> = table()
             .iter()
             .filter(|r| r.broken_after.is_some())
             .map(|r| r.name)
             .collect();
         assert!(
-            named
-                .iter()
-                .all(|n| ["layerd", "datafs", "rp1", "gpio", "datadisk"].contains(n)),
+            named.iter().all(
+                |n| ["layerd", "datafs", "rp1", "gpio", "datadisk", "radio-power"].contains(n)
+            ),
             "{named:?}"
         );
     }

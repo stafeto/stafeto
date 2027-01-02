@@ -1080,6 +1080,12 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
         || name == crate::pi5::SCREEN_IMAGE
+        || name == crate::pi5::RADIO_IMAGE
+        || name == crate::pi5::RADIO_BOARD_IMAGE
+        || name == crate::radio_power::BOARD_QEMU_IMAGE
+        || name == crate::radio_power::BOARD_BREAK_IMAGE
+        || name == crate::radio_power::BOARD_FAIL_IMAGE
+        || name == crate::radio_power::BOARD_AGENT_IMAGE
         || crate::gpio_probe::has_pins(name)
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE

@@ -892,6 +892,32 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "reconnect::tests::a_call_that_must_not_wait_tries_once_and_never_pauses",
         "assertion `left == right` failed\n  left: (151, 150)",
     ),
+    // radio-lines
+    (
+        "radio-lines/break-power-early-time",
+        "tests::the_times_of_a_line_count_from_after_its_writes",
+        "the time low counts from before the writes",
+    ),
+    (
+        "radio-lines/break-pin-rewrite",
+        "tests::a_second_start_writes_nothing",
+        "a word that did not differ was written",
+    ),
+    (
+        "radio-lines/break-power-both",
+        "tests::the_end_of_one_session_leaves_the_other_line",
+        "the other line fell too",
+    ),
+    (
+        "radio-lines/break-power-kept",
+        "tests::the_end_of_a_session_lowers_its_line",
+        "the line stayed up with no session",
+    ),
+    (
+        "radio-lines/break-power-neighbour",
+        "tests::a_change_of_each_word_keeps_the_bits_of_its_neighbours",
+        "a neighbour of ",
+    ),
     // sd-window
     (
         "sd-window/break-sd-window",

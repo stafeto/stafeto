@@ -233,6 +233,7 @@ mod probe_ca;
 mod probe_kernel_rule;
 mod proc_budgets;
 mod qemu;
+mod radio_power;
 mod release;
 mod release_docs;
 mod repo;
@@ -4716,6 +4717,8 @@ commands:
   ctl-loop [break | kept | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
             a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times;
             hang stops the service inside a call, and init has to end it
+  radio-power [break | board [break]] the power service of the radio chip of the Raspberry Pi 5 in QEMU, on a model
+               of its words; with break a line stays up after its session, which the rows see
   gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
             gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service
   usb-breaks  the deliberate breaks of lib/usb fail its host tests
@@ -4870,6 +4873,7 @@ fn main() {
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
         Some("gpio-probe") => gpio_probe::command(&args[1..]),
+        Some("radio-power") => radio_power::command(&args[1..]),
         Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
@@ -18086,6 +18090,10 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "v3d",
         "--package",
+        "radio-lines",
+        "--package",
+        "proto-radio",
+        "--package",
         "proto-gpio",
         "--package",
         "gpio",
@@ -22094,6 +22102,10 @@ fn ci_lints() -> Result<(), String> {
         "usb",
         "--package",
         "gpio-bank",
+        "--package",
+        "radio-lines",
+        "--package",
+        "proto-radio",
         "--package",
         "proto-gpio",
         "--package",
