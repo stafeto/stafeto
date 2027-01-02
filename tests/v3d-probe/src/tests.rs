@@ -77,7 +77,7 @@ fn a_block_that_is_off_is_not_read() {
         ),
         (
             Model {
-                sms: regs::SMS_RESETTING,
+                sms: SMS_POWERED_OFF,
                 ..Model::on()
             },
             3,

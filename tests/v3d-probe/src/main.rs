@@ -10,7 +10,9 @@
 //! the right to write; the kernel maps it read-only at EL0. The program then asks for a writable
 //! mapping of the page of the power manager and goes on only when the kernel refuses it. The
 //! pause before each read is a busy wait of 100 ms on CPU 2: a read that never ends holds that
-//! CPU, the kernel's watchdog names it and resets the machine (stafeto#1905).
+//! CPU, the kernel's watchdog names it and resets the machine (stafeto#1905). A read that blocks
+//! the other CPUs or the registers of the power manager stops the feeds of the firmware's
+//! watchdog, which fires within 15 s, perhaps with no line of the kernel.
 
 #![no_std]
 #![no_main]

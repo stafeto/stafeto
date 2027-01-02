@@ -4,13 +4,16 @@
 //! The probe of the V3D of the board (stafeto#1902, step 2; tests/v3d-probe).
 //!
 //! `cargo xtask pi5 --v3d-probe [--limit SECONDS] [--out DIR]` writes the files of the card. The
-//! image is the shell image with the probe, on CPU 2, beside the power service: the limit ends
-//! in a reset of the board, and so does a read that never ends (the watchdog of stafeto#1905,
-//! then the one of the firmware). Nothing of the image writes to the card.
+//! image is the shell image with the probe, on CPU 2, beside the power service, and it arms the
+//! kernel's watchdog. A read that never ends and takes CPU 2 alone is named by that watchdog,
+//! which resets the board (stafeto#1905). One that blocks the other CPUs or the registers of the
+//! power manager stops the feeds, and the firmware's watchdog fires within 15 s, perhaps with no
+//! line of the kernel. The time limit is the last resort. Nothing of the image writes to the
+//! card.
 //!
 //! `cargo xtask v3d-probe` runs the same program on QEMU's virt machine, which has no V3D: the
 //! four windows lie over the second flash bank, backed by a file with the registers of a model
-//! of the board. The rows: the V3D on, in reset, with its SMS block not idle, and with a hub that
+//! of the board. The rows: the V3D on, in reset, with its SMS block powered off, and with a hub that
 //! does not name itself. `v3d-probe breaks` builds the program that ignores the gates and
 //! checks that the row of the V3D in reset catches it.
 
@@ -33,7 +36,7 @@ fn with(qemu: bool, probe: &'static [&'static str]) -> Vec<ImageProgram> {
     let init: &'static [&'static str] = if qemu {
         &["table-pi5", "pi5-qemu", "pi5-v3d-probe"]
     } else {
-        &["table-pi5", "pi5-v3d-probe"]
+        &["table-pi5", "pi5-v3d-probe", "watchdog"]
     };
     list[0] = ("init", "init", INIT_STACK_SIZE, init);
     list.push(("v3d-probe", "v3d-probe", SVC_STACK_SIZE, probe));
@@ -52,6 +55,12 @@ macro_rules! image {
 image!(board_probe, false, &[]);
 image!(qemu_probe, true, &[]);
 image!(qemu_break, true, &["break-read-when-off"]);
+
+/// The images of `pi5 --v3d-probe` that go to the board.
+#[cfg(test)]
+pub(super) fn board_images() -> [(&'static str, &'static [ImageProgram]); 1] {
+    [(IMAGE, board_probe())]
+}
 
 fn prepare(limit: u32) -> Result<(), String> {
     LIMIT_FILE
@@ -93,6 +102,8 @@ pub(super) fn board(args: &[String]) -> Result<(), String> {
     prepare(limit)?;
     let kernel = build(Variant::Pi5)?;
     let initrd = build_boot_image(IMAGE, board_probe(), BOOT_PROFILE)?;
+    // Without it a read that never ends would have no watchdog of the kernel to name it.
+    crate::armed::require(&initrd)?;
     write_boot_files(&out, &kernel.image, &initrd, &[])?;
     println!("pi5: files in {}", out.display());
     println!(
@@ -120,7 +131,7 @@ const ROWS: [Row; 4] = [
         reads: 1,
     },
     Row {
-        name: "sms-busy",
+        name: "sms-off",
         closed: Some(Gate::Sms),
         reads: 3,
     },
@@ -155,7 +166,7 @@ fn registers(row: &Row) -> Vec<(usize, u32)> {
             let value = match r.gate {
                 Some(g) if Some(g) == row.closed => match g {
                     Gate::Reset | Gate::Hub => 0,
-                    Gate::Sms => 0xb,
+                    Gate::Sms => v3d_probe::SMS_POWERED_OFF,
                 },
                 _ if r.expect.mask == 0 => 0x5a00_0000 | i as u32,
                 _ => r.expect.value,

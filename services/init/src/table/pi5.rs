@@ -657,7 +657,7 @@ const fn v3d_window(n: usize) -> super::Window {
 }
 
 /// The probe of the V3D (`cargo xtask pi5 --v3d-probe`, stafeto#1902 step 2): a client of init
-/// with the console and four windows, which reads 22 registers and writes none. It ends by itself
+/// with the console and four windows, which reads 36 registers and writes none. It ends by itself
 /// and is never restarted. It runs on CPU 2, away from the power service: a read that does not
 /// end holds a CPU, which the kernel's watchdog names (stafeto#1905).
 #[cfg(feature = "pi5-v3d-probe")]
@@ -666,7 +666,7 @@ pub const V3D_PROBE: Record = Record {
     program: "v3d-probe",
     kind: super::Kind::Service(crate::watch::Watch {
         period_ns: 2_000_000_000,
-        deadline_ns: 8_000_000_000,
+        deadline_ns: 15_000_000_000,
     }),
     priority: levels::ORDINARY,
     ceiling: levels::ORDINARY,

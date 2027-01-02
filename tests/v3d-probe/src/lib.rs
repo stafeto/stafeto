@@ -98,7 +98,9 @@ const fn exactly(mask: u32, value: u32) -> Expect {
 pub enum Gate {
     /// The V3D is out of reset.
     Reset,
-    /// The power side of the SMS block is idle.
+    /// The SMS block does not say "powered off": its power state reads 0, idle, where powered
+    /// off is [`SMS_POWERED_OFF`]. A dead block that reads zero passes too: the proof that the
+    /// V3D answers is the next gate.
     Sms,
     /// The hub names itself.
     Hub,
@@ -116,7 +118,7 @@ impl Gate {
     const fn says_off(self) -> &'static str {
         match self {
             Gate::Reset => "V3D off: it is in reset (bit 6 of pm 0x304)",
-            Gate::Sms => "V3D off: its SMS block is not idle",
+            Gate::Sms => "V3D not read further: the SMS gate \"not powered off\" is closed",
             Gate::Hub => "V3D absent: the hub does not name itself",
         }
     }
@@ -158,8 +160,11 @@ const fn sms(offset: u32) -> u32 {
     SMS_AT as u32 + offset
 }
 
+/// The power state of the SMS block of a V3D that is powered off.
+pub const SMS_POWERED_OFF: u32 = 0xd;
+
 /// The count of the reads.
-pub const READS: usize = 22;
+pub const READS: usize = 36;
 
 /// The reads in their order: the power manager, the SMS block, the hub and core 0.
 pub const REGISTERS: [Reg; READS] = [
@@ -192,8 +197,8 @@ pub const REGISTERS: [Reg; READS] = [
         ),
         Gate::Hub,
     ),
-    // Bits 3:0 are the major version and 7:4 the minor one: 7.1.
-    reg(Page::Hub, 0x000c, "hub ident1", exactly(0xff, 0x17)),
+    // Bits 3:0 are the major version, 7:4 the minor one and 11:8 the count of cores: 7.1, one.
+    reg(Page::Hub, 0x000c, "hub ident1", exactly(0xfff, 0x117)),
     reg(Page::Hub, 0x0010, "hub ident2", ANY),
     // Bits 15:8 are the revision: 10 on the D0 chip.
     reg(
@@ -253,6 +258,25 @@ pub const REGISTERS: [Reg; READS] = [
     // Bits 3:0 are the minor version.
     reg(Page::Core, regs::CTL_IDENT1, "core ident1", exactly(0xf, 1)),
     reg(Page::Core, 0x0008, "core ident2", ANY),
+    reg(Page::Hub, 0x0004, "hub uifcfg", ANY),
+    reg(Page::Hub, regs::HUB_INT_STS, "hub interrupt status", ANY),
+    reg(Page::Hub, 0x005c, "hub interrupt mask", ANY),
+    reg(Page::Hub, regs::MMUC_CONTROL, "mmuc control", ANY),
+    reg(Page::Core, 0x0018, "core misccfg", ANY),
+    reg(
+        Page::Core,
+        regs::CTL_L2TCACTL,
+        "core l2t cache control",
+        ANY,
+    ),
+    reg(Page::Core, regs::CTL_INT_STS, "core interrupt status", ANY),
+    reg(Page::Core, 0x005c, "core interrupt mask", ANY),
+    reg(Page::Core, regs::CLE_CT1CS, "ct1cs", ANY),
+    reg(Page::Core, regs::CLE_CT0CA, "ct0ca", ANY),
+    reg(Page::Core, linux_only::CLE_CT1CA, "ct1ca", ANY),
+    reg(Page::Core, regs::CLE_BFC, "bfc", ANY),
+    reg(Page::Core, regs::CLE_RFC, "rfc", ANY),
+    reg(Page::Core, regs::CSD_STATUS, "csd status", ANY),
 ];
 
 /// What the program reads through. It has no way to write.
@@ -297,9 +321,14 @@ pub fn run(hw: &dyn Hw, out: &mut dyn Write) -> Report {
             (0, _) => writeln!(out, "v3d: {}/{READS} {} = {value:#010x}", i + 1, r.name),
             (_, true) => writeln!(
                 out,
-                "v3d: {}/{READS} {} = {value:#010x} (as expected)",
+                "v3d: {}/{READS} {} = {value:#010x} ({})",
                 i + 1,
-                r.name
+                r.name,
+                if r.gate == Some(Gate::Sms) {
+                    "not powered off"
+                } else {
+                    "as expected"
+                }
             ),
             (mask, false) => writeln!(
                 out,
@@ -309,6 +338,15 @@ pub fn run(hw: &dyn Hw, out: &mut dyn Write) -> Report {
                 r.expect.value
             ),
         };
+        // Bits 0 to 5 of the words of the power manager: a hint only, nothing hangs on them.
+        if r.page == Page::Pm {
+            let _ = writeln!(
+                out,
+                "v3d: {} bits 0-5 = {:#04x} (a hint)",
+                r.name,
+                value & 0x3f
+            );
+        }
         if let Some(gate) = r.gate
             && !gate.open(value)
             && !cfg!(feature = "break-read-when-off")
