@@ -3010,6 +3010,7 @@ fn oldest() -> Option<usize> {
 
 /// WINDOW: `offered` is the memory object the session sent. It is the session's window when it is a
 /// memory object of exactly `WINDOW_BYTES` that maps read-write; the window it replaces closes.
+/// A label that has no session gets one, except a label with OWN (`Server::set_window`).
 fn window_job(
     server: &mut Server,
     windows: &mut Windows,

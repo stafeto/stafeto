@@ -425,6 +425,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "left: Err(1201)",
     ),
     (
+        "datafs/break-datafs-parent-looked",
+        "tests_reads::a_job_begins_at_the_parent_its_walk_found",
+        "the job looked through a grandparent",
+    ),
+    (
         "datafs/break-datafs-gone-session",
         "tests_lease::a_job_a_lease_held_past_the_end_of_its_session_leaves_none",
         "a session of an ended label",
@@ -433,6 +438,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "datafs/break-datafs-chain-stale-mode",
         "tests_deep::a_directory_closed_after_a_deep_job_is_closed_for_the_next_one",
         "right: Err(1217)",
+    ),
+    (
+        "datafs/break-datafs-chain-stale-mode",
+        "tests_deep::an_access_time_set_between_the_turns_of_a_rename_stays",
+        "the rename wrote the old access time",
     ),
     (
         "datafs/break-datafs-walk-waiter-unlent",

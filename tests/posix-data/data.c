@@ -1664,13 +1664,13 @@ static int access_w_utimensat_and_o_excl(void) {
 
 /* Renames between paths that the service walks in steps (more than 32 names) and short ones
  * (#1892). The first rename walks two deep paths below /dw/w, the second ends at a short path
- * whose third name is a file, and the third one ends at a path below /dw/w again whose walk
+ * whose parent is the root, and the third one ends at a path below /dw/w again whose walk
  * begins below /dw/w: its third name is a directory, whatever a table of the service held at
  * that depth before. */
 static int rename_deep_and_short(void) {
     char deep[160] = "/data/dw/w/t", one[170], two[170];
     DATA_CHECK(mkdir("/data/dw", 0755) == 0 && mkdir("/data/dw/w", 0755) == 0);
-    DATA_CHECK(mkdir("/data/dw/w/v", 0755) == 0 && mkdir("/data/dr", 0755) == 0);
+    DATA_CHECK(mkdir("/data/dw/w/v", 0755) == 0);
     DATA_CHECK(mkdir("/data/dw/w/v/u", 0755) == 0 && mkdir("/data/dw/w/v/u/s", 0755) == 0);
     DATA_CHECK(mkdir(deep, 0755) == 0);
     for (int i = 0; i < 40; i++) {
@@ -1679,12 +1679,12 @@ static int rename_deep_and_short(void) {
     }
     snprintf(one, sizeof one, "%s/f", deep);
     snprintf(two, sizeof two, "%s/g", deep);
-    int fd = open("/data/dr/file", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    int fd = open("/data/dr-file", O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
     fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
     DATA_CHECK(rename(one, two) == 0);
-    DATA_CHECK(rename(two, "/data/dr/file") == 0);
+    DATA_CHECK(rename(two, "/data/dr-file") == 0);
     fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
     DATA_CHECK(rename(one, "/data/dw/w/v/u/s/f") == 0);
@@ -1693,7 +1693,7 @@ static int rename_deep_and_short(void) {
         DATA_CHECK(rmdir(deep) == 0);
         deep[strlen(deep) - 2] = 0;
     }
-    DATA_CHECK(rmdir(deep) == 0 && unlink("/data/dr/file") == 0 && rmdir("/data/dr") == 0);
+    DATA_CHECK(rmdir(deep) == 0 && unlink("/data/dr-file") == 0);
     DATA_CHECK(rmdir("/data/dw/w/v/u/s") == 0 && rmdir("/data/dw/w/v/u") == 0);
     DATA_CHECK(rmdir("/data/dw/w/v") == 0 && rmdir("/data/dw/w") == 0 && rmdir("/data/dw") == 0);
     return 0;

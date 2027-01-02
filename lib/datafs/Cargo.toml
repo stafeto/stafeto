@@ -243,7 +243,7 @@ break-datafs-mount-once = []
 break-datafs-step-uncapped = []
 # The tables of the walks in steps (stafeto#1892, `tests_deep`): `break-datafs-slot-unwalked` lets
 # the table of a path that had no walk serve a lookup; `break-datafs-chain-stale-mode` leaves the
-# chains as they are when the mode or the owner of a directory changes.
+# chains as they are when the mode, the owner or the access time of a directory changes.
 break-datafs-slot-unwalked = []
 # The budget of a step of the walk fails a read within a look through a directory, and the next step
 # begins the directory again (stafeto#1894).
@@ -260,6 +260,8 @@ break-datafs-gone-ahead = []
 break-datafs-gone-session = []
 # A walk whose chain was cut between two turns is not made again (stafeto#1894).
 break-datafs-walk-cut-kept = []
+# A job looks for the entry of the parent again, and so through the grandparent.
+break-datafs-parent-looked = []
 break-datafs-chain-stale-mode = []
 # `break-datafs-hint-any-chain`: a lookup with the table of one walk begins at the deepest directory
 # of any chain.

@@ -3554,7 +3554,8 @@ impl Server {
     /// Binds the session of `label` to the identity the process service vouched for (BIND, after
     /// the worker asked it): INVALID for a session that is still bound. A session of a native client is never bound this way.
     pub fn bind(&mut self, label: u64, vouched: Vouched) -> Result<(), Status> {
-        // A session the service has not seen is made (a client that connected and sent BIND first).
+        // A session the service has not seen is made (a client that connected and sent BIND first),
+        // except a label with OWN (`session`).
         let si = self.session(label)?;
         if !binding::may_bind(&self.sessions[si].binding) {
             return Err(p::code(p::INVALID));
@@ -3624,7 +3625,8 @@ impl Server {
     }
 
     /// The session of `label` has given the service a window (`on`), or the worker let go of its
-    /// handle (`!on`: a replaced window is a new `on`). A session the service has not seen is made.
+    /// handle (`!on`: a replaced window is a new `on`). A session the service has not seen is made,
+    /// except a label with OWN (`session`).
     pub fn set_window(&mut self, label: u64, on: bool) -> Result<(), Status> {
         if self.refused {
             return Err(p::code(p::NOT_READY));
