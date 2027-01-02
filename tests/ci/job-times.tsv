@@ -7,6 +7,7 @@
 # 51903826117 of 25 and 26 December 2026.
 # That of `host: v3d driver` is of probe 53229296428.
 # The row of `busybox-tests` is a warm run on the development machine until a full run measures it.
+# The row of `smp-speedup break` is an estimate until a full run measures it.
 188	smp 4 test breaks
 95	layer-steps break datafs-walk-whole-tree
 266	fast-scale
@@ -637,3 +638,4 @@
 83	watch-slow breaks
 63	wgd-burst
 50	wgd-burst break
+20	smp-speedup break

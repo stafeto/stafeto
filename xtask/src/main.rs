@@ -4158,6 +4158,7 @@ commands:
             `teardown-trace` runs that scene on the kernel with the lines of the teardown of a
             large process, so that a pool that stays short after a killed client shows the holder
   relibc-hello run the first C program on relibc over the Rust POSIX layer
+  smp-speedup break    its program with threads that stay on one CPU falls below the gate
   smp-speedup [--gate] time one compute work on one thread and on one per CPU, on 1 and 2 CPUs (stafeto#1289)
   smp-speedup-efi CPUS the same on CPUS CPUs from the disk of the EFI loader, as EC2 boots it
   smp-speedup-efi read FILE CPUS
@@ -5336,6 +5337,7 @@ fn main() {
                 }),
             _ => Err("process-steps [grid | branches [machine]]".to_owned()),
         },
+        Some("smp-speedup") if args.get(1).is_some_and(|a| a == "break") => smp_speedup::caught(),
         Some("smp-speedup") => smp_speedup::command(args.iter().any(|a| a == "--gate")),
         Some("smp-speedup-efi") => smp_speedup::on_efi(&args[1..]),
         Some("smp-speedup-hvf") => smp_speedup::on_hvf(args.iter().any(|a| a == "--gate")),
@@ -16825,6 +16827,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("cpus-dialog smp 1", || cpus_dialog::cpus_dialog(1)),
         job("cpus-dialog smp 4", || cpus_dialog::cpus_dialog(SMP_CPUS)),
         job("smp-speedup", || smp_speedup::command(false)),
+        job("smp-speedup break", smp_speedup::caught),
         job("script-exec", || script_exec::script_exec(false)),
         job("script-exec breaks", || script_exec::script_exec(true)),
         job("ncdu-dialog", ncdu_dialog::ncdu_dialog),

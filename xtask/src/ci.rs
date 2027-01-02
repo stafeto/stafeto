@@ -548,6 +548,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("relibc-hello", 35),
     ("relibc-hello break", 21),
     ("smp-speedup", 25),
+    ("smp-speedup break", 30),
     ("core-probe", 116),
     ("core-probe breaks", 351),
     ("relibc-threads", 70),
@@ -1209,8 +1210,8 @@ const HEAVY: [&str; 15] = [
 /// `smp-speedup` compares the work of two threads with that of one, so it needs two processors of
 /// the host for its guest alone: 1.06 and 1.12 in a share beside another probe, 1.88 to 1.90 alone
 /// on the same commit. A probe that waits for the lock of cargo can start its build on every
-/// processor at the moment this guest boots.
-const SOLO: [&str; 11] = [
+/// processor at the moment this guest boots. Its break measures the same figure.
+const SOLO: [&str; 12] = [
     // The shares of CPU 0 and the times of the guest: no guest beside them.
     "user-flood",
     "user-flood timer",
@@ -1219,6 +1220,7 @@ const SOLO: [&str; 11] = [
     "user-flood ends breaks",
     "nvme-persist steps",
     "smp-speedup",
+    "smp-speedup break",
     "layer-cli",
     "layer-cli breaks",
     "script-exec breaks",
@@ -1321,6 +1323,9 @@ const TIMING: &[&str] = &[
     "user-flood breaks",
     "user-flood ends",
     "user-flood ends breaks",
+    // The speed-up on two CPUs: a run on a host that kept the emulator waiting is not judged.
+    "smp-speedup",
+    "smp-speedup break",
 ];
 
 /// The kind of a probe.
@@ -4474,6 +4479,8 @@ mod tests {
                 "user-flood breaks",
                 "user-flood ends",
                 "user-flood ends breaks",
+                "smp-speedup",
+                "smp-speedup break",
             ]
         );
         // A step past its bound is the defect the step probes exist to catch.

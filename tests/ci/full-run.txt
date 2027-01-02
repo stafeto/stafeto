@@ -239,6 +239,7 @@ lane 2: htop-dialog
 lane 2: cpus-dialog smp 1
 lane 2: cpus-dialog smp 4
 lane 3: smp-speedup
+lane 3: smp-speedup break
 lane 2: script-exec
 lane 3: script-exec breaks
 lane 2: ncdu-dialog
