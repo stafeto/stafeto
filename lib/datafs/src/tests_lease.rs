@@ -897,6 +897,45 @@ fn a_part_of_a_synced_call_says_that_its_bytes_await_the_sync() {
 }
 
 #[test]
+fn a_part_whose_sync_fails_once_answers_its_bytes() {
+    // The last part of a call in append mode, and a part in the middle of it: each is written,
+    // its sync (or none, in the middle) finds no room once, and the file holds each byte once.
+    let mut fx = fixture();
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::WRITE | p::SYNC | p::APPEND, 0)
+        .unwrap();
+    let before = fx.rig.stat(B, b"/d/f").unwrap().size;
+    let first = fx.part(B, Method::WriteFrom, h, 4000, 0, true).unwrap();
+    fx.rig.fs.syncs_without_room = 1;
+    let last = fx
+        .part(B, Method::WriteFrom, h, 4000, first.lease, false)
+        .expect("the second sync");
+    assert_eq!((last.count, last.flags), (4000, 0));
+    assert_eq!(fx.rig.fs.syncs_without_room, 0, "one sync failed");
+    assert_eq!(fx.rig.stat(B, b"/d/f").unwrap().size, before + 8000);
+}
+
+#[test]
+fn a_part_that_stays_unsynced_ends_the_call_with_its_error() {
+    let mut fx = fixture();
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::WRITE | p::SYNC | p::APPEND, 0)
+        .unwrap();
+    let before = fx.rig.stat(B, b"/d/f").unwrap().size;
+    let first = fx.part(B, Method::WriteFrom, h, 4000, 0, true).unwrap();
+    // Both syncs of the part find no room, and a later one would find it.
+    fx.rig.fs.syncs_without_room = 2;
+    let last = fx.part(B, Method::WriteFrom, h, 4000, first.lease, false);
+    assert!(
+        last.is_err(),
+        "no sum without the bytes that are there: {last:?}"
+    );
+    assert_eq!(fx.rig.stat(B, b"/d/f").unwrap().size, before + 8000);
+}
+
+#[test]
 fn a_lapse_that_cannot_sync_says_so_to_the_late_part() {
     for cleared in [false, true] {
         let mut fx = fixture();

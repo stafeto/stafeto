@@ -2224,6 +2224,8 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
     let mut scratch = [0u8; p::INLINE_WRITE];
     let mut retried = false;
     let mut local_fault = false;
+    // The error that ends the call is a reply of the service to a part.
+    let mut served = false;
     let outcome = loop {
         // A child of a fork inside a handler that returns into this call: the cell and the record
         // are the parent's. Nothing of them is touched, and the rest goes by messages.
@@ -2293,7 +2295,11 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
                 parts.forget_lease();
                 continue;
             }
-            Err(failed) => break Err(failed.errno),
+            Err(failed) => {
+                // A queue that stayed full is the layer's own failure: no part ran.
+                served = failed.status != 0 && failed.status != busy_code();
+                break Err(failed.errno);
+            }
         };
         let inline_read = !S::WRITE && cell.is_none();
         let Ok(reply) = p::read_part_reply(answer.reader(), inline_read) else {
@@ -2378,7 +2384,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
                 drop(live.take());
                 sync_written(handle)
             };
-            parts.failed(errno, sync).map(|n| (n, false))
+            parts.failed(errno, served, sync).map(|n| (n, false))
         }
     }
 }

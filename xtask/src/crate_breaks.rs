@@ -673,9 +673,24 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the bytes written are counted",
     ),
     (
+        "posix-fs/break-posix-served-error-synced",
+        "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
+        "an FSYNC after the service's error",
+    ),
+    (
         "datafs/break-datafs-unsynced-unsaid",
         "tests_lease::a_part_of_a_synced_call_says_that_its_bytes_await_the_sync",
         "the layer is told",
+    ),
+    (
+        "datafs/break-datafs-part-one-sync",
+        "tests_lease::a_part_whose_sync_fails_once_answers_its_bytes",
+        "the second sync",
+    ),
+    (
+        "datafs/break-datafs-part-stranded",
+        "tests_lease::a_part_that_stays_unsynced_ends_the_call_with_its_error",
+        "no sum without the bytes that are there",
     ),
     (
         "posix-fd/break-open-number-replaced",

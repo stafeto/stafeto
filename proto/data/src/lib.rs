@@ -423,6 +423,10 @@
 //! sync, and on `LAPSED` that the service cannot say they are on the disk; a call that ends short
 //! after it answers an error. A part that fails after earlier parts of a `SYNC` call is answered with
 //! count 0 and no flag when those parts were synced, and with its error when they were not.
+//! A written part whose sync fails is synced once more and answers its count when that succeeds;
+//! when it fails too, the part answers the error whatever the parts before it did, since its bytes
+//! are in the file. The layer sends no FSYNC of its own after an error of the service: a call whose
+//! earlier bytes await a sync is EIO.
 //! Any other bit is BAD_SIZE in a reply, and so is `UNLEASED` with a lease number. A lease ends
 //! when the last part is answered, at RELEASE, when the session goes or runs a new image, at the
 //! stop, or when the service lets it lapse (the policy of the service): after `LEASE_GAP` of 1 second

@@ -139,6 +139,11 @@ break-datafs-walk-file-whole = []
 # the sync; `break-datafs-lapse-sync-dropped`: the failure of the sync at a lapse is dropped (the
 # host tests).
 break-datafs-unsynced-unsaid = []
+# `break-datafs-part-one-sync`: a written part whose sync fails is not synced once more.
+break-datafs-part-one-sync = []
+# `break-datafs-part-stranded`: a part whose bytes stayed in the file unsynced ends the call with
+# the sum of the parts before it.
+break-datafs-part-stranded = []
 # `break-datafs-place-open`: an empty place (EMPTY) is a description like any other for every call.
 break-datafs-place-open = []
 # `break-datafs-place-pid`: OPEN_INTO fills the place of any process.

@@ -721,6 +721,7 @@ static void run_check(const char *name, int (*check)(void)) {
 
 /* ---- the checks of the write role (a volume made writable by the layer's write paths) ---- */
 
+#include <pthread.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -973,6 +974,66 @@ static int fsync_returns(void) {
     int sync_fd = open("/data/w-sync", O_WRONLY | O_SYNC);
     DATA_CHECK(sync_fd >= 0 && write(sync_fd, "x", 1) == 1 && close(sync_fd) == 0);
     DATA_CHECK(unlink("/data/w-sync") == 0);
+    return 0;
+}
+
+static volatile sig_atomic_t cut_signals;
+static volatile int cut_stop;
+static void on_cut_signal(int sig) {
+    (void)sig;
+    cut_signals++;
+}
+static void *cut_kicker(void *arg) {
+    pthread_t target = *(pthread_t *)arg;
+    while (!cut_stop) {
+        pause_ms(5);
+        if (!cut_stop) pthread_kill(target, SIGUSR1);
+    }
+    return NULL;
+}
+
+/* Large writes with O_SYNC and O_APPEND under a caught signal without SA_RESTART: each call
+ * answers the bytes it added to the file, or EINTR with none added. */
+static int sync_writes_under_signals(void) {
+    enum { SIZE = 128 * 1024, CALLS = 12 };
+    static unsigned char out[SIZE], back[SIZE];
+    make_pattern(out, 0, SIZE, 9);
+    int fd = open("/data/w-cut", O_RDWR | O_CREAT | O_EXCL | O_SYNC | O_APPEND, 0644);
+    DATA_CHECK(fd >= 0);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_cut_signal;
+    sigemptyset(&sa.sa_mask);
+    DATA_CHECK(sigaction(SIGUSR1, &sa, NULL) == 0);
+    pthread_t me = pthread_self(), kicker_thread;
+    cut_stop = 0;
+    cut_signals = 0;
+    DATA_CHECK(pthread_create(&kicker_thread, NULL, cut_kicker, &me) == 0);
+    int wrong = 0, cut = 0;
+    for (int i = 0; i < CALLS; i++) {
+        struct stat before, after;
+        if (ftruncate(fd, 0) != 0 && errno != EINTR) wrong++;
+        if (fstat(fd, &before) != 0) wrong++;
+        errno = 0;
+        ssize_t n = write(fd, out, SIZE);
+        int failed = errno;
+        if (fstat(fd, &after) != 0) wrong++;
+        if (n < SIZE) cut++;
+        if (n < 0) {
+            if (failed != EINTR || after.st_size != before.st_size) wrong++;
+        } else if (after.st_size - before.st_size != n ||
+                   pread(fd, back, n, before.st_size) != n || memcmp(back, out, n) != 0) {
+            wrong++;
+        }
+    }
+    cut_stop = 1;
+    DATA_CHECK(pthread_join(kicker_thread, NULL) == 0);
+    sa.sa_handler = SIG_DFL;
+    DATA_CHECK(sigaction(SIGUSR1, &sa, NULL) == 0);
+    printf("posix-data: %d signals during %d synced writes, %d of them cut\n", (int)cut_signals,
+           CALLS, cut);
+    DATA_CHECK(wrong == 0 && cut_signals > 0);
+    DATA_CHECK(close(fd) == 0 && unlink("/data/w-cut") == 0);
     return 0;
 }
 
@@ -1712,6 +1773,7 @@ static int write_run(void) {
     run_check("fork shares the write position", fork_shares_the_write_position);
     run_check("ftruncate grows with zeros", ftruncate_grows_with_zeros);
     run_check("fsync returns", fsync_returns);
+    run_check("synced writes under signals", sync_writes_under_signals);
     run_check("unlink while open reads on", unlink_while_open);
     run_check("rename over an open file", rename_over_an_open_file);
     run_check("rename of directories and across", rename_directories_and_across);

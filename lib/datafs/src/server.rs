@@ -530,6 +530,8 @@ pub struct Server {
     /// permission tests turn it off.
     #[cfg(test)]
     pub(crate) default_service: bool,
+    /// A part of the request under way left bytes in the file that no sync has put on the disk.
+    part_stranded: bool,
 }
 
 impl Default for Server {
@@ -848,6 +850,7 @@ impl Server {
             stalled: 0,
             job_stalled: 0,
             unleased: 0,
+            part_stranded: false,
             lapse: lease::Lapse::EMPTY,
             call: None,
             tail_whole: false,
@@ -2664,6 +2667,7 @@ impl Server {
             };
             return p::write_part_reply(0, flags, 0, &[], w);
         }
+        self.part_stranded = false;
         let done = self.part_work(
             fs,
             caller,
@@ -2701,7 +2705,9 @@ impl Server {
                         synced = self.sync_node(fs, ni).is_ok();
                     }
                     self.lease_end(fs, slot);
-                    if synced && head.lease != 0 {
+                    // A sum that leaves out bytes that are in the file would have the program
+                    // write them again: such a part ends the call with its error.
+                    if synced && head.lease != 0 && !self.part_stranded {
                         return p::write_part_reply(0, 0, 0, &[], w);
                     }
                 }
@@ -2777,12 +2783,14 @@ impl Server {
             // `SYNC` waits for the part that ends the call; a part that holds no lease (a call of
             // one part, or one that found no lease to take) is synced as a write is.
             let last = !more || held.is_none();
-            let (at, n) = self.write_at(fs, di, caller, pos, append, data, sync && last)?;
+            // The part is synced apart from its write: a failure of the sync leaves the bytes in
+            // the file. A part that stopped short with more to come is the last of its call.
+            let (at, n) = self.write_at(fs, di, caller, pos, append, data, false)?;
             if offset.is_none() {
                 self.descriptions[di].pos = at + n as u32;
             }
-            if more && n < count && sync && !last {
-                self.sync_node(fs, usize::from(d.object))?;
+            if sync && ((last && n > 0) || (more && n < count && !last)) {
+                self.sync_part(fs, usize::from(d.object))?;
             }
             let ends = !more || n < count;
             let lease = if ends { 0 } else { number_of(self, held) };
@@ -3159,6 +3167,20 @@ impl Server {
             }
         }
         Ok((pos, n))
+    }
+
+    /// The sync of a part that is written. One that fails is made once more (room may have come
+    /// back), and the part answers its count when the second succeeds. A part whose bytes are in
+    /// the file and on no disk is marked, for the end of the call.
+    fn sync_part<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) -> Res<()> {
+        let Err(failed) = self.sync_node(fs, ni) else {
+            return Ok(());
+        };
+        if !cfg!(feature = "break-datafs-part-one-sync") && self.sync_node(fs, ni).is_ok() {
+            return Ok(());
+        }
+        self.part_stranded = !cfg!(feature = "break-datafs-part-stranded");
+        Err(failed)
     }
 
     /// The file of node `ni` is about to change: what it holds past its last sync is at risk from

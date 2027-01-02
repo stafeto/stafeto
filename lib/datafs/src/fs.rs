@@ -546,6 +546,9 @@ pub struct Fs<'a, D: Device> {
     pub(crate) lazy_walk: bool,
     #[cfg(test)]
     pub(crate) fail_after_truncate: bool,
+    /// The syncs of a file that answer NoSpace from now on, for the tests.
+    #[cfg(test)]
+    pub(crate) syncs_without_room: u32,
     /// The record of the window on the volume says it is clean (the window was saved at a clean
     /// stop and no change has been made since the mount): the first change marks it dirty first.
     window_clean: bool,
@@ -657,6 +660,8 @@ impl<'a, D: Device> Fs<'a, D> {
             lazy_walk: true,
             #[cfg(test)]
             fail_after_truncate: false,
+            #[cfg(test)]
+            syncs_without_room: 0,
             window_clean: false,
             live_walk: false,
             live_rewinds: 0,
@@ -1434,6 +1439,11 @@ impl<'a, D: Device> Fs<'a, D> {
 
     /// The file's data and the metadata that names them are on the medium when this returns.
     pub fn sync(&mut self, file: File) -> Res<()> {
+        #[cfg(test)]
+        if self.syncs_without_room > 0 {
+            self.syncs_without_room -= 1;
+            return Err(Error::NoSpace);
+        }
         // SAFETY: as above.
         check(self.call(|d, ctx| unsafe { datafs_sync(d, ctx, c_int::from(file.0)) })).map(drop)
     }
