@@ -327,6 +327,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-posix-fork-generation-late",
     "posix-abi/break-posix-lapsed-final",
     "posix-abi/break-posix-open-unheld",
+    "posix-abi/break-posix-record-first",
+    "posix-abi/break-posix-mark-first",
     "posix-abi/break-posix-number-late",
     "posix-abi/break-bind-no-repeat",
     "posix-abi/break-fork-threads-full-wait",

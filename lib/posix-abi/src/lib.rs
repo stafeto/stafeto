@@ -14,6 +14,7 @@ pub mod altstack;
 pub mod change;
 pub mod clock;
 mod close_driver;
+mod close_record;
 pub mod cpu;
 pub mod cpus;
 #[cfg(feature = "data")]
