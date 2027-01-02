@@ -224,11 +224,9 @@ pub const LAYER_PROBE_TABLE: &[Record] = &[
         name: "layer-probe",
         program: "layer-probe",
         connects: &["ramfs"],
-        // The big layer of 32 MiB, and two copies of the layer `good` (the probe holds one from
-        // stage 1 and loads another in stage 4), each of which holds `layer-user`, the program
-        // that grows with the C library (8.05 MB with the memfd and signalfd calls: 7.90 MB
-        // before them, and the 48 MiB of 12 288 pages ran out in stage 4 with 8.02 MB), and 2 MiB
-        // of margin for the next growth of that program.
+        // The big layer of 32 MiB and one copy of the layer `good` at a time. That copy holds
+        // `layer-user`, the program that grows with the C library (8.05 MB with the memfd and
+        // signalfd calls); what is left is room for its growth.
         quota: 12800 * PAGE,
         ..TABLE[1]
     },
