@@ -29,6 +29,7 @@ use posix_process_service::image_probe::{self, Terminal};
 use posix_process_service::images::{self, Images};
 use posix_process_service::listing;
 use posix_process_service::loaders::{self, LOADERS, Loaders, Stage};
+use posix_process_service::orders;
 use posix_process_service::placing::{self, Crowd};
 use posix_process_service::queue::Queue;
 use posix_process_service::queued::{Queued, Waiting};
@@ -1069,7 +1070,7 @@ impl Processes {
         // The second portion makes the page and the sessions and answers.
         let Some(pending) = r.defer() else {
             let record = self.records.get(index).expect("a new record");
-            let _ = sys::process_kill(&record.process);
+            jobs::end_process(&record.process, 0);
             return Answer::Status(Status::BadSize);
         };
         self.creating = Some(Creating {
@@ -1138,7 +1139,7 @@ impl Processes {
         let (copy, session, who) = match (copy, session, who) {
             (Ok(copy), Ok(session), Ok(who)) => (copy, session, who),
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                let _ = sys::process_kill(&record.process);
+                jobs::end_process(&record.process, 0);
                 return answer(pending, Status::Kernel(e));
             }
         };
@@ -1152,11 +1153,11 @@ impl Processes {
                 let sent =
                     pending.answer(w.as_bytes(), [copy.erase(), session.erase(), who.erase()]);
                 if sent.is_err() {
-                    let _ = sys::process_kill(&record.process);
+                    jobs::end_process(&record.process, 0);
                 }
             }
             Err(status) => {
-                let _ = sys::process_kill(&copy);
+                jobs::end_process(&copy, 0);
                 answer(pending, status);
             }
         }
@@ -1212,7 +1213,7 @@ impl Processes {
         else {
             return refuse(proto_process::UNREGISTERED);
         };
-        let _ = sys::process_kill(&record.process);
+        jobs::end_process(&record.process, 0);
         Answer::Status(Status::Ok)
     }
 }
@@ -2236,13 +2237,12 @@ impl Processes {
     /// record in `target`: Denied past kill's rule (`signals::may_signal`),
     /// Refused for a signal outside the supported range; signal 0 and a
     /// zombie take nothing; SIGKILL
-    /// ends the process from the service at the target's base level
-    /// (process_kill_at). The kernel's teardown level R is the higher of that
-    /// level and the priority of the exit notification, which `exit_place`
-    /// puts at the ceiling, so every stage runs at the ceiling; the base
-    /// level changes when the call returns; the reaper closes the image
-    /// objects at its own level, whatever the target's. Any other signal is
-    /// posted on the target's page
+    /// ends the process from the service (`jobs::end_process`). The kernel's
+    /// teardown level R is the higher of the level named and the priority of
+    /// the exit notification, which `exit_place` puts at the ceiling, so
+    /// every stage runs at the ceiling (`orders::level`); the reaper closes
+    /// the image objects at its own level, whatever the target's. Any other
+    /// signal is posted on the target's page
     /// (`signal`). O(1).
     fn deliver(&mut self, sender: usize, target: usize, signal: u8) -> Delivery {
         self.deliver_with(sender, target, signal, SI_USER, 0)
@@ -2275,7 +2275,7 @@ impl Processes {
             return Delivery::Done;
         }
         if signal == SIGKILL {
-            let _ = sys::process_kill_at(&record.process, record.level);
+            jobs::end_process(&record.process, record.level);
             self.abort_exec_in_flight(target);
             return Delivery::Done;
         }
@@ -2761,7 +2761,7 @@ impl Processes {
     fn timer_signal(&mut self, owner: usize, signal: u8, info: Info) -> Posted {
         if signal == SIGKILL {
             if let Some(record) = self.records.get(owner) {
-                let _ = sys::process_kill_at(&record.process, record.level);
+                jobs::end_process(&record.process, record.level);
                 self.abort_exec_in_flight(owner);
             }
             return Posted::Pending;
@@ -3470,7 +3470,7 @@ impl Processes {
             return Delivery::Done;
         }
         if signal == SIGKILL {
-            let _ = sys::process_kill_at(&record.process, record.level);
+            jobs::end_process(&record.process, record.level);
             self.abort_exec_in_flight(target);
             return Delivery::Done;
         }
@@ -4063,7 +4063,7 @@ impl Processes {
         // level of the one who asked (`next_portion`).
         let Some(pending) = r.defer() else {
             let record = self.records.get(child).expect("a new record");
-            let _ = sys::process_kill(&record.process);
+            jobs::end_process(&record.process, 0);
             return Answer::Status(Status::BadSize);
         };
         let held = Held {
@@ -4081,7 +4081,7 @@ impl Processes {
         };
         let Some(slot) = self.loaders.take(child, index, proto_process::IMAGE, held) else {
             let record = self.records.get(child).expect("a new record");
-            let _ = sys::process_kill(&record.process);
+            jobs::end_process(&record.process, 0);
             return Answer::Deferred;
         };
         self.loaders.get_mut(slot).expect("a new place").stage = Stage::Making;
@@ -4560,7 +4560,7 @@ impl Processes {
                 .store(start.sched, core::sync::atomic::Ordering::Release);
         }
         let Some(pending) = r.defer() else {
-            let _ = sys::process_kill(&process);
+            jobs::end_process(&process, 0);
             return Answer::Status(Status::BadSize);
         };
         let held = Held {
@@ -4708,7 +4708,7 @@ impl Processes {
             self.dispatch_replace();
             return Answer::Deferred;
         }
-        let _ = sys::process_kill_at(&old, level);
+        jobs::end_process(&old, level);
         if let Some(ready) = ready.as_ref() {
             let _ = sys::notify(ready, 1);
         }
@@ -4776,7 +4776,7 @@ impl Processes {
         };
         if let Some(old) = replacing.old.as_ref() {
             let level = self.records.get(index).map_or(0, |r| r.level);
-            let _ = sys::process_kill_at(old, level);
+            jobs::end_process(old, level);
         }
         if let Some(ready) = replacing.ready.as_ref() {
             let _ = sys::notify(ready, 1);
@@ -4846,7 +4846,7 @@ impl Processes {
                     let level = self.records.get(child).map_or(1, |r| r.level);
                     let _ = sys::process_kill_at(&incoming, level);
                 } else if !cfg!(feature = "break-abort-no-kill") {
-                    let _ = sys::process_kill(&incoming);
+                    jobs::end_process(&incoming, 0);
                 }
                 return;
             }
@@ -4854,7 +4854,7 @@ impl Processes {
         if let Some(record) = self.records.get(child)
             && record.state == State::Loading
         {
-            let _ = sys::process_kill(&record.process);
+            jobs::end_process(&record.process, 0);
         }
     }
 

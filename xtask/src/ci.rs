@@ -553,6 +553,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-files", 52),
     ("posix-files steps", 62),
     ("posix-procs", 153),
+    ("posix-procs levels", 60),
+    ("posix-procs levels-break", 90),
     ("posix-procs EL2", 161),
     ("posix-map EL2", 73),
     ("posix-interrupt EL2", 10),

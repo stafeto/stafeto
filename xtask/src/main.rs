@@ -1274,6 +1274,18 @@ const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
     programs[0].3 = &["table-posix-procs", "procs-free"];
     programs
 };
+/// `posix-procs levels`: a record at level 33 signals children at that level.
+const POSIX_LEVELS_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-levels"];
+    programs
+};
+/// `posix-procs levels-break`: a process service that names the level of its target.
+const POSIX_LEVELS_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_LEVELS_PROGRAMS;
+    programs[3].3 = &["break-level-of-target"];
+    programs
+};
 /// `posix-procs users`: the probe's users case on a pool that holds more bare children of fork
 /// than the process service has records (#719).
 const POSIX_USERS_PROGRAMS: [ImageProgram; 10] = {
@@ -4119,6 +4131,7 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs levels       signals to a process above the level of the services (levels-break)
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
   posix-procs clock-break  the probe whose process clock stands still: the check of the
@@ -5173,6 +5186,12 @@ fn main() {
                 }
                 if args[1..] == ["fork-lock-break"] {
                     return posix_procs_fork_lock_break(machine);
+                }
+                if args[1..] == ["levels"] {
+                    return posix_procs_levels(machine, false);
+                }
+                if args[1..] == ["levels-break"] {
+                    return posix_procs_levels(machine, true);
                 }
                 if args[1..] == ["free"] {
                     return posix_procs_free(machine);
@@ -12325,6 +12344,83 @@ fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String
         .map(|_| println!("posix-procs deferred-stop-break: break-delivery-send-defers is caught"))
 }
 
+/// `cargo xtask posix-procs levels` (stafeto#1895): SIGSTOP, SIGCONT and SIGKILL to a process
+/// above the level of the services happen, on two CPUs, with the budget of the process service
+/// left and spent. `broken`: a process
+/// service that names the level of its target loses them.
+fn posix_procs_levels(machine: &qemu::Machine, broken: bool) -> Result<(), String> {
+    const WHOLE: &str =
+        "of 5 rounds, lost stop 0, ran when stopped 0, lost continue 0, lost kill 0, no SIGCHLD 0";
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let (name, programs) = if broken {
+        (
+            "boot-posix-procs-levels-break.img",
+            &POSIX_LEVELS_BREAK_PROGRAMS,
+        )
+    } else {
+        ("boot-posix-procs-levels.img", &POSIX_LEVELS_PROGRAMS)
+    };
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let mut run = qemu::on_cpus(2, || {
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        qemu::Run::start(cmd, qemu::Input::Null)
+    })?;
+    let done = run.expect_line(
+        "the end of the rounds",
+        |line| line == "posix-procs: levels: done",
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    let said: Vec<&String> = outcome
+        .lines
+        .iter()
+        .filter(|l| l.contains(": of 5 rounds, "))
+        .collect();
+    for line in outcome
+        .lines
+        .iter()
+        .filter(|l| l.contains("posix-procs: levels:"))
+    {
+        println!("{line}");
+    }
+    done?;
+    // Four cases, each with the budget left and spent, every thread of them on its CPU.
+    let spinners = !outcome
+        .lines
+        .iter()
+        .any(|l| l.contains("levels: no spinner"));
+    let placed = !outcome
+        .lines
+        .iter()
+        .any(|l| l.contains("levels: wrong CPU"));
+    let whole = said.len() == 8 && said.iter().all(|l| l.ends_with(WHOLE)) && spinners && placed;
+    // With the budget spent the break loses a stop, a continue and a kill, in one case or
+    // another: which cases lose them depends on when the budget comes back, and a child whose
+    // signals were lost may keep a later one from starting. One slow report alone is not a
+    // catch, which takes all three.
+    let lost = |line: &str, what: &str| {
+        line.split(what)
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .and_then(|value| value.parse::<i32>().ok())
+            .is_some_and(|count| count > 0)
+    };
+    let spent: Vec<_> = said.iter().filter(|l| l.contains("budget spent")).collect();
+    let refused = spent.len() == 4
+        && ["lost stop ", "lost continue ", "lost kill "]
+            .iter()
+            .all(|what| spent.iter().any(|l| lost(l, what)));
+    match broken {
+        false if !whole => Err("posix-procs levels: a signal was lost".to_owned()),
+        true if !refused => Err("posix-procs levels: the break was not caught".to_owned()),
+        _ => Ok(()),
+    }
+}
+
 /// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
 /// children of fork and of spawn, and of the images after exec; a process service that passes no
 /// `free` on is caught.
@@ -16968,6 +17064,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_procs_clock_break(&qemu::VIRT)
         }),
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
+        job("posix-procs levels", || {
+            posix_procs_levels(&qemu::VIRT, false)
+        }),
+        job("posix-procs levels-break", || {
+            posix_procs_levels(&qemu::VIRT, true)
+        }),
         job("posix-procs fork-stop-break", || {
             posix_procs_fork_stop_break(&qemu::VIRT)
         }),
