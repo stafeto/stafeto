@@ -1954,6 +1954,7 @@ impl Side for Writing<'_> {
 
     fn to_cell(&self, cell: &mut datawin::Cell, at: usize, n: usize) {
         let out = cell.bytes_mut(n);
+        crate::inflight::point(crate::inflight::AT_CELL);
         self.to_message(at, out);
     }
 
@@ -1995,7 +1996,9 @@ impl Side for Reading<'_> {
     }
 
     fn store_from_cell(&mut self, cell: &datawin::Cell, at: usize, n: usize) {
-        self.store_from_message(at, cell.view(n));
+        let bytes = cell.view(n);
+        crate::inflight::point(crate::inflight::AT_CELL);
+        self.store_from_message(at, bytes);
     }
 
     fn store_from_message(&mut self, at: usize, bytes: &[u8]) {
@@ -2155,6 +2158,7 @@ fn release_lease(session: u64, lease: u32) {
 /// A jump out of a handler to the frame `target` (posix_abi::shared::jump_mark): the calls of
 /// parts of this thread that it leaves give their cells back and their leases up.
 pub fn abandon_frames(target: entries::Frame) {
+    crate::inflight::abandon(target);
     datawin::abandon(target, release_lease);
     drop_numbers(|frame| entries::nested(frame, target));
 }
@@ -2162,6 +2166,7 @@ pub fn abandon_frames(target: entries::Frame) {
 /// The calling thread ends (`relibc::exit_thread`): its calls of parts give their cells back and
 /// their leases up.
 pub fn abandon_thread() {
+    crate::inflight::abandon_thread();
     datawin::abandon_thread(release_lease);
     drop_numbers(|_| true);
 }

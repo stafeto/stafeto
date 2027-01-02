@@ -335,6 +335,11 @@ break-kept-mark-stays = []
 break-end-leaves-opens = []
 break-full-place-unpaid = []
 break-own-open-waited = []
+# fork by a handler inside a read (inflight): the child gets no copy of the memory the read uses,
+# the child resets the cache under it, a jump out leaves the record.
+break-posix-fork-pieces = []
+break-posix-fork-cache-reset = []
+break-posix-fork-record-kept = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

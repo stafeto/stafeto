@@ -1116,7 +1116,10 @@ impl Service<0> for Datafs {
                 let Some(page) = &self.generations else {
                     return Answer::Status(Status::UnknownMethod);
                 };
-                let copy = match sys::handle_duplicate(page, Rights::MAP_READ | Rights::TRANSFER) {
+                // DUPLICATE for the fork of a client inside a read, which copies the page
+                // for its child.
+                let rights = Rights::MAP_READ | Rights::DUPLICATE | Rights::TRANSFER;
+                let copy = match sys::handle_duplicate(page, rights) {
                     Ok(copy) => copy,
                     Err(e) => return Answer::Status(Status::Kernel(e)),
                 };

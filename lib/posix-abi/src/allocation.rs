@@ -475,11 +475,27 @@ pub unsafe fn after_fork(
         *slot = piece;
     }
     state.map.forget();
-    for (address, pages) in [display, network, files, data_window]
+    // The pieces a read of the forking thread uses came to the child as copies (`inflight`):
+    // they stay in use, as plain mappings of the child's.
+    use posix_map::Kind as Own;
+    let gone = |kind, piece: (usize, usize)| {
+        (piece.1 != 0 && !crate::inflight::keeps(kind, piece.0, piece.1)).then_some(piece)
+    };
+    for (address, pages) in [display, network]
         .into_iter()
         .flatten()
-        .chain(cache.into_iter().filter(|piece| piece.1 != 0))
-        .chain(generations.into_iter().filter(|piece| piece.1 != 0))
+        .chain(files.and_then(|piece| gone(Own::FileBuffer, piece)))
+        .chain(data_window.and_then(|piece| gone(Own::DataWindow, piece)))
+        .chain(
+            cache
+                .into_iter()
+                .filter_map(|piece| gone(Own::FileCache, piece)),
+        )
+        .chain(
+            generations
+                .into_iter()
+                .filter_map(|piece| gone(Own::DataGenerations, piece)),
+        )
         .chain(windows.into_iter().filter(|piece| piece.1 != 0))
         .chain(sources.into_iter().filter(|piece| piece.1 != 0))
     {

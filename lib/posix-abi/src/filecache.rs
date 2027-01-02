@@ -30,9 +30,13 @@
 //!   filler that finds the lock taken after its fill leaves its verdict for the next holder. The
 //!   copy out of the arena runs outside the lock, with the entry pinned by a reader count.
 //! * `fork` leaves the child with no state (the arena is not inherited; the reset is in place and
-//!   makes no temporary, since the child runs on a copy of the caller's stack), `exec` starts a new
-//!   image. `read` and `lseek` are untouched: the position of a description lives in the service.
+//!   makes no temporary, since the child runs on a copy of the caller's stack). A fork by a handler
+//!   inside a read gives the child copies of what the read uses, and the child's cache stays off
+//!   (`inflight`). `exec` starts a new image. `read` and `lseek` are untouched: the position of a description lives in the service.
 
+use crate::inflight::{
+    AT_IMMUTABLE, AT_LOCK, AT_PORTION, CACHE as CACHED, Record, point, unforked,
+};
 use core::cell::UnsafeCell;
 use core::ffi::c_char;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -103,6 +107,15 @@ pub fn probe_budget(kib: usize) {
     }
 }
 
+/// The pins reads hold on entries of the cache now (the guest probe).
+pub fn probe_pins() -> u64 {
+    SHARED
+        .readers
+        .iter()
+        .map(|readers| u64::from(readers.load(Ordering::Relaxed)))
+        .sum()
+}
+
 /// A `pread` of a file of the service went to the service.
 pub fn note_service_read() {
     SERVICE_READS.fetch_add(1, Ordering::Relaxed);
@@ -150,6 +163,52 @@ impl core::ops::DerefMut for Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         LOCK.store(false, Ordering::Release);
+    }
+}
+
+/// The lock of the cache taken by a read: its record says so while the lock is taken or held.
+struct Marked<'a> {
+    guard: Guard,
+    _mark: Mark<'a>,
+}
+
+struct Mark<'a>(&'a Record);
+
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        self.0.unlocked();
+    }
+}
+
+fn marked(record: &Record, take: fn() -> Option<Guard>) -> Option<Marked<'_>> {
+    record.locking();
+    let mark = Mark(record);
+    let guard = take()?;
+    point(AT_LOCK);
+    Some(Marked { guard, _mark: mark })
+}
+
+impl core::ops::Deref for Marked<'_> {
+    type Target = Cache;
+    fn deref(&self) -> &Cache {
+        &self.guard
+    }
+}
+
+impl core::ops::DerefMut for Marked<'_> {
+    fn deref_mut(&mut self) -> &mut Cache {
+        &mut self.guard
+    }
+}
+
+/// A read that a jump or the end of its thread left gives back its pin of `entry`; the entry
+/// of a fill that no one finishes is marked as failed.
+pub(crate) fn abandoned(entry: u16, filling: bool) {
+    if filling {
+        SHARED.readers[usize::from(entry)].store(0, Ordering::Release);
+        verdict(entry, 2);
+    } else {
+        SHARED.readers[usize::from(entry)].fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -252,7 +311,8 @@ pub fn pread(
     if out.is_empty() || !active() || target.kind() != Ok(posix_fs::FileKind::Regular) {
         return None;
     }
-    let pin = match immutable(transport, target, create)? {
+    let record = Record::enter(CACHED)?;
+    let pin = match immutable(transport, target, create, &record)? {
         Ok(pin) => pin,
         Err(error) => return Some(Err(error)),
     };
@@ -261,8 +321,11 @@ pub fn pread(
         // SAFETY: pin owns the reader until the copy finishes.
         let from =
             unsafe { core::slice::from_raw_parts((pin.at + offset as usize) as *const u8, n) };
+        point(AT_IMMUTABLE);
         out[..n].copy_from_slice(from);
     }
+    record.unpins();
+    drop(pin);
     Some(Ok(n))
 }
 
@@ -284,11 +347,16 @@ fn immutable(
     transport: &Transport,
     target: RamTarget,
     create: bool,
+    record: &Record,
 ) -> Option<Result<Pin, FsError>> {
     let (slot, generation) = (target.description_slot(), target.generation());
     let (mut asked, mut pieces) = (false, 0);
     let (at, len, entry) = loop {
-        let mut guard = Guard::try_new()?;
+        // A child that returned into the read leaves it to the service.
+        if record.forked() {
+            return None;
+        }
+        let mut guard = marked(record, Guard::try_new)?;
         match guard.plan(slot, generation, create, &SHARED) {
             Plan::Direct => return None,
             Plan::NeedPiece { pages } => {
@@ -304,14 +372,15 @@ fn immutable(
                 drop(guard);
                 asked = true;
                 SNAPSHOTS.fetch_add(1, Ordering::Relaxed);
-                let reply = match transport.snapshot(target.fd()) {
+                let asked = unforked(|| record.forked(), || transport.snapshot(target.fd()))?;
+                let reply = match asked {
                     Ok(reply) => reply,
                     Err(error) => {
                         lost(error);
                         return Some(Err(error));
                     }
                 };
-                let mut guard = Guard::try_new()?;
+                let mut guard = marked(record, Guard::try_new)?;
                 match reply {
                     Some(r) if r.immutable() && r.length as usize <= FILE_MAX && r.key != 0 => {
                         guard.put(slot, generation, Know::Immutable, r.key, r.length as u32);
@@ -321,7 +390,11 @@ fn immutable(
                     }
                 }
             }
-            Plan::Hit { at, len, entry } => break (at, len, entry),
+            Plan::Hit { at, len, entry } => {
+                record.reads(at);
+                record.pins(entry, false);
+                break (at, len, entry);
+            }
             Plan::Fill { entry, piece } => {
                 let (base, handle, first, len) = {
                     let e = guard.entries[usize::from(entry)];
@@ -332,14 +405,17 @@ fn immutable(
                         e.len as usize,
                     )
                 };
+                record.reads(base + first * PAGE);
+                record.pins(entry, true);
                 drop(guard);
-                let filled = fill(transport, target.fd(), handle, first, len);
+                let filled = fill(transport, target.fd(), handle, first, len, record);
                 // The entry is this call's until it is published. A lock that stays taken is not
                 // waited for: the verdict goes to the next holder, which applies it.
-                let held = Guard::waiting();
+                let held = marked(record, Guard::waiting);
                 match filled {
                     Ok(()) => {
                         FILLS.fetch_add(1, Ordering::Relaxed);
+                        record.pins(entry, false);
                         match held {
                             Some(mut guard) => {
                                 let place = Cache::index(slot);
@@ -356,6 +432,7 @@ fn immutable(
                         break (base + first * PAGE, len, entry);
                     }
                     Err(error) => {
+                        record.unpins();
                         match held {
                             Some(mut guard) => {
                                 guard.failed(entry, &SHARED);
@@ -389,10 +466,11 @@ pub fn sendfile_pin(fd: u32, len: usize) -> Option<(usize, u16)> {
     if len == 0 || len > FILE_MAX || !crate::fast::claimed() || !active() {
         return None;
     }
+    let record = Record::enter(CACHED)?;
     let pin = crate::shared::held(fd, |files, target| {
         Ok(match target {
             posix_fs::Target::Ram(t) if t.kind() == Ok(posix_fs::FileKind::Regular) => {
-                immutable(&files, t, true).and_then(Result::ok)
+                immutable(&files, t, true, &record).and_then(Result::ok)
             }
             #[cfg(feature = "data")]
             posix_fs::Target::Data(d) if !d.directory => volume::pin(d.handle, len),
@@ -404,6 +482,9 @@ pub fn sendfile_pin(fd: u32, len: usize) -> Option<(usize, u16)> {
         return None;
     }
     let token = (pin.at, pin.entry);
+    // The pin is the request's from here. No loan crosses a fork: a process that claimed the
+    // network device gets EPERM from it.
+    record.unpins();
     core::mem::forget(pin);
     Some(token)
 }
@@ -462,13 +543,22 @@ fn fill(
     handle: u64,
     first: usize,
     len: usize,
+    record: &Record,
 ) -> Result<(), Option<FsError>> {
     let object = Handle::<Memory>::borrowed(rt::abi::Handle(handle));
     let mut done = 0;
     while done < len {
+        if done != 0 {
+            point(AT_PORTION);
+        }
         let count = (len - done).min(READ_PORTION);
         let place = (first * PAGE + done) as u64;
-        match transport.read_into(fd, Some(done as u64), count, &object, place) {
+        let answer = unforked(
+            || record.forked(),
+            || transport.read_into(fd, Some(done as u64), count, &object, place),
+        )
+        .ok_or(None)?;
+        match answer {
             Ok(Some(n)) if n == count => done += n,
             // A short read of an immutable file or a service that cannot do it: the old path.
             Ok(_) => return Err(None),
@@ -497,6 +587,13 @@ pub fn closed(target: RamTarget) {
 /// runs on a copy of the caller's stack, which may be a handler's alternate stack of a few KiB,
 /// so no value of the size of the state is made here.
 pub(crate) fn after_fork() {
+    // A child that returns into a read of the parent's thread keeps the state as it is, under
+    // the read's feet: the copy is its own, and the cache stays off in it. A lock the read held
+    // is let go by the read; one another thread held stays taken, and tries of it are bounded.
+    if crate::inflight::reads_cache() && !cfg!(feature = "break-posix-fork-cache-reset") {
+        MODE.store(2, Ordering::Release);
+        return;
+    }
     if cfg!(feature = "break-posix-cache-fork") {
         return;
     }

@@ -2930,6 +2930,17 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
     files
 }
 
+/// The bytes of `/etc/cache-fork`: `image_byte` of tests/posix-data/cachefork.c.
+static CACHE_FORK_FILE: [u8; 150 * 1024] = {
+    let mut bytes = [0; 150 * 1024];
+    let mut at = 0;
+    while at < bytes.len() {
+        bytes[at] = (at % 251) as u8;
+        at += 1;
+    }
+    bytes
+};
+
 /// The list of the image `name`: none for an image with no table.
 pub fn files_of(name: &str) -> Vec<RootFile> {
     let image = name;
@@ -3765,7 +3776,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-data-posix-fast.img"
         | "boot-data-posix-atomic.img"
         | "boot-data-posix-steps.img"
-        | "boot-data-posix-clone-share.img" => {
+        | "boot-data-posix-clone-share.img"
+        | "boot-data-posix-cache-fork.img" => {
             let mut files = vec![
                 dir("/bin"),
                 file("/bin/posix-data", 0o755, ROOT, "posix-data"),
@@ -4185,6 +4197,15 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     }
     if name == "boot-ssh-probe.img" {
         add_star(name, &mut files);
+    }
+    // The immutable file of more than one portion that `data-posix cache-fork` reads.
+    if image == "boot-data-posix-cache-fork.img" {
+        files.push(of(
+            "/etc/cache-fork",
+            0o644,
+            ROOT,
+            Source::Bytes("cache-fork", &CACHE_FORK_FILE),
+        ));
     }
     // The debug image of the board ends its run by itself: a system with no
     // link to the network is then back without its console.
@@ -5374,6 +5395,7 @@ mod tests {
             "boot-data-posix-fast.img",
             "boot-data-posix-atomic.img",
             "boot-data-posix-steps.img",
+            "boot-data-posix-cache-fork.img",
             "boot-layer-names.img",
             "boot-layer-steps.img",
             "boot-layer-restart.img",

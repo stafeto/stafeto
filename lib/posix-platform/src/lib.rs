@@ -1109,6 +1109,27 @@ pub unsafe extern "C" fn stafeto_probe_file_cache(out: *mut u64) {
     }
 }
 
+/// The function the reads of files call at their places (posix_abi::inflight), 0 for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_read_hook(hook: Option<extern "C" fn(i32)>) {
+    posix_abi::probe_read_hook(hook);
+}
+
+/// The records of reads of the calling thread into `out[0]`, and the pins reads hold on the
+/// copies of files into `out[1]`.
+///
+/// # Safety
+/// `out` is writable for two words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_probe_read_state(out: *mut u64) {
+    let values = [
+        u64::from(posix_abi::probe_read_records()),
+        posix_abi::filecache::probe_pins(),
+    ];
+    // SAFETY: the caller's contract.
+    unsafe { out.cast::<[u64; 2]>().write(values) };
+}
+
 /// Sets the budget of the cache of copies to `kib` KiB (posix_abi::filecache::probe_budget).
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_file_cache_budget(kib: usize) {

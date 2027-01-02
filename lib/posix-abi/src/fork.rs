@@ -348,7 +348,13 @@ fn regions() -> Result<Regions, i32> {
     ); REGIONS_MAX];
     let count = crate::allocation::regions(|map| {
         let mut count = 0;
-        for piece in map.inherited() {
+        let given = map.iter().filter(|piece| {
+            let object = map.object(piece.object());
+            !object.special()
+                || object.kind == posix_map::Kind::RoomMap
+                || crate::inflight::keeps(object.kind, piece.address, piece.pages())
+        });
+        for piece in given {
             let object = map.object(piece.object());
             let Some(place) = seen.get_mut(count) else {
                 break;
@@ -1249,6 +1255,8 @@ fn child() -> Result<(), &'static str> {
         crate::net::after_fork(handle(raw(Slot::Net)));
         // The child asks for a buffer of the large reads of files of its own.
         crate::filebuf::after_fork();
+        // The reads of the parent's other threads are not the child's.
+        crate::inflight::after_fork();
         // The child's copies of files are its own: none yet.
         crate::filecache::after_fork();
         // The child's session with the package service is the clone the

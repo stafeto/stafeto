@@ -4889,6 +4889,8 @@ static int child_closed(char **argv) {
 /* The program init starts has no code in its map to copy, so it cannot fork (the layer answers
  * ENOSYS); a program the loader starts can. The first role is therefore a launcher: it starts the
  * program from /bin with posix_spawn and passes on how it ended. */
+int cache_fork_run(void);
+
 static int launcher(void) {
     /* The role the image was built for: DATA_POSIX_MODE is "run" (the read checks) or the name of
      * another role; the host may have written one into the image. */
@@ -4920,6 +4922,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "fast-run") == 0) return fast_run();
     if (argc > 1 && strcmp(argv[1], "atomic-run") == 0) return atomic_run();
     if (argc > 1 && strcmp(argv[1], "steps-run") == 0) return steps_run();
+    if (argc > 1 && strcmp(argv[1], "cache-fork-run") == 0) return cache_fork_run();
     if (argc > 1 && strcmp(argv[1], "window-child") == 0) return window_child();
     if (argc > 1 && strcmp(argv[1], "restart-run") == 0) return restart_run();
     if (argc > 1 && strcmp(argv[1], "crash-run") == 0) return crash_run();
