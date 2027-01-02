@@ -16,7 +16,7 @@ use crate::read_sysreg;
 use core::arch::asm;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use kboot::bootinfo::{BootInfo, GIC_REGIONS, Gic, GicVersion, Region};
+use kboot::bootinfo::{BootInfo, GIC_REGIONS, Gic, GicVersion, MAX_CPUS, Region};
 use kcore::gic::{
     self, Ack, CTLR_ENABLE, DEFAULT_PRIORITY, FIRST_SPI, Frame, GICC_CTLR, GICC_EOIR, GICC_IAR,
     GICC_PMR, GICD_CTLR, GICD_CTLR_RWP, GICD_CTLR_V3, GICD_ICACTIVER, GICD_ICENABLER, GICD_ICPENDR,
@@ -369,7 +369,7 @@ pub fn send_sgi_to(cpus: u32, block: fn(usize) -> &'static CpuHeader, intid: u32
             send_sgi_v2(list, intid);
         }
         GicVersion::V3 => {
-            let mut mpidrs = [0; 32];
+            let mut mpidrs = [0; MAX_CPUS];
             let mut count = 0;
             for b in named() {
                 mpidrs[count] = b.mpidr.load(Ordering::Relaxed);
@@ -410,7 +410,8 @@ fn send_sgi_v3(mpidr: u64, intid: u32) {
     };
 }
 
-/// GICv3: `dsb ishst`, a write of ICC_SGI1R_EL1 for each CPU of `mpidrs`, `isb`.
+/// GICv3: `dsb ishst`, a write of ICC_SGI1R_EL1 for each CPU of `mpidrs` (at most MAX_CPUS),
+/// `isb`.
 #[inline(never)]
 fn send_sgi_v3_list(mpidrs: &[u64], intid: u32) {
     // SAFETY: a barrier has no other effect.
