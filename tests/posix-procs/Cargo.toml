@@ -38,6 +38,8 @@ break-park-return-once = ["jobs", "dep:posix-abi", "posix-abi/break-park-return-
 break-exec-drops-held = ["jobs", "dep:posix-abi", "posix-abi/break-exec-drops-held"]
 # The same command: posix-abi/break-park-again-kept.
 break-park-again-kept = ["jobs", "dep:posix-abi", "posix-abi/break-park-again-kept"]
+# The same command: posix-abi/break-exec-skips-unstarted.
+break-exec-skips-unstarted = ["jobs", "dep:posix-abi", "posix-abi/break-exec-skips-unstarted"]
 native-scopes-launcher = []
 auth-probe = ["files"]
 data-carrier-probe = ["files"]

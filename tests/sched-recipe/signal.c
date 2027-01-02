@@ -1318,6 +1318,8 @@ static volatile int held_count, held_values[HELD_MAX], held_codes[HELD_MAX], hel
 static volatile int holder_quit, spinner_release;
 static pthread_t held_by;
 static int held_signal;
+/* A second signal the holder lets through, 0 for none. */
+static int held_also;
 
 static void note_held(int signal, siginfo_t *info, void *context) {
     (void)signal;
@@ -1347,6 +1349,7 @@ static void *spin_body(void *unused) {
 static void *holder_body(void *unused) {
     mask(SIG_UNBLOCK, held_signal);
     mask(SIG_UNBLOCK, SIGUSR2);
+    if (held_also != 0) mask(SIG_UNBLOCK, held_also);
     /* The handlers of the rows end a sleep with EINTR. */
     struct timespec t = {0, 1000000};
     while (!holder_quit) nanosleep(&t, NULL);
@@ -1497,6 +1500,43 @@ static int held_exec_image(void) {
                info.si_value.sival_int, info.si_code, (int)info.si_pid);
         return 1;
     }
+    return sigtimedwait(&set, &info, &none) != -1;
+}
+
+extern unsigned recipe_holders(int signal);
+
+/* An ordinary and a real-time signal held by one other thread at exec: the new image takes both,
+ * each with its value and sender. */
+static int held_exec_both_row(void) {
+    held_also = SIGUSR1;
+    held_action(SIGUSR1);
+    hold_start(SIGRTMIN);
+    send_value(SIGUSR1, 1);
+    send_value(SIGRTMIN, 2);
+    CHECK(recipe_holders(SIGUSR1) == 1 && recipe_holders(SIGRTMIN) == 1);
+    char *argv[] = {"procs-child", "row", "held-exec-both-image", NULL};
+    execv("/bin/procs-child", argv);
+    return 1;
+}
+
+static int held_exec_both_image(void) {
+    sigset_t set;
+    siginfo_t info;
+    struct timespec limit = {1, 0}, none = {0, 0};
+    CHECK(sigemptyset(&set) == 0 && sigaddset(&set, SIGUSR1) == 0 && sigaddset(&set, SIGRTMIN) == 0);
+    int seen = 0;
+    for (int i = 0; i < 2; i++) {
+        int got = sigtimedwait(&set, &info, &limit);
+        int value = got == SIGUSR1 ? 1 : 2;
+        if (got < 0 || info.si_value.sival_int != value || info.si_code != SI_QUEUE ||
+            info.si_pid != getpid()) {
+            printf("signal: held-exec-both: sigtimedwait gave %d, value %d, code %d, sender %d\n",
+                   got, info.si_value.sival_int, info.si_code, (int)info.si_pid);
+            return 1;
+        }
+        seen |= value;
+    }
+    CHECK(seen == 3);
     return sigtimedwait(&set, &info, &none) != -1;
 }
 
@@ -2456,6 +2496,8 @@ static int run(const char *row) {
     if (strcmp(row, "held-past") == 0) return held_leaves_row(row, 2);
     if (strcmp(row, "held-block") == 0) return held_leaves_row(row, 0);
     if (strcmp(row, "held-exec") == 0) return held_exec_row();
+    if (strcmp(row, "held-exec-both") == 0) return held_exec_both_row();
+    if (strcmp(row, "held-exec-both-image") == 0) return held_exec_both_image();
     if (strcmp(row, "held-exec-self") == 0) return held_exec_self_row();
     if (strcmp(row, "held-exec-failed") == 0) return held_exec_failed_row();
     if (strcmp(row, "held-two") == 0) return held_two_row();
@@ -2540,7 +2582,7 @@ int signal_rows(int argc, char **argv) {
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
         "held-fork", "held-later", "held-later-usr1", "held-end", "held-past", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
-        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie",
+        "held-exec-self", "held-exec-failed", "held-exec-both", "held-two", "forged", "held-again", "held-zombie",
         "held-kept", "held-kept-anew", "held-aio",
         "past-detached", "past-joinable", "past-last", "past-fork", "past-routed", "past-router",
         "past-leaving",

@@ -10680,6 +10680,11 @@ fn posix_jobs_breaks() -> Result<(), String> {
             "exec beside a thread that cannot return is refused and keeps the signal",
         ),
         (
+            "break-exec-skips-unstarted",
+            &POSIX_JOBS_UNSTARTED_PROGRAMS,
+            "exec returns what a thread not started holds",
+        ),
+        (
             "break-park-again-kept",
             &POSIX_JOBS_AGAIN_PROGRAMS,
             "exec beside a thread that cannot return is refused and keeps the signal",
@@ -10704,6 +10709,8 @@ const POSIX_JOBS_ONCE_PROGRAMS: [ImageProgram; 10] =
     posix_jobs_programs(&["break-park-return-once"]);
 const POSIX_JOBS_DROPS_PROGRAMS: [ImageProgram; 10] =
     posix_jobs_programs(&["break-exec-drops-held"]);
+const POSIX_JOBS_UNSTARTED_PROGRAMS: [ImageProgram; 10] =
+    posix_jobs_programs(&["break-exec-skips-unstarted"]);
 const POSIX_JOBS_AGAIN_PROGRAMS: [ImageProgram; 10] =
     posix_jobs_programs(&["break-park-again-kept"]);
 
