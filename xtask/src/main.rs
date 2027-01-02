@@ -13369,7 +13369,9 @@ const FILLED_STEPS: [(u32, u64, &str); 6] = [
 ];
 
 /// The longest step of each case of FILLED_STEPS is no longer than the pace
-/// allows, and one of its steps did what the case is for.
+/// allows, and one of its steps did what the case is for. The case of calendar
+/// timers measured 14,084 ticks, the nearest to the limit; should it ever pass
+/// 15,000, a walk needs a key of one word for calendar places as well.
 fn check_filled_steps(lines: &[String]) -> Result<(), String> {
     const MOST: u64 = 15_625;
     // The lines of one run of the probe follow each other: the first step of a

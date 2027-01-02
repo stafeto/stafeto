@@ -3,10 +3,12 @@
 
 //! `cargo xtask timer-storm`: 160 timers of six ordinary programs, the places
 //! that are theirs, due at once and then with periods of 1 ms (stafeto#1944),
-//! on one CPU with counted instructions. A program of root at SCHED_FIFO 31
+//! on one CPU with counted instructions. A program of root at SCHED_FIFO 30
 //! maps a file of the RAM file service, which calls the process service, takes
-//! a timer of 1 ms of its own and counts what an ordinary thread of its runs
-//! while it sleeps; the process service prints the processor time of its loop.
+//! a timer of its own in a thread at 31 and counts what an ordinary thread of
+//! its runs while it sleeps; the process service prints the processor time of
+//! its loop. The phase `shared`, printed and not judged, is the quiet one with
+//! the caller at 31, where the ticker waits for the caller.
 //! `timer-storm breaks` runs the row without the pace, and the host test of the
 //! places of the repeating work with them at the service's own level.
 
@@ -37,9 +39,10 @@ const STEP_US: u64 = 500;
 /// The places of the timers of users other than root: SLOTS - ROOT_SLOTS of the process service.
 const ORDINARY_PLACES: u64 = 160;
 
-/// The two deliberate breakages: the row fails without the pace, and a host
-/// test of the process service with the places of its repeating work at its own
-/// level, which the pace keeps from showing in the row.
+/// The deliberate breakages: the row fails without the pace, and a host test of
+/// the process service with the places of its repeating work at its own level,
+/// which the pace keeps from showing in the row (with both breaks it fails as
+/// it does without the pace), and one with no cap on the places a step reads.
 pub fn breaks() -> Result<(), String> {
     const UNPACED: &str = "break-timer-pacing-off";
     match probe_with(Some(UNPACED)) {

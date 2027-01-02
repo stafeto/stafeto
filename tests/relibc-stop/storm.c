@@ -3,12 +3,12 @@
 
 /* The probe of cargo xtask timer-storm (stafeto#1944). Six ordinary programs
  * hold 32 timers each, all due at one instant, once and then with a period of
- * 1 ms. This program maps a shared file meanwhile, a call the RAM file service
- * answers after one call of the process service, counts what an ordinary
- * thread of its own runs and takes a timer of its own, as root at SCHED_FIFO
- * 31. The period of that timer is a sixteenth over the 1 ms of the others, so
- * that a window sees 16 offsets between them. Each child deletes its timers at
- * the end. */
+ * 1 ms. This program, at SCHED_FIFO 30, maps a shared file meanwhile, a call
+ * the RAM file service answers after one call of the process service, counts
+ * what an ordinary thread of its own runs and takes a timer of its own, as
+ * root, in a thread at SCHED_FIFO 31. The period of that timer is a sixteenth
+ * over the 1 ms of the others, so that a window sees 16 offsets between them.
+ * Each child deletes its timers at the end. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -36,6 +36,9 @@
 #define CALLS (300 * MS)
 /* The instants of the phases on CLOCK_MONOTONIC, the same in all seven programs. */
 #define QUIET_AT (5000 * MS)
+/* A phase as quiet as the first with the caller at the ticker's priority,
+ * printed and not judged. */
+#define SHARED_AT (6500 * MS)
 #define ONCE_AT (8000 * MS)
 #define PERIODIC_AT (11000 * MS)
 #define CHECK(cond) do { if (!(cond)) { printf("storm: check failed at line %d, errno %d: %s\n", __LINE__, errno, #cond); exit(1); } } while (0)
@@ -222,6 +225,12 @@ static void phase(const char *name, int fd, long long start) {
     steps_around(name);
 }
 
+/* The priority of the caller, SCHED_FIFO. */
+static void caller(int priority) {
+    struct sched_param param = {.sched_priority = priority};
+    CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == 0);
+}
+
 int storm(void) {
     mkdir("/tmp", 0777);
     int fd = open("/tmp/storm", O_RDWR | O_CREAT, 0600);
@@ -233,11 +242,16 @@ int storm(void) {
     CHECK(pthread_sigmask(SIG_BLOCK, &set, NULL) == 0);
     pthread_t counter, ticker;
     CHECK(pthread_create(&counter, NULL, count, NULL) == 0);
-    struct sched_param above = {0};
-    above.sched_priority = 31;
-    CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &above) == 0);
+    /* The ticker has the priority it is made at. It stands above the caller:
+     * of two SCHED_FIFO threads of one priority one runs until it blocks, and
+     * the ticker would wait for the caller's mapping. */
+    caller(31);
     CHECK(pthread_create(&ticker, NULL, tick, NULL) == 0);
+    caller(30);
     phase("quiet", fd, QUIET_AT);
+    caller(31);
+    phase("shared", fd, SHARED_AT);
+    caller(30);
     phase("once", fd, ONCE_AT);
     phase("periodic", fd, PERIODIC_AT);
     /* The children delete their timers and say so. */
