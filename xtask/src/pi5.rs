@@ -24,8 +24,10 @@
 use super::*;
 
 mod fb;
+mod uc;
 pub use fb::qemu_double as fb_qemu;
 pub(crate) use fb::{rgb_of, with_framebuffer};
+pub use uc::run as uc_qemu;
 
 /// The image of the board's shell.
 pub const IMAGE: &str = "boot-pi5.img";
@@ -148,6 +150,7 @@ pub fn gem_net_programs() -> &'static [ImageProgram] {
 pub const SD_IMAGE: &str = "boot-pi5-sd-read.img";
 pub const SD_QEMU_IMAGE: &str = "boot-pi5-sd-read-qemu.img";
 pub const SD_BREAK_IMAGE: &str = "boot-pi5-sd-read-break.img";
+pub const SD_PART_IMAGE: &str = "boot-pi5-sd-read-part.img";
 
 /// The shell's programs with init's table of the features `init`, the driver with `driver` and
 /// the reader.
@@ -180,6 +183,18 @@ pub fn sd_read_qemu_programs() -> &'static [ImageProgram] {
         sd_programs(
             &["table-pi5", "pi5-qemu", "pi5-sd-read"],
             &["whole-card", "crash", "diagnose"],
+        )
+    })
+}
+
+/// The programs of the image for QEMU whose driver serves its partition (`read-only` without
+/// `whole-card`).
+pub fn sd_read_part_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-qemu", "pi5-sd-read"],
+            &["read-only", "crash", "diagnose"],
         )
     })
 }
@@ -279,6 +294,7 @@ pub const RELEASE_FILES: [&str; 7] = [
 /// Builds the image of the release and writes `RELEASE_FILES` into `dir`, which is made anew. The
 /// image takes no MAC address at its build. `release-build` and `pi5 --release-image` use it.
 pub fn release_boot_files(dir: &std::path::Path) -> Result<(), String> {
+    crate::release_programs_check(shell_net_programs())?;
     network_boot_files(dir, SHELL_NET_IMAGE, shell_net_programs(), CMDLINE)?;
     for (file, from) in [("README.md", None)]
         .into_iter()
@@ -470,7 +486,7 @@ pub enum GemVariant {
     CycleBoth,
 }
 
-fn rp1_service_programs(
+pub(crate) fn rp1_service_programs(
     init: &'static [&'static str],
     features: &'static [&'static str],
 ) -> Vec<ImageProgram> {
@@ -478,6 +494,49 @@ fn rp1_service_programs(
     programs[0] = ("init", "init", INIT_STACK_SIZE, init);
     programs.push(("rp1", "rp1", SVC_STACK_SIZE, features));
     programs
+}
+
+/// The files of a boot of the board in `out`: `kernel` and `initrd` under the names that
+/// `tryboot.txt` gives, a command line file with each of `words` added to the board's own
+/// (`stafeto-cmdline-NAME.txt`, to copy over the one `tryboot.txt` names), and a limit of `limit` seconds in the image's `/etc/wdog-limit`, which
+/// [`set_limit`] set before the image was built.
+pub(crate) fn write_boot_files(
+    out: &Path,
+    kernel: &Path,
+    initrd: &Path,
+    words: &[(&str, &str)],
+) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for (from, name) in [(kernel, KERNEL_NAME), (initrd, INITRD_NAME)] {
+        std::fs::copy(from, out.join(name))
+            .map_err(|e| format!("{} -> {}: {e}", from.display(), out.join(name).display()))?;
+    }
+    let mut files = vec![
+        (CMDLINE_NAME.to_owned(), CMDLINE.to_owned()),
+        (
+            "tryboot.txt".to_owned(),
+            tryboot_txt(WATCHDOG_MAX, false, true),
+        ),
+    ];
+    for (name, word) in words {
+        files.push((
+            format!("stafeto-cmdline-{name}.txt"),
+            format!("{CMDLINE} {word}"),
+        ));
+    }
+    for (name, text) in files {
+        let name = name.as_str();
+        std::fs::write(out.join(name), text)
+            .map_err(|e| format!("{}: {e}", out.join(name).display()))?;
+    }
+    Ok(())
+}
+
+/// Sets the time limit of the images of this run of xtask, once.
+pub(crate) fn set_limit(seconds: u32) -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(seconds))
+        .map_err(|_| "pi5: the limit is set twice".to_owned())
 }
 
 /// The programs of the service's image for the board.
@@ -721,6 +780,14 @@ pub fn screen_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The parts of the shell image that are built before the programs.
+pub fn shell_parts() -> Result<(), String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()
+}
+
 /// The time limit of the image of the probe `name`, set once in a run of xtask.
 pub fn probe_limit(name: &str) -> Result<(), String> {
     let limit = limit_bytes(DEFAULT_LIMIT);
@@ -738,6 +805,8 @@ pub const GPIO_IMAGE: &str = "boot-pi5-gpio.img";
 /// release image has it, and it takes a time limit: a read of the chip's blocks that never ends
 /// is not yet shown to be ended by the watchdog (stafeto#1905).
 pub const RADIO_IMAGE: &str = "boot-pi5-radio.img";
+/// The board's probe of that service (`--radio-board`), with the same time limit.
+pub const RADIO_BOARD_IMAGE: &str = "boot-pi5-radio-board.img";
 
 pub fn radio_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -899,6 +968,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut limit = None;
     let mut wake = false;
     let mut with_radio = false;
+    let mut radio_board = false;
     let mut with_wlan = false;
     let mut with_screen = false;
     let mut with_pins = false;
@@ -921,6 +991,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--fb-probe" || a == "--fb-paint") {
         return fb::board(args);
+    }
+    if args.iter().any(|a| a == "--uc-probe") {
+        return uc::board(args);
     }
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;
@@ -958,6 +1031,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--gpio-measure" => (with_pins, pins_measured) = (true, true),
             "--ctl-loop" => (with_pins, with_loop) = (true, true),
             "--radio" => with_radio = true,
+            "--radio-board" => (with_radio, radio_board) = (true, true),
             "--wlan" => (with_radio, with_wlan) = (true, true),
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
@@ -997,7 +1071,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio --limit SECONDS | --wlan --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan, each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
@@ -1108,6 +1182,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if gem_net => "pi5-gem-net",
             _ if sd_read => "pi5-sd-read",
             _ if with_screen => "pi5-hdmi",
+            _ if radio_board => "pi5-radio-board",
             _ if with_wlan => "pi5-wlan",
             _ if with_radio => "pi5-radio",
             _ if with_loop => "pi5-ctl-loop",
@@ -1134,10 +1209,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     LIMIT_FILE
         .set(limit_bytes(limit))
         .map_err(|_| "pi5: the limit is set twice")?;
-    relibc()?;
-    busybox_build()?;
-    nano_build()?;
-    bash_build()?;
+    shell_parts()?;
     let kernel = build(if marks {
         Variant::Pi5Marks
     } else {
@@ -1170,6 +1242,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(SD_IMAGE, sd_read_programs(), BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
+    } else if radio_board {
+        build_boot_image(
+            RADIO_BOARD_IMAGE,
+            crate::radio_power::board_programs(),
+            BOOT_PROFILE,
+        )?
     } else if with_wlan {
         build_boot_image(WLAN_IMAGE, wlan_programs(), BOOT_PROFILE)?
     } else if with_radio {

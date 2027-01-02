@@ -63,7 +63,10 @@ pub(super) fn run() -> bool {
             .expect("capacity quota baseline")
             .used;
         let regions = posix_abi::allocation::regions(|map| map.objects().count());
-        let mut children = [0; CHILDREN];
+        // The routing thread of the library, made for the threads of real time of the stages
+        // before this one, holds one place of the limit.
+        let mut all = [0; CHILDREN];
+        let children = &mut all[..CHILDREN - posix_abi::relibc::routers()];
         for (index, child) in children.iter_mut().enumerate() {
             if unsafe {
                 ffi::pthread_create(child, ptr::null(), Some(live), (index + 1) as *mut c_void)
@@ -108,10 +111,10 @@ pub(super) fn run() -> bool {
         {
             return failed(85);
         }
-        for _ in &children {
+        for _ in children.iter() {
             sys::notify(&release, 1).expect("release one live pthread");
         }
-        for (index, child) in children.into_iter().enumerate() {
+        for (index, child) in children.iter().copied().enumerate() {
             let mut value = ptr::null_mut();
             if unsafe { ffi::pthread_join(child, &mut value) } != 0 || value as usize != index + 1 {
                 return failed(86);

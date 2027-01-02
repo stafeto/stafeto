@@ -10,6 +10,12 @@
 #[used]
 static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
 
+/// Ends the calling thread by the call of `rt`, without pthread_exit.
+#[unsafe(no_mangle)]
+extern "C" fn posix_data_end_thread() -> ! {
+    rt::sys::thread_exit()
+}
+
 /// The pages the kernel charges to the program now, 0 when it does not say.
 #[unsafe(no_mangle)]
 extern "C" fn posix_data_pages() -> u64 {

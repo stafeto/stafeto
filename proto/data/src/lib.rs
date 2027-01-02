@@ -423,6 +423,14 @@
 //! sync, and on `LAPSED` that the service cannot say they are on the disk; a call that ends short
 //! after it answers an error. A part that fails after earlier parts of a `SYNC` call is answered with
 //! count 0 and no flag when those parts were synced, and with its error when they were not.
+//! In a `SYNC` call, a written part whose sync fails is synced once more and answers its count when
+//! that succeeds; when it fails too, or a write of the part fails, the part answers NOT_ON_DISK,
+//! or NOT_ON_DISK_NO_SPACE for a full volume, whatever the parts before it did, since bytes of it
+//! may be in the file. The layer answers a call with earlier parts with EIO, and one without with
+//! EIO or ENOSPC. The layer sends no FSYNC of its own after an error of the service: a call whose
+//! earlier bytes await a sync is EIO. The known limit: without `SYNC` an `O_APPEND` write whose
+//! device write fails halfway after earlier parts still answers their sum without those blocks,
+//! so that they can be written twice; it takes an error of the disk.
 //! Any other bit is BAD_SIZE in a reply, and so is `UNLEASED` with a lease number. A lease ends
 //! when the last part is answered, at RELEASE, when the session goes or runs a new image, at the
 //! stop, or when the service lets it lapse (the policy of the service): after `LEASE_GAP` of 1 second
@@ -660,7 +668,8 @@ pub const TOO_MANY_OPEN: u32 = 1211;
 pub const NAME_TOO_LONG: u32 = 1212;
 /// A file or a directory in use cannot be removed or renamed.
 pub const BUSY: u32 = 1213;
-/// The volume is not mounted (no data volume, or it failed).
+/// The volume is not mounted: there is no data volume, it failed, or the start of the service has
+/// passed its limit of 200 s and the volume may be mounted later (`datafs::start`).
 pub const NOT_READY: u32 = 1214;
 pub const CORRUPT: u32 = 1215;
 /// The handle is of an earlier instance of the service (a restart since it was given).
@@ -697,6 +706,16 @@ pub const WALKING: u32 = 1225;
 /// did not vouch for it again). Its client binds again and asks once more.
 pub const PLACE_LAPSED: u32 = 1226;
 
+/// A write part of a `SYNC` description left bytes in the file that are not on the disk: its sync
+/// failed twice, or its write failed after some of them. The call has no count to give, whatever
+/// its parts before said, and the layer answers EIO. Without `SYNC` no part answers it: an
+/// `O_APPEND` call whose device write fails halfway through a part after earlier parts answers
+/// the sum of those, and a program that writes the rest again may put the blocks of the failed
+/// part in twice (it takes an error of the disk).
+pub const NOT_ON_DISK: u32 = 1227;
+/// As `NOT_ON_DISK`, with a full volume as the cause: ENOSPC for a call with no earlier part.
+pub const NOT_ON_DISK_NO_SPACE: u32 = 1228;
+
 /// The bytes of the window of a session: a fixed layout.
 pub const WINDOW_BYTES: usize = 131_072;
 /// The bytes of one cell of the window; cell i lies at i * `CELL_BYTES`. A fixed layout.
@@ -727,7 +746,7 @@ pub const UNSYNCED: u32 = 4;
 pub const INO_NUMBERED: u64 = 1 << 62;
 pub const INO_PATH: u64 = 1 << 63;
 
-pub const CODES: [u32; 26] = [
+pub const CODES: [u32; 28] = [
     NO_ENTRY,
     EXISTS,
     NOT_DIRECTORY,
@@ -754,6 +773,8 @@ pub const CODES: [u32; 26] = [
     NO_WINDOW,
     WALKING,
     PLACE_LAPSED,
+    NOT_ON_DISK,
+    NOT_ON_DISK_NO_SPACE,
 ];
 
 /// The POSIX errors the statuses become (the names of `<errno.h>`; the layer owns the numbers).
@@ -787,7 +808,7 @@ pub enum Errno {
 /// service's own failures. FILE_SIZE_LIMIT is EFBIG after the layer's SIGXFSZ; TOO_BIG is EFBIG
 /// for an offset or size past `FILE_MAX`. NO_SPACE is ENOSPC, also for a full directory (the
 /// directory cannot be expanded).
-pub const ERRNO: [(u32, Errno); 26] = [
+pub const ERRNO: [(u32, Errno); 28] = [
     (NO_ENTRY, Errno::Enoent),
     (EXISTS, Errno::Eexist),
     (NOT_DIRECTORY, Errno::Enotdir),
@@ -814,6 +835,8 @@ pub const ERRNO: [(u32, Errno); 26] = [
     (NO_WINDOW, Errno::Eio),
     (WALKING, Errno::Eagain),
     (PLACE_LAPSED, Errno::Eio),
+    (NOT_ON_DISK, Errno::Eio),
+    (NOT_ON_DISK_NO_SPACE, Errno::Enospc),
 ];
 
 /// The errno of a status code of the service, or None for a code that is not the service's.
@@ -2402,7 +2425,7 @@ mod tests {
             CODES,
             [
                 1201, 1202, 1203, 1204, 1205, 1206, 1207, 1208, 1209, 1210, 1211, 1212, 1213, 1214,
-                1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222, 1223, 1224, 1225, 1226
+                1215, 1216, 1217, 1218, 1219, 1220, 1221, 1222, 1223, 1224, 1225, 1226, 1227, 1228
             ]
         );
         assert_eq!(

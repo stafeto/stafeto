@@ -14,6 +14,9 @@ description = "The power service of the radio chip of the Raspberry Pi 5: its tw
 model = ["radio-lines/model"]
 # RAISE with the word 0xffffffff ends the service, for the probe of its restart.
 crash = []
+# The board's probe (`cargo xtask pi5 --radio-board`): the service writes nothing until START,
+# and WORDS shows the words and the times of the lines.
+probe = ["crash"]
 # The end of a session leaves its line up (`cargo xtask radio-power break`).
 break-power-kept = ["radio-lines/break-power-kept"]
 

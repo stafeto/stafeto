@@ -16,12 +16,17 @@ bench = false
 # One count of each kernel call the process makes (sys::calls), for the
 # images of measurements and tests only (rtbench 2).
 [features]
+# The call of the planted hang (`sys::probe_hold_cpu`, kernel feature `hold-cpu-probe`).
+hold-cpu-probe = []
 # Host harnesses use std; bare-metal programs always retain their panic handler.
 host-tests = []
 # The planted fault of the guard of a static stack (xtask smp-test-breaks): `GuardedStack::guard`
 # leaves the page in place.
 stack-guard-off = []
 count-calls = []
+# Deliberate break (`cargo xtask sched-recipe signal breaks`): the exit hook of a thread is removed
+# before it runs.
+break-exit-hook-swap = []
 # The counts of the requests a named service takes, said once a second (service::rate_name).
 rate-stats = []
 # The probe images: a thread that is told INTERRUPTED many times under a deferral it never leaves

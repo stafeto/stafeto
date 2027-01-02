@@ -13,8 +13,8 @@
 //! reads every write back.
 //!
 //! A line is up while the one session that raised it lives. It stays low [`LOW_NS`] at least
-//! from the moment this owner lowered it, and it is ready [`READY_NS`] after it rose; both are
-//! times of the caller's timer, and no call here waits.
+//! from the moment this owner saw it low, and it is ready [`READY_NS`] after this owner raised
+//! it; both are times of the caller's timer, taken after the writes, and no call here waits.
 //!
 //! The pins of the UART are set at the start, those of SDIO at the first raise of `WL_ON`, so an
 //! odd state of the SDIO pins stops Wi-Fi alone.
@@ -138,10 +138,28 @@ pub enum Page {
     Gio,
 }
 
-/// The words of the device.
+/// How long the pad of an output is given to follow its latch, in ns.
+pub const SETTLE_NS: u64 = 10_000;
+
+/// The words of the device, and a clock for the pads.
 pub trait Bus {
     fn read(&mut self, word: Word) -> u32;
     fn write(&mut self, word: Word, value: u32);
+    /// A monotonic time in ns.
+    fn now_ns(&mut self) -> u64;
+}
+
+/// Reads `Data` until the bits `mask` hold `value`, for [`SETTLE_NS`] at least: a slow pad is
+/// no fault.
+fn settle(bus: &mut impl Bus, mask: u32, value: u32) -> u32 {
+    let until = bus.now_ns().saturating_add(SETTLE_NS);
+    loop {
+        let late = bus.now_ns() >= until;
+        let levels = bus.read(Word::Data);
+        if levels & mask == value & mask || late {
+            return levels;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,12 +261,12 @@ fn change(bus: &mut impl Bus, word: Word, mask: u32, value: u32) -> Result<(), F
         return Ok(());
     }
     bus.write(word, new);
-    let back = bus.read(word);
     // An input reads its pad whatever was written: its latch shows once it is an output.
-    let checked = if word == Word::Data {
-        mask & !directions
+    let (back, checked) = if word == Word::Data {
+        let checked = mask & !directions;
+        (settle(bus, checked, new), checked)
     } else {
-        u32::MAX
+        (bus.read(word), u32::MAX)
     };
     if back & checked != new & checked {
         return Err(Fault::ReadBack(word, back));
@@ -264,6 +282,16 @@ fn change(bus: &mut impl Bus, word: Word, mask: u32, value: u32) -> Result<(), F
         return Err(Fault::ReadBack(Word::Data, now));
     }
     Ok(())
+}
+
+/// The time of a change of a line, asked once the change is done; `before` is the time from
+/// before its writes, which the deliberate break gives in its place.
+fn done(bus: &mut impl Bus, before: u64) -> u64 {
+    if cfg!(feature = "break-power-early-time") {
+        before
+    } else {
+        bus.now_ns().max(before)
+    }
 }
 
 /// Judges the pins of `port` pin by pin: each holds what Linux leaves or what a reset does, so
@@ -303,7 +331,8 @@ fn set(bus: &mut impl Bus, port: Port) -> Result<(), Fault> {
 impl<B: Bus> Lines<B> {
     /// Takes the words over, at the start of the service: both lines low and then driven, and the
     /// pins of the UART as under Linux. Nothing is written when a pin holds something unknown.
-    pub fn start(mut bus: B, now: u64) -> Result<Lines<B>, Fault> {
+    pub fn start(mut bus: B) -> Result<Lines<B>, Fault> {
+        let now = bus.now_ns();
         let mux = bus.read(Word::Mux08);
         // A block that is not there may read all zeros; GPIO28 and 29 are plain pins.
         if mux & 0x00ff_0000 != 0 || mux == 0 && bus.read(Word::Pull14) == 0 {
@@ -313,14 +342,15 @@ impl<B: Bus> Lines<B> {
         // The levels before the drivers, and both drivers in one write.
         change(&mut bus, Word::Data, WL_ON | BT_ON, 0)?;
         change(&mut bus, Word::IoDir, WL_ON | BT_ON, 0)?;
-        let levels = bus.read(Word::Data);
+        let levels = settle(&mut bus, WL_ON | BT_ON, 0);
         if levels & (WL_ON | BT_ON) != 0 {
             return Err(Fault::ReadBack(Word::Data, levels));
         }
+        let low = done(&mut bus, now);
         set(&mut bus, Port::Uart)?;
         Ok(Lines {
             bus,
-            states: [State::Down { since: now }; 2],
+            states: [State::Down { since: low }; 2],
             sdio: false,
         })
     }
@@ -349,13 +379,22 @@ impl<B: Bus> Lines<B> {
         }
     }
 
+    /// When `line` was last seen to fall, or to rise while its half is not ready yet.
+    pub fn changed(&self, line: Line) -> Option<u64> {
+        match self.states[line as usize] {
+            State::Down { since } => Some(since),
+            State::Rising { ready, .. } => Some(ready - READY_NS),
+            _ => None,
+        }
+    }
+
     /// Whether the session `holder` holds `line`.
     pub fn holds(&self, line: Line, holder: u64) -> bool {
         self.states[line as usize].holder() == Some(holder)
     }
 
     /// The session `holder` ended: the lines it holds go down.
-    pub fn release(&mut self, holder: u64, now: u64) -> Result<(), Fault> {
+    pub fn release(&mut self, holder: u64) -> Result<(), Fault> {
         for line in [Line::Wlan, Line::Bluetooth] {
             if self.states[line as usize].holder() != Some(holder) {
                 continue;
@@ -367,9 +406,20 @@ impl<B: Bus> Lines<B> {
             if cfg!(feature = "break-power-both") {
                 bits = WL_ON | BT_ON;
             }
+            let now = self.bus.now_ns();
             change(&mut self.bus, Word::Data, bits, 0)?;
-            self.states[line as usize] = State::Down { since: now };
+            let since = done(&mut self.bus, now);
+            self.states[line as usize] = State::Down { since };
         }
+        Ok(())
+    }
+
+    /// The owner stops in order: both lines go down, held or not.
+    pub fn stop(&mut self) -> Result<(), Fault> {
+        let now = self.bus.now_ns();
+        change(&mut self.bus, Word::Data, WL_ON | BT_ON, 0)?;
+        let since = done(&mut self.bus, now);
+        self.states = [State::Down { since }; 2];
         Ok(())
     }
 
@@ -382,7 +432,7 @@ impl<B: Bus> Lines<B> {
                     change(&mut self.bus, Word::Data, line.bit(), line.bit())?;
                     self.states[i] = State::Rising {
                         holder,
-                        ready: now.saturating_add(READY_NS),
+                        ready: done(&mut self.bus, now).saturating_add(READY_NS),
                     };
                     return Ok(Some(Event::Rose(line)));
                 }

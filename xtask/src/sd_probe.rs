@@ -26,7 +26,7 @@ use std::time::Duration;
 /// The size of the card: a power of two above 2 GiB, so that QEMU's card counts blocks.
 const CARD_BYTES: u64 = 4 << 30;
 /// The first sector of the partition of this system, 8 MiB in.
-const OURS_AT: u64 = 16_384;
+pub(crate) const OURS_AT: u64 = 16_384;
 /// The sectors of the partition behind it.
 const BEHIND: u64 = 8192;
 /// The sectors of the partition of the block probe: 64 MiB, what the probe expects.

@@ -136,8 +136,10 @@ pub fn post(page: &Page, signal: u8, info: Info) -> Posted {
 /// the information between this check and publication. A pending sender wins.
 pub fn return_signal(page: &Page, signal: u8, ticket: u64, info: Info) -> Option<Posted> {
     let Some(c) = proto_process::job::class(signal) else {
-        return (ticket == 0 && (1..=31).contains(&signal) && !matches!(signal, SIGKILL | SIGSTOP))
-            .then(|| post(page, signal, info));
+        return (ticket == 0
+            && (1..=SIGNAL_MAX).contains(&signal)
+            && !matches!(signal, SIGKILL | SIGSTOP))
+        .then(|| post(page, signal, info));
     };
     let word = if signal == SIGCONT {
         &page.cont_word

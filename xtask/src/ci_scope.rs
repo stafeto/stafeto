@@ -40,6 +40,7 @@ const SERVICE: &[&str] = &[
     "guests-5",
     "guests-6",
     "guests-7",
+    "guests-8",
     "layer-walk",
     "budgets",
 ];
@@ -57,6 +58,7 @@ const GRAPHICS: &[&str] = &[
     "guests-5",
     "guests-6",
     "guests-7",
+    "guests-8",
     "budgets",
     "doom-probe",
 ];
@@ -70,6 +72,7 @@ const DATA: &[&str] = &[
     "guests-5",
     "guests-6",
     "guests-7",
+    "guests-8",
     "layer-walk",
     "net-1",
     "net-2",
@@ -100,6 +103,7 @@ const START_ORDER: &[&str] = &[
     "guests-5",
     "guests-6",
     "guests-7",
+    "guests-8",
     "layer-walk",
     "budgets",
     "open-posix-1",
@@ -223,6 +227,10 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // kernel boots judge them, and the probes of the diff run in the smoke job.
     ("tests/", TOOLING),
     ("fuzz/", TOOLING),
+    // The port and the protocol of the Bluetooth chip: no guest links them until their service
+    // is there, and the host tests judge them.
+    ("lib/bthci/", TOOLING),
+    ("lib/uart16550/", TOOLING),
     // The protocol of the Wi-Fi chip: no guest links it until its service is there, and the
     // host tests judge it.
     ("lib/cyw/", TOOLING),
@@ -245,10 +253,12 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/wlan/", SERVICE),
     ("services/gpio/", SERVICE),
     ("proto/gpio/", SERVICE),
+    ("proto/v3d/", SERVICE),
     ("apps/gpio/", SERVICE),
     ("services/wdog/", SERVICE),
     ("services/rp1/", SERVICE),
     ("lib/gem-hw/", SERVICE),
+    ("lib/v3d/", SERVICE),
     ("services/virtio-console/", SERVICE),
     ("services/virtio-rng/", SERVICE),
 ];

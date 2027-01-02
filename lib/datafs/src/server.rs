@@ -530,6 +530,8 @@ pub struct Server {
     /// permission tests turn it off.
     #[cfg(test)]
     pub(crate) default_service: bool,
+    /// A part of the request under way left bytes in the file that no sync has put on the disk.
+    part_stranded: bool,
 }
 
 impl Default for Server {
@@ -848,6 +850,7 @@ impl Server {
             stalled: 0,
             job_stalled: 0,
             unleased: 0,
+            part_stranded: false,
             lapse: lease::Lapse::EMPTY,
             call: None,
             tail_whole: false,
@@ -976,6 +979,9 @@ impl Server {
     }
 
     /// The session of `label`, made when it has none. A request of a clone's label ends its birth.
+    /// A label of the service's own (`OWN`) gets its session from CLONE or SESSION (`bind_new`)
+    /// alone: one that has none has ended, and a job or a BIND or a WINDOW of it that comes late
+    /// is refused, since nobody would close a new session (stafeto#1894).
     fn session(&mut self, label: u64) -> Res<usize> {
         if let Some(i) = self
             .sessions
@@ -984,6 +990,9 @@ impl Server {
         {
             self.sessions[i].birth = 0;
             return Ok(i);
+        }
+        if label & p::OWN != 0 && !cfg!(feature = "break-datafs-gone-session") {
+            return Err(bad_handle());
         }
         let i = self.free_session()?;
         self.sessions[i] = Session {
@@ -1147,6 +1156,18 @@ impl Server {
             return Err(p::code(p::TOO_MANY_OPEN));
         }
         Ok(())
+    }
+
+    /// The sessions in use under `label`.
+    #[cfg(test)]
+    pub(crate) fn test_sessions(&self, label: u64) -> usize {
+        let mine = |s: &&Session| s.used && s.label == label;
+        self.sessions.iter().filter(mine).count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_descriptions(&self) -> usize {
+        self.descriptions.iter().filter(|d| d.used).count()
     }
 
     /// Closes everything a session held, or gives up the reference of a pass whose last copy went
@@ -1433,7 +1454,13 @@ impl Server {
             return volume(moved);
         }
         // littlefs drops a file at close even when the sync inside it fails, so sync first.
-        volume(fs.sync(File(node.slot)))?;
+        if let Err(e) = volume(fs.sync(File(node.slot))) {
+            // As in `sync_node`: a copy that stopped left the offset inside the tail.
+            if !cfg!(feature = "break-datafs-move-keeps-at") {
+                self.nodes[ni].at = None;
+            }
+            return Err(e);
+        }
         self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         // The attribute follows the name: the time of the writes goes in before the move.
@@ -2651,6 +2678,7 @@ impl Server {
             };
             return p::write_part_reply(0, flags, 0, &[], w);
         }
+        self.part_stranded = false;
         let done = self.part_work(
             fs,
             caller,
@@ -2660,6 +2688,20 @@ impl Server {
             cell,
             w,
         );
+        // A part that left bytes in the file has no count the layer could add up.
+        let done = match done {
+            Err(e) if self.part_stranded && !cfg!(feature = "break-datafs-stranded-unnamed") => {
+                // A full volume stays told apart: it is ENOSPC for a call with no earlier part.
+                let full =
+                    e.code() == p::NO_SPACE && !cfg!(feature = "break-datafs-stranded-space-lost");
+                Err(p::code(if full {
+                    p::NOT_ON_DISK_NO_SPACE
+                } else {
+                    p::NOT_ON_DISK
+                }))
+            }
+            done => done,
+        };
         // The lease goes on for another gap after a part that leaves more to come, and ends after
         // the last part, after a part that a limit or the end of the file stopped, and after a
         // failure: nobody waits for a call that is over.
@@ -2688,7 +2730,9 @@ impl Server {
                         synced = self.sync_node(fs, ni).is_ok();
                     }
                     self.lease_end(fs, slot);
-                    if synced && head.lease != 0 {
+                    // A sum that leaves out bytes that are in the file would have the program
+                    // write them again: such a part ends the call with its error.
+                    if synced && head.lease != 0 && !self.part_stranded {
                         return p::write_part_reply(0, 0, 0, &[], w);
                     }
                 }
@@ -2764,12 +2808,21 @@ impl Server {
             // `SYNC` waits for the part that ends the call; a part that holds no lease (a call of
             // one part, or one that found no lease to take) is synced as a write is.
             let last = !more || held.is_none();
-            let (at, n) = self.write_at(fs, di, caller, pos, append, data, sync && last)?;
+            // The part is synced apart from its write: a failure of the sync leaves the bytes in
+            // the file. A part that stopped short with more to come is the last of its call.
+            let written = self.write_at(fs, di, caller, pos, append, data, false);
+            // Without `SYNC` a call ends short by what it counted, as any short write does.
+            if written.is_err() {
+                self.part_stranded &= sync;
+            }
+            let (at, n) = written?;
+            if sync && ((last && n > 0) || (more && n < count && !last)) {
+                self.sync_part(fs, usize::from(d.object))?;
+            }
+            // The position moves once the part is answered: a program that gets the error of a
+            // sync and writes again writes the same place.
             if offset.is_none() {
                 self.descriptions[di].pos = at + n as u32;
-            }
-            if more && n < count && sync && !last {
-                self.sync_node(fs, usize::from(d.object))?;
             }
             let ends = !more || n < count;
             let lease = if ends { 0 } else { number_of(self, held) };
@@ -3131,7 +3184,11 @@ impl Server {
             self.invalidate(ni);
         }
         self.mark_unsynced(ni);
-        let n = volume(fs.write(file, &data[..allowed]))?;
+        // A write that fails may have put some of its blocks into the file, which a later sync
+        // keeps.
+        let n = volume(fs.write(file, &data[..allowed])).inspect_err(|_| {
+            self.part_stranded = !cfg!(feature = "break-datafs-write-error-counted");
+        })?;
         #[cfg(feature = "break-generation-write-error")]
         self.invalidate(ni);
         self.nodes[ni].at = Some(pos + n as u32);
@@ -3146,6 +3203,20 @@ impl Server {
             }
         }
         Ok((pos, n))
+    }
+
+    /// The sync of a part that is written. One that fails is made once more (room may have come
+    /// back), and the part answers its count when the second succeeds. A part whose bytes are in
+    /// the file and on no disk is marked, for the end of the call.
+    fn sync_part<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) -> Res<()> {
+        let Err(failed) = self.sync_node(fs, ni) else {
+            return Ok(());
+        };
+        if !cfg!(feature = "break-datafs-part-one-sync") && self.sync_node(fs, ni).is_ok() {
+            return Ok(());
+        }
+        self.part_stranded = !cfg!(feature = "break-datafs-part-stranded");
+        Err(failed)
     }
 
     /// The file of node `ni` is about to change: what it holds past its last sync is at risk from
@@ -3165,7 +3236,14 @@ impl Server {
             return Err(status_of(e));
         }
         let slot = n.slot;
-        volume(fs.sync(File(slot)))?;
+        if let Err(e) = volume(fs.sync(File(slot))) {
+            // A flush that stopped in the middle of a copy left the file's offset inside it: the
+            // next call on the node seeks.
+            if !cfg!(feature = "break-datafs-sync-keeps-at") {
+                self.nodes[ni].at = None;
+            }
+            return Err(e);
+        }
         self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         self.write_times(fs, ni)
@@ -3541,7 +3619,8 @@ impl Server {
     /// Binds the session of `label` to the identity the process service vouched for (BIND, after
     /// the worker asked it): INVALID for a session that is still bound. A session of a native client is never bound this way.
     pub fn bind(&mut self, label: u64, vouched: Vouched) -> Result<(), Status> {
-        // A session the service has not seen is made (a client that connected and sent BIND first).
+        // A session the service has not seen is made (a client that connected and sent BIND first),
+        // except a label with OWN (`session`).
         let si = self.session(label)?;
         if !binding::may_bind(&self.sessions[si].binding) {
             return Err(p::code(p::INVALID));
@@ -3611,7 +3690,8 @@ impl Server {
     }
 
     /// The session of `label` has given the service a window (`on`), or the worker let go of its
-    /// handle (`!on`: a replaced window is a new `on`). A session the service has not seen is made.
+    /// handle (`!on`: a replaced window is a new `on`). A session the service has not seen is made,
+    /// except a label with OWN (`session`).
     pub fn set_window(&mut self, label: u64, on: bool) -> Result<(), Status> {
         if self.refused {
             return Err(p::code(p::NOT_READY));

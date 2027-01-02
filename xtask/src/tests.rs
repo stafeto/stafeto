@@ -620,6 +620,11 @@ fn no_release_image_has_the_radio() {
             && !p.3.contains(&"pi5-wlan")));
     }
     assert!(
+        crate::radio_power::board_programs()
+            .iter()
+            .any(|p| p.1 == "radio-power" && p.3 == ["probe"])
+    );
+    assert!(
         crate::pi5::radio_programs()
             .iter()
             .any(|p| p.1 == "radio-power" && p.3.is_empty())

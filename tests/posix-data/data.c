@@ -721,6 +721,7 @@ static void run_check(const char *name, int (*check)(void)) {
 
 /* ---- the checks of the write role (a volume made writable by the layer's write paths) ---- */
 
+#include <pthread.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -973,6 +974,68 @@ static int fsync_returns(void) {
     int sync_fd = open("/data/w-sync", O_WRONLY | O_SYNC);
     DATA_CHECK(sync_fd >= 0 && write(sync_fd, "x", 1) == 1 && close(sync_fd) == 0);
     DATA_CHECK(unlink("/data/w-sync") == 0);
+    return 0;
+}
+
+static volatile sig_atomic_t cut_signals;
+static volatile int cut_stop;
+static void on_cut_signal(int sig) {
+    (void)sig;
+    cut_signals++;
+}
+static void *cut_kicker(void *arg) {
+    pthread_t target = *(pthread_t *)arg;
+    while (!cut_stop) {
+        pause_ms(5);
+        if (!cut_stop) pthread_kill(target, SIGUSR1);
+    }
+    return NULL;
+}
+
+/* Large writes with O_SYNC and O_APPEND under a caught signal without SA_RESTART: each call
+ * answers the bytes it added to the file, or EINTR with none added. The layer sends an
+ * interrupted part again, so the row proves the bytes; the path of a call that a signal cuts is
+ * covered by the host tests of the layer (posix-fs). */
+static int sync_writes_under_signals(void) {
+    enum { SIZE = 128 * 1024, CALLS = 12 };
+    static unsigned char out[SIZE], back[SIZE];
+    make_pattern(out, 0, SIZE, 9);
+    int fd = open("/data/w-cut", O_RDWR | O_CREAT | O_EXCL | O_SYNC | O_APPEND, 0644);
+    DATA_CHECK(fd >= 0);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_cut_signal;
+    sigemptyset(&sa.sa_mask);
+    DATA_CHECK(sigaction(SIGUSR1, &sa, NULL) == 0);
+    pthread_t me = pthread_self(), kicker_thread;
+    cut_stop = 0;
+    cut_signals = 0;
+    DATA_CHECK(pthread_create(&kicker_thread, NULL, cut_kicker, &me) == 0);
+    int wrong = 0, cut = 0;
+    for (int i = 0; i < CALLS; i++) {
+        struct stat before, after;
+        if (ftruncate(fd, 0) != 0 && errno != EINTR) wrong++;
+        if (fstat(fd, &before) != 0) wrong++;
+        errno = 0;
+        ssize_t n = write(fd, out, SIZE);
+        int failed = errno;
+        if (fstat(fd, &after) != 0) wrong++;
+        if (n < SIZE) cut++;
+        if (n < 0) {
+            if (failed != EINTR || after.st_size != before.st_size) wrong++;
+        } else if (after.st_size - before.st_size != n ||
+                   pread(fd, back, n, before.st_size) != n || memcmp(back, out, n) != 0) {
+            wrong++;
+        }
+    }
+    cut_stop = 1;
+    DATA_CHECK(pthread_join(kicker_thread, NULL) == 0);
+    sa.sa_handler = SIG_DFL;
+    DATA_CHECK(sigaction(SIGUSR1, &sa, NULL) == 0);
+    printf("posix-data: %d signals during %d synced writes, %d of them cut\n", (int)cut_signals,
+           CALLS, cut);
+    DATA_CHECK(wrong == 0 && cut_signals > 0);
+    DATA_CHECK(close(fd) == 0 && unlink("/data/w-cut") == 0);
     return 0;
 }
 
@@ -1664,12 +1727,14 @@ static int access_w_utimensat_and_o_excl(void) {
 
 /* Renames between paths that the service walks in steps (more than 32 names) and short ones
  * (#1892). The first rename walks two deep paths below /dw/w, the second ends at a short path
- * whose third name is a file, and the last one ends at a short path below /dw/w again: its third
- * name is a directory, whatever a table of the service held at that depth before. */
+ * whose parent is the root, and the third one ends at a path below /dw/w again whose walk
+ * begins below /dw/w: its third name is a directory, whatever a table of the service held at
+ * that depth before. */
 static int rename_deep_and_short(void) {
     char deep[160] = "/data/dw/w/t", one[170], two[170];
     DATA_CHECK(mkdir("/data/dw", 0755) == 0 && mkdir("/data/dw/w", 0755) == 0);
-    DATA_CHECK(mkdir("/data/dw/w/v", 0755) == 0 && mkdir("/data/dr", 0755) == 0);
+    DATA_CHECK(mkdir("/data/dw/w/v", 0755) == 0);
+    DATA_CHECK(mkdir("/data/dw/w/v/u", 0755) == 0 && mkdir("/data/dw/w/v/u/s", 0755) == 0);
     DATA_CHECK(mkdir(deep, 0755) == 0);
     for (int i = 0; i < 40; i++) {
         strcat(deep, "/a");
@@ -1677,21 +1742,22 @@ static int rename_deep_and_short(void) {
     }
     snprintf(one, sizeof one, "%s/f", deep);
     snprintf(two, sizeof two, "%s/g", deep);
-    int fd = open("/data/dr/file", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    int fd = open("/data/dr-file", O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
     fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
     DATA_CHECK(rename(one, two) == 0);
-    DATA_CHECK(rename(two, "/data/dr/file") == 0);
+    DATA_CHECK(rename(two, "/data/dr-file") == 0);
     fd = open(one, O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0 && close(fd) == 0);
-    DATA_CHECK(rename(one, "/data/dw/w/v/f") == 0);
-    DATA_CHECK(rename("/data/dw/w/v/f", one) == 0 && unlink(one) == 0);
+    DATA_CHECK(rename(one, "/data/dw/w/v/u/s/f") == 0);
+    DATA_CHECK(rename("/data/dw/w/v/u/s/f", one) == 0 && unlink(one) == 0);
     for (int i = 0; i < 40; i++) {
         DATA_CHECK(rmdir(deep) == 0);
         deep[strlen(deep) - 2] = 0;
     }
-    DATA_CHECK(rmdir(deep) == 0 && unlink("/data/dr/file") == 0 && rmdir("/data/dr") == 0);
+    DATA_CHECK(rmdir(deep) == 0 && unlink("/data/dr-file") == 0);
+    DATA_CHECK(rmdir("/data/dw/w/v/u/s") == 0 && rmdir("/data/dw/w/v/u") == 0);
     DATA_CHECK(rmdir("/data/dw/w/v") == 0 && rmdir("/data/dw/w") == 0 && rmdir("/data/dw") == 0);
     return 0;
 }
@@ -1709,6 +1775,7 @@ static int write_run(void) {
     run_check("fork shares the write position", fork_shares_the_write_position);
     run_check("ftruncate grows with zeros", ftruncate_grows_with_zeros);
     run_check("fsync returns", fsync_returns);
+    run_check("synced writes under signals", sync_writes_under_signals);
     run_check("unlink while open reads on", unlink_while_open);
     run_check("rename over an open file", rename_over_an_open_file);
     run_check("rename of directories and across", rename_directories_and_across);
@@ -3551,6 +3618,58 @@ static int check_lapse(void) { return lapse_rewrite(0, 2500); }
  * slices. */
 static int check_lapse_tail(void) { return lapse_rewrite(2, LAPSE_BOUND_MS(2)); }
 
+/* A program killed while its request waits for the lease of a stopped writer: the service drops the
+ * request (the line `a waiting read of an ended program dropped`, judged by xtask), and a file that a
+ * killed program was growing stays whole (stafeto#1950). A reader with no answer after 200 ms is
+ * taken to wait for a lease. A slow host can make that wrong in a round, so readers are killed in
+ * several rounds and one line is required of the run. */
+static int check_killed_waiter(void) {
+    unlink("/data/lapse");
+    int fd = open("/data/lapse", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0);
+    pid_t writer = fork();
+    DATA_CHECK(writer >= 0);
+    if (writer == 0) _exit(lapse_writer());
+    int killed = 0;
+    for (int attempts = 0; attempts < 40 && killed < 5; attempts++) {
+        pause_ms(30 + (unsigned)(attempts * 13 % 47));
+        DATA_CHECK(kill(writer, SIGSTOP) == 0);
+        pid_t reader = fork();
+        DATA_CHECK(reader >= 0);
+        if (reader == 0) {
+            char b;
+            _exit(pread(fd, &b, 1, 0) >= 0 ? 0 : 1);
+        }
+        pause_ms(200);
+        int status = 0;
+        pid_t ended = waitpid(reader, &status, WNOHANG);
+        DATA_CHECK(ended == 0 || ended == reader);
+        if (ended == 0) {
+            DATA_CHECK(kill(reader, SIGKILL) == 0 && waitpid(reader, &status, 0) == reader);
+            killed++;
+            pause_ms(100);
+        }
+        DATA_CHECK(kill(writer, SIGCONT) == 0);
+    }
+    DATA_CHECK(killed >= 3);
+    int status = 0;
+    DATA_CHECK(kill(writer, SIGKILL) == 0 && waitpid(writer, &status, 0) == writer);
+    DATA_CHECK(ftruncate(fd, 0) == 0);
+    /* The kill may land before the growth, in the middle of it or after it: the check does not show
+     * which, only that the file is whole in each case. The host test of the dropped jobs covers the
+     * middle (`tests_grow`). */
+    pid_t grower = fork();
+    DATA_CHECK(grower >= 0);
+    if (grower == 0) _exit(ftruncate(fd, (off_t)(4 * MIB)) == 0 ? 0 : 1);
+    pause_ms(20);
+    DATA_CHECK(kill(grower, SIGKILL) == 0 && waitpid(grower, &status, 0) == grower);
+    pause_ms(2000);
+    struct stat st;
+    DATA_CHECK(fstat(fd, &st) == 0 && (st.st_size == 0 || st.st_size == (off_t)(4 * MIB)));
+    DATA_CHECK(close(fd) == 0 && unlink("/data/lapse") == 0);
+    return 0;
+}
+
 /* The vector forms of the lapse: a child calls writev or readv of 16 buffers of 64 KiB (1 MiB)
  * again and again until the count of lapsed calls rises (the lease lapsed while the child was
  * stopped): a writev then comes back short, a readv goes on without the lease and returns all of
@@ -3655,6 +3774,16 @@ static int isolated(int (*body)(void)) {
 /* ---- signals in the middle of a large call ---- */
 
 static sigjmp_buf h_jump;
+/* What the handler does to the call it interrupts (`h_mode`): one value for a row. */
+enum {
+    H_NONE,  /* no row is under way */
+    H_JUMP,  /* a long jump out of the handler */
+    H_EXIT,  /* pthread_exit */
+    H_WRITE, /* a write to the file of the call */
+    H_FORK,  /* a fork */
+    H_CLOSE, /* a close of the number of the call */
+    H_END,   /* the end of the thread by rt, without pthread_exit */
+};
 static volatile int h_mode, h_fired, h_stop;
 static volatile unsigned long long h_live, h_cell0, h_ms;
 static volatile ssize_t h_wrote;
@@ -3663,6 +3792,8 @@ static volatile pid_t h_pid;
 
 /* The handler acts once, in the first call it finds under way (a signal between two calls waits for
  * the next one): a long jump, the end of the thread, a write to the file the call writes, or a fork. */
+extern _Noreturn void posix_data_end_thread(void);
+
 static void on_usr1(int sig) {
     (void)sig;
     if (h_fired) return;
@@ -3670,9 +3801,10 @@ static void on_usr1(int sig) {
     if (c.live == 0) return;
     h_live = c.live;
     h_fired = 1;
-    if (h_mode == 1) siglongjmp(h_jump, 1);
-    if (h_mode == 2) pthread_exit(NULL);
-    if (h_mode == 3) {
+    if (h_mode == H_JUMP) siglongjmp(h_jump, 1);
+    if (h_mode == H_EXIT) pthread_exit(NULL);
+    if (h_mode == H_END) posix_data_end_thread();
+    if (h_mode == H_WRITE) {
         unsigned char small[1000];
         fill_salt(small, sizeof small, 41);
         unsigned long long t = now_ms();
@@ -3680,7 +3812,7 @@ static void on_usr1(int sig) {
         h_ms = now_ms() - t;
         return;
     }
-    if (h_mode == 5) {
+    if (h_mode == H_CLOSE) {
         /* Another thread submits a write on the file of the interrupted call, which waits for
          * that call's lease; the handler then closes the number. */
         h_stage = 1;
@@ -3691,7 +3823,7 @@ static void on_usr1(int sig) {
         h_ms = now_ms() - t;
         return;
     }
-    if (h_mode == 4) {
+    if (h_mode == H_FORK) {
         h_cell0 = c.cell;
         pid_t pid = fork();
         if (pid == 0) {
@@ -3735,7 +3867,7 @@ static void *jump_thread(void *arg) {
     if (fd < 0) return (void *)1;
     fill_salt(big_buf, MIB, 31);
     pthread_t me = pthread_self();
-    h_mode = 1;
+    h_mode = H_JUMP;
     h_live = 0;
     if (sigsetjmp(h_jump, 1) == 0) {
         kick_held = 1;
@@ -3746,7 +3878,7 @@ static void *jump_thread(void *arg) {
         return (void *)8; /* the signal never came */
     }
     pthread_join(jump_kick, NULL);
-    h_mode = 0;
+    h_mode = H_NONE;
     struct dcount c = dcounts();
     printf("posix-data: after the jump: %llu calls were live in the handler, %llu now, %llu free cells, %llu leases unrecorded\n",
            h_live, c.live, c.free_cells, c.unrecorded);
@@ -3789,7 +3921,20 @@ static void *exit_thread(void *arg) {
     if (fd < 0) return (void *)1;
     fill_salt(big_buf, MIB, 32);
     pthread_t me = pthread_self(), kick;
-    h_mode = 2;
+    h_mode = H_EXIT;
+    if (pthread_create(&kick, NULL, kicker, &me) != 0) return (void *)2;
+    for (int i = 0; i < 4000; i++)
+        if (pwrite(fd, big_buf, MIB, 0) != (ssize_t)MIB) return (void *)3;
+    return (void *)4; /* the signal never came */
+}
+
+static void *end_thread_mid_call(void *arg) {
+    (void)arg;
+    int fd = open("/data/ended", O_RDWR | O_CREAT, 0644);
+    if (fd < 0) return (void *)1;
+    fill_salt(big_buf, MIB, 33);
+    pthread_t me = pthread_self(), kick;
+    h_mode = H_END;
     if (pthread_create(&kick, NULL, kicker, &me) != 0) return (void *)2;
     for (int i = 0; i < 4000; i++)
         if (pwrite(fd, big_buf, MIB, 0) != (ssize_t)MIB) return (void *)3;
@@ -3802,7 +3947,7 @@ static int check_exit_body(void) {
     void *result = (void *)99;
     DATA_CHECK(pthread_create(&t, NULL, exit_thread, NULL) == 0);
     DATA_CHECK(pthread_join(t, &result) == 0);
-    h_mode = 0;
+    h_mode = H_NONE;
     /* pthread_exit(NULL) from the handler: the result is NULL, and the handler saw a live call. */
     DATA_CHECK(result == NULL && h_live >= 1);
     struct dcount c = dcounts();
@@ -3819,6 +3964,31 @@ static int check_exit_body(void) {
     return 0;
 }
 
+/* A thread that ends by the call of `rt` in such a handler, without pthread_exit: it gives the
+ * cell and the lease up too. It has no value to join. */
+static int check_end_body(void) {
+    DATA_CHECK(arm_signal() == 0);
+    pthread_t t;
+    DATA_CHECK(pthread_create(&t, NULL, end_thread_mid_call, NULL) == 0);
+    DATA_CHECK(pthread_detach(t) == 0);
+    for (int i = 0; i < 5000 && !h_fired; i++) pause_ms(1);
+    DATA_CHECK(h_fired && h_live >= 1);
+    pause_ms(100);
+    h_mode = H_NONE;
+    struct dcount c = dcounts();
+    printf("posix-data: after the end of the thread: %llu free cells, %llu RELEASEs lost, %llu leases unrecorded\n",
+           c.free_cells, c.dropped, c.unrecorded);
+    DATA_CHECK(c.free_cells == 2 && c.dropped == 0 && c.unrecorded == 0);
+    struct stat st;
+    unsigned long long t0 = now_ms();
+    DATA_CHECK(stat("/data/ended", &st) == 0);
+    unsigned long long waited = now_ms() - t0;
+    if (waited > 500) printf("posix-data: the stat after the end waited %llu ms\n", waited);
+    DATA_CHECK(waited <= 500);
+    DATA_CHECK(unlink("/data/ended") == 0);
+    return 0;
+}
+
 /* The handler writes to the file the interrupted call is writing: it waits for the lease, which
  * lapses, and for the tail of the rewrite of the 3 MiB file (at most 3 MiB, `LAPSE_BOUND_MS`); the handler's write is done and nothing hangs, and the call that was interrupted comes back
  * with the parts it had done. */
@@ -3831,7 +4001,7 @@ static int check_handler_write_body(void) {
     printf("posix-data: hw: file grown\n");
     fill_salt(big_buf, MIB, 40);
     h_fd = fd;
-    h_mode = 3;
+    h_mode = H_WRITE;
     h_wrote = -2;
     h_live = 0;
     pthread_t me = pthread_self(), kick;
@@ -3842,7 +4012,7 @@ static int check_handler_write_body(void) {
     printf("posix-data: hw: the handler has run\n");
     h_stop = 1;
     pthread_join(kick, NULL);
-    h_mode = 0;
+    h_mode = H_NONE;
     printf("posix-data: the call returned %ld of %lu; the handler (live %llu) wrote %ld after %llu ms\n", (long)r, MIB,
            h_live, (long)h_wrote, h_ms);
     DATA_CHECK(h_live >= 1 && h_wrote == 1000 && h_ms < LAPSE_BOUND_MS(3));
@@ -3948,7 +4118,7 @@ static int check_aio_close_lease_body(void) {
     h_aio_read.aio_buf = h_aio_back;
     h_aio_read.aio_nbytes = sizeof h_aio_back;
     h_fd = fd;
-    h_mode = 5;
+    h_mode = H_CLOSE;
     h_stage = 0;
     h_wrote = -2;
     pthread_t me = pthread_self(), kick, submit;
@@ -3959,7 +4129,7 @@ static int check_aio_close_lease_body(void) {
     void *made = (void *)99;
     pthread_join(kick, NULL);
     pthread_join(submit, &made);
-    h_mode = 0;
+    h_mode = H_NONE;
     printf("posix-data: the close in the handler returned %ld after %llu ms\n", (long)h_wrote, h_ms);
     printf("posix-data: a read was submitted in %llu ms while a call held the lease\n", h_read_ms);
     DATA_CHECK(made == NULL && h_wrote == 0);
@@ -3985,7 +4155,7 @@ static int check_fork_in_handler_body(void) {
     int fd = open("/data/fh", O_RDWR | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0);
     fill_salt(big_buf, MIB, 33);
-    h_mode = 4;
+    h_mode = H_FORK;
     h_child = 0;
     h_pid = 0;
     h_live = 0;
@@ -4002,7 +4172,7 @@ static int check_fork_in_handler_body(void) {
     }
     h_stop = 1;
     pthread_join(kick, NULL);
-    h_mode = 0;
+    h_mode = H_NONE;
     DATA_CHECK(h_pid > 0);
     DATA_CHECK(wait_ok(h_pid) == 0);
     DATA_CHECK(r == (ssize_t)MIB);
@@ -4229,6 +4399,7 @@ static int check_cells_only(void) {
 }
 static int check_jump(void) { return isolated(check_jump_body); }
 static int check_exit(void) { return isolated(check_exit_body); }
+static int check_end(void) { return isolated(check_end_body); }
 static int check_handler_write(void) { return isolated(check_handler_write_body); }
 static int check_fork_in_handler(void) { return isolated(check_fork_in_handler_body); }
 static int check_fork_and_scm(void) { return isolated(check_fork_and_scm_body); }
@@ -4258,8 +4429,10 @@ static int atomic_run(void) {
     run_check("writev lease lapses after 1 s", check_lapse_writev);
     run_check("readv lease lapses after 1 s", check_lapse_readv);
     run_check("lease lapse waits for its tail", check_lapse_tail);
+    run_check("the request of a killed program is dropped", check_killed_waiter);
     run_check("siglongjmp out of a handler returns the cell", check_jump);
     run_check("thread exit mid-call returns the cell", check_exit);
+    run_check("an end by rt mid-call returns the cell", check_end);
     run_check("handler write during a long write", check_handler_write);
     run_check("fork in a handler whose child returns", check_fork_in_handler);
     run_check("close in a handler during a large aio write", check_aio_close_handler);
@@ -4836,6 +5009,8 @@ static int child_closed(char **argv) {
 /* The program init starts has no code in its map to copy, so it cannot fork (the layer answers
  * ENOSYS); a program the loader starts can. The first role is therefore a launcher: it starts the
  * program from /bin with posix_spawn and passes on how it ended. */
+int cache_fork_run(void);
+
 static int launcher(void) {
     /* The role the image was built for: DATA_POSIX_MODE is "run" (the read checks) or the name of
      * another role; the host may have written one into the image. */
@@ -4867,6 +5042,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "fast-run") == 0) return fast_run();
     if (argc > 1 && strcmp(argv[1], "atomic-run") == 0) return atomic_run();
     if (argc > 1 && strcmp(argv[1], "steps-run") == 0) return steps_run();
+    if (argc > 1 && strcmp(argv[1], "cache-fork-run") == 0) return cache_fork_run();
     if (argc > 1 && strcmp(argv[1], "window-child") == 0) return window_child();
     if (argc > 1 && strcmp(argv[1], "restart-run") == 0) return restart_run();
     if (argc > 1 && strcmp(argv[1], "crash-run") == 0) return crash_run();

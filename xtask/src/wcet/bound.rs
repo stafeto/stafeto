@@ -3257,6 +3257,10 @@ mod tests {
             "the slice of frames is as long as the portion the caller passes (EXEC_PORTION in kernel/src/process/maps.rs)",
         ),
         (
+            "karch::cache::clean_invalidate_frame_list e88c97df70514b4a3d800bbe3209ffa6",
+            "the slice of pages is what one portion added (kernel/src/memory.rs), CREATE_PORTION at most",
+        ),
+        (
             "karch::cache::clean_to_memory b94b718d630540072032cde2443725f5",
             "the length is the caller's: an ITT of ITT_MAX_BYTES in kernel/src/arch/its.rs",
         ),

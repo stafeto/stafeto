@@ -17,6 +17,16 @@ pub const FIRMWARE: [(Word, u32); 6] = [
     (Word::IoDir, 0xffff_ffff),
 ];
 
+/// The words an owner that ended with both lines up leaves, after the firmware's.
+pub const LEFT_UP: [(Word, u32); 6] = [
+    (Word::Mux08, 0x1100_4444),
+    (Word::Mux0c, 0x0000_1111),
+    (Word::Pull14, 0x2858_8655),
+    (Word::Pull18, 0x0aaa_a5aa),
+    (Word::Data, 0x3050_0002),
+    (Word::IoDir, 0xcfff_ffff),
+];
+
 /// The button of the bank, an input: it may change between two reads.
 pub const BUTTON: u32 = 1 << 20;
 
@@ -33,6 +43,13 @@ pub struct Model {
     pub button: bool,
     /// Bits of a word that flip at the next write of any word.
     pub disturb: Option<(Word, u32)>,
+    /// The reads of `Data` after a write of it that still give the levels before.
+    pub lag: u32,
+    lagging: u32,
+    before: u32,
+    /// The time of the timer, and what each write takes of it.
+    pub clock: u64,
+    pub write_ns: u64,
 }
 
 /// The values under Linux: our bits of the pins, and other bits as neighbours.
@@ -72,12 +89,20 @@ impl Model {
             stuck: None,
             button: false,
             disturb: None,
+            lag: 0,
+            lagging: 0,
+            before: 0,
+            clock: 0,
+            write_ns: 0,
         }
     }
 
     /// What a read of `word` gives.
     pub fn word(&self, word: Word) -> u32 {
-        let value = self.words[word as usize];
+        let mut value = self.words[word as usize];
+        if word == Word::Data && self.lagging > 0 {
+            value = self.before;
+        }
         if word != Word::Data {
             return value;
         }
@@ -103,16 +128,31 @@ impl Bus for Model {
         if self.button && word == Word::Data {
             self.pads ^= BUTTON;
         }
-        self.word(word)
+        let value = self.word(word);
+        if word == Word::Data {
+            self.lagging = self.lagging.saturating_sub(1);
+        }
+        value
+    }
+
+    /// Each question takes 500 ns.
+    fn now_ns(&mut self) -> u64 {
+        self.clock += 500;
+        self.clock
     }
 
     fn write(&mut self, word: Word, value: u32) {
         self.writes += 1;
+        self.clock += self.write_ns;
         let kept = match self.stuck {
             Some((stuck, bits)) if stuck == word => bits,
             _ => 0,
         };
         let old = self.words[word as usize];
+        if word == Word::Data && self.lag > 0 {
+            self.before = old;
+            self.lagging = self.lag;
+        }
         self.words[word as usize] = value & !kept | old & kept;
         if let Some((other, bits)) = self.disturb.take() {
             self.words[other as usize] ^= bits;

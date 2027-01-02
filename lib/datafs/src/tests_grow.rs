@@ -1068,3 +1068,91 @@ fn a_walk_counts_one_growing_file_in_a_step() {
         assert!(read <= ceiling + 16, "a step of the walk read {read}");
     }
 }
+
+/// A client that goes between the steps of a growth: the end of its session waits for the job.
+#[test]
+fn a_client_gone_between_the_steps_of_a_growth_ends_after_its_job() {
+    let mut rig = rig();
+    let h = open(&mut rig, OWNER, b"/d/f");
+    let mut queue = Queue::new();
+    queue.add(0, OWNER, |w| p::truncate(h, 1 << 20, w));
+    assert!(queue.run(&mut rig, false).answer.is_none(), "a step ran");
+    let job = &queue.jobs[0];
+    let cand = |id, ticket, request| Candidate {
+        id,
+        ticket,
+        owner: OWNER,
+        queued_at: 0,
+        request,
+    };
+    // The end arrived before the step ran, so its ticket is the earlier one.
+    let cands = [
+        cand(0, job.ticket, &job.request[..]),
+        cand(1, job.ticket - 1, crate::server::GONE_REQUEST),
+    ];
+    assert_eq!(rig.server.pick(&cands).run, Some(0));
+    queue.drain(&mut rig);
+}
+
+/// A growth and a walk of a program that ends half done, their jobs dropped as the worker drops
+/// them (an empty request, which nothing holds back, then `grow_end` with no reply and
+/// `prewalk_end`), with the end of the session before them and after them (stafeto#1950).
+#[test]
+fn dropped_jobs_of_an_ended_session_leave_nothing() {
+    for end_first in [false, true] {
+        let mut rig = rig();
+        let mut far = std::string::String::new();
+        for _ in 0..4 {
+            far.push_str("/z");
+            rig.mkdir(crate::tests_perm::ROOT, far.as_bytes(), 0o777)
+                .unwrap();
+            // Names that sort before the next directory: a look for it reads every pair.
+            for i in 0..320 {
+                let name = std::format!("{far}/{i:03}-{}", "x".repeat(200));
+                rig.put(crate::tests_perm::ROOT, name.as_bytes(), 0o666, b"");
+            }
+        }
+        far.push_str("/f");
+        rig.put(crate::tests_perm::ROOT, far.as_bytes(), 0o666, b"");
+        let held = rig.server.test_descriptions();
+        let h = open(&mut rig, OWNER, b"/d/f");
+        rig.fs.unmount().unwrap();
+        rig.fs.mount().unwrap();
+        rig.fs.set_cache(true);
+        let mut w = Writer::new();
+        p::truncate(h, 1 << 20, &mut w).unwrap();
+        let grow = w.as_bytes().to_vec();
+        let mut w = Writer::new();
+        p::path_call(p::Method::Stat, far.as_bytes(), &mut w).unwrap();
+        let walk = w.as_bytes().to_vec();
+        let step = rig.server.grow_step(&mut rig.fs, OWNER, &grow, 0, false);
+        assert!(matches!(step, Growth::More), "the growth is half done");
+        let step = rig.server.prewalk(&mut rig.fs, OWNER, &walk, 1);
+        assert_eq!(step, crate::server::Prewalk::More, "the walk is half done");
+        assert_eq!(rig.server.deep_owner(), Some(1));
+        if end_first {
+            rig.server.gone(&mut rig.fs, OWNER);
+        }
+        let cands = [0, 1].map(|id| Candidate {
+            id,
+            ticket: id as u64,
+            owner: OWNER,
+            queued_at: 0,
+            request: &[],
+        });
+        let pick = rig.server.pick(&cands);
+        assert_eq!((pick.run, pick.parked), (Some(0), 0));
+        for id in [0, 1] {
+            rig.server.grow_end(&mut rig.fs, OWNER, id, &[]);
+            rig.server.prewalk_end(id);
+        }
+        if !end_first {
+            rig.server.gone(&mut rig.fs, OWNER);
+        }
+        assert_eq!(rig.server.test_sessions(OWNER), 0);
+        assert_eq!(rig.server.test_descriptions(), held);
+        assert_eq!(rig.server.deep_owner(), None);
+        let size = rig.stat(crate::tests_perm::ROOT, b"/d/f").unwrap().size;
+        assert_eq!(size, 0, "the size before the growth");
+    }
+}

@@ -94,6 +94,28 @@ fn entry(op: u8, f: &[u8]) -> Vec<u8> {
     [&[op][..], &(f.len() as u16).to_le_bytes(), f].concat()
 }
 
+/// The Bluetooth chip: a limit of ACL data and a timed stream of packets; a firmware file made up
+/// by hand, never a real one.
+fn bluetooth(root: &Path) {
+    // Each byte of a stream after a step of time.
+    let timed = |limit: u16, stream: &[u8]| -> Vec<u8> {
+        let mut input = limit.to_le_bytes().to_vec();
+        input.extend(stream.iter().flat_map(|&b| [1, b]));
+        input
+    };
+    let events = [
+        4, 0x0e, 4, 1, 0x03, 0x0c, 0, 4, 0x0e, 4, 0, 0x03, 0x0c, 0, 4, 0x3e, 3, 2, 1, 0,
+    ];
+    put(root, "bt_h4", "events", &timed(u16::MAX, &events));
+    put(root, "bt_h4", "acl", &timed(27, &[2, 1, 0, 2, 0, 7, 8]));
+    // A command of a client, which the filter takes.
+    put(root, "bt_h4", "scan", &[1, 0x0b, 0x20, 7, 0, 160, 0, 48, 0, 1, 0]);
+    let file = [
+        0x4c, 0xfc, 6, 0, 0x10, 0x20, 0, 0xaa, 0xbb, 0x4e, 0xfc, 4, 0xff, 0xff, 0xff, 0xff, 0, 0,
+    ];
+    put(root, "bt_hcd", "made_up", &file);
+}
+
 /// The Wi-Fi chip: a made up list of cores, and steps of a run with a command and its answer,
 /// an event, a list of a frame of several and a scan.
 fn wifi(root: &Path) {
@@ -171,6 +193,7 @@ fn main() {
     let root = Path::new("seeds");
     wifi(root);
     textscreen(root);
+    bluetooth(root);
     let seg = |s, d, sp, dp, flags| {
         Segment {
             src_mac: s,

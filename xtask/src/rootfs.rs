@@ -432,7 +432,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 124] = [
+const SYSTEM_PATHS: [&str; 125] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -537,8 +537,9 @@ const SYSTEM_PATHS: [&str; 124] = [
     // probe of the sockets.
     "/www",
     "/www/index.html",
-    // The large file of the probe of TLS (net_tls.rs).
+    // The large file of the probe of TLS (net_tls.rs), and its check of CCM.
     "/www/256k.bin",
+    "/bin/ccm-check",
     "/bin/net-sock",
     "/bin/net-dns",
     "/bin/posix-net",
@@ -1066,6 +1067,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::SD_IMAGE
         || name == crate::pi5::SD_QEMU_IMAGE
         || name == crate::pi5::SD_BREAK_IMAGE
+        || name == crate::pi5::SD_PART_IMAGE
         || name == crate::pi5::RP1_QEMU_IMAGE
         || name == crate::pi5::RP1_PHY_IMAGE
         || name == crate::pi5::RP1_PHY_RO_IMAGE
@@ -1079,6 +1081,11 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
         || name == crate::pi5::SCREEN_IMAGE
         || name == crate::pi5::RADIO_IMAGE
+        || name == crate::pi5::RADIO_BOARD_IMAGE
+        || name == crate::radio_power::BOARD_QEMU_IMAGE
+        || name == crate::radio_power::BOARD_BREAK_IMAGE
+        || name == crate::radio_power::BOARD_FAIL_IMAGE
+        || name == crate::radio_power::BOARD_AGENT_IMAGE
         || name == crate::pi5::WLAN_IMAGE
         || crate::gpio_probe::has_pins(name)
         || name == crate::pi5::BREAK_INIT_IMAGE
@@ -1088,6 +1095,7 @@ pub fn twin(name: &str) -> &str {
         || crate::pi5::FEED_IMAGES.contains(&name)
         || crate::user_flood::IMAGES.contains(&name)
         || crate::pi5::STOP_IMAGES.contains(&name)
+        || crate::cpu_held::IMAGES.contains(&name)
     {
         return crate::pi5::IMAGE;
     }
@@ -2650,7 +2658,25 @@ pub const IMAGES: &[&str] = &[
     "boot-sched-signal-every.img",
     "boot-sched-signal-cancel.img",
     "boot-sched-signal-set.img",
+    "boot-sched-signal-main.img",
+    "boot-sched-signal-first.img",
+    "boot-sched-signal-default.img",
+    "boot-sched-signal-cpu.img",
+    "boot-sched-signal-return.img",
+    "boot-sched-signal-unlimited.img",
+    "boot-sched-signal-zombie.img",
+    "boot-sched-signal-heir.img",
+    "boot-sched-signal-exit-hook.img",
+    "boot-sched-signal-hook-swap.img",
     "boot-sched-signal-jump.img",
+    "boot-sched-signal-last-owner.img",
+    "boot-sched-signal-kept.img",
+    "boot-sched-signal-stale.img",
+    "boot-sched-signal-end-leaves.img",
+    "boot-sched-signal-unpaid.img",
+    "boot-sched-signal-own.img",
+    "boot-sched-signal-jump-keeps.img",
+    "boot-sched-signal-end-skips.img",
     "boot-posix-procs.img",
     "boot-posix-procs-cwd.img",
     "boot-posix-procs-kept.img",
@@ -2664,6 +2690,9 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-user-pool.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
+    "boot-posix-procs-levels.img",
+    "boot-posix-procs-levels-break.img",
+    "boot-posix-procs-levels-router.img",
     "boot-posix-procs-fork-stop.img",
     "boot-posix-procs-deferred-stop.img",
     "boot-posix-procs-fork-lock.img",
@@ -2915,6 +2944,17 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
     }
     files
 }
+
+/// The bytes of `/etc/cache-fork`: `image_byte` of tests/posix-data/cachefork.c.
+static CACHE_FORK_FILE: [u8; 150 * 1024] = {
+    let mut bytes = [0; 150 * 1024];
+    let mut at = 0;
+    while at < bytes.len() {
+        bytes[at] = (at % 251) as u8;
+        at += 1;
+    }
+    bytes
+};
 
 /// The list of the image `name`: none for an image with no table.
 pub fn files_of(name: &str) -> Vec<RootFile> {
@@ -3319,6 +3359,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         // and a large file for full TLS records.
         "boot-net-tls.img" | "boot-net-tls-steps.img" => {
             let mut files = net_files(name);
+            if name == crate::net_tls::IMAGE {
+                files.push(file(crate::net_tls::CCM_CHECK, 0o755, ROOT, "ccm-check"));
+            }
             for f in files
                 .iter_mut()
                 .filter(|f| f.path == crate::net_tls::CA_BUNDLE)
@@ -3590,6 +3633,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-user-pool.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
+        | "boot-posix-procs-levels.img"
+        | "boot-posix-procs-levels-break.img"
+        | "boot-posix-procs-levels-router.img"
         | "boot-posix-procs-fork-stop.img"
         | "boot-posix-procs-deferred-stop.img"
         | "boot-posix-procs-fork-lock.img"
@@ -3603,7 +3649,25 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-sched-signal-every.img"
         | "boot-sched-signal-cancel.img"
         | "boot-sched-signal-set.img"
+        | "boot-sched-signal-main.img"
+        | "boot-sched-signal-first.img"
+        | "boot-sched-signal-default.img"
+        | "boot-sched-signal-cpu.img"
+        | "boot-sched-signal-return.img"
+        | "boot-sched-signal-unlimited.img"
+        | "boot-sched-signal-zombie.img"
+        | "boot-sched-signal-heir.img"
+        | "boot-sched-signal-exit-hook.img"
+        | "boot-sched-signal-hook-swap.img"
         | "boot-sched-signal-jump.img"
+        | "boot-sched-signal-last-owner.img"
+        | "boot-sched-signal-kept.img"
+        | "boot-sched-signal-stale.img"
+        | "boot-sched-signal-end-leaves.img"
+        | "boot-sched-signal-unpaid.img"
+        | "boot-sched-signal-own.img"
+        | "boot-sched-signal-jump-keeps.img"
+        | "boot-sched-signal-end-skips.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
         | "boot-posix-lock-rules.img"
@@ -3732,7 +3796,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-data-posix-fast.img"
         | "boot-data-posix-atomic.img"
         | "boot-data-posix-steps.img"
-        | "boot-data-posix-clone-share.img" => {
+        | "boot-data-posix-clone-share.img"
+        | "boot-data-posix-cache-fork.img" => {
             let mut files = vec![
                 dir("/bin"),
                 file("/bin/posix-data", 0o755, ROOT, "posix-data"),
@@ -4152,6 +4217,15 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     }
     if name == "boot-ssh-probe.img" {
         add_star(name, &mut files);
+    }
+    // The immutable file of more than one portion that `data-posix cache-fork` reads.
+    if image == "boot-data-posix-cache-fork.img" {
+        files.push(of(
+            "/etc/cache-fork",
+            0o644,
+            ROOT,
+            Source::Bytes("cache-fork", &CACHE_FORK_FILE),
+        ));
     }
     // The debug image of the board ends its run by itself: a system with no
     // link to the network is then back without its console.
@@ -5069,7 +5143,7 @@ mod tests {
                 "boot-net-curl-steps.img" | "boot-net-tls-steps.img" => {
                     crate::net_curl::steps_programs()
                 }
-                "boot-net-tls.img" => crate::net::programs(),
+                "boot-net-tls.img" => crate::net_tls::programs(),
                 "boot-fast-nginx.img" => {
                     crate::fast_nginx::programs(crate::fast_nginx::Kind::Plain)
                 }
@@ -5133,6 +5207,9 @@ mod tests {
                 "boot-net-steps-two.img" => &crate::net_probe::TWO_STEPS_PROGRAMS,
                 "boot-posix-procs-free.img" => &crate::POSIX_FREE_PROGRAMS,
                 "boot-posix-procs-free-break.img" => &crate::POSIX_FREE_BREAK_PROGRAMS,
+                "boot-posix-procs-levels.img" => &crate::POSIX_LEVELS_PROGRAMS,
+                "boot-posix-procs-levels-break.img" => &crate::POSIX_LEVELS_BREAK_PROGRAMS,
+                "boot-posix-procs-levels-router.img" => &crate::POSIX_LEVELS_ROUTER_PROGRAMS,
                 "boot-posix-procs-fork-stop.img" => &crate::POSIX_FORK_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs-deferred-stop.img" => &crate::POSIX_DEFERRED_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs-fork-lock.img" => &crate::POSIX_FORK_LOCK_BREAK_PROGRAMS,
@@ -5160,7 +5237,25 @@ mod tests {
                 "boot-sched-signal-every.img" => &crate::sched_signal::EVERY_DELIVERY_PROGRAMS,
                 "boot-sched-signal-cancel.img" => &crate::sched_signal::CANCEL_PROGRAMS,
                 "boot-sched-signal-set.img" => &crate::sched_signal::SET_PROGRAMS,
+                "boot-sched-signal-main.img" => &crate::sched_signal::MAIN_ONLY_PROGRAMS,
+                "boot-sched-signal-first.img" => &crate::sched_signal::FIRST_PROGRAMS,
+                "boot-sched-signal-default.img" => &crate::sched_signal::DEFAULT_PROGRAMS,
+                "boot-sched-signal-cpu.img" => &crate::sched_signal::ROUTER_CPU_PROGRAMS,
+                "boot-sched-signal-return.img" => &crate::sched_signal::RETURN_PROGRAMS,
+                "boot-sched-signal-unlimited.img" => &crate::sched_signal::UNLIMITED_PROGRAMS,
+                "boot-sched-signal-zombie.img" => &crate::sched_signal::ZOMBIE_PROGRAMS,
+                "boot-sched-signal-heir.img" => &crate::sched_signal::HEIR_PROGRAMS,
+                "boot-sched-signal-exit-hook.img" => &crate::sched_signal::NO_EXIT_HOOK_PROGRAMS,
+                "boot-sched-signal-hook-swap.img" => &crate::sched_signal::HOOK_SWAP_PROGRAMS,
                 "boot-sched-signal-jump.img" => &crate::sched_signal::JUMP_PROGRAMS,
+                "boot-sched-signal-last-owner.img" => &crate::sched_signal::LAST_OWNER_PROGRAMS,
+                "boot-sched-signal-kept.img" => &crate::sched_signal::KEPT_PROGRAMS,
+                "boot-sched-signal-stale.img" => &crate::sched_signal::STALE_PROGRAMS,
+                "boot-sched-signal-end-leaves.img" => &crate::sched_signal::END_LEAVES_PROGRAMS,
+                "boot-sched-signal-unpaid.img" => &crate::sched_signal::FULL_UNPAID_PROGRAMS,
+                "boot-sched-signal-own.img" => &crate::sched_signal::OWN_WAITED_PROGRAMS,
+                "boot-sched-signal-jump-keeps.img" => &crate::sched_signal::JUMP_KEEPS_PROGRAMS,
+                "boot-sched-signal-end-skips.img" => &crate::sched_signal::END_SKIPS_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-glob.img" => &crate::POSIX_GLOB_PROGRAMS,
@@ -5322,6 +5417,7 @@ mod tests {
             "boot-data-posix-fast.img",
             "boot-data-posix-atomic.img",
             "boot-data-posix-steps.img",
+            "boot-data-posix-cache-fork.img",
             "boot-layer-names.img",
             "boot-layer-steps.img",
             "boot-layer-restart.img",

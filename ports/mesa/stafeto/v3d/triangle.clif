@@ -1,0 +1,347 @@
+@createbuf_aligned 4096 resource_0x1400000
+@createbuf_aligned 4096 resource_0x1402000
+@createbuf_aligned 4096 CL_0x1407000
+@createbuf_aligned 4096 resource_0x1408000
+@createbuf_aligned 4096 CL_0x1409000
+@createbuf_aligned 4096 tile_alloc_0x140a000
+@createbuf_aligned 4096 TSDA_0x140e000
+@createbuf_aligned 4096 CL_0x140f000
+
+@buffer CL_0x1407000
+@format ctrllist  /* [CL_0x1407000+0x00000000] */
+NUMBER_OF_LAYERS
+  /*               Number of Layers: */ 1
+TILE_BINNING_MODE_CFG
+  /* tile allocation initial block size: */ 1 /* tile allocation initial block size 128b */
+  /*     tile allocation block size: */ 0 /* tile allocation block size 64b */
+  /*                Log2 Tile Width: */ 3 /* tile width 64 pixels */
+  /*               Log2 Tile Height: */ 3 /* tile height 64 pixels */
+  /*              Width (in pixels): */ 64
+  /*             Height (in pixels): */ 64
+CLEAR_VCD_CACHE
+OCCLUSION_QUERY_COUNTER_ENABLE
+  /*                        address: */ [null]
+START_TILE_BINNING
+CLIP
+  /* Clip Window Left Pixel Coordinate: */ 0
+  /* Clip Window Bottom Pixel Coordinate: */ 0
+  /*    Clip Window Width in pixels: */ 64
+  /*   Clip Window Height in pixels: */ 64
+CFG_BITS
+  /* Enable Forward Facing Primitive: */ 1 /* true */
+  /* Enable Reverse Facing Primitive: */ 1 /* true */
+  /*           Clockwise Primitives: */ 0 /* false */
+  /*            Enable Depth Offset: */ 0 /* false */
+  /*             Line Rasterization: */ 0
+  /*       Depth Bounds Test Enable: */ 0 /* false */
+  /*     Rasterizer Oversample Mode: */ 0
+  /*                   Z Clamp Mode: */ 0 /* false */
+  /* Direct3D Wireframe triangles mode: */ 0 /* false */
+  /*            Depth-Test Function: */ 7 /* ALWAYS */
+  /*               Z updates enable: */ 0 /* false */
+  /*                 Stencil enable: */ 0 /* false */
+  /*                   Blend enable: */ 0 /* false */
+  /*     Direct3D 'Point-fill' mode: */ 0 /* false */
+  /*      Direct3D Provoking Vertex: */ 0 /* false */
+  /*                Z Clipping mode: */ 1 /* MIN_ONE_TO_ONE */
+POINT_SIZE
+  /*                     Point Size: */ 0.125000
+LINE_WIDTH
+  /*                     Line width: */ 0.000000
+CLIPPER_XY
+  /* Viewport Half-Width in 1/64th of pixel: */ 2048.000000
+  /* Viewport Half-Height in 1/64th of pixel: */ 2048.000000
+CLIPPER_Z
+  /*    Viewport Z Scale (Zc to Zs): */ 0.500000
+  /*   Viewport Z Offset (Zc to Zs): */ 0.500000
+CLIPZ
+  /*                     Minimum Zw: */ 0.000000
+  /*                     Maximum Zw: */ 1.000000
+VIEWPORT_OFFSET
+  /*                         Fine X: */ 8192
+  /*                       Coarse X: */ 0
+  /*                         Fine Y: */ 8192
+  /*                       Coarse Y: */ 0
+BLEND_ENABLES
+  /*                           Mask: */ 0
+COLOR_WMASKS
+  /*                           Mask: */ 0
+BLEND_CCOLOR
+  /*                      Red (F16): */ 0
+  /*                    Green (F16): */ 0
+  /*                     Blue (F16): */ 0
+  /*                    Alpha (F16): */ 0
+ZERO_ALL_FLATSHADE_FLAGS
+ZERO_ALL_NOPERSPECTIVE_FLAGS
+ZERO_ALL_CENTROID_FLAGS
+TRANSFORM_FEEDBACK_SPECS
+  /* Number of 16-bit Output Data Specs following: */ 0
+  /*                         Enable: */ 0 /* false */
+@format ctrllist
+OCCLUSION_QUERY_COUNTER_ENABLE
+  /*                        address: */ [null]
+SAMPLE_STATE
+  /*                           Mask: */ 15
+  /*                       Coverage: */ 1.000000
+VCM_CACHE_SIZE
+  /* Number of 16-vertex batches for binning: */ 4
+  /* Number of 16-vertex batches for rendering: */ 4
+GL_SHADER
+  /*     number of attribute arrays: */ 2
+  /*                        address: */ [CL_0x1409000+0x00000060] /* 0x01409060 */
+VERTEX_ARRAY_PRIMS
+  /*                           mode: */ 4 /* TRIANGLES */
+  /*                         Length: */ 3
+  /*          Index of First Vertex: */ 0
+FLUSH
+
+
+
+@format blank 3970 /* [CL_0x1407000+0x0000007e..0x00000fff] */
+
+@buffer CL_0x1409000
+@format binary /* [CL_0x1409000+0x00000000] */
+0x45000000 0x00000000 0x00000001 0x00000002 0x00000003 0x00000004 0x00000005 0x00000006 
+0x00000007 0x45000000 0x3f000000 0x3f000000 0x00000000 0x00000001 0x00000002 0x00000003 
+0x45000000 0x00000000 0x00000001 0x00000002 0x00000003 0x45000000 0x00000004 0x00000005 
+@format shadrec_gl_main
+  /* Point size in shaded vertex data: */ 0 /* false */
+  /*                Enable clipping: */ 1 /* true */
+  /* Vertex ID read by coordinate shader: */ 0 /* false */
+  /* Instance ID read by coordinate shader: */ 0 /* false */
+  /* Base Instance ID read by coordinate shader: */ 0 /* false */
+  /* Vertex ID read by vertex shader: */ 0 /* false */
+  /* Instance ID read by vertex shader: */ 0 /* false */
+  /* Base Instance ID read by vertex shader: */ 0 /* false */
+  /*  Fragment shader does Z writes: */ 0 /* false */
+  /*          Turn off early-z test: */ 0 /* false */
+  /* Fragment shader uses real pixel centre W in addition to centroid W2: */ 1 /* true */
+  /*     Enable Sample Rate Shading: */ 0 /* false */
+  /* Any shader reads hardware-written Primitive ID: */ 0 /* false */
+  /* Insert Primitive ID as first varying to fragment shader: */ 0 /* false */
+  /*            Turn off scoreboard: */ 0 /* false */
+  /* Do scoreboard wait on first thread switch: */ 0 /* false */
+  /* Disable implicit point/line varyings: */ 1 /* true */
+  /*                   No prim pack: */ 0 /* false */
+  /*   Never defer FEP depth writes: */ 0 /* false */
+  /* Number of varyings in Fragment Shader: */ 4
+  /* Coordinate Shader output VPM segment size: */ 1
+  /* Min Coord Shader output segments required in play in addition to VCM cache size: */ 0
+  /* Coordinate Shader input VPM segment size: */ 0
+  /* Min Coord Shader input segments required in play: */ 1
+  /* Vertex Shader output VPM segment size: */ 1
+  /* Min Vertex Shader output segments required in play in addition to VCM cache size: */ 0
+  /* Vertex Shader input VPM segment size: */ 0
+  /* Min Vertex Shader input segments required in play: */ 1
+  /* Fragment Shader 4-way threadable: */ 1 /* true */
+  /* Fragment Shader start in final thread section: */ 0 /* false */
+  /* Fragment Shader Propagate NaNs: */ 0 /* false */
+  /*   Fragment Shader Code Address: */ [resource_0x1400000+0x00000060] /* 0x01400060 */
+  /* Fragment Shader Uniforms Address: */ [CL_0x1409000+0x00000000] /* 0x01409000 */
+  /* Vertex Shader 4-way threadable: */ 1 /* true */
+  /* Vertex Shader start in final thread section: */ 1 /* true */
+  /*   Vertex Shader Propagate NaNs: */ 0 /* false */
+  /*     Vertex Shader Code Address: */ [resource_0x1400000+0x000000b0] /* 0x014000b0 */
+  /* Vertex Shader Uniforms Address: */ [CL_0x1409000+0x00000000] /* 0x01409000 */
+  /* Coordinate Shader 4-way threadable: */ 1 /* true */
+  /* Coordinate Shader start in final thread section: */ 1 /* true */
+  /* Coordinate Shader Propagate NaNs: */ 0 /* false */
+  /* Coordinate Shader Code Address: */ [resource_0x1400000+0x00000170] /* 0x01400170 */
+  /* Coordinate Shader Uniforms Address: */ [CL_0x1409000+0x00000040] /* 0x01409040 */
+@format shadrec_gl_attr /* 0 */
+  /*                        Address: */ [resource_0x1408000+0x00000000] /* 0x01408000 */
+  /*                       Vec size: */ 4
+  /*                           Type: */ 2 /* Attribute float */
+  /*                Signed int type: */ 0 /* false */
+  /*            Normalized int type: */ 0 /* false */
+  /*               Read as int/uint: */ 0 /* false */
+  /* Number of values read by Coordinate shader: */ 4
+  /* Number of values read by Vertex shader: */ 4
+  /*               Instance Divisor: */ 0
+  /*                         Stride: */ 32
+  /*                  Maximum Index: */ 16777215
+@format shadrec_gl_attr /* 1 */
+  /*                        Address: */ [resource_0x1408000+0x00000010] /* 0x01408010 */
+  /*                       Vec size: */ 4
+  /*                           Type: */ 2 /* Attribute float */
+  /*                Signed int type: */ 0 /* false */
+  /*            Normalized int type: */ 0 /* false */
+  /*               Read as int/uint: */ 0 /* false */
+  /* Number of values read by Coordinate shader: */ 4
+  /* Number of values read by Vertex shader: */ 4
+  /*               Instance Divisor: */ 0
+  /*                         Stride: */ 32
+  /*                  Maximum Index: */ 16777215
+
+@format ctrllist  /* [CL_0x1409000+0x000000a0] */
+IMPLICIT_TILE_COORDS
+END_LOADS
+PRIM_LIST_FORMAT
+  /*                 primitive type: */ 2 /* List Triangles */
+  /*               tri strip or fan: */ 0 /* false */
+SET_INSTANCEID
+  /*                    Instance ID: */ 0
+BRANCH_IMPLICIT_TILE
+  /*           tile list set number: */ 0
+STORE
+  /*                Buffer to Store: */ 0 /* Render target 0 */
+  /*                  Memory Format: */ 4 /* UIF (No XOR) */
+  /*                         Flip Y: */ 0 /* false */
+  /*                    Dither Mode: */ 0 /* None */
+  /*                  Decimate mode: */ 0 /* sample 0 */
+  /*            Output Image Format: */ 27 /* rgba8 */
+  /*      Clear buffer being stored: */ 0 /* false */
+  /*                Channel Reverse: */ 0 /* false */
+  /*                       R/B swap: */ 0 /* false */
+  /*         Height in UB or Stride: */ 8
+  /*                         Height: */ 0
+  /*                        Address: */ [resource_0x1402000+0x00000000] /* 0x01402000 */
+CLEAR_RT
+END_TILE
+RETURN
+
+
+@format blank 3909 /* [CL_0x1409000+0x000000bb..0x00000fff] */
+
+@buffer CL_0x140f000
+@format ctrllist  /* [CL_0x140f000+0x00000000] */
+TILE_RENDERING_MODE_CFG_COMMON
+  /*       Number of Render Targets: */ 1
+  /*           Image Width (pixels): */ 64
+  /*          Image Height (pixels): */ 64
+  /*          Multisample Mode (4x): */ 0 /* false */
+  /*   Double-buffer in non-ms mode: */ 0 /* false */
+  /*           Depth-buffer disable: */ 0 /* false */
+  /* Early-Z Test and Update Direction: */ 0 /* Early-Z direction LT/LE */
+  /*                Early-Z disable: */ 1 /* true */
+  /*            Internal Depth Type: */ 0 /* depth_32f */
+  /*      Early Depth/Stencil Clear: */ 0 /* false */
+  /*                Log2 Tile Width: */ 3 /* tile width 64 pixels */
+  /*               Log2 Tile Height: */ 3 /* tile height 64 pixels */
+TILE_RENDERING_MODE_CFG_RENDER_TARGET_PART1
+  /*           Render Target number: */ 0
+  /*                   Base Address: */ 0
+  /*                         Stride: */ 32
+  /*                   Internal BPP: */ 0 /* 32 */
+  /*     Internal Type and Clamping: */ 8 /* 8 */
+  /*           Clear Color low bits: */ 4278190080
+TILE_RENDERING_MODE_CFG_ZS_CLEAR_VALUES
+  /*            Stencil Clear Value: */ 0
+  /*                  Z Clear Value: */ 0.000000
+TILE_LIST_INITIAL_BLOCK_SIZE
+  /* Size of first block in chained tile lists: */ 1 /* tile allocation block size 128b */
+  /*    Use auto-chained tile lists: */ 1 /* true */
+MULTICORE_RENDERING_TILE_LIST_BASE
+  /*           Tile List Set Number: */ 0
+  /*                        address: */ [tile_alloc_0x140a000+0x00000000] /* 0x0140a000 */
+MULTICORE_RENDERING_SUPERTILE_CFG
+  /*       Supertile Width in Tiles: */ 1
+  /*      Supertile Height in Tiles: */ 1
+  /* Total Frame Width in Supertiles: */ 1
+  /* Total Frame Height in Supertiles: */ 1
+  /*     Total Frame Width in Tiles: */ 1
+  /*    Total Frame Height in Tiles: */ 1
+  /*               Multicore Enable: */ 0 /* false */
+  /*         Supertile Raster Order: */ 0 /* false */
+  /*       Number of Bin Tile Lists: */ 1
+TILE_COORDS
+  /*             tile column number: */ 0
+  /*                tile row number: */ 0
+END_LOADS
+STORE
+  /*                Buffer to Store: */ 8 /* None */
+  /*                  Memory Format: */ 0 /* Raster */
+  /*                         Flip Y: */ 0 /* false */
+  /*                    Dither Mode: */ 0 /* None */
+  /*                  Decimate mode: */ 0 /* sample 0 */
+  /*            Output Image Format: */ 0 /* srgb8_alpha8 */
+  /*      Clear buffer being stored: */ 0 /* false */
+  /*                Channel Reverse: */ 0 /* false */
+  /*                       R/B swap: */ 0 /* false */
+  /*         Height in UB or Stride: */ 0
+  /*                         Height: */ 0
+  /*                        Address: */ [null]
+CLEAR_RT
+END_TILE
+TILE_COORDS
+  /*             tile column number: */ 0
+  /*                tile row number: */ 0
+END_LOADS
+STORE
+  /*                Buffer to Store: */ 8 /* None */
+  /*                  Memory Format: */ 0 /* Raster */
+  /*                         Flip Y: */ 0 /* false */
+  /*                    Dither Mode: */ 0 /* None */
+  /*                  Decimate mode: */ 0 /* sample 0 */
+  /*            Output Image Format: */ 0 /* srgb8_alpha8 */
+  /*      Clear buffer being stored: */ 0 /* false */
+  /*                Channel Reverse: */ 0 /* false */
+  /*                       R/B swap: */ 0 /* false */
+  /*         Height in UB or Stride: */ 0
+  /*                         Height: */ 0
+  /*                        Address: */ [null]
+END_TILE
+CLEAR_VCD_CACHE
+GENERIC_TILE_LIST
+  /*                          start: */ [CL_0x1409000+0x000000a0] /* 0x014090a0 */
+  /*                            end: */ [CL_0x1409000+0x000000bb] /* 0x014090bb */
+SUPERTILE_COORDS
+  /*    column number in supertiles: */ 0
+  /*       row number in supertiles: */ 0
+END_RENDER
+
+
+
+@format blank 4000 /* [CL_0x140f000+0x00000060..0x00000fff] */
+@buffer resource_0x1400000
+@format binary /* [resource_0x1400000+0x00000000] */
+0x00000007 0x00490000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000007 0x00490000 
+0x00000000 0x00000000 0x00000000 0x00000000 0x00000004 0x00490000 0x00000000 0x00000000 
+0x00000000 0x00000000 0x00000004 0x00490000 0x00000000 0x00000000 0x00000000 0x00000000 
+0xbb03f000 0x39013186 0xbb103000 0x5501d146 0x051c3005 0x55228206 0x05283008 0x552342c9 
+0x0534300b 0x5400038c 0x0503f00e 0x3800218f 0x3503f189 0x38203187 0x3503f30f 0x38003187 
+0xbb03f000 0x38003186 0x00000000 0x00000000 0xbb03f000 0x39813186 0xbb03f000 0x38403186 
+0xbc03f000 0x38402185 0xbc144000 0x54400446 0xbc03f000 0x38402187 0xbc03f000 0x39826188 
+0xbc03f240 0x3982e18a 0xbc03f2c0 0x3983618c 0xbc03f340 0x3983e18e 0xbc03f3c0 0x38402190 
+0xbc180220 0x544004d2 0xbe1c024a 0x55860580 0xbe4522cc 0x54400500 0xbe4d234e 0x54000540 
+0xf5592507 0x54000657 0xbe03f3d0 0x38002180 0xbe03f017 0x38402180 0xf503f547 0x3800219a 
+0xbe03f01a 0x38402180 0x0503f619 0x3800219b 0xbe03f01b 0x38602180 0xbe03f012 0x38002180 
+0xbb03f000 0x38003186 0x00000000 0x00000000 0xbb03f000 0x39813186 0xbb03f000 0x39817186 
+0xbc03f140 0x3981e186 0xbc1841c0 0x55824348 0xbc03f240 0x3982e18a 0xbc03f2c0 0x3840218c 
+0xbc200320 0x544003ce 0xbe03f146 0x38002180 0xbe34e1c8 0x54000400 0xbe3ce24a 0x54000440 
+0xf503f407 0x38002192 0xbe03f2cc 0x38002180 0xbe03f012 0x38602180 0xf503f447 0x38002193 
+0xbe03f013 0x38002180 
+@format blank 7704 /* [resource_0x1400000+0x000001e8..0x00001fff] */
+
+@buffer resource_0x1402000
+
+@format blank 20480 /* [resource_0x1402000+0x00000000..0x00004fff] */
+
+@buffer resource_0x1408000
+@format binary /* [resource_0x1408000+0x00000000] */
+0xbf000000 0xbf000000 0x00000000 0x3f800000 0x3f800000 0x00000000 0x00000000 0x3f800000 
+0x3f000000 0xbf000000 0x00000000 0x3f800000 0x00000000 0x3f800000 0x00000000 0x3f800000 
+0x00000000 0x3f000000 0x00000000 0x3f800000 0x00000000 0x00000000 0x3f800000 0x3f800000 
+
+@format blank 4000 /* [resource_0x1408000+0x00000060..0x00000fff] */
+
+@buffer tile_alloc_0x140a000
+
+@format blank 16384 /* [tile_alloc_0x140a000+0x00000000..0x00003fff] */
+
+@buffer TSDA_0x140e000
+
+@format blank 4096 /* [TSDA_0x140e000+0x00000000..0x00000fff] */
+
+@add_bin 0
+  [CL_0x1407000+0x00000000] /* 0x01407000 */
+  [CL_0x1407000+0x0000007e] /* 0x0140707e */
+  [tile_alloc_0x140a000+0x00000000] /* 0x0140a000 */
+  16384
+  [TSDA_0x140e000+0x00000000] /* 0x0140e000 */
+@wait_bin_all_cores
+@add_render 0
+  [CL_0x140f000+0x00000000] /* 0x0140f000 */
+  [CL_0x140f000+0x00000060] /* 0x0140f060 */
+  [tile_alloc_0x140a000+0x00000000] /* 0x0140a000 */
+@wait_render_all_cores

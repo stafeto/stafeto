@@ -2027,6 +2027,9 @@ fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
             match answer {
                 n::OpenAnswer::NeedPlace if place.is_none() => crate::data::empty_place(&number)?,
                 n::OpenAnswer::Placed => {
+                    // The service has done the open's work and the handlers are held still.
+                    #[cfg(feature = "probe-place-hook")]
+                    crate::data::probe_open_answered();
                     match number.opened(flags) {
                         Ok(fd) => return Ok(Opened::Fd(fd)),
                         Err(left) => {

@@ -44,7 +44,7 @@ The service needs CPU 3: a board where it does not start has no pins. The main t
 
 ## What a circuit must not rely on
 
-A holder that ends, and a service that ends, leave the outputs off. In these cases an output may keep its last level: a service that hangs (init ends it after 8 s, after about 14 s when other work holds its CPU, and later still when init's own timers come late or init itself held that CPU), a PCIe link that is down, a panic of the kernel, a hang of init, and the time until the watchdog resets the board. A circuit that switches power needs a resistor of its own and a separate enable or cut-off. The resistor inside a pin is weak. GPIO2 and GPIO3 are expected to have pull-ups on the board, which `down` does not hold low.
+A holder that ends, and a service that ends, leave the outputs off. In these cases an output may keep its last level: a service that hangs (init ends it after 8 s, after about 14 s when other work holds its CPU, and later still when init's own timers come late or init itself held that CPU), a PCIe link that is down, a panic of the kernel, a hang of init, and the time until the watchdog resets the board: 12 to 24 seconds when a CPU other than init's is held with interrupts masked, 15 seconds after the last feed when init's CPU is (docs/debugging.md), longer when the hardware watchdog has to end it. That figure is no bound for safety. A circuit that switches power needs a resistor of its own and a separate enable or cut-off. The resistor inside a pin is weak. GPIO2 and GPIO3 are expected to have pull-ups on the board, which `down` does not hold low.
 
 ## The image and the bench
 

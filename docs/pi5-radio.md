@@ -19,19 +19,23 @@ The exclusivity against the firmware is assumed and not proved: nothing shows th
 | levels of `gio` | 0x504 of `gio` | bits 28 and 29 |
 | directions of `gio` | 0x508 | bits 28 and 29 |
 
-It writes a word only when it differs, reads every write back, and after each write compares all directions and the levels of the other outputs. A difference ends the service with exit code 5, which init takes as final; no other pin is ever written to repair it. The same code answers a word it does not know at the start, and a device tree that names no D0 pin block (`brcm,bcm2712d0-pinctrl`): then nothing is written.
+It writes a word only when it differs, reads every write back (the pad of an output is given 10 us to follow), and after each write compares all directions and the levels of the other outputs. A difference ends the service with exit code 5, which init takes as final; no other pin is ever written to repair it. The same code answers a word it does not know at the start, and a device tree that names no D0 pin block (`brcm,bcm2712d0-pinctrl`): then nothing is written.
 
 The pins of the UART (24 to 27) are set at the start, those of SDIO (30 to 35) at the first raise of `WL_ON`, so an unknown state of an SDIO pin stops Wi-Fi alone. A pin field may hold what Linux leaves or what the firmware leaves, so a word left half written by an instance that died is known.
 
 ## Lines and sessions
 
-`proto_radio` has one method, RAISE. Init marks the session by the name of the client's record: `bthci` raises `BT_ON`, `wlan` raises `WL_ON`, any other gets a refusal. The answer comes once the half answers, 150 ms after the line rose; a line stays low 10 ms at least before it rises. The line is up while the session lives and goes down when it ends. A client that restarts may be told BUSY until the end of its old session is heard, and asks again.
+`proto_radio` has one method, RAISE. Init marks the session by the name of the client's record: `bthci` raises `BT_ON`, `wlan` raises `WL_ON`, any other gets a refusal. The answer comes once the half answers, 150 ms after the line rose; a line stays low 10 ms at least before it rises. Both times count from the moment the writes are done. The line is up while the session lives and goes down when it ends. A client that restarts may be told BUSY until the end of its old session is heard, and asks again.
 
-**An end of `radio-power` leaves the lines as they are.** Between a crash and the restart the line stays up; the next instance lowers both at its start. A service that ended for good leaves the chip powered: init's writes at the end of an instance hold a whole word, and this word is shared.
+An orderly stop of the system lowers both lines.
+
+**A crash of `radio-power` leaves the lines as they are.** Between a crash and the restart the line stays up; the next instance lowers both at its start. A service that ended for good leaves the chip powered: init's writes at the end of an instance hold a whole word, and this word is shared.
 
 ## Checking
 
 `cargo xtask radio-power` runs the service on QEMU over a model of the words (`radio_lines::model`, with the values the board's firmware leaves). `cargo xtask pi5 --radio --limit SECONDS` builds the board's image with it. A time limit is required until stafeto#1905 is closed.
+
+`cargo xtask pi5 --radio-board --limit SECONDS` builds the image of the probe of the service on the board: two clients raise and close both lines, end the service with both up, and compare the six words at every step, stopping at the first difference; nothing is written when the words differ from the firmware's. `cargo xtask radio-power board` runs the same probe on QEMU, and once more with a failure while `wlan` is up: after any failure the probe has `wlan` close its line and prints whether both lines are low.
 
 ## The Wi-Fi driver
 

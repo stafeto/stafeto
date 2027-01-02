@@ -20,6 +20,10 @@
 //! A device lives while references to it are left: its handles and the
 //! binding of each of its events.
 //!
+//! A pin holder (`create_holder`, x1 abi::MSI_NO_REQUESTER) is a device with
+//! no event: no DeviceID, no place in DEVICES and no ITS command, so that a
+//! machine with no ITS has it too.
+//!
 //! A device also holds up to `abi::DMA_PINS_MAX` pins, references to memory
 //! objects a driver hands to its device (`dma_pin`, kernel decision llq,
 //! 2026-12-18): the frames of a pinned object stay out of the allocator while
@@ -125,17 +129,7 @@ pub fn create(
     if !its::room(MAP_COMMANDS) {
         return Err(Error::LimitReached);
     }
-    let msi = Msi {
-        itt: [0; ITT_MAX_BYTES],
-        refs: Refs::one(),
-        device_id,
-        events,
-        bound: 0,
-        payer,
-        pins: [None; PINS],
-        wait: Wait::new(),
-        cleanup: Item::new(),
-    };
+    let msi = device(payer, device_id, events);
     let m = process::paid_alloc(payer, msi)?;
     process::retain_shell(payer);
     LIVE.made();
@@ -153,6 +147,39 @@ pub fn create(
         Command::sync(its::rdbase(0)),
     ]);
     Ok((m, pos))
+}
+
+/// The fields of a new device of `payer`.
+fn device(payer: NonNull<Process>, device_id: u32, events: u32) -> Msi {
+    Msi {
+        itt: [0; ITT_MAX_BYTES],
+        refs: Refs::one(),
+        device_id,
+        events,
+        bound: 0,
+        payer,
+        pins: [None; PINS],
+        wait: Wait::new(),
+        cleanup: Item::new(),
+    }
+}
+
+/// A pin holder in the pool of `payer`, the process of the thread that
+/// makes it, whose quota pays for a page when the pool grows (NO_MEMORY).
+/// The device holds the payer's shell; the caller gets the first reference.
+pub fn create_holder(payer: NonNull<Process>) -> Result<NonNull<Msi>, Error> {
+    let m = process::paid_alloc(payer, device(payer, u32::MAX, 0))?;
+    process::retain_shell(payer);
+    LIVE.made();
+    Ok(m)
+}
+
+/// Whether `m`, which the caller holds, is a pin holder: a device with no
+/// event.
+pub fn is_holder(m: NonNull<Msi>) -> bool {
+    // SAFETY: the caller holds a reference to the device; only the field is
+    // read.
+    unsafe { (*m.as_ptr()).events == 0 }
 }
 
 /// The commands msi_create puts in the queue: MAPD and SYNC.
@@ -274,11 +301,33 @@ pub fn unpin(m: NonNull<Msi>, number: u64, cause: u8) -> Result<(), Error> {
     // SAFETY: as in `pin`; the number names a pin, and the reference leaves
     // the table before it goes.
     unsafe {
-        if let Some(object) = (*m.as_ptr()).pins[number as usize].take() {
-            memory::release(object, cause);
+        if let Some(object) = (*m.as_ptr()).pins[number as usize].take()
+            && !cfg!(feature = "break-dma-pin-no-ref")
+        {
+            release_pinned(object, cause);
         }
     }
     Ok(())
+}
+
+/// Drops the reference of a pin to `object` for a call or a portion at
+/// `cause`. The last reference queues the object no higher than the ceiling
+/// of the process that pays for it: a driver or init gives a pin back at a
+/// level above every program, and the cleanup of a large object there would
+/// hold real-time threads off.
+///
+/// # Safety
+/// The reference is the pin's, which left the device's table.
+unsafe fn release_pinned(object: NonNull<Memory>, cause: u8) {
+    let level = if cfg!(feature = "break-unpin-level") {
+        cause
+    } else {
+        // SAFETY: the object holds the shell of its payer, which keeps its
+        // ceiling.
+        cause.min(unsafe { memory::payer(object).as_ref() }.ceiling())
+    };
+    // SAFETY: the caller's promise.
+    unsafe { memory::release(object, level) };
 }
 
 /// Drops the reference of every pin of `m`, in a section.
@@ -293,7 +342,7 @@ unsafe fn release_pins(m: NonNull<Msi>, cause: u8) {
             if let Some(object) = (*m.as_ptr()).pins[k].take()
                 && !cfg!(feature = "break-dma-pin-no-ref")
             {
-                memory::release(object, cause);
+                release_pinned(object, cause);
             }
         }
     }
@@ -304,7 +353,11 @@ pub fn info(m: NonNull<Msi>) -> MsiInfo {
     // SAFETY: as for `device_id`.
     unsafe {
         MsiInfo {
-            device_id: u64::from((*m.as_ptr()).device_id),
+            device_id: if (*m.as_ptr()).events == 0 {
+                abi::MSI_NO_REQUESTER
+            } else {
+                u64::from((*m.as_ptr()).device_id)
+            },
             events: u64::from((*m.as_ptr()).events),
             bound: u64::from((*m.as_ptr()).bound.count_ones()),
         }
@@ -321,6 +374,10 @@ pub fn info(m: NonNull<Msi>) -> MsiInfo {
 /// Nothing refers to the device, and it is in no queue.
 #[inline(never)]
 pub unsafe fn unmap(m: NonNull<Msi>) -> Step {
+    // A pin holder has no DeviceID that the ITS could know of.
+    if is_holder(m) && !cfg!(feature = "break-pin-holder-unmap") {
+        return Step::Done;
+    }
     // SAFETY: the caller's promise; only the fields are read and the wait
     // is the portion's alone.
     let (device_id, itt, wait) = unsafe {
@@ -358,12 +415,13 @@ pub unsafe fn cleanup_item(m: NonNull<Msi>) -> NonNull<Item> {
 /// Nothing refers to the device, it is in no queue, and `unmap` said `Done`.
 #[inline(never)]
 pub unsafe fn clean(m: NonNull<Msi>, level: u8) {
-    let mut devices = DEVICES.lock();
-    let at = m.as_ptr() as usize;
-    for entry in devices.0.iter_mut().filter(|e| e.1 == at) {
-        *entry = (0, 0);
+    if !is_holder(m) {
+        let mut devices = DEVICES.lock();
+        let at = m.as_ptr() as usize;
+        for entry in devices.0.iter_mut().filter(|e| e.1 == at) {
+            *entry = (0, 0);
+        }
     }
-    drop(devices);
     // SAFETY: the caller's promise; the pins go first, the payer's pool is
     // there, since the device holds its shell, whose reference goes last.
     unsafe {
@@ -376,7 +434,7 @@ pub unsafe fn clean(m: NonNull<Msi>, level: u8) {
 }
 
 #[cfg(feature = "ktest")]
-pub use test_access::{bound_events, in_use};
+pub use test_access::{bound_events, in_use, places_taken};
 
 /// What the kernel tests read here (crate::ktest).
 #[cfg(feature = "ktest")]
@@ -386,6 +444,11 @@ mod test_access {
     /// Devices whose places have not gone back.
     pub fn in_use() -> usize {
         LIVE.count()
+    }
+
+    /// The places of DEVICES that name a device.
+    pub fn places_taken() -> usize {
+        DEVICES.lock().0.iter().filter(|&&(_, at)| at != 0).count()
     }
 
     /// The bitmap of bound events of `m`, which the test holds.

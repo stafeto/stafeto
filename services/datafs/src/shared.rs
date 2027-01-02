@@ -51,6 +51,9 @@ pub struct Job {
     /// The loop's stalled time when the job was queued (`loop_stalled`), for the client time of a
     /// lease.
     pub stalled: AtomicU64,
+    /// The program of the request has ended (`gone`, stafeto#1950): the worker answers it without
+    /// running it. Set by the request thread while the job is in flight, cleared when it is queued.
+    pub ended: AtomicBool,
     pub kind: u8,
     pub owner: u64,
     /// The root the owner counts under (`roots`), as the request thread read it when it queued
@@ -77,6 +80,7 @@ impl Job {
             ticket: AtomicU64::new(0),
             queued_at: AtomicU64::new(0),
             stalled: AtomicU64::new(0),
+            ended: AtomicBool::new(false),
             kind: REQUEST,
             owner: 0,
             root: 0,
@@ -105,6 +109,11 @@ pub fn state(i: usize) -> &'static AtomicU8 {
     unsafe { &(*job(i)).state }
 }
 
+pub fn ended_flag(i: usize) -> &'static AtomicBool {
+    // SAFETY: as in `state`.
+    unsafe { &(*job(i)).ended }
+}
+
 /// A walk of the volume is on, or owed to a client that was told WALKING: the worker sets it before
 /// the reply that says WALKING goes out and clears it first when the walk is over, and only then
 /// wakes the request thread (`datafs::walkwait`).
@@ -115,6 +124,8 @@ pub static WALK_PENDING: AtomicBool = AtomicBool::new(false);
 pub static BOOST: datafs::watch::Raise = datafs::watch::Raise::new();
 /// True until the worker has opened the volume or given up.
 pub static STARTING: AtomicBool = AtomicBool::new(true);
+/// Whose the held jobs are while the start goes on (`datafs::start`).
+pub static START: datafs::start::Gate = datafs::start::Gate::new();
 /// The volume is mounted: requests may be served.
 pub static READY: AtomicBool = AtomicBool::new(false);
 

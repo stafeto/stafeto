@@ -246,10 +246,83 @@ const fn radio_client(name: &'static str, args: &'static [u8], restart: Restart)
     }
 }
 
+/// The agent of the board's probe of `radio-power` (tests/radio-power-probe), of the record
+/// `wlan`: it raises and closes the line of Wi-Fi when the driver of the probe tells it.
+#[cfg(feature = "pi5-radio-board")]
+const RADIO_AGENT: Record = Record {
+    name: "wlan",
+    program: "radio-power-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 6_000_000_000,
+    }),
+    // Above the programs, as every service of the image, and over the driver that calls it.
+    priority: 31,
+    ceiling: 31,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: false,
+    windows: &[],
+    bindings: &[],
+    connects: &[super::RADIO_SERVICE],
+    args: b"agent",
+    budgets: &[],
+    free: 0,
+    cpus: super::ALL_CPUS,
+    ..super::aws::CONSOLE
+};
+
+/// The driver of that probe, of the record `bthci`.
+#[cfg(feature = "pi5-radio-board")]
+const RADIO_DRIVER: Record = Record {
+    name: "bthci",
+    program: "radio-power-probe",
+    kind: super::Kind::Client,
+    priority: 30,
+    ceiling: 30,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: false,
+    windows: &[],
+    bindings: &[],
+    connects: &[super::RADIO_SERVICE, "wlan"],
+    args: b"board",
+    budgets: &[],
+    free: 0,
+    cpus: super::ALL_CPUS,
+    ..super::aws::CONSOLE
+};
+
+/// The image of the board's probe: the shell's, whose power service keeps the time limit, with
+/// `radio-power` and the two clients.
+#[cfg(feature = "pi5-radio-board")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 3];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RADIO_POWER;
+    out[N + 1] = RADIO_AGENT;
+    out[N + 2] = RADIO_DRIVER;
+    out
+};
+
 #[cfg(all(
     feature = "pi5-radio",
-    not(feature = "pi5-radio-probe"),
-    not(feature = "pi5-wlan")
+    not(any(
+        feature = "pi5-radio-probe",
+        feature = "pi5-radio-board",
+        feature = "pi5-wlan"
+    ))
 ))]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
@@ -297,6 +370,7 @@ pub const TABLE: &[Record] = &[
 #[cfg_attr(
     any(
         feature = "pi5-fb-probe",
+        feature = "pi5-uc-probe",
         feature = "pi5-radio-probe",
         all(feature = "pi5-wlan", feature = "pi5-qemu")
     ),
@@ -346,6 +420,7 @@ const BASE_TABLE: &[Record] = &[
     feature = "pi5-rp1",
     feature = "pi5-rp1-phy",
     feature = "pi5-fb-probe",
+    feature = "pi5-uc-probe",
     feature = "pi5-screen",
     feature = "pi5-gpio",
     feature = "pi5-user-flood",
@@ -899,6 +974,90 @@ pub const TABLE: &[Record] = &{
     out
 };
 
+/// One case of the probe of exclusives and atomics (tests/uc-probe, stafeto#1900): a client of
+/// init with the console and a contiguous object of one page, uncached or, with `pi5-uc-cached`,
+/// cacheable. `args` holds the number of the case.
+#[cfg(feature = "pi5-uc-probe")]
+const fn uc_probe(name: &'static str, args: &'static [u8]) -> Record {
+    Record {
+        name,
+        program: "uc-probe",
+        kind: super::Kind::Service(crate::watch::Watch {
+            period_ns: 20_000_000_000,
+            deadline_ns: 60_000_000_000,
+        }),
+        priority: 30,
+        ceiling: 40,
+        quota: 128 * crate::PAGE,
+        handle_limit: 64,
+        restart: Restart::Never,
+        console: true,
+        log: false,
+        cpus: super::ALL_CPUS,
+        trusted: true,
+        windows: &[],
+        bindings: &[],
+        connects: &[],
+        args,
+        dma: UC_DMA,
+        budgets: &[],
+        free: 0,
+        ..super::aws::CONSOLE
+    }
+}
+
+#[cfg(feature = "pi5-uc-probe")]
+const UC_DMA: &[super::Dma] = &[super::Dma {
+    name: "uc",
+    size: crate::PAGE,
+    uncached: !cfg!(feature = "pi5-uc-cached"),
+    duplicate: false,
+}];
+
+/// The console and the cases of the probe: nothing feeds the watchdog, so the board is back in its
+/// own system by itself after the run.
+#[cfg(all(
+    feature = "pi5-uc-probe",
+    not(any(feature = "pi5-uc-cached", feature = "pi5-uc-time"))
+))]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    uc_probe("uc0", &[0]),
+    uc_probe("uc1", &[1]),
+    uc_probe("uc2", &[2]),
+    uc_probe("uc3", &[3]),
+    uc_probe("uc4", &[4]),
+    uc_probe("uc5", &[5]),
+    uc_probe("uc6", &[6]),
+    uc_probe("uc7", &[7]),
+    uc_probe("uc8", &[8]),
+];
+
+#[cfg(feature = "pi5-uc-cached")]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    uc_probe("uc0", &[0]),
+    uc_probe("uc1", &[1]),
+    uc_probe("uc2", &[2]),
+    uc_probe("uc3", &[3]),
+    uc_probe("uc4", &[4]),
+    uc_probe("uc5", &[5]),
+    uc_probe("uc6", &[6]),
+    uc_probe("uc7", &[7]),
+    uc_probe("uc8", &[8]),
+    uc_probe("uc9", &[9]),
+];
+
+/// The program that measures: its quota holds a buffer of 16 MiB and three of 4 MiB.
+#[cfg(feature = "pi5-uc-time")]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    Record {
+        quota: 9216 * crate::PAGE,
+        ..uc_probe("uc-time", &[255])
+    },
+];
+
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
 #[cfg(feature = "pi5-rp1")]
 pub const BRIDGE_PA: u64 = 0x10_0012_0000;
@@ -1014,6 +1173,16 @@ const RP1_PROBE_END: u64 = 6;
 #[cfg(feature = "pi5-gem-net")]
 const NETD_CYCLED: u64 = 11;
 
+/// The budget of the `rp1` service; `probe-rp1-cpu1` moves it with the service to CPU 1.
+#[cfg(feature = "pi5-rp1-phy")]
+const RP1_BUDGET: crate::table::Budget = {
+    let mut budget = crate::table::Budget::of("serve", levels::DATAKEY.budget());
+    if cfg!(feature = "probe-rp1-cpu1") {
+        budget.cpu = 1;
+    }
+    budget
+};
+
 /// The RP1 service (services/rp1, `cargo xtask pi5 --rp1-phy`, stafeto#1230 step 2): a client of
 /// init with the console and four windows (the bridge's from 0x4000 to 0xa000 of its block). It ends by itself. On QEMU the windows lie over the
 /// second flash bank, backed by zeros: the link reads down and the service stops at once.
@@ -1125,12 +1294,17 @@ pub const RP1_SERVICE: Record = Record {
     budgets: if cfg!(feature = "break-rp1-plain") {
         &[]
     } else {
-        &[crate::table::Budget::of("serve", levels::DATAKEY.budget())]
+        &[RP1_BUDGET]
     },
     free: if cfg!(feature = "break-rp1-plain") {
         0
     } else {
         levels::ORDINARY
+    },
+    cpus: if cfg!(feature = "probe-rp1-cpu1") {
+        0b0010
+    } else {
+        super::aws::CONSOLE.cpus
     },
     ..super::aws::CONSOLE
 };

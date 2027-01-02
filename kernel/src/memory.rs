@@ -70,6 +70,18 @@ use kcore::window::{self, Forbidden};
 /// frames of one section under OBJ.
 pub const CREATE_PORTION: usize = FRAMES_PER_SECTION;
 
+/// Pages one portion of the making of a cleaned object takes, zeroes and
+/// cleans (abi::MEM_CLEANED): every program may make such an object at any
+/// time, and each page costs a `dc civac` of every line besides its zeros.
+/// One page: beside three CPUs that write memory a portion of two pages ran
+/// up to 41.4 us on the Raspberry Pi 5, past the 31 to 35 us of the longest
+/// section under OBJ measured there (docs/non-preemptible-paths.md).
+pub const CLEANED_PORTION: usize = if cfg!(feature = "break-cleaned-portion") {
+    FRAMES_PER_SECTION
+} else {
+    1
+};
+
 /// A memory object (spec 7.3): pages whose frames it takes whole when it
 /// is made and gives back in portions once nothing refers to it (spec
 /// 7.7); its handles, its mappings, its handles in transit inside messages
@@ -102,7 +114,11 @@ pub struct Memory {
 enum Backing {
     /// Frames of its own, in a list that fills while the object is made
     /// and goes back in portions once nothing refers to it.
-    Owned(PageList),
+    Owned {
+        list: PageList,
+        /// Made with abi::MEM_CLEANED.
+        cleaned: bool,
+    },
     /// The `pages` frames from `base`, the boot image's, which stay for
     /// good (spec 13.1).
     Boot { base: u64, pages: usize },
@@ -169,8 +185,8 @@ struct Taken {
 
 impl Taken {
     /// The frames for the next step of `list`.
-    fn for_step(list: &PageList, budget: &mut Account) -> Taken {
-        let need = list.fill_needs(CREATE_PORTION);
+    fn for_step(list: &PageList, budget: &mut Account, portion: usize) -> Taken {
+        let need = list.fill_needs(portion);
         let mut taken = Taken {
             frames: [0; FRAMES_PER_SECTION + 2],
             len: need,
@@ -229,9 +245,22 @@ unsafe impl PhysMem for Taken {
 /// either, and nothing stays but a page of the pool. The object holds the
 /// payer's shell; the caller gets the first reference.
 pub fn create(payer: NonNull<Process>, pages: usize) -> Result<NonNull<Memory>, Error> {
+    create_pages(payer, pages, false)
+}
+
+/// As `create`, with abi::MEM_CLEANED when `cleaned`: `fill` then cleans
+/// and invalidates each page out of the data cache after it zeroed it.
+pub fn create_pages(
+    payer: NonNull<Process>,
+    pages: usize,
+    cleaned: bool,
+) -> Result<NonNull<Memory>, Error> {
     let bytes = (pages + pagelist::nodes(pages)) as u64 * PAGE_SIZE;
     let memory = Memory {
-        backing: Backing::Owned(PageList::new(pages)),
+        backing: Backing::Owned {
+            list: PageList::new(pages),
+            cleaned,
+        },
         budget: Account::new(bytes),
         refs: Refs::one(),
         mappings: 0,
@@ -282,24 +311,62 @@ pub fn create_lazy(payer: NonNull<Process>, pages: usize) -> Result<NonNull<Memo
     Ok(m)
 }
 
+/// The pages `frames`, zeroed and in the list of a cleaned object, out of
+/// the data cache to the point of coherency (spec 7.3): what a device
+/// reads past the cache there from now on is zeros.
+fn clean_new_pages(frames: &[u64]) {
+    if cfg!(feature = "break-cleaned-no-call") {
+        return;
+    }
+    crate::testpoint::cleaning_pages(frames);
+    cache::clean_invalidate_frame_list(frames);
+}
+
 /// One portion of the making of `m` (spec 7.7): up to CREATE_PORTION of
-/// its frames from its budget, zeroed, in the order of its pages, and the
-/// nodes they need. True once every page has its frame. O(1).
+/// its frames (CLEANED_PORTION for a cleaned object) from its budget,
+/// zeroed, in the order of its pages, and the nodes they need; the pages of
+/// a cleaned object then leave the data cache. True once every page has its frame. O(1).
 pub fn fill(m: NonNull<Memory>) -> bool {
     // SAFETY: the caller holds the object's only reference
     // (thread::Long::Create); only the fields are borrowed.
     let (backing, budget) = unsafe { (&mut (*m.as_ptr()).backing, &mut (*m.as_ptr()).budget) };
     match backing {
-        Backing::Owned(list) => {
-            // The frames come in one section, the zeroing and the links of
-            // the list go outside it.
-            let mut taken = Taken::for_step(list, budget);
+        Backing::Owned { list, cleaned } => {
+            let cleaned = *cleaned;
+            let portion = if cleaned {
+                CLEANED_PORTION
+            } else {
+                CREATE_PORTION
+            };
+            #[cfg(feature = "uc-portion-time")]
+            let begun = crate::arch::timer::now();
+            // The frames come in one section, the zeroing, the links of
+            // the list and the cleaning go outside it.
+            let mut taken = Taken::for_step(list, budget, portion);
+            #[cfg(feature = "uc-portion-time")]
+            let taken_at = crate::arch::timer::now();
+            let early = cleaned && cfg!(feature = "break-cleaned-order");
+            if early {
+                clean_new_pages(&taken.frames[..taken.len]);
+            }
             for &pa in &taken.frames[..taken.len] {
                 // SAFETY: the frame was just handed out, and nothing else
                 // reaches it.
                 unsafe { phys::zero(pa, 0) };
             }
-            list.fill(&mut taken, CREATE_PORTION)
+            let first = list.filled();
+            let whole = list.fill(&mut taken, portion);
+            if cleaned && !early {
+                // The pages alone: the nodes of the list came from the same
+                // frames and stay ordinary memory of the kernel.
+                let mut new = [0; FRAMES_PER_SECTION];
+                let count = list.filled() - first;
+                list.frames(&Words, first, &mut new[..count]);
+                clean_new_pages(&new[..count]);
+            }
+            #[cfg(feature = "uc-portion-time")]
+            crate::uc_time::portion(cleaned, list.filled() - first, begun, taken_at);
+            whole
         }
         Backing::Contiguous {
             base,
@@ -492,7 +559,7 @@ pub fn pages(m: NonNull<Memory>) -> usize {
     // SAFETY: the caller holds a reference to the object; only the field is
     // read.
     match unsafe { &(*m.as_ptr()).backing } {
-        Backing::Owned(list) => list.pages(),
+        Backing::Owned { list, .. } => list.pages(),
         Backing::Lazy(list) => list.pages(),
         Backing::Boot { pages, .. } | Backing::Device { pages, .. } => *pages,
         Backing::Contiguous { order, .. } => 1 << *order,
@@ -562,6 +629,20 @@ pub fn is_write_combined(m: NonNull<Memory>) -> bool {
     )
 }
 
+/// Whether every page of `m`, which the caller holds, was zeroed and left
+/// the data cache before a handle to it existed: an object made with
+/// abi::MEM_CLEANED or a contiguous one. It says nothing of the
+/// cacheability of the mappings.
+pub fn is_cleaned(m: NonNull<Memory>) -> bool {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    let backing = unsafe { &(*m.as_ptr()).backing };
+    matches!(
+        backing,
+        Backing::Owned { cleaned: true, .. } | Backing::Contiguous { .. }
+    )
+}
+
 /// The attributes of the pages of `m`, which the caller holds, mapped with
 /// `access` (spec 7.4): Device-nGnRE and never executable for a device
 /// window (Normal Non-cacheable and never executable for a write-combined
@@ -602,7 +683,7 @@ pub fn frame(m: NonNull<Memory>, i: usize) -> u64 {
     // is read.
     let backing = unsafe { &(*m.as_ptr()).backing };
     match backing {
-        Backing::Owned(list) => {
+        Backing::Owned { list, .. } => {
             // SAFETY: the list reads only its own nodes, which the linear
             // map covers.
             let mem = unsafe { LinearMem::new() };
@@ -627,7 +708,7 @@ pub fn frames(m: NonNull<Memory>, first: usize, out: &mut [u64]) {
     // is read.
     let backing = unsafe { &(*m.as_ptr()).backing };
     match backing {
-        Backing::Owned(list) => {
+        Backing::Owned { list, .. } => {
             // SAFETY: the list reads only its own nodes, which the linear
             // map covers.
             let mem = unsafe { LinearMem::new() };
@@ -666,7 +747,7 @@ pub fn info(m: NonNull<Memory>) -> MemoryInfo {
         )
     };
     let owned = match backing {
-        Backing::Owned(list) => list.filled(),
+        Backing::Owned { list, .. } => list.filled(),
         Backing::Lazy(list) => list.present(),
         Backing::Contiguous { filled, .. } => *filled,
         Backing::Boot { .. } | Backing::Device { .. } => 0,
@@ -759,7 +840,7 @@ pub unsafe fn clean(m: NonNull<Memory>, level: u8) {
     let mut batch = [0; FRAMES_PER_SECTION];
     let mut collected = 0;
     let done = match backing {
-        Backing::Owned(list) => {
+        Backing::Owned { list, .. } => {
             collected = list.release_collect(&Words, &mut batch);
             list.released()
         }
@@ -948,7 +1029,7 @@ pub fn is_whole(m: NonNull<Memory>) -> bool {
     // SAFETY: the caller holds a reference to the object; only the field is
     // read.
     match unsafe { &(*m.as_ptr()).backing } {
-        Backing::Owned(list) => list.filled() == list.pages(),
+        Backing::Owned { list, .. } => list.filled() == list.pages(),
         Backing::Contiguous { order, filled, .. } => *filled == 1 << *order,
         Backing::Boot { .. } | Backing::Device { .. } | Backing::Lazy(_) => true,
     }

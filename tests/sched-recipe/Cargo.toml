@@ -23,8 +23,16 @@ posix-abi = { path = "../../lib/posix-abi" }
 break-protect-unprivileged = ["posix-abi/break-protect-unprivileged"]
 # The same command: posix-abi/break-no-raise-ceiling.
 break-no-raise-ceiling = ["posix-abi/break-no-raise-ceiling"]
-# The rows of signal.c (`cargo xtask sched-recipe signal`) for the recipe's own.
-signal-rows = []
+# The rows of signal.c (`cargo xtask sched-recipe signal`) for the recipe's own; they read /proc.
+signal-rows = [
+    "posix-abi/router-claim-hook",
+    "posix-abi/leaving-hook",
+    "posix-crt/procfs",
+]
+# The same command: posix-abi/break-kept-return-waits.
+break-kept-return-waits = ["posix-abi/break-kept-return-waits"]
+# The same command: posix-abi/break-kept-mark-stays.
+break-kept-mark-stays = ["posix-abi/break-kept-mark-stays"]
 # Deliberate break (`cargo xtask sched-recipe signal breaks`): posix-abi/break-next-while-waiting.
 break-next-while-waiting = ["posix-abi/break-next-while-waiting"]
 # The same command: posix-abi/break-no-second-look.
@@ -35,5 +43,29 @@ break-route-every-delivery = ["posix-abi/break-route-every-delivery"]
 break-cancel-leaves-signal = ["posix-abi/break-cancel-leaves-signal"]
 # The same command: posix-abi/break-sigwait-set-lost.
 break-sigwait-set-lost = ["posix-abi/break-sigwait-set-lost"]
+# The same command: posix-abi/break-router-main-only.
+break-router-main-only = ["posix-abi/break-router-main-only"]
+# The same command: posix-abi/break-sigwait-first.
+break-sigwait-first = ["posix-abi/break-sigwait-first"]
+# The same command: posix-abi/break-router-default.
+break-router-default = ["posix-abi/break-router-default"]
+# The same command: posix-abi/break-router-cpu.
+break-router-cpu = ["posix-abi/break-router-cpu"]
+# The same command: posix-abi/break-attach-no-exit-hook.
+break-attach-no-exit-hook = ["posix-abi/break-attach-no-exit-hook"]
+# The same command: rt/break-exit-hook-swap.
+break-exit-hook-swap = ["rt/break-exit-hook-swap"]
 # The same command: posix-abi/break-jump-leaves-every-handler.
 break-jump-leaves-every-handler = ["posix-abi/break-jump-leaves-every-handler"]
+# The same command: posix-abi/break-last-detaches-owner.
+break-last-detaches-owner = ["posix-abi/break-last-detaches-owner"]
+# The same command: posix-abi/break-end-leaves-opens.
+break-end-leaves-opens = ["posix-abi/break-end-leaves-opens"]
+# The same command: posix-abi/break-full-place-unpaid.
+break-full-place-unpaid = ["posix-abi/break-full-place-unpaid"]
+# The same command: posix-abi/break-own-open-waited.
+break-own-open-waited = ["posix-abi/break-own-open-waited"]
+# The same command: posix-abi/break-jump-keeps-opens.
+break-jump-keeps-opens = ["posix-abi/break-jump-keeps-opens"]
+# The same command: posix-abi/break-end-skips-jumped.
+break-end-skips-jumped = ["posix-abi/break-end-skips-jumped"]

@@ -112,6 +112,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bthci"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "budget-hog"
 version = "0.1.0"
 dependencies = [
@@ -2143,6 +2150,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "proto-v3d"
+version = "0.1.0"
+dependencies = [
+ "proto-wire",
+]
+
+[[package]]
 name = "proto-wire"
 version = "0.1.0"
 dependencies = [
@@ -2842,6 +2856,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "uart16550"
+version = "0.1.0"
+
+[[package]]
+name = "uc-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "ucs2"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2950,6 +2977,10 @@ dependencies = [
  "proto-wire",
  "rt",
 ]
+
+[[package]]
+name = "v3d"
+version = "0.12.0-pre.0"
 
 [[package]]
 name = "valuable"

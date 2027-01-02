@@ -1109,6 +1109,34 @@ pub unsafe extern "C" fn stafeto_probe_file_cache(out: *mut u64) {
     }
 }
 
+/// The function the reads of files call at their places (posix_abi::inflight), 0 for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_read_hook(hook: Option<extern "C" fn(i32)>) {
+    posix_abi::probe_read_hook(hook);
+}
+
+/// The records of reads of the calling thread into `out[0]`, the pins reads hold on the
+/// copies of files into `out[1]`, and 1 into `out[2]` when the cache is off.
+///
+/// # Safety
+/// `out` is writable for three words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_probe_read_state(out: *mut u64) {
+    let values = [
+        u64::from(posix_abi::probe_read_records()),
+        posix_abi::filecache::probe_pins(),
+        u64::from(posix_abi::filecache::probe_off()),
+    ];
+    // SAFETY: the caller's contract.
+    unsafe { out.cast::<[u64; 3]>().write(values) };
+}
+
+/// The `n`th copy of a region's handle that a fork makes from now on fails (posix_abi::fork).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_fork_fail_copy(n: u32) {
+    posix_abi::probe_fork_fail_copy(n);
+}
+
 /// Sets the budget of the cache of copies to `kib` KiB (posix_abi::filecache::probe_budget).
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_file_cache_budget(kib: usize) {
@@ -1669,6 +1697,18 @@ pub extern "C" fn stafeto_thread_start(id: c_int) -> c_int {
         Ok(()) => 0,
         Err(errno) => -errno,
     }
+}
+
+/// relibc counts the section of its allocator itself, in the flags of the
+/// thread's block (their offset in the block is asserted by posix-thread).
+const _: () =
+    assert!(posix_thread::flag::DEPTH_SHIFT == 22 && posix_thread::flag::ENTRY_DEFERRED == 1 << 2);
+
+/// The end of such a section in which an entry was deferred: relibc calls it
+/// once its depth is back at zero.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_deferred_deliver() {
+    posix_sync::deliver_deferred();
 }
 
 /// Enters a critical section at the ceiling of the process (relibc takes

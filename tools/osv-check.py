@@ -16,7 +16,11 @@ generic User-Agent.
 
 Exit status: 0 no findings, 3 findings (those in packages/osv-accepted.txt
 excluded), 1 the check could not finish (network failure, a truncated or
-malformed answer, a malformed or stale accepted list)."""
+malformed answer, a malformed or stale accepted list).
+
+An accepted line whose reason starts with `carried in <file>:` says that the
+package is built with the repair: the file must stand in the `changes` of the
+package and in the tree, or the line is stale."""
 
 import argparse
 import datetime
@@ -88,6 +92,23 @@ def load_accepted(path: Path) -> list:
             raise CheckError(f"{path.name}:{number}: {date} is not a date") from None
         entries.append((package, vuln, when, reason))
     return entries
+
+
+def unbacked(accepted: list, directory: Path, root: Path) -> list:
+    """The lines for the entries that name a carried repair the build lacks."""
+    changes = {}
+    for path in sorted(directory.glob("*.toml")):
+        with path.open("rb") as file:
+            description = tomllib.load(file)
+        changes[description["name"]] = description.get("changes", [])
+    lines = []
+    for package, vuln_id, _, reason in accepted:
+        if not reason.startswith("carried in "):
+            continue
+        name = reason[len("carried in "):].split(":", 1)[0]
+        if name not in changes.get(package, []) or not (root / name).is_file():
+            lines.append(f"accepted {package} {vuln_id}: the package does not carry {name}")
+    return lines
 
 
 def http(url: str, body=None):
@@ -331,9 +352,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         packages = load_packages(ROOT / "packages")
-        lines, status = check(
-            packages, load_sources(args.sources), load_accepted(args.accepted), args.today, http
-        )
+        accepted = load_accepted(args.accepted)
+        lines, status = check(packages, load_sources(args.sources), accepted, args.today, http)
+        missing = unbacked(accepted, ROOT / "packages", ROOT)
+        if missing:
+            lines, status = lines + missing, 1
     except CheckError as error:
         print(f"osv: {error}", file=sys.stderr)
         return 1

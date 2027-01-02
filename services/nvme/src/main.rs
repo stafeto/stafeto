@@ -114,6 +114,8 @@ const SLOW_RECONNECT_NS: u64 = 25_000_000_000;
 #[cfg(feature = "probe-late-disk")]
 const SLOW_DISK_NS: u64 = 40_000_000_000;
 const BEAT_NS: u64 = 200_000_000;
+/// The time of the machine from which the controller of `probe-slow-then-well` comes up.
+const RECOVERS_NS: u64 = 120_000_000_000;
 /// How long the ITS may take to run the commands of an event before the table is written.
 const MAPPED_LIMIT_NS: u64 = 2_000_000_000;
 /// The steps one wake of the service makes at most: each is one register access or a bounded
@@ -471,7 +473,9 @@ fn main(_: u64) -> u64 {
         return NO_DEVICE;
     };
     // A controller that fails slowly: the row of the bound of init's search.
-    if cfg!(feature = "probe-slow-fail") {
+    let recovered = cfg!(feature = "probe-slow-then-well")
+        && rt::time::ticks_to_ns(rt::time::now()) >= RECOVERS_NS;
+    if cfg!(feature = "probe-slow-fail") || (cfg!(feature = "probe-slow-then-well") && !recovered) {
         wait_beating(16_000_000_000, &s.parent, &sleeper);
         rt::println!("nvme: the controller failed to come up: slowly");
         return NO_DEVICE;

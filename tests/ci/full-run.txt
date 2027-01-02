@@ -32,6 +32,7 @@ stream step: device window gate
 stream step: layer C names
 stream step: rp1-window-breaks
 stream step: interleave
+stream step: v3d driver
 stream step: cache generation breaks
 stream step: tools tests
 stream step: no Cyrillic
@@ -79,6 +80,8 @@ tail step: pi5-dialog
 tail step: pi5-dialog-break
 tail step: radio-power
 tail step: radio-power break
+tail step: radio-power board
+tail step: radio-power board break
 tail step: wlan-probe
 tail step: wlan-breaks
 tail step: gpio-probe
@@ -157,6 +160,8 @@ lane 0: posix-procs places-bind-break
 lane 0: posix-procs kept-break
 lane 0: posix-procs clock-break
 lane 0: posix-procs free
+lane 0: posix-procs levels
+lane 0: posix-procs levels-break
 lane 0: posix-procs fork-stop-break
 lane 0: posix-procs deferred-stop-break
 lane 0: posix-procs fork-lock-break
@@ -184,6 +189,7 @@ lane 0: posix-lock-core
 lane 2: posix-lock-pages
 lane 0: posix-lock-queue-core
 lane 0: posix-jobs
+lane 0: posix-jobs breaks
 lane 0: loader-channels
 lane 0: image-gates
 lane 0: ramfs-cleanup
@@ -227,7 +233,7 @@ lane 2: nano-dialog
 lane 2: htop-dialog
 lane 2: cpus-dialog smp 1
 lane 2: cpus-dialog smp 4
-lane 0: smp-speedup
+lane 3: smp-speedup
 lane 2: script-exec
 lane 3: script-exec breaks
 lane 2: ncdu-dialog
@@ -342,6 +348,8 @@ lane 0: init end reset
 lane 0: watchdog probe
 lane 0: watchdog breaks
 lane 0: watchdog breaks kernel
+lane 0: cpu held
+lane 0: cpu held breaks
 lane 0: power button
 lane 0: power button seen break
 lane 0: power button GICv3
@@ -405,6 +413,8 @@ lane 0: layer-slow-disk
 lane 0: layer-slow-disk late
 lane 0: layer-slow-disk never
 lane 0: layer-slow-disk restart
+lane 0: layer-slow-disk limit
+lane 0: layer-slow-disk limit breaks
 lane 0: layer-slow-disk breaks
 lane 0: layer-slow-disk breaks restart
 lane 1: data-crash
@@ -442,6 +452,7 @@ lane 0: data-fast
 lane 0: data-fast breaks
 lane 0: data-atomic
 lane 0: data-posix atomic-break
+lane 0: data-posix atomic-ended-break
 lane 0: data-posix walk
 lane 0: data-posix walk breaks
 lane 0: data-posix walk-lend

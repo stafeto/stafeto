@@ -18,6 +18,11 @@
 
 #[path = "relibc/exit_intent.rs"]
 mod exit_intent;
+#[path = "relibc/router.rs"]
+mod router;
+pub(crate) use router::{ensure_router, is_router};
+#[cfg(feature = "thread-probe")]
+pub use router::{probe_router_hook, probe_router_making};
 
 use crate::{allocation, constants::*};
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -450,7 +455,9 @@ pub unsafe fn attach_main(block: *mut Block) {
         .store(crate::threads::main_handle().raw().0, Ordering::Relaxed);
     // SAFETY: the caller's promise.
     unsafe { (*block).thread_id = 1 };
+    router::made_on(0, 0);
     crate::signals::reset_taken_before_live(1);
+    crate::inflight::reset_place(1);
     place.block.store(block as usize, Ordering::Relaxed);
     place.state.main();
     // The page's mask of live threads: the main thread alone (an exec
@@ -492,6 +499,7 @@ pub unsafe fn after_fork(id: u64, native: u64) {
         place.state.after_fork(false);
     }
     EXITS.store(0, Ordering::Release);
+    router::after_fork(id);
     // The child's page is its own: its one thread's place.
     if let Some(bit) = 1u64.checked_shl((id as u32).wrapping_sub(1)) {
         crate::process::page().threads.store(bit, Ordering::Release);
@@ -682,12 +690,19 @@ pub fn each_live(mut f: impl FnMut(usize, u64, &Block)) {
     }
 }
 
-/// How many places hold a thread, for the probes and their measurements.
+/// How many places hold a thread of the program, for the probes and their measurements: the
+/// routing thread of the library is none of them (`routers`).
 pub fn occupied() -> usize {
     TABLE
         .iter()
-        .filter(|place| place.state.flags() != FREE)
+        .enumerate()
+        .filter(|(index, place)| place.state.flags() != FREE && !is_router(*index as u64 + 1))
         .count()
+}
+
+/// How many places the routing thread holds, 0 or 1.
+pub fn routers() -> usize {
+    router::count()
 }
 
 /// The places that hold a thread: index, flags and the kernel state of
@@ -731,8 +746,6 @@ pub fn collect() -> bool {
 }
 
 fn collect_pass() -> Collected {
-    #[cfg(feature = "thread-probe")]
-    probe_router_ended();
     let mut deferred = false;
     let mut pinned_any = false;
     let exits = EXITS.load(Ordering::Acquire);
@@ -948,6 +961,7 @@ pub unsafe fn create(
     stack: usize,
     block: *mut Block,
 ) -> Result<u64, i32> {
+    debug_assert!(!posix_sync::critical(), "a thread is made inside a section");
     let me = crate::threads::own_block();
     // relibc maps the ABI page, the TLS and the TCB page in one piece
     // (`Tcb::os_new`) and gives it to the platform: the layer frees it
@@ -992,6 +1006,22 @@ pub unsafe fn create(
             return Err(EIO);
         }
     };
+    // The routing thread of the library (router.rs) stands at the ceiling.
+    let router = router::being_made_by(me.thread_id);
+    let router_level = if cfg!(feature = "break-router-low") {
+        // The level of the ordinary programs.
+        2
+    } else {
+        ceiling
+    };
+    let (sched_word, base, policy) = match router {
+        Some(_) => (
+            crate::sched::pack(crate::sched::SCHED_FIFO, 32),
+            router_level,
+            rt::abi::Policy::Fifo,
+        ),
+        None => (sched_word, base, policy),
+    };
     let policy_raw = policy as u64;
     // Its channel takes the wakes of its waits and its timer their
     // deadlines (posix-sync); made at its level.
@@ -1006,6 +1036,15 @@ pub unsafe fn create(
     // From here the process has more than one thread: the raising locks of the layer lift their
     // holders (a section of this thread that stands is lifted now), before the new thread runs.
     posix_sync::second_thread();
+    // A stack of real time takes no fault.
+    if router.is_some() && crate::mmap::commit_stack(stack - 1).is_err() {
+        undo(0, channel.into_raw().0, timer.into_raw().0, 0);
+        return Err(EAGAIN);
+    }
+    // By turns over the CPUs of the process's mask; a thread of real time
+    // stays with its creator.
+    let cpu =
+        router.unwrap_or_else(|| crate::cpus::new_thread_cpu(crate::sched::real_time(sched_word)));
     // SAFETY: the caller's promise: the stack and entry are the thread's.
     let made = unsafe {
         sys::thread_create_on(
@@ -1017,9 +1056,7 @@ pub unsafe fn create(
             policy,
             BUFFERS + index * PAGE,
             Some((&borrowed::<Channel>(exits), ceiling)),
-            // By turns over the CPUs of the process's mask; a thread of
-            // real time stays with its creator.
-            crate::cpus::new_thread_cpu(crate::sched::real_time(sched_word)),
+            cpu,
         )
     };
     let Ok(native) = made else {
@@ -1038,9 +1075,11 @@ pub unsafe fn create(
     // SAFETY: the caller's promise; the thread does not run yet.
     unsafe {
         let block = &mut *block;
-        block
-            .mask
-            .store(me.mask.load(Ordering::SeqCst), Ordering::Relaxed);
+        let mask = match router {
+            Some(_) => router::BLOCKED,
+            None => me.mask.load(Ordering::SeqCst),
+        };
+        block.mask.store(mask, Ordering::Relaxed);
         block.base_level.store(u32::from(base), Ordering::Relaxed);
         block.timer_level.store(u32::from(base), Ordering::Relaxed);
         block.thread.store(own.into_raw().0, Ordering::Relaxed);
@@ -1060,14 +1099,25 @@ pub unsafe fn create(
     place.floating.store(floating(), Ordering::Relaxed);
     STACK_AT[index].store(stack, Ordering::Relaxed);
     crate::signals::reset_taken_before_live(id);
+    crate::inflight::reset_place(id);
+    router::made_on(index, cpu);
     place.state.set_flags(LIVE);
-    crate::process::page()
-        .threads
-        .fetch_or(1 << index, Ordering::AcqRel);
+    // The routing thread is none of the program's threads.
+    match router {
+        Some(_) => router::made(id),
+        None => {
+            crate::process::page()
+                .threads
+                .fetch_or(1 << index, Ordering::AcqRel);
+        }
+    }
     STOPPED.mark(index);
     // The handle stays in the place: `start` borrows it, the rollback and
     // the collector close it.
     core::mem::forget(native);
+    if router.is_none() {
+        router::ensure_router();
+    }
     Ok(id)
 }
 
@@ -1142,6 +1192,7 @@ pub fn start(id: u64) -> Result<(), i32> {
             .threads
             .fetch_and(!(1 << index), Ordering::AcqRel);
         wait_unpinned(index);
+        router::refused(id);
         undo_place(
             index,
             (
@@ -1298,9 +1349,6 @@ fn set_floating(environment: u64) {
 /// 5. the thread ends (ThreadExit), or the process does with the last one.
 pub fn leaving() {
     let block = crate::threads::own_block();
-    // This path hands the role over itself: the exit hook of a native
-    // thread has nothing left to do.
-    rt::upcall::set_exit_hook(None);
     // Native deferral survives libc retval publication/release until ThreadExit.
     // Managed exit preserves its existing interruptible cleanup path.
     if !exit_intent::hold_native(
@@ -1319,27 +1367,142 @@ pub fn leaving() {
     ) {
         sys::process_exit(127);
     }
+    #[cfg(feature = "leaving-hook")]
+    probe_window(&LEAVING_PROBE);
     block_signals(block);
+    // This path hands the role over itself: the exit hook has nothing left to do. A handler
+    // that ended the thread before the signals were blocked found the hook in place.
+    rt::upcall::set_exit_hook(None);
     #[cfg(feature = "thread-probe")]
     crate::signals::probe_queue_native_primary_after_intent(block);
     let own = current();
-    // The thread no longer counts among the live ones of /proc/<pid>/task.
+    leave_task_list(own);
+    detach_if_the_break_says(own);
+    crate::signals::leaving();
+    end_own_opens(own);
+    if !leave_table(own) {
+        // No other thread lives: the process ends as exit(0) ends it
+        // (POSIX: the last thread's pthread_exit), atexit handlers and
+        // stdio included. The thread keeps its owner: they open and change files.
+        end_process();
+    }
+    detach_own(own);
+}
+
+/// Thread `own`, the caller, pays the cancel of the opens it still holds: after
+/// a handler ended it inside one.
+fn end_own_opens(own: u64) {
+    // A thread with no open in flight has nothing to pay and asks for no lock.
+    if let Some(opens) = opens_of(own)
+        && opens.load(Ordering::Relaxed) != 0
+        && OPEN_DETACH.load(Ordering::Acquire) != 0
+        && let Some(owner) = owner_token(own)
+    {
+        crate::open_driver::end_own(owner);
+        opens.store(0, Ordering::Relaxed);
+    }
+}
+
+/// The opens of each thread that have not returned, by its place. A thread ended
+/// inside an open, or one that jumped out of it, leaves the count above zero. A
+/// count too high costs the thread a look at the table at its end.
+static OPENS_IN_FLIGHT: [AtomicUsize; PLACES] = [const { AtomicUsize::new(0) }; PLACES];
+
+fn opens_of(id: u64) -> Option<&'static AtomicUsize> {
+    OPENS_IN_FLIGHT.get(usize::try_from(id).ok()?.checked_sub(1)?)
+}
+
+/// One open of the calling thread, from before its record to its return.
+pub(crate) struct OpenInFlight(Option<&'static AtomicUsize>);
+
+impl OpenInFlight {
+    pub(crate) fn enter() -> Self {
+        let opens = opens_of(current());
+        if let Some(opens) = opens {
+            opens.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(opens)
+    }
+}
+
+impl Drop for OpenInFlight {
+    fn drop(&mut self) {
+        if let Some(opens) = self.0 {
+            opens.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The records of opens and changes of thread `own` lose their owner.
+fn detach_own(own: u64) {
+    if let Some(owner) = owner_token(own) {
+        detach_open_owner(owner);
+    }
+}
+
+/// The deliberate break `break-last-detaches-owner`: the last thread gives its owner up too, and
+/// the handlers of `exit(0)` fail with EIO.
+fn detach_if_the_break_says(own: u64) {
+    if cfg!(feature = "break-last-detaches-owner") {
+        detach_own(own);
+    }
+}
+
+#[cfg(feature = "leaving-hook")]
+static LEAVING_PROBE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "leaving-hook")]
+static EXIT_HOOK_PROBE: AtomicUsize = AtomicUsize::new(0);
+
+/// Probes: a function that runs once, in the next thread that leaves, before its signals are
+/// blocked.
+#[cfg(feature = "leaving-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_leaving_hook(hook: extern "C" fn()) {
+    LEAVING_PROBE.store(hook as usize, Ordering::SeqCst);
+}
+
+/// Probes: the same for the next exit hook of a thread, before it blocks the signals.
+#[cfg(feature = "leaving-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_exit_hook(hook: extern "C" fn()) {
+    EXIT_HOOK_PROBE.store(hook as usize, Ordering::SeqCst);
+}
+
+/// Probes: the records of opens that a thread still owns.
+#[cfg(feature = "leaving-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_owned_opens() -> usize {
+    crate::shared::with_files(|files| {
+        Ok(files
+            .open_tokens()
+            .filter(|&token| {
+                files
+                    .open_snapshot(token)
+                    .is_ok_and(|snapshot| snapshot.owner.is_some())
+            })
+            .count())
+    })
+    .unwrap_or(usize::MAX)
+}
+
+#[cfg(feature = "leaving-hook")]
+fn probe_window(site: &AtomicUsize) {
+    let hook = site.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only the two probes above store a value, such a function.
+        let hook: extern "C" fn() = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
+}
+
+/// Thread `own` no longer counts among the live ones of /proc/<pid>/task.
+fn leave_task_list(own: u64) {
     if let Some(index) = usize::try_from(own).ok().and_then(|id| id.checked_sub(1))
         && index < PLACES
     {
         crate::process::page()
             .threads
             .fetch_and(!(1 << index), Ordering::AcqRel);
-    }
-    if let Some(owner) = owner_token(own) {
-        detach_open_owner(owner);
-    }
-    crate::signals::leaving();
-    if !leave_table(own) {
-        // No other thread lives: the process ends as exit(0) ends it
-        // (POSIX: the last thread's pthread_exit), atexit handlers and
-        // stdio included.
-        end_process();
     }
 }
 
@@ -1409,7 +1572,7 @@ fn leave_table(own: u64) -> bool {
         return false;
     }
     if was_router {
-        hand_over(own, true);
+        hand_over(own);
     }
     true
 }
@@ -1424,6 +1587,7 @@ fn leaving_pending(own: u64) -> bool {
     let left = LEFT.load(Ordering::SeqCst);
     TABLE.iter().enumerate().any(|(index, place)| {
         index as u64 + 1 != own
+            && !is_router(index as u64 + 1)
             && left & (1 << index) == 0
             && place.state.flags() & LIVE != 0
             // SAFETY: a LIVE place's block lives until the place goes, and
@@ -1440,9 +1604,8 @@ fn leaving_pending(own: u64) -> bool {
 /// signals. The handoffs of leaving routers go one at a time under
 /// ROUTER_LOCK, each choosing its successor under it, so the last message
 /// the service gets names a thread that does not leave. The service is
-/// told outside TABLE_LOCK. `leaving` is true when the caller is the leaving
-/// thread itself and false when another thread acts for a thread that ended.
-fn hand_over(own: u64, leaving: bool) {
+/// told outside TABLE_LOCK. The caller is the leaving thread itself.
+fn hand_over(own: u64) {
     let _order = ROUTER_LOCK.lock();
     let copy = {
         let _table = TABLE_LOCK.lock();
@@ -1480,9 +1643,7 @@ fn hand_over(own: u64, leaving: bool) {
     // when a signal comes) would interrupt this exchange, also under a
     // deferral of entries, and the handoff would be lost; the mask of
     // the kernel keeps the exchange whole.
-    if leaving {
-        let _ = rt::upcall::mask();
-    }
+    let _ = rt::upcall::mask();
     let sent = crate::process::send_router(copy);
     #[cfg(feature = "thread-probe")]
     if sent.is_err() {
@@ -1502,7 +1663,8 @@ fn hand_over(own: u64, leaving: bool) {
 fn successor(own: u64) -> Option<usize> {
     let mut best: Option<(usize, (bool, bool, u32))> = None;
     for (index, place) in TABLE.iter().enumerate() {
-        if index as u64 + 1 == own || place.state.flags() & (LIVE | EXITED) != LIVE {
+        let id = index as u64 + 1;
+        if id == own || is_router(id) || place.state.flags() & (LIVE | EXITED) != LIVE {
             continue;
         }
         // SAFETY: a LIVE place's block lives until the place goes, and only
@@ -1529,10 +1691,15 @@ fn successor(own: u64) -> Option<usize> {
     best.map(|(index, _)| index)
 }
 
-/// The exit hook of a native thread (`rt::upcall::set_exit_hook`), run by
+/// The exit hook of a thread of the process (`rt::upcall::set_exit_hook`), run by
 /// `rt::sys::thread_exit` before its call: the way out of `leaving`, steps
-/// 1 to 4, for a thread that ends past the library. When no other thread
+/// 1 to 4, for a thread that ends without pthread_exit. Cleanup handlers and key
+/// destructors do not run and a joiner gets no value. When no other thread
 /// lives the process ends as `exit(0)` ends it (atexit handlers, stdio).
+/// The hook stays set until the signals are blocked, here and in `leaving`: a handler that ends
+/// the thread before that runs this whole way and never returns. It is removed right after, so
+/// the end of a thread that went through either runs nothing here, before its place, stack or
+/// TCB can go to another thread.
 pub(crate) fn exit_hook() {
     crate::tls::with_process(|| {
         let block = crate::threads::own_block();
@@ -1540,16 +1707,28 @@ pub(crate) fn exit_hook() {
         if own == 0 || block.flags.load(Ordering::SeqCst) & flag::EXITING != 0 {
             return;
         }
+        #[cfg(feature = "leaving-hook")]
+        probe_window(&EXIT_HOOK_PROBE);
         block_signals(block);
+        rt::upcall::set_exit_hook(None);
+        // A handler that ends the thread inside a call on /data leaves its cell and lease to be
+        // given up here. Of epoll only what is kept between two calls ends: in the middle of a
+        // wait the state is BUSY and this call leaves it.
+        crate::data::abandon_thread();
+        crate::epoll::thread_ended(own);
+        leave_task_list(own);
+        detach_if_the_break_says(own);
         crate::signals::leaving();
+        end_own_opens(own);
         if !leave_table(own) {
             // The last thread of the process ends it as `exit(0)` does
             // (POSIX: the last thread's pthread_exit), atexit handlers and
-            // stdio included. The mark EXITING keeps this hook from
-            // running again when `exit` ends the thread.
-            rt::upcall::set_exit_hook(None);
+            // stdio included.
             end_process();
         }
+        // A handler that ends the thread inside an open leaves its record: it loses its owner
+        // here and waits for the next `collect`, which pays its cancel and frees the place.
+        detach_own(own);
     });
 }
 
@@ -1590,44 +1769,6 @@ impl Drop for TableHeld {
 pub(crate) fn probe_table_held_by_caller() -> bool {
     let held = TABLE_HELD.load(Ordering::SeqCst);
     held != 0 && held == current()
-}
-
-/// A router whose thread ended past `rt` without the exit hook never named
-/// its successor to the process service: the signals of the process wait on
-/// the page for a thread that looks at it. The probe build says so and
-/// passes the role on in the name of the thread that ended.
-#[cfg(feature = "thread-probe")]
-fn probe_router_ended() {
-    let router = ROUTER.load(Ordering::Acquire);
-    let Some(place) = usize::try_from(router)
-        .ok()
-        .and_then(|id| id.checked_sub(1))
-        .and_then(|index| TABLE.get(index))
-    else {
-        return;
-    };
-    {
-        let _table = TABLE_LOCK.lock();
-        // SAFETY: a LIVE place's block lives until the place goes, and only
-        // `collect` frees a place, under this lock.
-        let Some(block) =
-            (unsafe { (place.block.load(Ordering::Acquire) as *const Block).as_ref() })
-        else {
-            return;
-        };
-        if place.state.flags() & LIVE == 0
-            || block.flags.load(Ordering::SeqCst) & flag::EXITING != 0
-            || !sys::thread_info(&borrowed::<Thread>(place.native.load(Ordering::Acquire)))
-                .is_ok_and(|info| info.state == ThreadState::Ended)
-        {
-            return;
-        }
-        block.flags.fetch_or(flag::EXITING, Ordering::SeqCst);
-    }
-    // The caller does not leave and masks nothing: a request of its entry
-    // may interrupt the exchange. Only the probe build comes here.
-    rt::println!("router ended without handoff");
-    hand_over(router, false);
 }
 
 /// How many threads went on to relibc's exit, for the probes: one.

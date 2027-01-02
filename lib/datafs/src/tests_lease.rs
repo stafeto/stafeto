@@ -897,6 +897,197 @@ fn a_part_of_a_synced_call_says_that_its_bytes_await_the_sync() {
 }
 
 #[test]
+fn a_part_whose_sync_fails_once_answers_its_bytes() {
+    // The last part of a call in append mode, and a part in the middle of it: each is written,
+    // its sync (or none, in the middle) finds no room once, and the file holds each byte once.
+    let mut fx = fixture();
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::WRITE | p::SYNC | p::APPEND, 0)
+        .unwrap();
+    let before = fx.rig.stat(B, b"/d/f").unwrap().size;
+    let first = fx.part(B, Method::WriteFrom, h, 4000, 0, true).unwrap();
+    fx.rig.fs.syncs_without_room = 1;
+    let last = fx
+        .part(B, Method::WriteFrom, h, 4000, first.lease, false)
+        .expect("the second sync");
+    assert_eq!((last.count, last.flags), (4000, 0));
+    assert_eq!(fx.rig.fs.syncs_without_room, 0, "one sync failed");
+    assert_eq!(fx.rig.stat(B, b"/d/f").unwrap().size, before + 8000);
+}
+
+#[test]
+fn a_part_that_stays_unsynced_ends_the_call_with_its_error() {
+    let mut fx = fixture();
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::WRITE | p::SYNC | p::APPEND, 0)
+        .unwrap();
+    let before = fx.rig.stat(B, b"/d/f").unwrap().size;
+    let first = fx.part(B, Method::WriteFrom, h, 4000, 0, true).unwrap();
+    // Both syncs of the part find no room, and a later one would find it.
+    fx.rig.fs.syncs_without_room = 2;
+    let last = fx.part(B, Method::WriteFrom, h, 4000, first.lease, false);
+    assert!(
+        last.is_err(),
+        "no sum without the bytes that are there: {last:?}"
+    );
+    assert_eq!(fx.rig.stat(B, b"/d/f").unwrap().size, before + 8000);
+}
+
+#[test]
+fn a_synced_rewrite_that_failed_once_goes_on_at_the_right_place() {
+    // A rewrite in the middle of a file has its sync copy what lies past it. The device refuses
+    // one write, each in turn: after a call that succeeds all the same, the next write of the
+    // sequence and the file are what they say.
+    for nth in 0..24 {
+        let mut fx = fixture();
+        let h = fx
+            .rig
+            .open(B, b"/d/f", p::READ | p::WRITE | p::SYNC, 0)
+            .unwrap();
+        let mut want = pattern(0, 300_000);
+        fx.rig.fs.device().fail_write_after(Some(nth));
+        for (at, byte) in [(100_000usize, 1u8), (100_200, 2)] {
+            let part = head(h, 200, at as u64, 0, 0);
+            let done = fx
+                .rig
+                .part(B, Method::PwriteFrom, part, &[byte; 200], &mut cells());
+            if done.is_ok() {
+                want[at..at + 200].fill(byte);
+            }
+        }
+        fx.rig.fs.device().fail_write_after(None);
+        let mut got = Vec::new();
+        while got.len() < want.len() {
+            let some = fx.rig.read(B, h, p::MAX_READ as u32).unwrap();
+            assert!(!some.is_empty(), "refused write {nth}: short file");
+            got.extend(some);
+        }
+        let differs = got.iter().zip(&want).position(|(a, b)| a != b);
+        assert_eq!(
+            differs, None,
+            "refused write {nth}: a byte at the wrong place"
+        );
+    }
+}
+
+#[test]
+fn a_part_with_no_lease_that_stays_unsynced_says_so() {
+    let mut fx = fixture();
+    // Four calls of the session hold its leases: the fifth goes with none.
+    let held: Vec<_> = (0..p::LEASES_PER_SESSION)
+        .map(|i| {
+            let path = format!("/d/l{i}");
+            let h = fx
+                .rig
+                .open(B, path.as_bytes(), p::WRITE | p::CREATE, 0o666)
+                .unwrap();
+            fx.part(B, Method::WriteFrom, h, 100, 0, true).unwrap()
+        })
+        .collect();
+    assert!(held.iter().all(|r| r.lease != 0));
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::WRITE | p::SYNC | p::APPEND, 0)
+        .unwrap();
+    let first = fx.part(B, Method::WriteFrom, h, 4000, 0, true).unwrap();
+    assert_eq!((first.lease, first.flags), (0, p::UNLEASED));
+    fx.rig.fs.syncs_without_room = 2;
+    let second = fx.part(B, Method::WriteFrom, h, 4000, 0, false);
+    assert_eq!(
+        second.map(drop),
+        Err(p::code(p::NOT_ON_DISK_NO_SPACE)),
+        "the layer is not told"
+    );
+}
+
+#[test]
+fn a_rewrite_with_no_room_for_its_copy_says_that_the_volume_is_full() {
+    let mut fx = fixture();
+    let h = fx.rig.open(B, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
+    fx.rig.fs.syncs_without_room = 2;
+    let done = fx.part(B, Method::WriteFrom, h, 100, 0, false);
+    assert_eq!(
+        done.map(drop),
+        Err(p::code(p::NOT_ON_DISK_NO_SPACE)),
+        "the full volume is not told"
+    );
+}
+
+#[test]
+fn a_rename_that_failed_leaves_the_next_write_at_its_place() {
+    // A rewrite with its tail pending, and one refused device write, each in turn, while the
+    // rename syncs the file: after a rename that failed, the next write of the sequence lands
+    // behind the first.
+    let mut failed = 0;
+    for nth in 0..24 {
+        let mut fx = fixture();
+        let h = fx.rig.open(B, b"/d/f", p::READ | p::WRITE, 0).unwrap();
+        let mut want = pattern(0, 300_000);
+        let write = |fx: &mut Fx, at: usize, byte: u8| {
+            let part = head(h, 200, at as u64, 0, 0);
+            fx.rig
+                .part(B, Method::PwriteFrom, part, &[byte; 200], &mut cells())
+        };
+        write(&mut fx, 100_000, 1).unwrap();
+        want[100_000..100_200].fill(1);
+        fx.rig.fs.device().fail_write_after(Some(nth));
+        let moved = fx.rig.call(ROOT, |w| p::rename(b"/d/f", b"/d/g", w));
+        fx.rig.fs.device().fail_write_after(None);
+        failed += u32::from(moved.is_err());
+        if write(&mut fx, 100_200, 2).is_ok() {
+            want[100_200..100_400].fill(2);
+        }
+        let mut got = Vec::new();
+        while got.len() < want.len() {
+            let some = fx.rig.read(B, h, p::MAX_READ as u32).unwrap();
+            assert!(!some.is_empty(), "refused write {nth}: short file");
+            got.extend(some);
+        }
+        let differs = got.iter().zip(&want).position(|(a, b)| a != b);
+        assert_eq!(
+            differs, None,
+            "refused write {nth}: misplaced after the rename"
+        );
+    }
+    assert!(failed > 0, "no rename failed");
+}
+
+#[test]
+fn a_part_whose_write_failed_ends_the_call_with_its_error() {
+    // The device refuses a write while the second part is put into the file: some of it may be
+    // there, so the sum of the first part alone is no answer.
+    let mut fx = fixture();
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::WRITE | p::SYNC | p::APPEND, 0)
+        .unwrap();
+    let first = fx.part(B, Method::WriteFrom, h, 4000, 0, true).unwrap();
+    fx.rig.fs.device().fail_write_after(Some(0));
+    let second = fx.part(B, Method::WriteFrom, h, 4000, first.lease, false);
+    assert!(
+        second.is_err(),
+        "the sum leaves out bytes that may be there: {second:?}"
+    );
+}
+
+#[test]
+fn a_position_stays_where_a_sync_failed() {
+    let mut fx = fixture();
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::READ | p::WRITE | p::SYNC, 0)
+        .unwrap();
+    fx.rig.fs.syncs_without_room = 2;
+    assert!(fx.part(B, Method::WriteFrom, h, 100, 0, false).is_err());
+    // Written again by the program, the bytes land on the same place.
+    fx.part(B, Method::WriteFrom, h, 100, 0, false).unwrap();
+    let next = fx.rig.read(B, h, 4).unwrap();
+    assert_eq!(next, pattern(100, 4), "the position moved with the error");
+}
+
+#[test]
 fn a_lapse_that_cannot_sync_says_so_to_the_late_part() {
     for cleared in [false, true] {
         let mut fx = fixture();
@@ -1493,4 +1684,43 @@ fn reads_at_a_position_another_reader_moves_keep_their_lease() {
     fx.rig.read(A, h, 100).unwrap();
     let r = fx.part(A, Method::ReadInto, h, 4000, lease, true).unwrap();
     assert_eq!((r.lease, r.flags, r.count), (lease, 0, 4000));
+}
+
+/// A job that a lease holds back does not hold the end of its session: the session's files are
+/// given back at once.
+#[test]
+fn the_end_of_a_session_does_not_wait_for_a_job_a_lease_holds() {
+    let mut fx = fixture();
+    fx.write_lease(A, fx.ha);
+    let gone = crate::server::GONE_REQUEST.to_vec();
+    assert_eq!(pick(&fx.rig, &[(B, stat_job())]), None);
+    assert_eq!(pick(&fx.rig, &[(B, stat_job()), (B, gone)]), Some(1));
+}
+
+/// The same with the lease: the end of a session runs while a lease holds its job, and the job,
+/// which runs when the lease has ended, leaves no session.
+#[test]
+fn a_job_a_lease_held_past_the_end_of_its_session_leaves_none() {
+    let mut fx = fixture();
+    let client = p::OWN | 7;
+    fx.rig
+        .server
+        .bind_new(client, crate::tests_perm::user(1000, 100, &[]))
+        .unwrap();
+    fx.write_lease(A, fx.ha);
+    let gone = crate::server::GONE_REQUEST.to_vec();
+    assert_eq!(pick(&fx.rig, &[(client, stat_job())]), None);
+    assert_eq!(
+        pick(&fx.rig, &[(client, stat_job()), (client, gone)]),
+        Some(1)
+    );
+    fx.rig.server.gone(&mut fx.rig.fs, client);
+    fx.rig.server.gone(&mut fx.rig.fs, A);
+    assert_eq!(pick(&fx.rig, &[(client, stat_job())]), Some(0));
+    fx.rig.server.handle(&mut fx.rig.fs, client, 0, &stat_job());
+    assert_eq!(
+        fx.rig.server.test_sessions(client),
+        0,
+        "a session of an ended label"
+    );
 }

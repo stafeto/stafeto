@@ -9,11 +9,16 @@
 //! - `drop` (the record `wlan`): ends while its line rises;
 //! - `other` (a record of neither name): is refused.
 //!
+//! With the arguments `board` and `agent` the records run the probe of the board (`board.rs`).
+//!
 //! Each row prints `radio-power-probe: <row> ok`; a failed one says what came and ends the
 //! program. The levels of the lines are in the lines of the service.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
+
+#[cfg(target_os = "none")]
+mod board;
 
 #[cfg(target_os = "none")]
 mod program {
@@ -172,7 +177,12 @@ mod program {
             return 1;
         };
         let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
+        if args.own == b"agent" {
+            let period_ns = args.period_ns;
+            return crate::board::agent(s, period_ns, level);
+        }
         match args.own {
+            b"board" => crate::board::drive(&s.parent),
             b"drop" => drop_out(&s, level),
             b"other" => match session(&s.parent).map(|session| raise(&session, None)) {
                 Some(Some(status)) if status == proto_radio::code(NOT_ALLOWED) => {

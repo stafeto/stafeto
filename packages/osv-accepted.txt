@@ -20,4 +20,4 @@ dropbear CVE-2026-159627 2026-12-27 the finding is in svr_remotestreamlocalreq (
 #     configuration.h).
 #   CVE-2026-120664 (cost of the RFC 3779 checks): built with no-rfc3779 (OPENSSL_NO_RFC3779 in
 #     configuration.h).
-openssl CVE-2026-72896 2026-12-31 the fault needs a CCM key installed before the lengths of nonce or tag are set: TLS sets them first, curl, nginx and cwrelay call CCM through TLS alone, openssl speed installs the key again after it sets them and openssl enc takes no AEAD cipher; ends with 3.5.11, announced for 2027-01-26
+openssl CVE-2026-72896 2027-01-02 carried in tools/openssl/ccm-nonce.patch: upstream commit 21f73c3321fd over 3.5.10, which cargo xtask net-tls checks; ends with 3.5.11, announced for 2027-01-26

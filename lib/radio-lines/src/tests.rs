@@ -7,7 +7,7 @@ use super::*;
 const LATER: u64 = 1_000_000_000;
 
 fn started() -> Lines<Model> {
-    Lines::start(Model::new(), 0).unwrap()
+    Lines::start(Model::new()).unwrap()
 }
 
 /// Raises `line` for `holder` and lets the time pass until it is ready.
@@ -56,7 +56,7 @@ fn a_second_start_writes_nothing() {
     for (word, _) in LINUX {
         model.set(word, lines.bus().word(word));
     }
-    let mut again = Lines::start(model, 0).unwrap();
+    let mut again = Lines::start(model).unwrap();
     assert_eq!(
         again.bus().writes,
         0,
@@ -78,11 +78,11 @@ fn a_change_of_each_word_keeps_the_bits_of_its_neighbours() {
         model.set(word, reset);
         // A write that loses a neighbour's bit ends in a fault of the read back.
         let lost = |f: Fault| -> ! { panic!("a neighbour of {word:?} was written: {f:?}") };
-        let mut lines = Lines::start(model, 0).unwrap_or_else(|f| lost(f));
+        let mut lines = Lines::start(model).unwrap_or_else(|f| lost(f));
         try_up(&mut lines, Line::Wlan, 1).unwrap_or_else(|f| lost(f));
         try_up(&mut lines, Line::Bluetooth, 2).unwrap_or_else(|f| lost(f));
-        lines.release(1, LATER).unwrap_or_else(|f| lost(f));
-        lines.release(2, LATER).unwrap_or_else(|f| lost(f));
+        lines.release(1).unwrap_or_else(|f| lost(f));
+        lines.release(2).unwrap_or_else(|f| lost(f));
         let after = lines.bus().word(word);
         assert_eq!(
             after & !word.ours(),
@@ -104,7 +104,7 @@ fn a_change_of_each_word_keeps_the_bits_of_its_neighbours() {
 fn the_pins_of_sdio_wait_for_the_first_raise_of_wifi() {
     let mut model = Model::new();
     model.set(Word::Mux0c, 0x2222_0000);
-    let mut lines = Lines::start(model, 0).unwrap();
+    let mut lines = Lines::start(model).unwrap();
     up(&mut lines, Line::Bluetooth, 2);
     assert_eq!(
         lines.bus().word(Word::Mux0c),
@@ -119,7 +119,7 @@ fn the_pins_of_sdio_wait_for_the_first_raise_of_wifi() {
 fn an_odd_pin_of_sdio_stops_wifi_alone() {
     let mut model = Model::new();
     model.set(Word::Mux0c, 0x2222_1115);
-    let mut lines = Lines::start(model, 0).unwrap();
+    let mut lines = Lines::start(model).unwrap();
     let writes = lines.bus().writes;
     assert_eq!(
         lines.raise(Line::Wlan, 1, LATER),
@@ -136,7 +136,7 @@ fn a_word_half_written_is_known() {
     let mut model = Model::new();
     model.set(Word::Mux08, 0x0100_0404);
     model.set(Word::Pull14, 0x0858_8a95);
-    let mut lines = Lines::start(model, 0).unwrap();
+    let mut lines = Lines::start(model).unwrap();
     up(&mut lines, Line::Wlan, 1);
     assert_eq!(lines.bus().word(Word::Mux08), 0x1100_4444);
     assert_eq!(lines.bus().word(Word::Pull14), 0x2858_8a95);
@@ -145,20 +145,21 @@ fn a_word_half_written_is_known() {
 #[test]
 fn a_line_rises_after_its_time_low_and_is_ready_later() {
     let mut lines = started();
+    let at = lines.changed(Line::Bluetooth).unwrap() + LOW_NS;
     assert_eq!(lines.raise(Line::Bluetooth, 1, 0), Ok(false));
-    assert_eq!(lines.next(), Some(LOW_NS));
-    assert_eq!(lines.tick(LOW_NS - 1), Ok(None));
+    assert_eq!(lines.next(), Some(at));
+    assert_eq!(lines.tick(at - 1), Ok(None));
     assert_eq!(data(&mut lines), 0, "the line rose before its time low");
-    assert_eq!(lines.tick(LOW_NS), Ok(Some(Event::Rose(Line::Bluetooth))));
+    assert_eq!(lines.tick(at), Ok(Some(Event::Rose(Line::Bluetooth))));
     assert_eq!(data(&mut lines), BT_ON);
-    assert_eq!(lines.next(), Some(LOW_NS + READY_NS));
-    assert_eq!(lines.raise(Line::Bluetooth, 1, LOW_NS), Ok(false));
-    assert_eq!(lines.tick(LOW_NS + READY_NS - 1), Ok(None));
+    assert_eq!(lines.next(), Some(at + READY_NS));
+    assert_eq!(lines.raise(Line::Bluetooth, 1, at), Ok(false));
+    assert_eq!(lines.tick(at + READY_NS - 1), Ok(None));
     assert_eq!(
-        lines.tick(LOW_NS + READY_NS),
+        lines.tick(at + READY_NS),
         Ok(Some(Event::Ready(Line::Bluetooth, 1)))
     );
-    assert_eq!(lines.raise(Line::Bluetooth, 1, LOW_NS), Ok(true));
+    assert_eq!(lines.raise(Line::Bluetooth, 1, at), Ok(true));
     assert_eq!(lines.next(), None);
 }
 
@@ -175,15 +176,18 @@ fn a_line_has_one_holder() {
 fn the_end_of_a_session_lowers_its_line() {
     let mut lines = started();
     up(&mut lines, Line::Bluetooth, 2);
-    lines.release(7, LATER).unwrap();
+    lines.release(7).unwrap();
     assert_eq!(data(&mut lines), BT_ON, "a stranger lowered the line");
-    lines.release(2, LATER).unwrap();
+    lines.bus().clock = LATER;
+    lines.release(2).unwrap();
     assert_eq!(data(&mut lines), 0, "the line stayed up with no session");
-    // The next holder waits the time low from here.
+    // The next holder waits the time low from the fall.
+    let fell = lines.changed(Line::Bluetooth).unwrap();
+    assert!(fell > LATER);
     assert_eq!(lines.raise(Line::Bluetooth, 3, LATER), Ok(false));
-    assert_eq!(lines.next(), Some(LATER + LOW_NS));
+    assert_eq!(lines.next(), Some(fell + LOW_NS));
     // A session that goes while it waits leaves the line down.
-    lines.release(3, LATER).unwrap();
+    lines.release(3).unwrap();
     assert_eq!(lines.next(), None);
     assert_eq!(lines.tick(2 * LATER), Ok(None));
     assert_eq!(data(&mut lines), 0);
@@ -194,22 +198,23 @@ fn the_end_of_one_session_leaves_the_other_line() {
     let mut lines = started();
     up(&mut lines, Line::Wlan, 1);
     up(&mut lines, Line::Bluetooth, 2);
-    lines.release(2, LATER).unwrap();
+    lines.release(2).unwrap();
     assert_eq!(data(&mut lines), WL_ON, "the other line fell too");
     up(&mut lines, Line::Bluetooth, 3);
-    lines.release(1, LATER).unwrap();
+    lines.release(1).unwrap();
     assert_eq!(data(&mut lines), BT_ON, "the other line fell too");
 }
 
 #[test]
 fn a_session_that_ends_while_its_line_rises_lowers_it() {
     let mut lines = started();
+    let at = lines.changed(Line::Bluetooth).unwrap() + LOW_NS;
     assert_eq!(lines.raise(Line::Bluetooth, 1, 0), Ok(false));
-    assert_eq!(lines.tick(LOW_NS), Ok(Some(Event::Rose(Line::Bluetooth))));
+    assert_eq!(lines.tick(at), Ok(Some(Event::Rose(Line::Bluetooth))));
     assert_eq!(data(&mut lines), BT_ON);
     // A new client of the same line waits for the old one to be heard.
-    assert_eq!(lines.raise(Line::Bluetooth, 2, LOW_NS), Err(Refusal::Busy));
-    lines.release(1, 2 * LOW_NS).unwrap();
+    assert_eq!(lines.raise(Line::Bluetooth, 2, at), Err(Refusal::Busy));
+    lines.release(1).unwrap();
     assert_eq!(data(&mut lines), 0);
     assert_eq!(lines.next(), None);
     up(&mut lines, Line::Bluetooth, 2);
@@ -219,18 +224,19 @@ fn a_session_that_ends_while_its_line_rises_lowers_it() {
 #[test]
 fn each_line_has_its_own_times() {
     let mut lines = started();
+    let at = lines.changed(Line::Bluetooth).unwrap() + LOW_NS;
     assert_eq!(lines.raise(Line::Bluetooth, 2, 0), Ok(false));
-    assert_eq!(lines.tick(LOW_NS), Ok(Some(Event::Rose(Line::Bluetooth))));
-    assert_eq!(lines.raise(Line::Wlan, 1, LOW_NS + 1), Ok(false));
-    assert_eq!(lines.next(), Some(LOW_NS + 1));
-    assert_eq!(lines.tick(LOW_NS + 1), Ok(Some(Event::Rose(Line::Wlan))));
+    assert_eq!(lines.tick(at), Ok(Some(Event::Rose(Line::Bluetooth))));
+    assert_eq!(lines.raise(Line::Wlan, 1, at + 1), Ok(false));
+    assert_eq!(lines.next(), Some(at + 1));
+    assert_eq!(lines.tick(at + 1), Ok(Some(Event::Rose(Line::Wlan))));
     assert_eq!(data(&mut lines), WL_ON | BT_ON);
     assert_eq!(
-        lines.tick(LOW_NS + READY_NS),
+        lines.tick(at + READY_NS),
         Ok(Some(Event::Ready(Line::Bluetooth, 2)))
     );
     assert_eq!(
-        lines.tick(LOW_NS + 1 + READY_NS),
+        lines.tick(at + 1 + READY_NS),
         Ok(Some(Event::Ready(Line::Wlan, 1)))
     );
 }
@@ -239,7 +245,7 @@ fn each_line_has_its_own_times() {
 /// the other pins of each word stay.
 #[test]
 fn the_words_of_the_firmware_become_those_of_linux() {
-    let mut lines = Lines::start(Model::of(FIRMWARE), 0).unwrap();
+    let mut lines = Lines::start(Model::of(FIRMWARE)).unwrap();
     assert_eq!(lines.bus().word(Word::IoDir), !(WL_ON | BT_ON));
     up(&mut lines, Line::Wlan, 1);
     up(&mut lines, Line::Bluetooth, 2);
@@ -259,8 +265,39 @@ fn the_words_of_the_firmware_become_those_of_linux() {
 fn a_line_is_never_driven_with_what_its_latch_held() {
     let mut model = Model::of(FIRMWARE);
     model.set_latches(WL_ON | BT_ON);
-    let mut lines = Lines::start(model, 0).unwrap();
+    let mut lines = Lines::start(model).unwrap();
     assert_eq!(data(&mut lines), 0, "a line rose at the start");
+}
+
+#[test]
+fn a_slow_pad_is_no_fault() {
+    let mut model = Model::of(FIRMWARE);
+    model.lag = 5;
+    let mut lines = Lines::start(model).unwrap();
+    up(&mut lines, Line::Wlan, 1);
+    lines.release(1).unwrap();
+}
+
+/// A pad that stays behind past the time it is given stops the owner.
+#[test]
+fn a_pad_that_never_follows_is_a_fault() {
+    let mut lines = Lines::start(Model::of(FIRMWARE)).unwrap();
+    lines.bus().lag = 1_000_000;
+    assert_eq!(lines.raise(Line::Wlan, 1, LATER), Ok(false));
+    assert!(matches!(
+        lines.tick(2 * LATER),
+        Err(Fault::ReadBack(Word::Data, _))
+    ));
+}
+
+#[test]
+fn an_orderly_stop_lowers_both_lines() {
+    let mut lines = started();
+    up(&mut lines, Line::Wlan, 1);
+    up(&mut lines, Line::Bluetooth, 2);
+    lines.stop().unwrap();
+    assert_eq!(data(&mut lines), 0, "a line stayed up after the stop");
+    assert!(!lines.holds(Line::Wlan, 1) && !lines.holds(Line::Bluetooth, 2));
 }
 
 #[test]
@@ -275,17 +312,14 @@ fn an_unknown_word_stops_the_start_before_any_write() {
     for (word, value) in cases {
         let mut model = Model::new();
         model.set(word, value);
-        assert_eq!(
-            Lines::start(model, 0).err(),
-            Some(Fault::Unknown(word, value))
-        );
+        assert_eq!(Lines::start(model).err(), Some(Fault::Unknown(word, value)));
     }
     let mut dead = Model::new();
     for word in Word::ALL {
         dead.set(word, 0);
     }
     assert_eq!(
-        Lines::start(dead, 0).err(),
+        Lines::start(dead).err(),
         Some(Fault::Unknown(Word::Mux08, 0))
     );
 }
@@ -295,7 +329,7 @@ fn a_write_that_does_not_read_back_is_a_fault() {
     let mut model = Model::new();
     model.stuck = Some((Word::Data, BT_ON));
     assert!(matches!(
-        Lines::start(model, 0),
+        Lines::start(model),
         Err(Fault::ReadBack(Word::Data, _))
     ));
     // Another output or a direction that changes with a write, and nothing repairs it.
@@ -303,12 +337,54 @@ fn a_write_that_does_not_read_back_is_a_fault() {
         let mut model = Model::new();
         model.disturb = Some((word, bit));
         assert!(matches!(
-            Lines::start(model, 0),
+            Lines::start(model),
             Err(Fault::ReadBack(found, _)) if found == word
         ));
     }
     // An input that changes between the reads is none.
     let mut model = Model::new();
     model.button = true;
-    assert!(Lines::start(model, 0).is_ok());
+    assert!(Lines::start(model).is_ok());
+}
+
+/// Writes that take a millisecond each: the times count from after them.
+#[test]
+fn the_times_of_a_line_count_from_after_its_writes() {
+    const WRITE: u64 = 1_000_000;
+    let mut model = Model::of(FIRMWARE);
+    model.write_ns = WRITE;
+    let mut lines = Lines::start(model).unwrap();
+    // The levels and the directions.
+    let low = lines.changed(Line::Bluetooth).unwrap();
+    assert!(
+        low >= 2 * WRITE,
+        "the time low counts from before the writes: {low}"
+    );
+    assert_eq!(lines.raise(Line::Bluetooth, 1, 0), Ok(false));
+    assert_eq!(lines.next(), Some(low + LOW_NS));
+    let now = lines.bus().clock.max(low + LOW_NS);
+    lines.bus().clock = now;
+    assert_eq!(lines.tick(now), Ok(Some(Event::Rose(Line::Bluetooth))));
+    let rose = lines.changed(Line::Bluetooth).unwrap();
+    assert!(
+        rose >= now + WRITE,
+        "the rise counts from before its write: {rose}"
+    );
+    assert_eq!(lines.next(), Some(rose + READY_NS));
+    for stop in [false, true] {
+        let before = lines.bus().clock;
+        if stop {
+            lines.stop().unwrap();
+        } else {
+            lines.release(1).unwrap();
+        }
+        let fell = lines.changed(Line::Bluetooth).unwrap();
+        if !stop {
+            assert!(
+                fell >= before + WRITE,
+                "the fall counts from before its write: {fell}"
+            );
+            up(&mut lines, Line::Bluetooth, 1);
+        }
+    }
 }

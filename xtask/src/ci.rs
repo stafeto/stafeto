@@ -41,7 +41,7 @@ pub mod shares;
 pub mod weights;
 
 /// Groups of the guest probes, balanced by expected time.
-const GUEST_GROUPS: usize = 7;
+const GUEST_GROUPS: usize = 8;
 const NET_GROUPS: usize = 2;
 /// Whether a probe is one of the long boots of a cold walk, which have the group `layer-walk`.
 fn is_walk(name: &str) -> bool {
@@ -279,7 +279,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 32] = [
+pub(crate) const OWN_STEPS: [&[&str]; 34] = [
     // The upstream tests of BusyBox under the guest's shell, in a process of their own: the
     // suite's image and script are settled once in a process (stafeto#1830).
     &["busybox-tests"],
@@ -295,6 +295,8 @@ pub(crate) const OWN_STEPS: [&[&str]; 32] = [
     &["pi5-dialog-break"],
     &["radio-power"],
     &["radio-power", "break"],
+    &["radio-power", "board"],
+    &["radio-power", "board", "break"],
     &["wlan-probe"],
     &["wlan-breaks"],
     &["gpio-probe"],
@@ -547,8 +549,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("relibc-threads breaks", 75),
     ("sched-recipe", 40),
     ("sched-recipe break", 30),
-    ("sched-recipe signal", 40),
-    ("sched-recipe signal breaks", 60),
+    ("sched-recipe signal", 60),
+    ("sched-recipe signal breaks", 150),
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
@@ -558,6 +560,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-files", 52),
     ("posix-files steps", 62),
     ("posix-procs", 153),
+    ("posix-procs levels", 60),
+    ("posix-procs levels-break", 90),
     ("posix-procs EL2", 161),
     ("posix-map EL2", 73),
     ("posix-interrupt EL2", 10),
@@ -583,6 +587,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-lock-pages", 62),
     ("posix-lock-queue-core", 34),
     ("posix-jobs", 56),
+    ("posix-jobs breaks", 190),
     ("loader-channels", 56),
     ("image-gates", 36),
     ("ramfs-cleanup", 40),
@@ -782,6 +787,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-slow-disk late", 140),
     ("layer-slow-disk never", 130),
     ("layer-slow-disk restart", 95),
+    ("layer-slow-disk limit", 170),
+    ("layer-slow-disk limit breaks", 170),
     ("layer-slow-disk breaks", 270),
     ("layer-slow-disk breaks restart", 85),
     ("layer-steps", 217),
@@ -841,6 +848,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy breaks", 226),
     ("layer-posix copy race", 49),
     ("data-posix atomic-break", 80),
+    ("data-posix atomic-ended-break", 80),
     ("data-posix crash", 300),
     ("data-posix walk", 60),
     ("data-posix walk breaks", 60),
@@ -982,6 +990,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("watchdog probe", 30),
     ("watchdog breaks", 90),
     ("watchdog breaks kernel", 90),
+    ("cpu held", 150),
+    ("cpu held breaks", 110),
     ("console strip break", 9),
     ("net-ec2-key", 19),
     ("net-cwrelay off", 180),
@@ -1148,7 +1158,12 @@ const HEAVY: [&str; 15] = [
 ///
 /// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
 /// sound one after it.
-const SOLO: [&str; 10] = [
+///
+/// `smp-speedup` compares the work of two threads with that of one, so it needs two processors of
+/// the host for its guest alone: 1.06 and 1.12 in a share beside another probe, 1.88 to 1.90 alone
+/// on the same commit. A probe that waits for the lock of cargo can start its build on every
+/// processor at the moment this guest boots.
+const SOLO: [&str; 11] = [
     // The shares of CPU 0 and the times of the guest: no guest beside them.
     "user-flood",
     "user-flood timer",
@@ -1156,6 +1171,7 @@ const SOLO: [&str; 10] = [
     "user-flood ends",
     "user-flood ends breaks",
     "nvme-persist steps",
+    "smp-speedup",
     "layer-cli",
     "layer-cli breaks",
     "script-exec breaks",
@@ -2308,6 +2324,11 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])
     }));
+    // Mesa's v3d driver against a stub of the graphics service, so that a patch of ports/mesa that
+    // no longer applies or builds is seen.
+    steps.push(step("host", "v3d driver", &[], || {
+        xtask_again(&["v3d-test"])
+    }));
     steps.push(step(
         "host",
         "cache generation breaks",
@@ -2358,7 +2379,8 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         let a = super::build(Variant::Normal)?;
         let objdump = super::llvm_tool("llvm-objdump")?;
         super::disasm::shipping(&a.elf, &objdump)?;
-        super::disasm::smp_order(&a.elf, &objdump)
+        super::disasm::smp_order(&a.elf, &objdump)?;
+        super::disasm::cleaning(&a.elf, &objdump)
     }));
 
     // Boots.

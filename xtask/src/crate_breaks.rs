@@ -8,6 +8,52 @@ use super::caught;
 
 /// The feature as `crate/feature`, the test and the words, the rows of a crate together.
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
+    // bthci
+    (
+        "bthci/break-bt-credit-wait",
+        "command::tests::a_chip_with_no_credit_has_a_deadline",
+        "no end of the wait for a credit",
+    ),
+    (
+        "bthci/break-bt-deadline",
+        "command::tests::a_command_waits_for_its_answer",
+        "the wait has no end",
+    ),
+    (
+        "bthci/break-bt-gap",
+        "h4::tests::silence_inside_a_packet_ends_the_stream",
+        "the silence was let pass",
+    ),
+    (
+        "bthci/break-bt-scan-address",
+        "filter::tests::a_scan_uses_the_random_address_and_a_window_within_its_interval",
+        "a scan with the address type 0",
+    ),
+    (
+        "bthci/break-bt-status",
+        "command::tests::a_status_answers_and_a_stranger_is_a_fault",
+        "a status passed for the end of a command",
+    ),
+    (
+        "bthci/break-bt-sum",
+        "hcd::tests::a_file_with_a_changed_byte_has_a_sum_nobody_knows",
+        "an unknown sum was taken",
+    ),
+    (
+        "bthci/break-bt-hcd-tail",
+        "hcd::tests::nothing_but_zeros_follows_the_start",
+        "a tail after the start was taken",
+    ),
+    (
+        "bthci/break-bt-length",
+        "h4::tests::data_past_the_limit_of_the_host_is_refused",
+        "ACL past the limit was taken",
+    ),
+    (
+        "bthci/break-bt-vendor-open",
+        "filter::tests::the_commands_of_the_vendor_are_closed_to_a_client",
+        "the vendor command 0xfc18 is open",
+    ),
     // cyw
     (
         "cyw/break-cyw-slot-unchecked",
@@ -267,6 +313,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "READY over a key that is partly gone (look 2)",
     ),
     (
+        "init/break-init-one-holder",
+        "holders::tests::every_pin_holder_is_unpinned_or_kept",
+        "a holder was not unpinned",
+    ),
+    (
         "init/break-init-follow-counted",
         "restart::tests::the_ends_of_the_data_service_never_mark_the_layer_service_broken",
         "end 4: Broken",
@@ -369,14 +420,54 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a file was moved past a directory of mode 0700",
     ),
     (
+        "datafs/break-datafs-walk-cut-inside",
+        "tests_reads::a_walk_through_a_directory_wider_than_the_cache_ends",
+        "the walk does not end",
+    ),
+    (
+        "datafs/break-datafs-walk-deep-only",
+        "tests_reads::a_short_path_through_wide_directories_is_walked_in_steps",
+        "0 steps",
+    ),
+    (
+        "datafs/break-datafs-walk-turn-kept",
+        "tests_reads::a_short_path_through_wide_directories_is_walked_in_steps",
+        "the job ran in the turn of its walk",
+    ),
+    (
+        "datafs/break-datafs-gone-ahead",
+        "tests_deep::a_client_gone_between_the_steps_of_a_walk_leaves_no_session",
+        "[1, 3, 0, 2]",
+    ),
+    (
+        "datafs/break-datafs-walk-cut-kept",
+        "tests_reads::a_short_path_through_wide_directories_is_walked_in_steps",
+        "reads after a change",
+    ),
+    (
         "datafs/break-datafs-hint-any-chain",
-        "tests_deep::a_directory_opened_between_the_walks_of_a_job_is_open_for_both_paths",
-        "left: Err(1217)",
+        "tests_deep::a_directory_closed_after_a_walk_that_failed_hides_the_missing_name",
+        "left: Err(1201)",
+    ),
+    (
+        "datafs/break-datafs-parent-looked",
+        "tests_reads::a_job_begins_at_the_parent_its_walk_found",
+        "the job looked through a grandparent",
+    ),
+    (
+        "datafs/break-datafs-gone-session",
+        "tests_lease::a_job_a_lease_held_past_the_end_of_its_session_leaves_none",
+        "a session of an ended label",
     ),
     (
         "datafs/break-datafs-chain-stale-mode",
         "tests_deep::a_directory_closed_after_a_deep_job_is_closed_for_the_next_one",
         "right: Err(1217)",
+    ),
+    (
+        "datafs/break-datafs-chain-stale-mode",
+        "tests_deep::an_access_time_set_between_the_turns_of_a_rename_stays",
+        "the rename wrote the old access time",
     ),
     (
         "datafs/break-datafs-walk-waiter-unlent",
@@ -703,9 +794,59 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the bytes written are counted",
     ),
     (
+        "posix-fs/break-posix-stranded-counted",
+        "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
+        "a count without the bytes that are there",
+    ),
+    (
+        "posix-fs/break-posix-stranded-space-counted",
+        "data::tests::a_full_volume_is_enospc_alone_and_eio_after_earlier_parts",
+        "a count without the bytes on a full volume",
+    ),
+    (
+        "posix-fs/break-posix-served-error-synced",
+        "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
+        "an FSYNC after the service's error",
+    ),
+    (
         "datafs/break-datafs-unsynced-unsaid",
         "tests_lease::a_part_of_a_synced_call_says_that_its_bytes_await_the_sync",
         "the layer is told",
+    ),
+    (
+        "datafs/break-datafs-part-one-sync",
+        "tests_lease::a_part_whose_sync_fails_once_answers_its_bytes",
+        "the second sync",
+    ),
+    (
+        "datafs/break-datafs-part-stranded",
+        "tests_lease::a_part_that_stays_unsynced_ends_the_call_with_its_error",
+        "no sum without the bytes that are there",
+    ),
+    (
+        "datafs/break-datafs-stranded-unnamed",
+        "tests_lease::a_part_with_no_lease_that_stays_unsynced_says_so",
+        "the layer is not told",
+    ),
+    (
+        "datafs/break-datafs-move-keeps-at",
+        "tests_lease::a_rename_that_failed_leaves_the_next_write_at_its_place",
+        "misplaced after the rename",
+    ),
+    (
+        "datafs/break-datafs-stranded-space-lost",
+        "tests_lease::a_rewrite_with_no_room_for_its_copy_says_that_the_volume_is_full",
+        "the full volume is not told",
+    ),
+    (
+        "datafs/break-datafs-sync-keeps-at",
+        "tests_lease::a_synced_rewrite_that_failed_once_goes_on_at_the_right_place",
+        "a byte at the wrong place",
+    ),
+    (
+        "datafs/break-datafs-write-error-counted",
+        "tests_lease::a_part_whose_write_failed_ends_the_call_with_its_error",
+        "the sum leaves out bytes that may be there",
     ),
     (
         "posix-fd/break-open-number-replaced",
@@ -827,6 +968,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed\n  left: (151, 150)",
     ),
     // radio-lines
+    (
+        "radio-lines/break-power-early-time",
+        "tests::the_times_of_a_line_count_from_after_its_writes",
+        "the time low counts from before the writes",
+    ),
     (
         "radio-lines/break-pin-rewrite",
         "tests::a_second_start_writes_nothing",
@@ -1200,11 +1346,138 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "format_pins_tests::the_bytes_of_each_format_are_the_pinned_ones",
         "the table of the store moved",
     ),
+    // uart16550
+    (
+        "uart16550/break-uart-line-forgotten",
+        "tests::an_error_seen_by_a_send_is_not_forgotten",
+        "the overrun was forgotten",
+    ),
+    (
+        "uart16550/break-uart-false-timeout",
+        "tests::a_timeout_with_nothing_received_ends",
+        "the line of the empty timeout stays up",
+    ),
+    (
+        "uart16550/break-uart-no-afe",
+        "tests::a_late_service_loses_no_byte",
+        "left: Err(Line)",
+    ),
     // vpn-userdata
     (
         "vpn-userdata/break-duplicate-key",
         "tests::repeats_name_the_earlier_line",
         "peer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= 10.8.0.2",
+    ),
+    // v3d
+    (
+        "v3d/break-no-empty-table",
+        "model_tests::an_empty_table_stands_between_two_programs",
+        "no empty table stood between two tables",
+    ),
+    (
+        "v3d/break-no-tlb-clear",
+        "model_tests::nothing_of_the_last_table_translates_an_address",
+        "a write went through an entry of the last table",
+    ),
+    (
+        "v3d/break-no-table-cache-flush",
+        "model_tests::nothing_of_the_last_table_translates_an_address",
+        "a write went through an entry of the last table",
+    ),
+    (
+        "v3d/break-no-flush",
+        "model_tests::a_finished_job_has_its_writes_in_its_own_memory",
+        "a job was reported done with its writes still inside the GPU",
+    ),
+    (
+        "v3d/break-no-write-back-wait",
+        "model_tests::the_table_changes_only_after_the_write_back_ended",
+        "the table changed before the write-back ended",
+    ),
+    (
+        "v3d/break-stale-lines",
+        "model_tests::a_program_reads_no_cached_data_of_another",
+        "a program read the cached data of another",
+    ),
+    (
+        "v3d/break-no-slice-invalidate",
+        "model_tests::a_program_reads_no_cached_data_of_another",
+        "a program read the cached data of another",
+    ),
+    (
+        "v3d/break-no-barrier",
+        "model_tests::a_pool_added_to_the_standing_table_is_seen_by_the_next_job",
+        "the write to the new pool was lost",
+    ),
+    (
+        "v3d/break-idle-by-interrupt",
+        "model_tests::a_list_that_runs_past_its_end_ends_in_a_reset_and_writes_nothing_of_the_next_program",
+        "the list of A wrote under the table of B",
+    ),
+    (
+        "v3d/break-faults-kept",
+        "model_tests::a_fault_of_a_program_is_never_charged_to_the_next",
+        "B was reset for the access of A",
+    ),
+    (
+        "v3d/break-oom-unblamed",
+        "model_tests::a_binner_with_no_chunk_left_costs_one_frame_and_counts_against_its_user",
+        "one program used up the resets of all",
+    ),
+    (
+        "v3d/break-no-user-hold",
+        "model_tests::the_jobs_of_a_held_user_wait_and_none_is_told_as_over",
+        "the jobs of the held user started",
+    ),
+    (
+        "v3d/break-held-reports-done",
+        "model_tests::the_jobs_of_a_held_user_wait_and_none_is_told_as_over",
+        "a held job was told as over",
+    ),
+    (
+        "v3d/break-pool-drop-early",
+        "model_tests::a_dropped_pool_is_out_of_reach_before_its_pin_goes",
+        "a job of the session runs",
+    ),
+    (
+        "v3d/break-no-sms-reset",
+        "model_tests::a_write_that_comes_after_the_change_of_program_is_gone_with_the_sms_reset",
+        "a late write of A landed in B",
+    ),
+    (
+        "v3d/break-release-unraised",
+        "model_tests::a_user_released_from_a_hold_takes_turns_with_the_others",
+        "the released user took every turn",
+    ),
+    (
+        "v3d/break-compositor-in-clock",
+        "model_tests::a_hold_that_ends_after_a_long_compositor_leaves_the_turns_shared",
+        "the released user got no turn",
+    ),
+    (
+        "v3d/break-rest-unraised",
+        "model_tests::a_new_session_takes_turns_with_a_long_running_one",
+        "the old program got no turn",
+    ),
+    (
+        "v3d/break-user-time-dropped",
+        "model_tests::short_sessions_gain_no_turn_on_a_busy_program",
+        "the busy program starved",
+    ),
+    (
+        "v3d/break-no-user-places",
+        "model_tests::one_user_has_two_places_and_one_is_the_compositors",
+        "a third session of one user",
+    ),
+    (
+        "v3d/break-no-compositor-place",
+        "model_tests::one_user_has_two_places_and_one_is_the_compositors",
+        "the place of the compositor was given away",
+    ),
+    (
+        "v3d/break-change-unpaid",
+        "model_tests::the_session_that_starts_pays_for_the_change_of_program",
+        "the change was paid by nobody",
     ),
 ];
 
