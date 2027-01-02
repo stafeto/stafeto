@@ -103,6 +103,9 @@ pub enum Mode {
     /// `data-steps`: the service built with the steps and the counts, under `-icount`: the 64 MiB
     /// of `Fast` with a stat of another file beside it, and the checks of `Atomic` with shorter loops.
     Steps,
+    /// `data-posix cache-fork`: a handler forks inside a read that uses the layer's own memory,
+    /// and the child returns into the read (#1888, tests/posix-data/cachefork.c).
+    CacheFork,
     /// `data-posix clone-share`: user 1000 takes every session it may, by CLONE and by SESSION,
     /// while root and user 1001 fork (#1837).
     CloneShare,
@@ -122,6 +125,7 @@ impl Mode {
             Mode::Atomic => "atomic-run",
             Mode::Steps => "steps-run",
             Mode::CloneShare => "clone-share-run",
+            Mode::CacheFork => "cache-fork-run",
         }
     }
 
@@ -137,6 +141,7 @@ impl Mode {
             Mode::Atomic => "boot-data-posix-atomic.img",
             Mode::Steps => "boot-data-posix-steps.img",
             Mode::CloneShare => "boot-data-posix-clone-share.img",
+            Mode::CacheFork => "boot-data-posix-cache-fork.img",
         }
     }
 
@@ -174,6 +179,7 @@ impl Mode {
             Mode::Atomic => &ATOMIC_CHECKS,
             Mode::Steps => &STEPS_CHECKS,
             Mode::CloneShare => &CLONE_SHARE_CHECKS,
+            Mode::CacheFork => &CACHE_FORK_CHECKS,
         }
     }
 
@@ -189,6 +195,7 @@ impl Mode {
             Mode::Atomic => "posix-data: atomic checks passed",
             Mode::Steps => "posix-data: steps checks passed",
             Mode::CloneShare => "posix-data: clone-share checks passed",
+            Mode::CacheFork => "posix-data: cache-fork checks passed",
         }
     }
 
@@ -205,9 +212,79 @@ impl Mode {
             Mode::Fast => 30 * 60,
             Mode::Atomic => 15 * 60,
             Mode::Steps => 60 * 60,
-            Mode::CloneShare => 5 * 60,
+            Mode::CloneShare | Mode::CacheFork => 5 * 60,
         })
     }
+}
+
+/// The checks of the cache-fork role.
+const CACHE_FORK_CHECKS: [&str; 21] = [
+    "a fork between the portions of a fill",
+    "a fork inside a hit of a file of the image",
+    "a jump out of a hit of a file of the image",
+    "a fork inside a read through the buffer",
+    "the position moves once for a forked read",
+    "a fork with the lock of the copies held",
+    "a fork inside a hit of a data file",
+    "a jump out of a hit of a data file",
+    "a fork before a fill is published",
+    "a jump out of a fill",
+    "jumps out of reads through the buffer",
+    "a jump with the lock of the copies held",
+    "a fork inside the read of a fill",
+    "a fork between the record and the generation",
+    "a fork inside a handler's read inside a read",
+    "a jump past a handler's read and the read under it",
+    "a thread ends inside a read",
+    "a thread is cancelled inside a read",
+    "a fork inside a cell of a read in parts",
+    "a fork inside a cell of a pwrite",
+    "a fork with no handle for a copy",
+];
+
+/// The deliberate breaks of the layer that `data-posix cache-fork` must catch, and the line each
+/// one fails.
+pub const CACHE_FORK_BREAKS: [(&str, &str); 7] = [
+    (
+        "break-posix-fork-pieces",
+        "a fork inside a hit of a data file FAILED",
+    ),
+    (
+        "break-posix-fork-cache-reset",
+        "a fork inside a hit of a data file FAILED",
+    ),
+    (
+        "break-posix-fork-record-kept",
+        "a jump out of a hit of a file of the image FAILED",
+    ),
+    (
+        "break-posix-fork-lock-kept",
+        "a jump with the lock of the copies held FAILED",
+    ),
+    (
+        "break-posix-fork-cell-kept",
+        "jumps out of reads through the buffer FAILED",
+    ),
+    (
+        "break-posix-fork-fill-kept",
+        "a fork inside the read of a fill FAILED",
+    ),
+    (
+        "break-posix-fork-generation-late",
+        "a fork between the record and the generation FAILED",
+    ),
+];
+
+/// `cargo xtask data-posix cache-fork breaks`.
+pub fn cache_fork_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    for (feature, marker) in CACHE_FORK_BREAKS {
+        let (output, _) = boot_with(Mode::CacheFork, machine, Boot::default(), &[feature], None)?;
+        if !output.lines.iter().any(|l| l.contains(marker)) {
+            return Err(format!("{feature} missed {marker}"));
+        }
+        println!("data-posix: {feature} caught: {marker}");
+    }
+    Ok(())
 }
 
 /// The checks of the clone-share role.
@@ -554,6 +631,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("full") if args.len() == 1 => probe(Mode::Full, machine),
         Some("restart") if args.len() == 1 => probe(Mode::Restart, machine),
         Some("cache-breaks") if args.len() == 1 => cache_breaks(machine),
+        Some("cache-fork") if args.len() == 1 => probe(Mode::CacheFork, machine),
+        Some("cache-fork") if args.len() == 2 && args[1] == "breaks" => cache_fork_breaks(machine),
         Some("throughput") if args.len() == 1 => probe(Mode::Throughput, machine),
         Some("fast") if args.len() == 1 => probe(Mode::Fast, machine),
         Some("fast-break") if args.len() == 1 => fast_break(machine),

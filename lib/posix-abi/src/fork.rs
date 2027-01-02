@@ -323,6 +323,18 @@ struct Regions {
 /// threads lie outside it).
 const _: () = assert!(posix_map::MAX_OBJECTS >= posix_map::MAX_PIECES);
 
+/// The copy of a region's handle that the guest probe lets fail, counted down to 1; 0 for none.
+static FAIL_COPY: AtomicU32 = AtomicU32::new(0);
+
+/// The `n`th copy of a region's handle from now on fails, as one the table has no room for.
+pub fn probe_fail_copy(n: u32) {
+    FAIL_COPY.store(n, Ordering::Release);
+}
+
+fn copy_fails() -> bool {
+    FAIL_COPY.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1)
+}
+
 /// The map's regions, under the heap's lock; ENOSYS when no code region
 /// holds `resume` (a program init started), ENOMEM when a copy of a handle
 /// fails.
@@ -348,7 +360,13 @@ fn regions() -> Result<Regions, i32> {
     ); REGIONS_MAX];
     let count = crate::allocation::regions(|map| {
         let mut count = 0;
-        for piece in map.inherited() {
+        let given = map.iter().filter(|piece| {
+            let object = map.object(piece.object());
+            !object.special()
+                || object.kind == posix_map::Kind::RoomMap
+                || crate::inflight::keeps(object.kind, piece.address, piece.pages())
+        });
+        for piece in given {
             let object = map.object(piece.object());
             let Some(place) = seen.get_mut(count) else {
                 break;
@@ -373,6 +391,9 @@ fn regions() -> Result<Regions, i32> {
     let mut code = false;
     for (region, raw) in &seen[..count] {
         code |= region.access == Access::ReadExec && region.holds(at);
+        if copy_fails() {
+            return Err(ENOMEM);
+        }
         let held = Handle::<Memory>::borrowed(rt::abi::Handle(*raw));
         let copy = if region.image {
             // The image goes on to the child as the same object: the code
@@ -1249,6 +1270,8 @@ fn child() -> Result<(), &'static str> {
         crate::net::after_fork(handle(raw(Slot::Net)));
         // The child asks for a buffer of the large reads of files of its own.
         crate::filebuf::after_fork();
+        // The reads of the parent's other threads are not the child's.
+        crate::inflight::after_fork();
         // The child's copies of files are its own: none yet.
         crate::filecache::after_fork();
         // The child's session with the package service is the clone the

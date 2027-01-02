@@ -163,10 +163,14 @@ pub unsafe fn writev(
 }
 
 /// A jump out of a handler: this build has no calls of parts to give up.
-pub fn abandon_frames(_target: entries::Frame) {}
+pub fn abandon_frames(target: entries::Frame) {
+    crate::inflight::abandon(target);
+}
 
 /// The calling thread ends: no calls of parts in this build.
-pub fn abandon_thread() {}
+pub fn abandon_thread() {
+    crate::inflight::abandon_thread();
+}
 
 pub(crate) fn pay_debts() {}
 

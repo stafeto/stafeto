@@ -457,6 +457,7 @@ pub unsafe fn attach_main(block: *mut Block) {
     unsafe { (*block).thread_id = 1 };
     router::made_on(0, 0);
     crate::signals::reset_taken_before_live(1);
+    crate::inflight::reset_place(1);
     place.block.store(block as usize, Ordering::Relaxed);
     place.state.main();
     // The page's mask of live threads: the main thread alone (an exec
@@ -1097,6 +1098,7 @@ pub unsafe fn create(
     place.floating.store(floating(), Ordering::Relaxed);
     STACK_AT[index].store(stack, Ordering::Relaxed);
     crate::signals::reset_taken_before_live(id);
+    crate::inflight::reset_place(id);
     router::made_on(index, cpu);
     place.state.set_flags(LIVE);
     // The routing thread is none of the program's threads.

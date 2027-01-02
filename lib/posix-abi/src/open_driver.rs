@@ -35,9 +35,9 @@ fn pipe_protocol(error: Status) -> i32 {
 /// service it calls. A signal waits for at most three such calls in a grant
 /// pass (the grant and two attaches) and four in the cleanup (payer witness,
 /// cancel, ack and close). The rendezvous wait for the peer is never masked.
-struct Masked(bool);
+pub(crate) struct Masked(bool);
 impl Masked {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         Self(rt::upcall::mask().unwrap_or(true))
     }
 }
