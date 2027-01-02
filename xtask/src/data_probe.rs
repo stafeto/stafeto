@@ -875,7 +875,7 @@ pub fn crash(args: &[String]) -> Result<(), String> {
 
 /// The lines of the service and of the probe that a measurement run reports, in the order they came.
 fn report(lines: &[String], what: &str) {
-    const WANTED: [&str; 14] = [
+    const WANTED: [&str; 15] = [
         "datafs: pairs ",
         "datafs: conversion ended",
         "datafs: the volume has no mark 4",
@@ -885,6 +885,7 @@ fn report(lines: &[String], what: &str) {
         "datafs: refresh walk",
         "datafs: walk cpu",
         "datafs: job ",
+        "datafs: walk step ",
         "entries got attributes",
         "datafs: data volume mounted",
         "data-probe: fill",
