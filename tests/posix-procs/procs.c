@@ -4257,6 +4257,58 @@ static int levelset_role(void) {
     struct sched_param param = {.sched_priority = 1};
     expect("SCHED_FIFO of a set-user-ID program",
            pthread_setschedparam(pthread_self(), SCHED_FIFO, &param), EPERM);
+    expect("SCHED_RR of a set-user-ID program",
+           pthread_setschedparam(pthread_self(), SCHED_RR, &param), EPERM);
+    return failures ? 1 : 0;
+}
+
+/* The program a program like doas starts: its top is the one of every program of the line,
+ * so SCHED_FIFO 32 puts it at level 30. */
+static int leveltop_role(void) {
+    struct sched_param param = {.sched_priority = 32};
+    expect("SCHED_FIFO 32 after a set-user-ID program",
+           pthread_setschedparam(pthread_self(), SCHED_FIFO, &param), 0);
+    extern int stafeto_level(void);
+    expect("its level", stafeto_level() >> 8 & 0xff, 30);
+    return failures ? 1 : 0;
+}
+
+/* A set-user-ID root program a user started, which takes root's identity and execs, as doas
+ * does. */
+static int leveldoas_role(void) {
+    char *argv[] = {"procs-child", "leveltop", NULL};
+    char *envp[] = {NULL};
+    expect("the identity of root", setuid(0), 0);
+    execve("/bin/procs-child", argv, envp);
+    return 100;
+}
+
+static void *level_idle(void *arg) { return arg; }
+
+/* A program of root under SCHED_FIFO gives up root and forks: the child has no real-time
+ * policy, and its threads and its exec work. */
+static int levelfork_role(void) {
+    struct sched_param param = {.sched_priority = 5};
+    expect("SCHED_FIFO of root", pthread_setschedparam(pthread_self(), SCHED_FIFO, &param), 0);
+    expect("the end of root", setuid(1000), 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int policy = -1;
+        expect("the policy", pthread_getschedparam(pthread_self(), &policy, &param), 0);
+        expect("it is SCHED_OTHER", policy, SCHED_OTHER);
+        expect("its priority", param.sched_priority, 0);
+        expect("SCHED_OTHER again", pthread_setschedparam(pthread_self(), SCHED_OTHER, &param), 0);
+        pthread_t thread;
+        int made = pthread_create(&thread, NULL, level_idle, NULL);
+        expect("a thread", made, 0);
+        if (made == 0) expect("its end", pthread_join(thread, NULL), 0);
+        char *argv[] = {"procs-child", "levelask", NULL};
+        char *envp[] = {NULL};
+        if (!failures) execve("/bin/procs-child", argv, envp);
+        _exit(101);
+    }
+    expect("the child of a program that gave up root", pid > 0, 1);
+    if (pid > 0) reap("the child of a program that gave up root", pid, 64, 0);
     return failures ? 1 : 0;
 }
 
@@ -4308,6 +4360,28 @@ static int levelcall_role(void) {
     posix_spawnattr_setschedparam(&attr, &param);
     level_child("a child of root below its top", "/bin/procs-child", "levelask", &attr, LOW_LEVELS);
     posix_spawnattr_destroy(&attr);
+
+    char *doas[] = {"procs-child", "leveldoas", NULL};
+    for (int spawned = 0; spawned < 2; spawned++) {
+        const char *what = spawned ? "a program like doas that user 1000 spawns"
+                                   : "a program like doas that user 1000 execs";
+        pid = fork();
+        if (pid == 0) {
+            if (setuid(1000) != 0) _exit(100);
+            if (spawned) {
+                pid_t set_pid = -1;
+                expect(what, spawn_file(&set_pid, "/bin/procs-setid", doas, envp, NULL), 0);
+                if (set_pid > 0) reap(what, set_pid, 0, 0);
+            } else {
+                execve("/bin/procs-setid", doas, envp);
+                _exit(101);
+            }
+            _exit(failures ? 1 : 0);
+        }
+        expect(what, pid > 0, 1);
+        if (pid > 0) reap(what, pid, 0, 0);
+    }
+    run_role("/bin/procs-child", "levelfork", NULL);
     return failures ? 1 : 0;
 }
 
@@ -4931,6 +5005,9 @@ static int role(const char *name) {
     if (strcmp(name, "levelspin") == 0) return levelspin_role();
     if (strcmp(name, "levelfifo") == 0) return levelfifo_role();
     if (strcmp(name, "levelset") == 0) return levelset_role();
+    if (strcmp(name, "leveltop") == 0) return leveltop_role();
+    if (strcmp(name, "leveldoas") == 0) return leveldoas_role();
+    if (strcmp(name, "levelfork") == 0) return levelfork_role();
     if (strcmp(name, "levellocks") == 0) return level_locks_role();
     if (strcmp(name, "levelcost") == 0) return level_cost_role();
     if (strcmp(name, "levelwaits") == 0) return level_waits_role();
