@@ -3126,6 +3126,42 @@ static void mmap_after_join(void) {
     printf("relibc-threads: mmap takes the frames of joined threads' stacks at the limit ok\n");
 }
 
+/* As `mappings_that_fit`, for allocations of 1 MiB. */
+static int allocations_that_fit(void) {
+    void *made[64];
+    int count = 0;
+    while (count < 64) {
+        errno = 0;
+        void *one = malloc(1u << 20);
+        if (one == NULL) break;
+        made[count++] = one;
+    }
+    CHECK(count < 64 && errno == ENOMEM);
+    for (int i = 0; i < count; i++) free(made[i]);
+    return count;
+}
+
+/* The same through malloc, which takes the memory of joined threads' stacks back once it left the
+ * allocator's critical section (#1951). */
+static void malloc_after_join(void) {
+    sleep_ms(100);
+    pthread_t earlier;
+    CHECK(pthread_create(&earlier, &small, returns_at_once, NULL) == 0 && pthread_join(earlier, NULL) == 0);
+    sleep_ms(100);
+    int before = allocations_that_fit();
+    pthread_attr_t attr;
+    CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 4u << 20) == 0);
+    pthread_t threads[2];
+    for (int i = 0; i < 2; i++) CHECK(pthread_create(&threads[i], &attr, touches_its_stack, NULL) == 0);
+    for (int i = 0; i < 2; i++) CHECK(pthread_join(threads[i], NULL) == 0);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    sleep_ms(100);
+    int after = allocations_that_fit();
+    if (after + 1 < before) printf("relibc-threads: %d allocations of 1 MiB fit before two joined threads, %d after\n", before, after);
+    CHECK(after + 1 >= before);
+    printf("relibc-threads: malloc takes the frames of joined threads' stacks at the limit ok\n");
+}
+
 int main(void) {
     /* Before the first thread, which inherits the mask. */
     sigset_t queued;
@@ -3177,6 +3213,7 @@ int main(void) {
     lazy_stacks();
     lock_after_join();
     mmap_after_join();
+    malloc_after_join();
     stage = 8;
     leave_sigwait();
     stage = 9;

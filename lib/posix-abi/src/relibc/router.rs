@@ -154,6 +154,8 @@ fn first_real_time_cpu() -> Option<u8> {
 /// leaves the routing where it is; the next thread or change of policy tries
 /// again.
 pub(crate) fn ensure_router() {
+    // The routing thread is made with pthread_create, which allocates.
+    debug_assert!(!posix_sync::critical(), "a thread is made inside a section");
     if cfg!(feature = "break-router-main-only")
         || THREAD.load(Ordering::Acquire) != 0
         || MAKING.load(Ordering::Acquire) != 0

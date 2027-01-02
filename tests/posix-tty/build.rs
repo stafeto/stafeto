@@ -17,6 +17,7 @@ fn main() {
     println!("cargo:rerun-if-changed=tty.c");
     println!("cargo:rerun-if-changed=quiet.c");
     println!("cargo:rerun-if-changed=clones.c");
+    println!("cargo:rerun-if-changed=jump.c");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_C_TOOL_DIR");
     let manifest =
