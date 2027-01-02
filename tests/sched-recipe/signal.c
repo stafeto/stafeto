@@ -2330,6 +2330,124 @@ static void past_dup_exit_body(void) {
     _exit(24);
 }
 
+static sigjmp_buf past_jump;
+
+static void past_jump_out(int signal) {
+    (void)signal;
+    siglongjmp(past_jump, 1);
+}
+
+#define PAST_JUMPS 20
+
+/* A handler leaves a waiting open of a FIFO by siglongjmp, more often than there are places of
+ * jobs: each later open works, and the number that the open held is free at once. */
+static void past_jump_open_body(void) {
+    past_make_fifo();
+    past_find_number();
+    for (volatile int i = 0; i < PAST_JUMPS; i++) {
+        if (sigsetjmp(past_jump, 1) == 0) {
+            past_alarm_in(past_jump_out);
+            int fd = open(PAST_FIFO, O_RDONLY);
+            printf("signal: past-jump-open: jump %d: open gave %d, errno %d\n", i, fd, errno);
+            fflush(stdout);
+            _exit(29);
+        }
+        int file = open("/tmp/past-number", O_WRONLY);
+        int copy = file >= 0 ? dup2(file, past_number + 1) : -1;
+        if (file != past_number || copy != past_number + 1) {
+            printf("signal: past-jump-open: jump %d: the next open took %d, not %d (errno %d)\n", i,
+                   file, past_number, errno);
+            fflush(stdout);
+            _exit(30);
+        }
+        CHECK(close(file) == 0 && close(copy) == 0);
+    }
+    int writer = open(PAST_FIFO, O_WRONLY | O_NONBLOCK);
+    if (writer >= 0 || errno != ENXIO) {
+        printf("signal: past-jump-open: a reader stayed (fd %d, errno %d)\n", writer, errno);
+        fflush(stdout);
+        _exit(27);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+/* Right after the jump, with no open in between: close of the number answers EBADF, and dup2 onto
+ * it works, as the first call on the number or after that close. */
+static void past_jump_number_body(void) {
+    past_make_fifo();
+    past_find_number();
+    int source = fcntl(1, F_DUPFD, past_number + 2);
+    CHECK(source > past_number);
+    for (volatile int i = 0; i < PAST_JUMPS; i++) {
+        if (sigsetjmp(past_jump, 1) == 0) {
+            past_alarm_in(past_jump_out);
+            int fd = open(PAST_FIFO, O_RDONLY);
+            printf("signal: past-jump-number: jump %d: open gave %d, errno %d\n", i, fd, errno);
+            fflush(stdout);
+            _exit(29);
+        }
+        if (i % 2 == 0) {
+            int closed = close(past_number);
+            if (closed != -1 || errno != EBADF) {
+                printf("signal: past-jump-number: jump %d: close gave %d, errno %d\n", i, closed,
+                       errno);
+                fflush(stdout);
+                _exit(30);
+            }
+        }
+        int copy = dup2(source, past_number);
+        if (copy != past_number) {
+            printf("signal: past-jump-number: jump %d: dup2 gave %d, errno %d\n", i, copy, errno);
+            fflush(stdout);
+            _exit(30);
+        }
+        CHECK(close(copy) == 0);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static void *past_jumps_and_ends(void *arg) {
+    sigset_t alarm_set;
+    CHECK(sigemptyset(&alarm_set) == 0 && sigaddset(&alarm_set, SIGALRM) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &alarm_set, NULL) == 0);
+    if (sigsetjmp(past_jump, 1) == 0) {
+        past_alarm_in(past_jump_out);
+        open(PAST_FIFO, O_RDONLY);
+        _exit(29);
+    }
+    return arg;
+}
+
+/* A thread jumps out of a waiting open of a FIFO and ends with no other call on a file: its end
+ * pays the reader, and a writer of another process, which asks while this process lives, meets
+ * none. */
+static void past_jump_end_body(void) {
+    past_make_fifo();
+    pid_t writer = fork();
+    CHECK(writer >= 0);
+    if (!writer) {
+        sleep_ms(500);
+        int fd = open(PAST_FIFO, O_WRONLY | O_NONBLOCK);
+        _exit(fd < 0 && errno == ENXIO ? 0 : 1);
+    }
+    sigset_t alarm_set;
+    CHECK(sigemptyset(&alarm_set) == 0 && sigaddset(&alarm_set, SIGALRM) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &alarm_set, NULL) == 0);
+    pthread_t opener = past_thread(past_jumps_and_ends, NULL, 0);
+    CHECK(pthread_join(opener, NULL) == 0);
+    int status = 0;
+    CHECK(waitpid(writer, &status, 0) == writer);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        printf("signal: past-jump-end: a writer paired with an ended reader (status %d)\n", status);
+        fflush(stdout);
+        _exit(27);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
 static int run(const char *row) {
     if (strcmp(row, "held-fork") == 0) return held_fork_row(row, SIGRTMIN, 0);
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
@@ -2398,6 +2516,10 @@ static int run(const char *row) {
     if (strcmp(row, "past-dead-reader") == 0) return past_ends(past_dead_reader_body);
     if (strcmp(row, "past-dup-handler") == 0) return past_ends(past_dup_handler_body);
     if (strcmp(row, "past-dup-exit") == 0) return past_ends(past_dup_exit_body);
+    if (strcmp(row, "past-jump-open") == 0) return past_ends_within(past_jump_open_body, 8000 * MS);
+    if (strcmp(row, "past-jump-number") == 0)
+        return past_ends_within(past_jump_number_body, 8000 * MS);
+    if (strcmp(row, "past-jump-end") == 0) return past_ends_within(past_jump_end_body, 8000 * MS);
     if (strcmp(row, "past-atexit-end") == 0) return past_ends(past_atexit_end_body);
     if (strcmp(row, "past-atexit-exit") == 0) return past_ends(past_atexit_exit_body);
     if (strcmp(row, "full") == 0) return full_row();
@@ -2429,6 +2551,9 @@ int signal_rows(int argc, char **argv) {
         "past-dead-reader",
         "past-dup-handler",
         "past-dup-exit",
+        "past-jump-open",
+        "past-jump-number",
+        "past-jump-end",
         "past-atexit-end",
         "past-atexit-exit",
         "handler-jump",
