@@ -1762,6 +1762,12 @@ static int rename_deep_and_short(void) {
     return 0;
 }
 
+#define SLASH_PROBE "posix-data"
+#include "slash.h"
+
+static int slash_on_data(void) { return slash_refusals("/data/w-slash"); }
+static int slash_on_the_ram_service(void) { return slash_refusals("/w-slash"); }
+
 static int write_run(void) {
     if (getuid() != 0) {
         printf("posix-data: the probe is not user 0\n");
@@ -1794,6 +1800,8 @@ static int write_run(void) {
     run_check("scm_rights passes a data descriptor", scm_rights_of_a_data_descriptor);
     run_check("access W_OK utimensat and O_EXCL", access_w_utimensat_and_o_excl);
     run_check("1,024 entries in a directory", directory_entries);
+    run_check("a refused slash changes nothing on /data", slash_on_data);
+    run_check("a refused slash changes nothing on the RAM service", slash_on_the_ram_service);
     if (failures != 0) {
         printf("posix-data: %d checks failed\n", failures);
         return 20;

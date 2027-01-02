@@ -1311,8 +1311,12 @@ fn open_description(
         });
     }
     let plan = pure::open_plan(flags, mode, umask)?;
-    // A name that ends in a slash is a directory: no file is made or opened for it.
-    if vol.trailing_slash && flags & O_CREAT != 0 {
+    // A name that ends in a slash is a directory's: no file is made, cut or opened for writing
+    // under it. The service gets the name without the slash and cuts what it finds, so nothing
+    // that could change a file is asked of it (stafeto#1964). `stat` answers ENOTDIR for a file
+    // and ENOENT for no name.
+    if vol.trailing_slash && (flags & (O_CREAT | O_TRUNC) != 0 || flags & O_ACCMODE != 0) {
+        stat(vol)?;
         return Err(EISDIR);
     }
     let (handle, directory) = open_raw(vol, plan.flags, plan.mode, entry, number)?;
