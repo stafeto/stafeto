@@ -8,7 +8,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(test)]
+// The series of writes under cuts of power needs the writing build.
+#[cfg(all(test, not(feature = "read-only")))]
 mod cut;
 
 use sd_window::Extent;
@@ -23,6 +24,13 @@ pub fn wanted(own: &[u8]) -> gpt::Guid {
     own.get(ADDRESS_BYTES..ADDRESS_BYTES + 16)
         .and_then(|b| b.try_into().ok())
         .unwrap_or(sd_window::TYPE_STAFETO)
+}
+
+/// Whether the service turns the slot's bus power on when it finds it off: the byte of the
+/// record's own bytes after the type of the partition. A machine whose firmware powers the slot
+/// says no, and so does a record that says nothing.
+pub fn power_when_off(own: &[u8]) -> bool {
+    own.get(ADDRESS_BYTES + 16) == Some(&1)
 }
 
 /// The requests of the protocol that wait for the driver: at most one in each cell and a flush.
@@ -100,8 +108,15 @@ pub fn send<P: Platform>(sd: &mut Sd<P>, window: &Extent, request: Pending) -> S
     let cell = request.place as u8;
     let taken = match request.kind {
         Kind::Read => window
-            .place_read(request.sector, request.count)
+            .place_read(
+                request.sector + u64::from(cfg!(feature = "break-sd-blk-read-shift")),
+                request.count,
+            )
             .is_some_and(|b| sd.read(cell, b).is_ok()),
+        // The reading build has no call that writes.
+        #[cfg(feature = "read-only")]
+        Kind::Write => false,
+        #[cfg(not(feature = "read-only"))]
         Kind::Write => {
             let shift = u64::from(cfg!(feature = "break-sd-blk-write-offset"));
             window
@@ -156,5 +171,10 @@ mod tests {
         own[16..].fill(7);
         assert_eq!(wanted(&own), [7; 16]);
         assert_eq!(wanted(&own[..16]), sd_window::TYPE_STAFETO);
+        assert!(!power_when_off(&own));
+        let mut own = [0u8; 33];
+        assert!(!power_when_off(&own));
+        own[32] = 1;
+        assert!(power_when_off(&own));
     }
 }

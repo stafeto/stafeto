@@ -205,6 +205,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/datakey/", DATA),
     ("services/nvme/", DATA),
     ("services/sd-blk/", DATA),
+    ("tests/sd-read/", DATA),
     ("services/virtio-blk/", DATA),
     ("services/mem-blk/", DATA),
     ("services/ramfs/", DATA),

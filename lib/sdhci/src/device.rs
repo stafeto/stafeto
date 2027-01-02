@@ -20,7 +20,9 @@ use crate::card::{self, Scr, Switch};
 use crate::regs::*;
 use core::fmt;
 use gpt::{DeviceError, SECTOR};
-use sd_window::{CardRead, ReadBlocks, WriteBlocks};
+#[cfg(not(feature = "read-only"))]
+use sd_window::WriteBlocks;
+use sd_window::{CardRead, ReadBlocks};
 
 /// What the controller and the owner give the driver.
 pub trait Platform {
@@ -67,6 +69,11 @@ pub const CELLS_BYTES: usize = CELL * CELLS;
 /// for what the card says about itself at `SCRATCH_AT`.
 pub const TABLE_BYTES: usize = 4096;
 pub const SCRATCH_AT: usize = 512;
+
+/// The commands of a build that only reads (the feature `read-only`): the start of the card,
+/// its registers and state, the reads and the stop. ACMD6, ACMD41 and ACMD51 share their
+/// numbers with CMD6, CMD41 and CMD51.
+const READING_COMMANDS: [u8; 15] = [0, 2, 3, 6, 7, 8, 9, 12, 13, 17, 18, 41, 48, 51, 55];
 
 /// The tries of one request.
 pub const TRIES: u8 = 3;
@@ -177,6 +184,9 @@ pub enum Failure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Read(u8),
+    /// Absent from a build with the feature `read-only`, as are the call that makes it and the
+    /// commands that carry it.
+    #[cfg(not(feature = "read-only"))]
     Write(u8),
     Flush,
     /// One block of the partition table (`CardRead`).
@@ -428,6 +438,8 @@ pub struct Sd<P: Platform> {
     lost: bool,
     crc_streak: u8,
     errors: u32,
+    /// The last word of the response registers after the last transfer of several blocks.
+    stop_word: Option<u32>,
 }
 
 impl<P: Platform> Sd<P> {
@@ -461,11 +473,19 @@ impl<P: Platform> Sd<P> {
             lost: false,
             crc_streak: 0,
             errors: 0,
+            stop_word: None,
         }
     }
 
     pub fn info(&self) -> Option<Info> {
         self.info
+    }
+
+    /// The last word of the response registers after the last transfer of several blocks: the
+    /// card's answer to the CMD12 the controller sent by itself, where the controller keeps it
+    /// (SD Host Controller 4.20, 2.2.7). A controller that does not keep it shows 0.
+    pub fn stop_response(&self) -> Option<u32> {
+        self.stop_word
     }
 
     pub fn failure(&self) -> Option<Failure> {
@@ -489,6 +509,7 @@ impl<P: Platform> Sd<P> {
     }
 
     /// Writes cell `cell` to the blocks, which only `sd-window` makes.
+    #[cfg(not(feature = "read-only"))]
     pub fn write(&mut self, cell: u8, blocks: WriteBlocks) -> Result<(), Reject> {
         self.check(cell, blocks.count())?;
         self.begin(Kind::Write(cell), blocks.block(), blocks.count())
@@ -1058,6 +1079,7 @@ impl<P: Platform> Sd<P> {
         let len = usize::from(r.count) * SECTOR;
         let (cell, read) = match r.kind {
             Kind::Read(cell) => (Some(cell), true),
+            #[cfg(not(feature = "read-only"))]
             Kind::Write(cell) => (Some(cell), false),
             Kind::Table => (None, true),
             Kind::Flush => {
@@ -1081,12 +1103,15 @@ impl<P: Platform> Sd<P> {
             }
             None => self.table.pa + SCRATCH_AT as u64,
         };
+        #[cfg(not(feature = "read-only"))]
         let index = match (read, r.count > 1) {
             (true, false) => 17,
             (true, true) => 18,
             (false, false) => 24,
             (false, true) => 25,
         };
+        #[cfg(feature = "read-only")]
+        let index = if r.count > 1 { 18 } else { 17 };
         let mut cmd = Cmd::new(index, r.block, Response::R1);
         cmd.data = Some(Data {
             pa,
@@ -1120,6 +1145,7 @@ impl<P: Platform> Sd<P> {
         if core::mem::take(&mut self.lost) {
             match r.kind {
                 Kind::Flush => outcome = Outcome::Io,
+                #[cfg(not(feature = "read-only"))]
                 Kind::Write(_) if outcome == Outcome::Ok => {}
                 _ => self.flush_owed = true,
             }
@@ -1230,6 +1256,7 @@ impl<P: Platform> Sd<P> {
         match (self.step, result) {
             (Step::Retune, Ok(_)) => self.attempt(),
             (Step::Transfer, Ok(_)) => match r.kind {
+                #[cfg(not(feature = "read-only"))]
                 Kind::Write(_) if !cfg!(feature = "break-write-unchecked") => {
                     r.program_deadline = now + PROGRAM_NS;
                     self.request = Some(r);
@@ -1363,6 +1390,14 @@ impl<P: Platform> Sd<P> {
 
     /// The registers of a command, the command last.
     fn issue(&mut self, cmd: &Cmd) {
+        // A build that only reads sends nothing outside the commands of the start and of a
+        // read, and no data towards the card: the last gate before the command register.
+        if cfg!(feature = "read-only")
+            && !cfg!(feature = "break-read-only-open")
+            && !(READING_COMMANDS.contains(&cmd.index) && cmd.data.is_none_or(|d| d.read))
+        {
+            return;
+        }
         // Status left over from before is not this command's.
         self.take_status();
         let mut mode = 0;
@@ -1555,6 +1590,7 @@ impl<P: Platform> Sd<P> {
                         && data.blocks > 1
                     {
                         let stop = response[3];
+                        self.stop_word = Some(stop);
                         self.observe(stop);
                         let mut errors = card::R1_ERRORS;
                         if data.read {
@@ -1654,3 +1690,7 @@ impl<P: Platform> CardRead for Sd<P> {
         }
     }
 }
+
+#[cfg(all(test, feature = "read-only"))]
+#[path = "read_only_tests.rs"]
+mod read_only_tests;

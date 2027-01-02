@@ -908,6 +908,7 @@ dependencies = [
  "proto-tty",
  "proto-wire",
  "rt",
+ "sd-window",
  "textscreen",
  "trace",
  "uart",
@@ -2434,6 +2435,17 @@ dependencies = [
  "sd-window",
  "sdhci",
  "virtio-blk",
+]
+
+[[package]]
+name = "sd-read"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-blk",
+ "proto-wire",
+ "rt",
+ "sha2",
 ]
 
 [[package]]
