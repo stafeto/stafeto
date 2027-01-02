@@ -279,6 +279,7 @@ pub const RELEASE_FILES: [&str; 7] = [
 /// Builds the image of the release and writes `RELEASE_FILES` into `dir`, which is made anew. The
 /// image takes no MAC address at its build. `release-build` and `pi5 --release-image` use it.
 pub fn release_boot_files(dir: &std::path::Path) -> Result<(), String> {
+    crate::release_programs_check(shell_net_programs())?;
     network_boot_files(dir, SHELL_NET_IMAGE, shell_net_programs(), CMDLINE)?;
     for (file, from) in [("README.md", None)]
         .into_iter()
