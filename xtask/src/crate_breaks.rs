@@ -91,6 +91,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a country was made up for an image that names none",
     ),
     (
+        "cyw/break-cyw-scan-form",
+        "up::tests::an_answered_read_of_the_form_of_the_scan_stops_before_up",
+        "the radio was started past an answered form",
+    ),
+    (
+        "cyw/break-cyw-scan-awake",
+        "talk::tests::a_passive_scan_keeps_the_networks_until_its_end",
+        "a scan with no word to stay passive",
+    ),
+    (
         "cyw/break-cyw-scan-left",
         "talk::tests::a_scan_with_no_end_is_told_to_end",
         "a scan with no end was left running",

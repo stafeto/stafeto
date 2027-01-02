@@ -97,7 +97,8 @@ impl Variable {
             Variable::Version => Some(128),
             Variable::Address => Some(6),
             Variable::Country => Some(12),
-            Variable::CountriesStatus | Variable::ScanVersion => Some(4),
+            Variable::CountriesStatus => Some(4),
+            Variable::ScanVersion => Some(6),
             _ => None,
         }
     }
@@ -128,6 +129,8 @@ impl Variable {
 pub enum Request<'a> {
     Up,
     Down,
+    /// Scans from here on are passive: the radio asks nothing of the air.
+    PassiveOnly,
     Get(Variable),
     Set(Variable, &'a [u8]),
     /// A piece of the table of countries, at most [`PIECE`] bytes, in the order of the file.
@@ -174,6 +177,10 @@ impl Request<'_> {
             // The codes of "up" and "down", each with a word the firmware does not read.
             Request::Up => (built.code, built.len) = (2, 4),
             Request::Down => (built.code, built.len) = (3, 4),
+            Request::PassiveOnly => {
+                (built.code, built.len) = (49, 4);
+                built.buffer[0] = 1;
+            }
             Request::Get(variable) => {
                 let answer = variable.answer()?;
                 (built.code, built.set, built.answer) = (GET_VARIABLE, false, answer);

@@ -349,7 +349,9 @@ fn a_passive_scan_keeps_the_networks_until_its_end() {
         ..Model::default()
     };
     assert_eq!(scanned(&mut model), (Ok(Ok(Ended::Done)), 3));
-    assert_eq!(model.sent.len(), 1, "the start alone");
+    assert_eq!(model.sent.len(), 2, "a scan with no word to stay passive");
+    let first = &model.sent[0][sdpcm::HEADER..];
+    assert_eq!((le32(first, 0), le32(first, command::HEADER)), (49, 1));
 }
 
 #[test]
@@ -360,8 +362,8 @@ fn a_scan_with_no_end_is_told_to_end() {
         ..Model::default()
     };
     assert_eq!(scanned(&mut model), (Ok(Ok(Ended::Late)), 2));
-    assert_eq!(model.sent.len(), 2, "a scan with no end was left running");
-    let stop = &model.sent[1][sdpcm::HEADER + command::HEADER..];
+    assert_eq!(model.sent.len(), 3, "a scan with no end was left running");
+    let stop = &model.sent[2][sdpcm::HEADER + command::HEADER..];
     assert!(stop.starts_with(b"escan\0"));
     assert!(model.now >= scan::DEADLINE_NS);
 }

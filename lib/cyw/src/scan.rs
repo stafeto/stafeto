@@ -176,6 +176,8 @@ pub struct Scan {
     count: usize,
     sync: u16,
     state: State,
+    /// The results of the scan that were not kept.
+    dropped: u32,
     wanted: [u8; NAME],
     wanted_len: Option<usize>,
 }
@@ -193,6 +195,7 @@ impl Scan {
             count: 0,
             sync: 0,
             state: State::Idle,
+            dropped: 0,
             wanted: [0; NAME],
             wanted_len: None,
         }
@@ -214,6 +217,7 @@ impl Scan {
             None => None,
         };
         self.count = 0;
+        self.dropped = 0;
         self.sync = self.sync.wrapping_add(1);
         self.state = State::Running(now.saturating_add(DEADLINE_NS));
         Some(self.sync)
@@ -221,6 +225,12 @@ impl Scan {
 
     pub fn networks(&self) -> &[Network] {
         &self.list[..self.count]
+    }
+
+    /// How many results of the scan were not kept: wrong ones, ones of another scan, and ones
+    /// too weak for a full list.
+    pub fn dropped(&self) -> u32 {
+        self.dropped
     }
 
     /// The channels the kept networks are on, each once, as the firmware numbers them (the
@@ -268,6 +278,14 @@ impl Scan {
     }
 
     pub fn event(&mut self, event: &Event<'_>, now: u64) -> Progress {
+        let progress = self.taken(event, now);
+        if progress == Progress::Dropped {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        progress
+    }
+
+    fn taken(&mut self, event: &Event<'_>, now: u64) -> Progress {
         if event.code != SCAN_RESULT {
             return Progress::Other;
         }
@@ -419,6 +437,12 @@ pub(crate) mod tests {
             assert_eq!(give(&mut scan, 8, &good[..end], 1), Progress::Dropped);
         }
         assert!(scan.networks().is_empty());
+        // One cut element, one of another scan, five wrong bytes and every shorter length.
+        assert_eq!(scan.dropped(), 7 + good.len() as u32);
+        assert!(scan.start(None, 2 * DEADLINE_NS).is_none());
+        scan.abort(2);
+        assert!(scan.start(None, 2 * DEADLINE_NS).is_some());
+        assert_eq!(scan.dropped(), 0);
     }
 
     #[test]

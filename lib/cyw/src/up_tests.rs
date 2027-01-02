@@ -16,7 +16,8 @@ struct Model {
     /// The country that is read back whatever was set.
     keeps: Option<[u8; 12]>,
     refuse: Option<&'static str>,
-    scan_version: Option<u32>,
+    /// The six bytes the read of the form of the scan is answered with; refused without.
+    scan_version: Option<[u8; 6]>,
 }
 
 impl Commands for Model {
@@ -30,6 +31,7 @@ impl Commands for Model {
         let name = match request {
             Request::Up => "up",
             Request::Down => "down",
+            Request::PassiveOnly => "passive",
             Request::Get(v) => v.name(),
             Request::Set(v, _) => v.name(),
             Request::Countries { .. } => "clmload",
@@ -49,7 +51,7 @@ impl Commands for Model {
             Request::Get(Variable::CountriesStatus) => give(&self.table_status.to_le_bytes()),
             Request::Get(Variable::Country) => give(&self.keeps.or(self.country).unwrap()),
             Request::Get(Variable::ScanVersion) => match self.scan_version {
-                Some(version) => give(&version.to_le_bytes()),
+                Some(version) => give(&version),
                 None => Ok(Err(-23)),
             },
             Request::Set(Variable::Country, value) => {
@@ -108,21 +110,36 @@ fn the_radio_starts_after_the_table_the_country_and_its_read_back() {
         ]
     );
     assert!(found.version.starts_with(b"made up 1.0\0"));
-    assert!(!found.scan_v2);
-    let mut model = Model {
-        scan_version: Some(2),
-        ..Model::default()
-    };
-    assert!(
-        up(&mut model, &table(), DE)
-            .unwrap_or_else(|_| panic!("up"))
-            .scan_v2
-    );
+    let read = found.country.map(|read| format!("{read}"));
+    assert_eq!(read.as_deref(), Some("beacon DE, table DE, revision -1"));
+}
+
+#[test]
+fn an_answered_read_of_the_form_of_the_scan_stops_before_up() {
+    // A structure with the major version 2, one with 1, and one number alone.
+    for (answer, form) in [
+        ([1, 0, 6, 0, 2, 0], 2),
+        ([1, 0, 6, 0, 1, 0], 1),
+        ([2, 0, 0, 0, 0, 0], 2),
+    ] {
+        let mut model = Model {
+            scan_version: Some(answer),
+            ..Model::default()
+        };
+        let found = up(&mut model, &table(), DE).map(|_| ());
+        assert!(!model.up, "the radio was started past an answered form");
+        assert_eq!(found, Err(Failure::ScanForm(form)));
+    }
 }
 
 #[test]
 fn a_failure_on_the_way_sends_no_up() {
     let other = [b'U', b'S', 0, 0, 0, 0, 0, 0, b'U', b'S', 0, 0];
+    let read = ReadBack {
+        beacon: *b"US",
+        table: *b"US",
+        revision: 0,
+    };
     let rows: [(Model, Failure<()>); 6] = [
         (
             Model {
@@ -136,7 +153,7 @@ fn a_failure_on_the_way_sends_no_up() {
                 keeps: Some(other),
                 ..Model::default()
             },
-            Failure::OtherCountry,
+            Failure::OtherCountry(read),
         ),
         (
             Model {

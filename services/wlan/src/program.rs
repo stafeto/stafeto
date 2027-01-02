@@ -265,21 +265,36 @@ fn listen(talk: &mut Talk<'_, Chip<'_, '_>>, country: Country, countries: &[u8])
     let up = match up::up(talk, countries, country) {
         Ok(up) => up,
         Err(failure) => {
+            match failure {
+                up::Failure::OtherCountry(read) => {
+                    rt::println!("wlan: the country read back: {read}");
+                }
+                up::Failure::ScanForm(version) => {
+                    rt::println!("wlan: scan_ver is answered with the form {version}");
+                }
+                _ => {}
+            }
             rt::println!("wlan: the radio is not started: {failure:?}");
             return false;
         }
     };
     say_version(talk::version_word(&up.version));
+    if let Some(read) = up.country {
+        rt::println!("wlan: the country read back: {read}");
+    }
+    rt::println!("wlan: the form of the scan is the first: the read of scan_ver is refused");
     rt::println!("wlan: the radio is up in the country that is read back");
     let scan = &raw mut SCAN;
     // SAFETY: the program has one thread and comes here once.
     let scan = unsafe { &mut *scan };
-    let heard = match talk.passive_scan(scan, up.scan_v2) {
+    let heard = match talk.passive_scan(scan, false) {
         Ok(Ok(ended)) => {
             let (count, channels) = (scan.networks().len(), scan.channels());
+            let dropped = scan.dropped();
             rt::println!(
                 "wlan: the passive scan: {ended:?}, {count} networks heard on the channels {channels}"
             );
+            rt::println!("wlan: {dropped} results of the scan were dropped");
             ended == talk::Ended::Done
         }
         Ok(Err(status)) => {
@@ -291,10 +306,21 @@ fn listen(talk: &mut Talk<'_, Chip<'_, '_>>, country: Country, countries: &[u8])
             false
         }
     };
+    // What the radio heard must not have moved the firmware to another country.
+    let stayed = match up::country_read(talk, country) {
+        Ok(read) => {
+            rt::println!("wlan: the country after the scan: {read}");
+            true
+        }
+        Err(failure) => {
+            rt::println!("wlan: the country after the scan: {failure:?}");
+            false
+        }
+    };
     let down = matches!(talk.command(Request::Down, &mut []), Ok(Ok(_)));
     let now = if down { "is" } else { "is not said to be" };
     rt::println!("wlan: the radio {now} down");
-    heard && down
+    heard && stayed && down
 }
 
 /// Asks for the line of this half. The answer comes once the half is ready. The session is

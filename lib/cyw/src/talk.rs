@@ -353,6 +353,11 @@ impl<'a, T: Frames> Talk<'a, T> {
             Progress::Ended(status) => ended = Some(Ended::Early(status)),
             _ => {}
         };
+        if !cfg!(feature = "break-cyw-scan-awake")
+            && let Err(status) = self.command(Request::PassiveOnly, &mut [])?
+        {
+            return Ok(Err(status));
+        }
         let start = Request::Scan {
             v2,
             abort: false,

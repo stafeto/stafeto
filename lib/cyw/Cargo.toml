@@ -44,6 +44,10 @@ break-cyw-slot-unchecked = []
 break-cyw-forecast-only = []
 # The radio is started with no country set.
 break-no-country = []
+# An answered read of the form of the scan does not stop the way up.
+break-cyw-scan-form = []
+# A scan starts with the firmware not told to stay passive.
+break-cyw-scan-awake = []
 # The fast clock is forced after function 2 is enabled.
 break-cyw-force-ht-late = []
 # A frame of the firmware is read only when the chip says that one waits.

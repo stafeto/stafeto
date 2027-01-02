@@ -7,7 +7,7 @@
 //! take. The order and the layouts are facts of the sources named in `NOTICE`.
 
 use crate::command::{PIECE, Request, Variable};
-use crate::{event, le32};
+use crate::{event, le16, le32};
 
 /// The bytes of the version of the firmware that are kept.
 const VERSION: usize = 128;
@@ -29,6 +29,46 @@ impl Country {
     fn value(self) -> [u8; 12] {
         let [a, b] = self.0;
         [a, b, 0, 0, 0xff, 0xff, 0xff, 0xff, a, b, 0, 0]
+    }
+}
+
+/// What the firmware reads back as its country: the code in the beacon, the code of the table
+/// and its revision. The bytes are the firmware's, so only printable ones are told.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReadBack {
+    pub beacon: [u8; 2],
+    pub table: [u8; 2],
+    pub revision: i32,
+}
+
+impl ReadBack {
+    fn parse(value: &[u8; 12]) -> ReadBack {
+        ReadBack {
+            beacon: [value[0], value[1]],
+            table: [value[8], value[9]],
+            revision: le32(value, 4) as i32,
+        }
+    }
+
+    fn is(&self, country: Country) -> bool {
+        self.beacon == country.0 && self.table == country.0
+    }
+}
+
+impl core::fmt::Display for ReadBack {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let shown =
+            |code: [u8; 2]| code.map(|b| char::from(if b.is_ascii_graphic() { b } else { b'?' }));
+        let [a, b] = shown(self.beacon);
+        let [c, d] = shown(self.table);
+        let revision = self.revision;
+        write!(f, "beacon {a}{b}, table {c}{d}, revision {revision}")
+    }
+}
+
+impl core::fmt::Debug for ReadBack {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(self, f)
     }
 }
 
@@ -67,15 +107,18 @@ pub enum Failure<E> {
     /// The load of the table ended with this nonzero status.
     Table(u32),
     /// The firmware reads back another country than was set.
-    OtherCountry,
+    OtherCountry(ReadBack),
+    /// The firmware answers the read of the form of a scan's request with this version. Only
+    /// the first form is sent by this driver, which a firmware tells by refusing the read.
+    ScanForm(u16),
 }
 
 /// What the start of the radio found.
 pub struct Up {
     /// The version of the firmware as it tells it, text with zeros after it.
     pub version: [u8; VERSION],
-    /// The second form of the request of a scan.
-    pub scan_v2: bool,
+    /// The country as the firmware read it back.
+    pub country: Option<ReadBack>,
 }
 
 fn ask<C: Commands>(
@@ -88,6 +131,33 @@ fn ask<C: Commands>(
         .command(request, answer)
         .map_err(Failure::Link)?
         .map_err(|status| Failure::Refused(step, status))
+}
+
+/// Reads the country and holds it against `country`: the codes in the beacon and of the table.
+pub fn country_read<C: Commands>(
+    commands: &mut C,
+    country: Country,
+) -> Result<ReadBack, Failure<C::Error>> {
+    let mut value = [0; 12];
+    let len = ask(
+        commands,
+        Step::CountryRead,
+        Request::Get(Variable::Country),
+        &mut value,
+    )?;
+    let read = ReadBack::parse(&value);
+    if len < 12 || !read.is(country) {
+        return Err(Failure::OtherCountry(read));
+    }
+    Ok(read)
+}
+
+/// The version of the scan's request that the answer to the read of `scan_ver` tells: the third
+/// word of its six bytes (a version and a length stand before it), or the first where the third
+/// is zero, as a firmware that answers with one number.
+fn scan_form(answer: &[u8; 6]) -> u16 {
+    let major = le16(answer, 4);
+    if major != 0 { major } else { le16(answer, 0) }
 }
 
 /// Brings the radio up in `country` with the table `countries`. The radio is on after `Ok`
@@ -133,6 +203,7 @@ pub fn up<C: Commands>(
     if le32(&status, 0) != 0 {
         return Err(Failure::Table(le32(&status, 0)));
     }
+    let mut read = None;
     if !cfg!(feature = "break-no-country") {
         let value = country.value();
         ask(
@@ -141,25 +212,23 @@ pub fn up<C: Commands>(
             Request::Set(Variable::Country, &value),
             &mut [],
         )?;
-        let mut read = [0; 12];
-        let len = ask(
-            commands,
-            Step::CountryRead,
-            Request::Get(Variable::Country),
-            &mut read,
-        )?;
-        // The first code is the one in the beacon, the last the one of the table.
-        if len < 12 || read[..2] != country.0 || read[8..10] != country.0 {
-            return Err(Failure::OtherCountry);
-        }
+        read = Some(country_read(commands, country)?);
     }
-    let mut form = [0; 4];
-    let scan_v2 = commands
+    // A firmware that knows one form only refuses this read. Any answer names a form this
+    // driver has not been seen to need, and the radio stays off until it is looked at.
+    let mut form = [0; 6];
+    let answered = commands
         .command(Request::Get(Variable::ScanVersion), &mut form)
         .map_err(Failure::Link)?
-        .is_ok_and(|_| le32(&form, 0) != 0);
+        .is_ok();
+    if answered && !cfg!(feature = "break-cyw-scan-form") {
+        return Err(Failure::ScanForm(scan_form(&form)));
+    }
     ask(commands, Step::Up, Request::Up, &mut [])?;
-    Ok(Up { version, scan_v2 })
+    Ok(Up {
+        version,
+        country: read,
+    })
 }
 
 #[cfg(test)]
