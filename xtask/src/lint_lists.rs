@@ -605,6 +605,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-sigwait-first",
     "posix-abi/break-router-default",
     "posix-abi/router-claim-hook",
+    "posix-abi/break-kept-return-waits",
+    "posix-abi/break-kept-mark-stays",
     "posix-abi/break-router-handlers-open",
     "posix-abi/break-router-cpu",
     "posix-process-service/break-return-standard-only",

@@ -144,8 +144,10 @@ pub(crate) fn publish_initial() {
 static INFO_LOCK: LayerLock = LayerLock::raising();
 /// The top bit of the PID in `Taken::from`: the signal carries a value.
 const VALUED: u32 = 1 << 31;
-/// In `from`, with `VALUED`: the notice of an aio request. No process has this PID.
-const ASYNCIO_SENDER: u32 = VALUED - 1;
+/// In `from`, with `VALUED`: the notice of an aio request, which is the process's own. The PID
+/// in this room is init's (`proto_process::INIT_PID`), which has no record and sends no
+/// sigqueue.
+const ASYNCIO_SENDER: u32 = proto_process::INIT_PID;
 struct Taken {
     /// The code and the status; for a signal that carries a value
     /// (sigqueue, a timer: `VALUED` in `from`) the bytes of sigval.
@@ -166,6 +168,11 @@ const _: () = assert!(core::mem::size_of_val(&TAKEN) == 66_560);
 static CLAIMING: [AtomicU32; crate::relibc::PLACES + 1] =
     [const { AtomicU32::new(0) }; crate::relibc::PLACES + 1];
 const CLAIM_WAITING: u32 = 1 << 31;
+/// The signals of each thread place that a return found no place for in the service: the thread
+/// keeps them, and a later call asks once. The claim of the occurrence takes the mark off.
+static KEPT: [AtomicU64; crate::relibc::PLACES + 1] =
+    [const { AtomicU64::new(0) }; crate::relibc::PLACES + 1];
+
 /// The signals of each thread place whose pending occurrence `pthread_kill`
 /// sent (bit n - 1 for signal n): they say SI_TKILL, the others of the
 /// thread (`raise`, `abort`) SI_USER (XSH 2.4.3 lets `raise` use it).
@@ -321,6 +328,7 @@ pub(crate) fn reset_taken_before_live(id: u64) {
     clear_taken(&TAKEN[id as usize]);
     CLAIMING[id as usize].store(0, Ordering::Relaxed);
     TKILLED[id as usize].store(0, Ordering::Relaxed);
+    KEPT[id as usize].store(0, Ordering::Relaxed);
     if CALL_NOTES[id as usize].swap(0, Ordering::Relaxed) != 0 {
         CALL_NOTES_OUT.fetch_sub(1, Ordering::Relaxed);
     }
@@ -532,6 +540,11 @@ fn page_info(signal: i32) -> Option<(u64, SigInfo)> {
 
 /// Keep the claimed sender before publishing its thread bit, under INFO_LOCK.
 fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
+    // A mark of a kept signal is of one assignment: a new one starts without it.
+    if !cfg!(feature = "break-kept-mark-stays") {
+        let bit = 1u64 << (signal - 1);
+        KEPT[block.thread_id as usize].fetch_and(!bit, Ordering::SeqCst);
+    }
     let slot = &taken_row(block)[signal as usize - 1];
     // A signal with a value has no status of its own: the word holds the value, and
     // the top bit of the PID (PIDs stay below 2^31) says so. A timer has no
@@ -773,7 +786,7 @@ fn claim_thread_snapshot(block: &Block, signal: i32) -> Option<(u64, Option<SigI
 static RETURNING: AtomicU64 = AtomicU64::new(0);
 
 /// Return held process signals and route again, preserving ownership on failure.
-fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
+fn give_back(block: &Block, bits: u64, ends: bool) -> Result<(), i32> {
     use proto_process::job::{class, live};
     let p = crate::process::page();
     let origins = proto_process::job::bits(
@@ -810,11 +823,14 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
     // waits for the end of the deferral.
     let was_masked = guard.as_ref().map(|_| rt::upcall::mask().unwrap_or(true));
     // The service's limits are waited for once in a call, however many signals it returns.
-    let mut until = None;
+    let mut patience = posix_signals::Patience::new(RETURN_WAIT_NS);
+    let marks = &KEPT[block.thread_id as usize];
     while back != 0 {
         let bit = back.isolate_lowest_one();
         back &= !bit;
         let signal = bit.trailing_zeros() as i32 + 1;
+        let kept =
+            marks.load(Ordering::SeqCst) & bit != 0 && !cfg!(feature = "break-kept-return-waits");
         let Some((ticket, Some(info))) = claim_thread_info(block, signal) else {
             continue;
         };
@@ -824,27 +840,33 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
                 // The service refuses the request itself: asking again changes nothing.
                 EINVAL => panic!("the return of signal {signal} was refused"),
                 // A limit of the moment (the receiver's 32 places, or the pool): it is asked
-                // again for RETURN_WAIT_NS, then the occurrence goes.
-                EAGAIN => {
-                    let now = crate::threads::sleep::now_ns();
-                    if now < *until.get_or_insert(now.saturating_add(RETURN_WAIT_NS)) {
-                        back_off(&mut pause);
-                        continue;
-                    }
-                    rt::println!("posix-abi: no place to return signal {signal}, it is kept");
+                // again for RETURN_WAIT_NS, once for a signal that was kept before. At the
+                // thread's end the try is the last one and waits in both cases.
+                EAGAIN if (!kept || ends) && patience.lasts(crate::threads::sleep::now_ns()) => {
+                    back_off(&mut pause);
+                    continue;
                 }
                 // ESRCH (the service has no page for the process) and EIO (the send to the
                 // service failed) answer the same to the next try, so there is none.
                 _ => {}
             }
             // The thread keeps the assignment where its place is empty still, and a later
-            // return may pass; it goes with the thread at its end, or with an exec.
-            if let Some(_assignment) = AssignmentClaim::try_new(block, bit) {
+            // return may pass; it goes with an exec. At the thread's end there is nobody to
+            // keep it.
+            if !ends && let Some(_assignment) = AssignmentClaim::try_new(block, bit) {
                 let _guard = INFO_LOCK.lock();
                 if thread_pending(block) & bit == 0 {
                     keep_taken(block, signal, &info);
                     if assign(block, signal, ticket, true) {
                         failure = Some(error);
+                        if error == EAGAIN {
+                            marks.fetch_or(bit, Ordering::SeqCst);
+                            if !kept {
+                                rt::println!(
+                                    "posix-abi: no place to return signal {signal}, it is kept"
+                                );
+                            }
+                        }
                     }
                     break;
                 }
@@ -879,9 +901,9 @@ fn back_off(pause: &mut i64) {
 }
 
 /// A thread that parks or ends returns what it holds. `give_back` has waited for what can
-/// change, and an error it gives is one that does not (ESRCH, EIO): the thread goes on.
-fn return_before_leaving(block: &Block, bits: u64) {
-    let _ = give_back(block, bits);
+/// change: the thread goes on whatever it answers.
+fn return_before_leaving(block: &Block, bits: u64, ends: bool) {
+    let _ = give_back(block, bits, ends);
 }
 
 /// Takes the signals that wait on the process's page to threads (spec 2,
@@ -1327,7 +1349,7 @@ pub fn take_waiting() {
 /// The calling thread leaves: the process signals it holds go back to the
 /// page for the other threads.
 pub fn leaving() {
-    return_before_leaving(own(), u64::MAX);
+    return_before_leaving(own(), u64::MAX, true);
 }
 
 /// The action of valid `signal` without the lock: a copy that no writer
@@ -1441,7 +1463,7 @@ pub(crate) fn swap_mask(mask: SigSet) -> SigSet {
     let before = block
         .mask
         .swap(mask & !posix_signals::UNBLOCKABLE, Ordering::SeqCst);
-    let _ = give_back(block, mask);
+    let _ = give_back(block, mask, false);
     route();
     before
 }
@@ -1862,7 +1884,7 @@ static CARRIED: AtomicU64 = AtomicU64::new(0);
 /// own: they wait for the new image with their information. Only the signals sent to the thread
 /// are carried as bits.
 pub(crate) fn prepare_exec_signals() -> Result<(), i32> {
-    match give_back(own(), u64::MAX) {
+    match give_back(own(), u64::MAX, false) {
         // No place for it: the thread keeps it, and the exec carries it as a bit.
         Err(EAGAIN) => Ok(()),
         other => other,
@@ -2148,7 +2170,7 @@ pub(crate) unsafe fn after_fork() -> Result<(), i32> {
     }
     // The child has no pending signal of the parent's (XSH fork): not the
     // repeats of real-time signals either, nor the codes that went with them.
-    for word in &TKILLED {
+    for word in TKILLED.iter().chain(&KEPT) {
         word.store(0, Ordering::Relaxed);
     }
     for row in &REPEATS {
@@ -2316,7 +2338,7 @@ fn park_entry(native: *const upcall::Context) {
         unsafe { crate::coredump::stand(native) };
     }
     let block = own();
-    return_before_leaving(block, u64::MAX);
+    return_before_leaving(block, u64::MAX, false);
     let raw = block.channel.load(Ordering::Relaxed);
     let place = (block.thread_id as usize)
         .checked_sub(1)
@@ -3769,7 +3791,7 @@ pub fn probe_return_failure() {
 
 /// A pre-attachment block has no table place and no return bitmap bit.
 pub fn probe_zero_return() -> i32 {
-    give_back(&Block::new(), 0).err().unwrap_or(0)
+    give_back(&Block::new(), 0, false).err().unwrap_or(0)
 }
 
 /// Route to a published thread before it starts or enables its entry.

@@ -319,6 +319,12 @@ break-jump-leaves-every-handler = []
 # Deliberate break (`cargo xtask sched-recipe signal breaks`): the last thread of the process gives
 # up its owner of opens before the handlers of exit(0) run.
 break-last-detaches-owner = []
+# Deliberate breakage (cargo xtask sched-recipe signal breaks): every later call waits again
+# for a signal that was kept for lack of a place in the service (the row held-kept).
+break-kept-return-waits = []
+# Deliberate breakage (the same command): a new assignment keeps the mark of a kept signal (the
+# row held-kept-anew).
+break-kept-mark-stays = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

@@ -63,6 +63,29 @@ pub(crate) const LAST_OWNER_PROGRAMS: [ImageProgram; 10] =
 pub(crate) const JUMP_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-jump-leaves-every-handler"]);
 
+pub(crate) const KEPT_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-kept-return-waits"]);
+
+pub(crate) const STALE_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-kept-mark-stays"]);
+
+/// Fails when an image other than those of the signal rows would hold the process service with
+/// `return-probe`, which hands a process its child's session.
+pub(crate) fn keep_return_probe_to_the_signal_rows(
+    name: &str,
+    programs: &[ImageProgram],
+) -> Result<(), String> {
+    let probe = programs.iter().any(|(_, package, _, features)| {
+        *package == "posix-process-service" && features.contains(&"return-probe")
+    });
+    if probe && !name.starts_with("boot-sched-signal") {
+        return Err(format!(
+            "the image {name} holds the process service with return-probe, which the signal rows alone may"
+        ));
+    }
+    Ok(())
+}
+
 /// A break with its image and the rows that must fail with it.
 struct Break {
     name: &'static str,
@@ -72,7 +95,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 17] = [
+const BREAKS: [Break; 19] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -158,6 +181,7 @@ const BREAKS: [Break; 17] = [
             "held-full",
             "held-exec-self",
             "held-two",
+            "held-aio",
         ],
     },
     Break {
@@ -173,6 +197,20 @@ const BREAKS: [Break; 17] = [
         programs: &ZOMBIE_PROGRAMS,
         cpus: 1,
         caught: &["held-zombie"],
+    },
+    Break {
+        name: "break-kept-return-waits",
+        image: "boot-sched-signal-kept.img",
+        programs: &KEPT_PROGRAMS,
+        cpus: 1,
+        caught: &["held-kept"],
+    },
+    Break {
+        name: "break-kept-mark-stays",
+        image: "boot-sched-signal-stale.img",
+        programs: &STALE_PROGRAMS,
+        cpus: 1,
+        caught: &["held-kept-anew"],
     },
     Break {
         name: "break-record-keeps-queue",
@@ -275,4 +313,19 @@ pub(crate) fn breaks() -> Result<(), String> {
         println!("sched-recipe signal: {} is caught", planted.name);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PROGRAMS, keep_return_probe_to_the_signal_rows};
+
+    #[test]
+    fn the_return_probe_stays_in_the_signal_rows() {
+        assert_eq!(
+            keep_return_probe_to_the_signal_rows("boot-sched-signal.img", &PROGRAMS),
+            Ok(())
+        );
+        let refused = keep_return_probe_to_the_signal_rows("boot-base.img", &PROGRAMS);
+        assert!(refused.unwrap_err().contains("return-probe"));
+    }
 }

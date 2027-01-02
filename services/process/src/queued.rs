@@ -406,6 +406,21 @@ mod tests {
     }
 
     #[test]
+    fn a_returned_notice_of_aio_is_counted_at_no_sender() {
+        let mut q = Queued::new();
+        let notice = Info {
+            code: proto_process::SI_ASYNCIO,
+            ..info(1)
+        };
+        assert!(q.push_front(3, 40, notice));
+        assert_eq!(q.outstanding(7, |_| false), 0);
+        assert_eq!(
+            q.take(3, 40).map(|i| (i.code, i.value)),
+            Some((proto_process::SI_ASYNCIO, 1))
+        );
+    }
+
+    #[test]
     fn a_returned_occurrence_goes_ahead_of_those_queued() {
         let mut q = Queued::new();
         assert!(q.push(3, 40, info(1)));
