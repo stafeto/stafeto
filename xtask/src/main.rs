@@ -8,6 +8,7 @@ mod build_paths;
 mod lint_lists;
 mod loader_watch;
 mod low_lpi;
+mod memory_breaks;
 #[macro_use]
 mod out;
 mod pi5;
@@ -2817,22 +2818,11 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
-    /// The kernel tests with the breaks of memory cleaned at its creation
-    /// (abi::MEM_CLEANED, kernel decision of 2027-01-02), each failing its own
-    /// test, and the kernel whose cleaning drops `dc civac`, which the check of
-    /// its disassembly fails (`cargo xtask llq-kernel`).
-    TestCleanedInfo,
-    TestCleanedNoCall,
-    TestCleanedOrder,
-    TestCleanedExec,
-    TestCleanedPortion,
+    /// A break of cleaned memory or of the pin holder (`memory_breaks::BREAKS`), and the
+    /// kernel whose cleaning drops `dc civac`, which the check of its disassembly fails
+    /// (`cargo xtask llq-kernel`).
+    TestMemory(u8),
     CleanedNoClean,
-    /// The kernel tests with the breaks of the pin holder (kernel decision of
-    /// 2027-01-02), each failing its own test (`cargo xtask llq-kernel`).
-    TestPinHolderIts,
-    TestPinHolderAny,
-    TestPinHolderUnmap,
-    TestUnpinLevel,
     /// The kernel tests and probe kernels with the planted breaks of the
     /// watchdog over init, and the probe kernel of a report that sticks
     /// (`cargo xtask watchdog`).
@@ -3312,16 +3302,16 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
-        Variant::TestCleanedInfo,
-        Variant::TestCleanedNoCall,
-        Variant::TestCleanedOrder,
-        Variant::TestCleanedExec,
-        Variant::TestCleanedPortion,
+        Variant::TestMemory(0),
+        Variant::TestMemory(1),
+        Variant::TestMemory(2),
+        Variant::TestMemory(3),
+        Variant::TestMemory(4),
         Variant::CleanedNoClean,
-        Variant::TestPinHolderIts,
-        Variant::TestPinHolderAny,
-        Variant::TestPinHolderUnmap,
-        Variant::TestUnpinLevel,
+        Variant::TestMemory(5),
+        Variant::TestMemory(6),
+        Variant::TestMemory(7),
+        Variant::TestMemory(8),
         Variant::WdogNoCheckTest,
         Variant::WdogFeedIgnoredTest,
         Variant::WdogNoSuspectTest,
@@ -3592,16 +3582,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
-            Variant::TestCleanedInfo => Some("ktest,break-cleaned-info"),
-            Variant::TestCleanedNoCall => Some("ktest,break-cleaned-no-call"),
-            Variant::TestCleanedOrder => Some("ktest,break-cleaned-order"),
-            Variant::TestCleanedExec => Some("ktest,break-cleaned-exec"),
-            Variant::TestCleanedPortion => Some("ktest,break-cleaned-portion"),
+            Variant::TestMemory(i) => Some(memory_breaks::BREAKS[usize::from(i)].0),
             Variant::CleanedNoClean => Some("break-cleaned-no-clean"),
-            Variant::TestPinHolderIts => Some("ktest,break-pin-holder-its"),
-            Variant::TestPinHolderAny => Some("ktest,break-pin-holder-any"),
-            Variant::TestPinHolderUnmap => Some("ktest,break-pin-holder-unmap"),
-            Variant::TestUnpinLevel => Some("ktest,break-unpin-level"),
             Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
             Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
             Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
@@ -3866,16 +3848,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
-            Variant::TestCleanedInfo => "stafeto-ktest-cleaned-info",
-            Variant::TestCleanedNoCall => "stafeto-ktest-cleaned-no-call",
-            Variant::TestCleanedOrder => "stafeto-ktest-cleaned-order",
-            Variant::TestCleanedExec => "stafeto-ktest-cleaned-exec",
-            Variant::TestCleanedPortion => "stafeto-ktest-cleaned-portion",
+            Variant::TestMemory(i) => memory_breaks::BREAKS[usize::from(i)].1,
             Variant::CleanedNoClean => "stafeto-cleaned-no-clean",
-            Variant::TestPinHolderIts => "stafeto-ktest-pin-holder-its",
-            Variant::TestPinHolderAny => "stafeto-ktest-pin-holder-any",
-            Variant::TestPinHolderUnmap => "stafeto-ktest-pin-holder-unmap",
-            Variant::TestUnpinLevel => "stafeto-ktest-unpin-level",
             Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
             Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
             Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
@@ -6374,44 +6348,8 @@ fn llq_kernel() -> Result<(), String> {
             Variant::TestDmaPinTwice,
             "dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table",
         ),
-        (Variant::TestCleanedInfo, "object_info_tells_cleaned_memory"),
-        (
-            Variant::TestCleanedNoCall,
-            "every_cleaned_page_is_passed_to_the_cleaning",
-        ),
-        (
-            Variant::TestCleanedOrder,
-            "every_cleaned_page_is_passed_to_the_cleaning",
-        ),
-        (
-            Variant::TestCleanedExec,
-            "cleaned_memory_has_no_right_to_run",
-        ),
-        (
-            Variant::TestCleanedPortion,
-            "cleaned_create_goes_one_page_a_portion",
-        ),
-        (Variant::TestPinHolderIts, "pin_holder_needs_no_its"),
-        (
-            Variant::TestPinHolderAny,
-            "pin_holder_takes_cleaned_memory_alone",
-        ),
-        (
-            Variant::TestPinHolderUnmap,
-            "pin_holders_go_without_the_its",
-        ),
-        (
-            Variant::TestUnpinLevel,
-            "a_pinned_object_goes_at_its_payers_level",
-        ),
     ] {
-        // A pin holder that needs an ITS is caught on a machine with none.
-        let machine = if matches!(variant, Variant::TestPinHolderIts) {
-            &qemu::VIRT
-        } else {
-            &qemu::VIRT_ITS
-        };
-        match kernel_tests(machine, variant) {
+        match kernel_tests(&qemu::VIRT_ITS, variant) {
             Err(why) if why.contains(test) => {
                 println!("llq-kernel: the break is caught by {test}");
             }
@@ -6419,15 +6357,7 @@ fn llq_kernel() -> Result<(), String> {
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
-    let broken = build(Variant::CleanedNoClean)?;
-    match disasm::cleaning(&broken.elf, &llvm_tool("llvm-objdump")?) {
-        Err(why) if why.contains("no dc civac") => {
-            println!("llq-kernel: the break is caught by the disassembly check");
-            Ok(())
-        }
-        Err(why) => Err(format!("the break failed another way: {why}")),
-        Ok(()) => Err("the break passed the check of the disassembly".into()),
-    }
+    memory_breaks::run()
 }
 
 /// `cargo xtask quota-refund`: each break of the late refund is caught. With no
@@ -19698,16 +19628,8 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
-        | Variant::TestCleanedInfo
-        | Variant::TestCleanedNoCall
-        | Variant::TestCleanedOrder
-        | Variant::TestCleanedExec
-        | Variant::TestCleanedPortion
+        | Variant::TestMemory(_)
         | Variant::CleanedNoClean
-        | Variant::TestPinHolderIts
-        | Variant::TestPinHolderAny
-        | Variant::TestPinHolderUnmap
-        | Variant::TestUnpinLevel
         | Variant::WdogNoCheckTest
         | Variant::WdogFeedIgnoredTest
         | Variant::WdogNoSuspectTest
