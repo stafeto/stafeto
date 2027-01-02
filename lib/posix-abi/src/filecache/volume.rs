@@ -6,7 +6,7 @@
 //! it reaches the caller, even when the new file is shorter.
 
 use super::{FILLS, Guard, HITS, SHARED, active, make_piece, marked, verdict};
-use crate::inflight::{AT_FILL, AT_HIT, CACHE, Node, Record, point};
+use crate::inflight::{AT_ENTERED, AT_FILL, AT_HIT, CACHE, Node, Record, point};
 use crate::{allocation, data, datawin};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan, finish_fill, same_session, valid_fill};
@@ -130,11 +130,20 @@ fn read(
     if capacity == 0 || datawin::in_handler() || !active() {
         return None;
     }
+    // The generation comes first, before the record is linked: a fork after it is seen by every
+    // check. A child that linked a record and then read its own generation would pass them with
+    // the parent's numbers and look for a piece it has no copy of.
+    let generation = datawin::generation();
     let node = Node::new();
     let record = node.enter(CACHE)?;
-    let generation = datawin::generation();
-    // The session comes last: a fork after the generation is read is seen by every check, and
-    // one before it leaves the child its own session here.
+    point(AT_ENTERED);
+    // The deliberate break `break-posix-fork-generation-late`: the generation is read here.
+    let generation = if cfg!(feature = "break-posix-fork-generation-late") {
+        datawin::generation()
+    } else {
+        generation
+    };
+    // The session comes last: a fork before this load leaves the child its own session here.
     let session = data::session()?;
     let mut known = None;
     let mut made = 0;

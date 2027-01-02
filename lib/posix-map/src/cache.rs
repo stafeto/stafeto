@@ -263,7 +263,6 @@ impl Shared {
         })
     }
 
-    /// A forked child's words: nothing is shared with the parent's readers.
     /// A read of `entry` that no one finishes gives its pin back. The pin of a fill goes whole,
     /// and the verdict marks the entry as failed for the next holder of the lock.
     pub fn abandon(&self, entry: u16, filling: bool) {
@@ -277,6 +276,7 @@ impl Shared {
         }
     }
 
+    /// A forked child's words: nothing is shared with the parent's readers.
     pub fn reset(&self) {
         for i in 0..ENTRIES {
             self.readers[i].store(0, Ordering::Release);

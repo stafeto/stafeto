@@ -383,7 +383,7 @@ fn immutable(
                 let reply = match asked {
                     Ok(reply) => reply,
                     Err(error) => {
-                        lost(error);
+                        lost(error, record);
                         return Some(Err(error));
                     }
                 };
@@ -534,9 +534,9 @@ fn verdict(entry: u16, code: u8) {
 
 /// The service answered a call of the cache with a failure of the session (the service is
 /// gone): the copies go, so that a read gives the error the path of messages gives.
-fn lost(error: FsError) {
+fn lost(error: FsError, record: &Record<'_>) {
     if error == FsError::Io
-        && let Some(mut guard) = Guard::waiting()
+        && let Some(mut guard) = marked(record, Guard::waiting)
     {
         guard.clear(&SHARED);
     }

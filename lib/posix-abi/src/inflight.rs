@@ -13,7 +13,7 @@
 //! A record lies on the stack of its read, linked into the list of its thread's place, newest
 //! first; its own address is its frame. A jump out of a handler (`siglongjmp`, `longjmp`), the
 //! end of the thread and a fork walk the list while the frames are intact. A program that leaves
-//! a handler for another stack by `swapcontext` in the middle of a read and frees that stack
+//! a handler by `longjmp` to another stack in the middle of a read and frees the read's stack
 //! without resuming it leaves a record that points into freed memory.
 //!
 //! A child that forked out of a read keeps the file cache as copied and turns it off; its own
@@ -29,7 +29,7 @@ use crate::change::frame_at;
 use crate::filecache;
 use core::marker::PhantomData;
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering, compiler_fence};
 use entries::nested;
 use posix_map::{Kind, PAGE};
 
@@ -59,18 +59,29 @@ pub(crate) struct Node {
     forks: AtomicU32,
 }
 
+/// The head of a thread's list, on a cache line of its own: a read writes its own thread's
+/// alone. The lock of the cache, the reader counts and the hit counter stay shared.
+#[repr(align(64))]
+struct Head(AtomicPtr<Node>);
+
 /// The newest record of the thread of each place.
-static HEADS: [AtomicPtr<Node>; crate::relibc::PLACES] =
-    [const { AtomicPtr::new(ptr::null_mut()) }; crate::relibc::PLACES];
+static HEADS: [Head; crate::relibc::PLACES] =
+    [const { Head(AtomicPtr::new(ptr::null_mut())) }; crate::relibc::PLACES];
 /// The forks that made this process, counted from the first program.
 static FORKS: AtomicU32 = AtomicU32::new(0);
 
 fn head() -> Option<&'static AtomicPtr<Node>> {
-    HEADS.get(
-        usize::try_from(crate::relibc::current())
-            .ok()?
-            .checked_sub(1)?,
-    )
+    let place = usize::try_from(crate::relibc::current())
+        .ok()?
+        .checked_sub(1)?;
+    HEADS.get(place).map(|head| &head.0)
+}
+
+/// The place of the number `id` goes to a new thread, with no reads under way.
+pub(crate) fn reset_place(id: u64) {
+    if let Some(head) = HEADS.get(usize::try_from(id).unwrap_or(0).wrapping_sub(1)) {
+        head.0.store(ptr::null_mut(), Ordering::Relaxed);
+    }
 }
 
 /// The forks that made this process.
@@ -168,7 +179,8 @@ impl Record<'_> {
     }
 
     /// The pin is about to be given back or handed on. Said first: a jump in between leaves the
-    /// pin where it is and gives it back once at most.
+    /// pin where it is and gives it back once at most. A jump between this and the verdict of a
+    /// fill leaves the entry Filling for the life of the process, with its pages (64 at most).
     pub(crate) fn unpins(&self) {
         self.node.entry.store(NONE, Ordering::Release);
     }
@@ -189,6 +201,9 @@ impl Drop for Record<'_> {
                 self.node.previous.load(Ordering::Relaxed),
                 Ordering::Release,
             );
+            // No later write to the frame of the node moves above the unlink: a handler
+            // that finds the node finds it whole.
+            compiler_fence(Ordering::SeqCst);
         }
     }
 }
@@ -297,7 +312,7 @@ pub(crate) fn keeps(kind: Kind, address: usize, pages: usize) -> bool {
 pub(crate) fn after_fork() {
     FORKS.fetch_add(1, Ordering::Relaxed);
     let own = head().map(ptr::from_ref);
-    for list in &HEADS {
+    for Head(list) in &HEADS {
         if own != Some(ptr::from_ref(list)) {
             list.store(ptr::null_mut(), Ordering::Relaxed);
         }
@@ -319,6 +334,9 @@ pub(crate) const AT_PORTION: i32 = 5;
 #[cfg(feature = "data")]
 pub(crate) const AT_CELL: i32 = 6;
 pub(crate) const AT_BUFFER: i32 = 7;
+/// Just after a read of a data file linked its record.
+#[cfg(feature = "data")]
+pub(crate) const AT_ENTERED: i32 = 8;
 
 static HOOK: AtomicUsize = AtomicUsize::new(0);
 
