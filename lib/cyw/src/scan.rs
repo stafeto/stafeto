@@ -3,7 +3,13 @@
 
 //! The networks a scan found. Each result event holds one network, whose bytes an access point
 //! in the air chose: a result that is wrong is dropped, and the list has a fixed size in which
-//! the weakest signal gives way. A scan has one deadline, which results do not move.
+//! the weakest signal gives way. A network is known by its address and its name. Those of the
+//! wanted name are never put out by another name; stations that forge the wanted name itself
+//! can still fill the list, and the handshake is what tells them apart. A scan has one
+//! deadline, which results do not move.
+//!
+//! The event that ends a scan is not known to carry the number of the scan, so a scan that was
+//! given up is drained: no new one starts until its end came or [`DRAIN_NS`] passed.
 
 use crate::event::{Event, SCAN_RESULT};
 use crate::{le16, le32};
@@ -18,6 +24,8 @@ pub const ELEMENT: usize = 257;
 pub const EXTENSION: usize = 18;
 /// How long a whole scan may take.
 pub const DEADLINE_NS: u64 = 10_000_000_000;
+/// How long the end of a scan that was given up is waited for.
+pub const DRAIN_NS: u64 = 2_000_000_000;
 
 const STATUS_SUCCESS: u32 = 0;
 const STATUS_PARTIAL: u32 = 8;
@@ -101,9 +109,19 @@ impl Network {
             return None;
         }
         let mut elements = bss.get(offset..offset.checked_add(elements)?)?;
+        let (mut seen_rsn, mut seen_extension) = (false, false);
         while let &[id, len, ref rest @ ..] = elements {
             let whole = elements.get(..2 + usize::from(len))?;
             elements = rest.get(usize::from(len)..)?;
+            // Which of two would the handshake use: such a network is refused.
+            let seen = match id {
+                ELEMENT_RSN => Some(&mut seen_rsn),
+                ELEMENT_EXTENSION => Some(&mut seen_extension),
+                _ => None,
+            };
+            if seen.is_some_and(|seen| core::mem::replace(seen, true)) {
+                return None;
+            }
             if id == ELEMENT_RSN {
                 network.rsn[..whole.len()].copy_from_slice(whole);
                 network.rsn_len = whole.len() as u16;
@@ -114,6 +132,13 @@ impl Network {
         }
         Some(network)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Idle,
+    Running(u64),
+    Draining(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +159,9 @@ pub struct Scan {
     list: [Network; NETWORKS],
     count: usize,
     sync: u16,
-    until: Option<u64>,
+    state: State,
+    wanted: [u8; NAME],
+    wanted_len: Option<usize>,
 }
 
 impl Default for Scan {
@@ -149,52 +176,98 @@ impl Scan {
             list: [Network::NONE; NETWORKS],
             count: 0,
             sync: 0,
-            until: None,
+            state: State::Idle,
+            wanted: [0; NAME],
+            wanted_len: None,
         }
     }
 
-    /// Starts the list of a new scan. Returns the number its command carries.
-    pub fn start(&mut self, now: u64) -> u16 {
+    /// Starts the list of a new scan, with the name of the network that is looked for, if one
+    /// is. Returns the number its command carries, or nothing while a scan runs or is drained,
+    /// or for a name that is too long.
+    pub fn start(&mut self, wanted: Option<&[u8]>, now: u64) -> Option<u16> {
+        self.drained(now);
+        if self.state != State::Idle && !cfg!(feature = "break-scan-drain") {
+            return None;
+        }
+        self.wanted_len = match wanted {
+            Some(name) => {
+                self.wanted.get_mut(..name.len())?.copy_from_slice(name);
+                Some(name.len())
+            }
+            None => None,
+        };
         self.count = 0;
         self.sync = self.sync.wrapping_add(1);
-        self.until = Some(now.saturating_add(DEADLINE_NS));
-        self.sync
+        self.state = State::Running(now.saturating_add(DEADLINE_NS));
+        Some(self.sync)
     }
 
     pub fn networks(&self) -> &[Network] {
         &self.list[..self.count]
     }
 
-    /// When the running scan must be over.
+    /// When the running or drained scan must be over.
     pub fn until(&self) -> Option<u64> {
-        self.until
+        match self.state {
+            State::Idle => None,
+            State::Running(at) | State::Draining(at) => Some(at),
+        }
     }
 
-    /// Ends a scan whose time is over, and tells whether it did.
+    /// Gives up the running scan: the driver tells the firmware to abort it.
+    pub fn abort(&mut self, now: u64) {
+        if let State::Running(_) = self.state {
+            self.state = State::Draining(now.saturating_add(DRAIN_NS));
+        }
+    }
+
+    /// Gives up a scan whose time is over, and tells whether it did: the driver then tells the
+    /// firmware to abort it.
     pub fn overdue(&mut self, now: u64) -> bool {
-        let over = self.until.is_some_and(|at| now >= at);
+        self.drained(now);
+        let over = matches!(self.state, State::Running(at) if now >= at);
         if over {
-            self.until = None;
+            self.abort(now);
         }
         over
     }
 
+    /// Ends a drain whose time is over. A running scan stays for [`Scan::overdue`] to report.
+    fn drained(&mut self, now: u64) {
+        if matches!(self.state, State::Draining(at) if now >= at) {
+            self.state = State::Idle;
+        }
+    }
+
     pub fn event(&mut self, event: &Event<'_>, now: u64) -> Progress {
-        if event.code != SCAN_RESULT || self.until.is_none() || self.overdue(now) {
+        if event.code != SCAN_RESULT {
             return Progress::Other;
         }
-        match event.status {
-            STATUS_PARTIAL => {
+        self.drained(now);
+        match (self.state, event.status) {
+            (State::Running(at), STATUS_PARTIAL) if now >= at => Progress::Other,
+            // The end came late: nothing is left to drain.
+            (State::Running(at), _) if now >= at => {
+                self.state = State::Idle;
+                Progress::Other
+            }
+            (State::Idle, _) | (State::Draining(_), STATUS_PARTIAL) => Progress::Other,
+            (State::Draining(_), _) => {
+                self.state = State::Idle;
+                Progress::Other
+            }
+            (State::Running(_), STATUS_PARTIAL) => {
                 if cfg!(feature = "break-scan-extends") {
-                    self.until = Some(now.saturating_add(DEADLINE_NS));
+                    self.state = State::Running(now.saturating_add(DEADLINE_NS));
                 }
                 match Network::parse(event.data, self.sync) {
                     Some(network) => self.add(network),
                     None => Progress::Dropped,
                 }
             }
-            status => {
-                self.until = None;
+            (State::Running(_), status) => {
+                self.state = State::Idle;
                 if status == STATUS_SUCCESS {
                     Progress::Done
                 } else {
@@ -204,25 +277,44 @@ impl Scan {
         }
     }
 
-    fn add(&mut self, network: Network) -> Progress {
-        let place = if let Some(at) = self
-            .networks()
+    fn is_wanted(&self, network: &Network) -> bool {
+        self.wanted_len
+            .is_some_and(|len| network.name() == &self.wanted[..len])
+    }
+
+    /// The weakest of the list among those of the wanted name, or among the others.
+    fn weakest(&self, wanted: bool) -> Option<(usize, i16)> {
+        self.networks()
             .iter()
-            .position(|n| n.address == network.address)
-        {
+            .enumerate()
+            .filter(|(_, n)| self.is_wanted(n) == wanted || cfg!(feature = "break-scan-evicts"))
+            .min_by_key(|(_, n)| n.signal)
+            .map(|(at, n)| (at, n.signal))
+    }
+
+    fn add(&mut self, network: Network) -> Progress {
+        let known = self.networks().iter().position(|n| {
+            n.address == network.address
+                && (n.name() == network.name() || cfg!(feature = "break-scan-address"))
+        });
+        let place = if let Some(at) = known {
             at
         } else if self.count < NETWORKS {
             self.count += 1;
             self.count - 1
         } else {
-            match self
-                .list
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, n)| n.signal)
-                .filter(|(_, n)| n.signal < network.signal)
-            {
-                Some((at, _)) => at,
+            let wanted = self.is_wanted(&network) && !cfg!(feature = "break-scan-evicts");
+            // A wanted network takes the place of any other one, however strong.
+            let place = match self.weakest(false) {
+                Some((at, _)) if wanted => Some(at),
+                other => other
+                    .filter(|_| !wanted)
+                    .or_else(|| self.weakest(true).filter(|_| wanted))
+                    .filter(|&(_, signal)| signal < network.signal)
+                    .map(|(at, _)| at),
+            };
+            match place {
+                Some(at) => at,
                 None => return Progress::Dropped,
             }
         };
@@ -263,7 +355,7 @@ mod tests {
     #[test]
     fn a_result_gives_its_name_and_security_elements() {
         let mut scan = Scan::new();
-        let sync = scan.start(0);
+        let sync = scan.start(None, 0).unwrap();
         let elements = [0, 4, b't', b'e', b's', b't', 48, 2, 1, 0, 244, 1, 0x20];
         let data = result(sync, 1, -40, &elements);
         assert_eq!(give(&mut scan, 8, &data, 1), Progress::Network);
@@ -282,7 +374,7 @@ mod tests {
     #[test]
     fn a_wrong_result_is_dropped() {
         let mut scan = Scan::new();
-        let sync = scan.start(0);
+        let sync = scan.start(None, 0).unwrap();
         let good = result(sync, 1, -40, &[48, 2, 1, 0]);
         // An element past the end of the elements.
         let cut = result(sync, 1, -40, &[48, 3, 1, 0]);
@@ -309,7 +401,7 @@ mod tests {
     #[test]
     fn the_weakest_network_gives_way() {
         let mut scan = Scan::new();
-        let sync = scan.start(0);
+        let sync = scan.start(None, 0).unwrap();
         for i in 0..NETWORKS as u8 {
             let data = result(sync, i, -80 + i16::from(i % 4), &[]);
             assert_eq!(give(&mut scan, 8, &data, 1), Progress::Network);
@@ -325,13 +417,85 @@ mod tests {
     #[test]
     fn results_do_not_move_the_end_of_a_scan() {
         let mut scan = Scan::new();
-        let sync = scan.start(0);
+        let sync = scan.start(None, 0).unwrap();
         let data = result(sync, 1, -40, &[]);
         assert_eq!(
             give(&mut scan, 8, &data, DEADLINE_NS - 1),
             Progress::Network
         );
         assert!(scan.overdue(DEADLINE_NS), "the scan has no end");
-        assert_eq!(scan.until(), None);
+        assert_eq!(scan.until(), Some(DEADLINE_NS + DRAIN_NS));
+    }
+
+    fn named(sync: u16, last: u8, signal: i16, name: &[u8; 4]) -> Vec<u8> {
+        let mut data = result(sync, last, signal, &[]);
+        data[RESULT + 19..RESULT + 23].copy_from_slice(name);
+        data
+    }
+
+    #[test]
+    fn the_wanted_network_stays_listed() {
+        let mut scan = Scan::new();
+        let sync = scan.start(Some(b"home"), 0).unwrap();
+        let real = named(sync, 1, -80, b"home");
+        assert_eq!(give(&mut scan, 8, &real, 1), Progress::Network);
+        for i in 0..2 * NETWORKS as u8 {
+            give(&mut scan, 8, &named(sync, 10 + i, -20, b"fake"), 1);
+        }
+        assert!(
+            scan.networks().iter().any(|n| n.name() == b"home"),
+            "fakes put the wanted network out"
+        );
+        // A beacon with its address and another name is another entry.
+        give(&mut scan, 8, &named(sync, 1, -20, b"fake"), 1);
+        assert!(
+            scan.networks().iter().any(|n| n.name() == b"home"),
+            "a forged name replaced the wanted network"
+        );
+        assert_eq!(scan.networks().len(), NETWORKS);
+        // A second access point of the name takes a place, however weak.
+        let other = named(sync, 2, -95, b"home");
+        assert_eq!(give(&mut scan, 8, &other, 1), Progress::Network);
+    }
+
+    #[test]
+    fn the_end_of_a_scan_given_up_ends_no_other() {
+        let mut scan = Scan::new();
+        scan.start(None, 0).unwrap();
+        assert_eq!(scan.start(None, 1), None, "two scans run");
+        scan.abort(2);
+        assert_eq!(
+            scan.start(None, 3),
+            None,
+            "the scan given up was not drained"
+        );
+        assert_eq!(give(&mut scan, 4, &[], 4), Progress::Other);
+        assert!(scan.start(None, 5).is_some());
+        // With no end of the old scan the wait runs out.
+        scan.abort(6);
+        assert_eq!(scan.start(None, 5 + DRAIN_NS), None);
+        assert!(scan.start(None, 6 + DRAIN_NS).is_some());
+        assert_eq!(scan.start(Some(&[0; NAME + 1]), 20 * DEADLINE_NS), None);
+    }
+
+    #[test]
+    fn an_event_past_the_end_leaves_the_end_to_be_told() {
+        let mut scan = Scan::new();
+        let sync = scan.start(None, 0).unwrap();
+        let data = result(sync, 1, -40, &[]);
+        assert_eq!(give(&mut scan, 8, &data, DEADLINE_NS), Progress::Other);
+        assert_eq!(scan.start(None, DEADLINE_NS), None);
+        assert!(scan.overdue(DEADLINE_NS), "the driver was not told");
+        assert!(scan.networks().is_empty());
+    }
+
+    #[test]
+    fn two_security_elements_are_refused() {
+        let mut scan = Scan::new();
+        let sync = scan.start(None, 0).unwrap();
+        for elements in [&[48, 0, 48, 0][..], &[244, 0, 244, 0]] {
+            let data = result(sync, 1, -40, elements);
+            assert_eq!(give(&mut scan, 8, &data, 1), Progress::Dropped);
+        }
     }
 }

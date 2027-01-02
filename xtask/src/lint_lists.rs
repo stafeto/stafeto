@@ -566,6 +566,11 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "cyw/break-var-length",
     "cyw/break-erom-bounds",
     "cyw/break-scan-extends",
+    "cyw/break-scan-evicts",
+    "cyw/break-scan-address",
+    "cyw/break-scan-drain",
+    "cyw/break-data-faults",
+    "cyw/break-auth-any",
 ];
 
 #[cfg(test)]

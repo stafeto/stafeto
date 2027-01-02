@@ -10,6 +10,31 @@ use super::caught;
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     // cyw
     (
+        "cyw/break-auth-any",
+        "link::tests::authentication_frames_of_the_chosen_access_point_alone_have_a_rate",
+        "a frame outside SAE was taken",
+    ),
+    (
+        "cyw/break-data-faults",
+        "link::tests::data_that_starves_is_dropped_and_ends_nothing",
+        "a shut window for data ended the run",
+    ),
+    (
+        "cyw/break-scan-address",
+        "scan::tests::the_wanted_network_stays_listed",
+        "a forged name replaced the wanted network",
+    ),
+    (
+        "cyw/break-scan-drain",
+        "scan::tests::the_end_of_a_scan_given_up_ends_no_other",
+        "two scans run",
+    ),
+    (
+        "cyw/break-scan-evicts",
+        "scan::tests::the_wanted_network_stays_listed",
+        "fakes put the wanted network out",
+    ),
+    (
         "cyw/break-credit",
         "link::tests::a_window_too_far_ahead_is_refused",
         "a window 200 ahead was taken",

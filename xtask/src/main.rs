@@ -5748,6 +5748,11 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-cyw-var-length", "cyw_link"),
     ("break-cyw-long-frame", "cyw_link"),
     ("break-cyw-scan-extends", "cyw_link"),
+    ("break-cyw-scan-evicts", "cyw_link"),
+    ("break-cyw-scan-address", "cyw_link"),
+    ("break-cyw-scan-drain", "cyw_link"),
+    ("break-cyw-data-faults", "cyw_link"),
+    ("break-cyw-auth-any", "cyw_link"),
     ("break-cyw-erom-bounds", "cyw_erom"),
 ];
 

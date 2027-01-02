@@ -57,7 +57,7 @@ pub enum Error {
     Cores,
     /// A descriptor is not where the layout puts one.
     Layout,
-    /// A core has an address outside [`BUS`].
+    /// A core has an address outside [`BUS`], or a needed core lacks one.
     Address,
     /// A needed core is not in the list.
     Missing(u16),
@@ -252,9 +252,12 @@ pub fn scan(word: impl FnMut(usize) -> Option<u32>) -> Result<Cores, Error> {
         };
         cores.count += 1;
     }
+    // The driver writes to the registers and the wrappers of these two.
     for id in [CORE_SDIO, CORE_ARM_CR4] {
-        if cores.find(id).is_none() {
-            return Err(Error::Missing(id));
+        match cores.find(id) {
+            None => return Err(Error::Missing(id)),
+            Some(core) if core.base == 0 || core.wrapper == 0 => return Err(Error::Address),
+            Some(_) => {}
         }
     }
     Ok(cores)
@@ -353,6 +356,33 @@ mod tests {
             scan_words(&words).map(|_| ()),
             Err(Error::Address),
             "a core outside the bus was taken"
+        );
+    }
+
+    #[test]
+    fn a_needed_core_has_registers_and_a_wrapper() {
+        for address in [
+            region(0x1800_2000, 0),
+            region(0x1810_2000, SLAVE_WRAPPER),
+            region(0x1800_3000, 0),
+            region(0x1810_3000, MASTER_WRAPPER),
+        ] {
+            let mut words = list();
+            let at = words.iter().position(|&w| w == address).unwrap();
+            words[at] = address & 0xfff;
+            assert!(scan_words(&words).is_err(), "{at}");
+        }
+        let mut words = vec![];
+        words.extend(header(CORE_SDIO, 21, 1));
+        words.extend([region(0x1800_2000, 0), region(0x1810_2000, SLAVE_WRAPPER)]);
+        words.extend(header(CORE_ARM_CR4, 7, 1));
+        words.extend([region(0x1800_3000, 0)]);
+        words.extend(header(CORE_CHIPCOMMON, 54, 0));
+        words.push(END);
+        assert_eq!(
+            scan_words(&words).map(|_| ()),
+            Err(Error::Address),
+            "a needed core with no wrapper was taken"
         );
     }
 

@@ -127,29 +127,72 @@ fn a_window_too_far_ahead_is_refused() {
     ));
 }
 
-#[test]
-fn a_shut_window_has_a_deadline() {
+/// A link whose window holds the one credit of a command, and data refused at `now`.
+fn starving(now: u64) -> Link {
     let mut link = Link::new();
-    let packet = [0; 60];
     let mut out = [0; 256];
-    // One credit of the four stays for a command.
     for _ in 0..3 {
-        assert!(link.data(&packet, 0, 0, &mut out, 0).is_ok());
+        link.data(&[0; 60], 0, 0, &mut out, 0).unwrap();
     }
-    assert_eq!(link.data(&packet, 0, 0, &mut out, 5), Err(Refused::Credit));
-    assert_eq!(link.data(&packet, 0, 0, &mut out, 9), Err(Refused::Credit));
-    assert_eq!(link.until(), Some(5 + CREDIT_NS));
-    send(&mut link, 9);
-    assert_eq!(link.check(5 + CREDIT_NS), Err(Fault::Credit));
+    assert_eq!(
+        link.data(&[0; 60], 0, 0, &mut out, now),
+        Err(Refused::Credit)
+    );
+    assert_eq!(
+        link.data(&[0; 60], 0, 0, &mut out, now + 1),
+        Err(Refused::Credit)
+    );
+    assert_eq!(link.until(), Some(now + CREDIT_NS));
+    link
+}
 
-    let mut link = Link::new();
-    for _ in 0..3 {
-        link.data(&packet, 0, 0, &mut out, 0).unwrap();
-    }
-    assert!(link.data(&packet, 0, 0, &mut out, 0).is_err());
+#[test]
+fn data_that_starves_is_dropped_and_ends_nothing() {
+    let mut link = starving(5);
+    assert!(!link.starved(4 + CREDIT_NS));
+    assert_eq!(
+        link.check(5 + CREDIT_NS),
+        Ok(()),
+        "a shut window for data ended the run"
+    );
+    assert!(link.starved(5 + CREDIT_NS));
+    assert!(!link.starved(6 + CREDIT_NS));
+    assert_eq!(link.until(), None);
+    // The credit of the command is still there, and its answer brings the window.
+    let id = send(&mut link, 6 + CREDIT_NS);
+    let bytes = framed(CONTROL, 10, &answer(id, &[0; 6]));
+    assert!(matches!(
+        link.receive(&bytes, 7 + CREDIT_NS),
+        Ok(Received::Answer(Ok(_)))
+    ));
+    let mut out = [0; 256];
+    assert!(link.data(&[0; 60], 0, 0, &mut out, 8 + CREDIT_NS).is_ok());
+}
+
+#[test]
+fn a_wait_of_data_ends_with_the_window_or_the_queue() {
+    let mut link = starving(0);
     assert!(link.receive(&framed(DATA, 10, &[]), 1).is_ok());
     assert_eq!(link.until(), None);
-    assert!(link.data(&packet, 0, 0, &mut out, CREDIT_NS).is_ok());
+    let mut link = starving(0);
+    link.cancel_data();
+    assert_eq!(link.until(), None);
+    assert!(!link.starved(CREDIT_NS));
+}
+
+#[test]
+fn a_window_shut_for_commands_too_ends_the_run() {
+    let mut link = Link::new();
+    // A window that gives no frame at all.
+    assert!(link.receive(&framed(DATA, 0, &[]), 0).is_ok());
+    let mut out = [0; 256];
+    assert_eq!(
+        link.command(Request::Up, 0, &mut out, 5),
+        Err(Refused::Credit)
+    );
+    link.cancel_data();
+    assert_eq!(link.check(4 + CREDIT_NS), Ok(()));
+    assert_eq!(link.check(5 + CREDIT_NS), Err(Fault::Credit));
 }
 
 #[test]
@@ -256,7 +299,7 @@ fn the_slots_of_a_list_fit_in_a_cell() {
         (vec![24, 0, 12], Layout::List),
         (vec![23, 0], Layout::List),
         (vec![24, 0, 11, 0], Layout::List),
-        ([24, 0].repeat(33), Layout::List),
+        ([24, 0].repeat(33), Layout::Parts),
     ] {
         assert_eq!(List::parse(&data), Err(layout));
     }
@@ -295,9 +338,22 @@ fn long_frames_of_the_air_never_end_the_run() {
 }
 
 #[test]
-fn authentication_frames_have_a_rate() {
+fn authentication_frames_of_the_chosen_access_point_alone_have_a_rate() {
     let mut link = Link::new();
     let frame = framed(EVENT, 5, &made(event::AUTH_FRAME, 0, &[0; 30]));
+    let unwanted = |link: &mut Link| {
+        matches!(
+            link.receive(&frame, 5),
+            Ok(Received::Dropped(Why::Unwanted))
+        )
+    };
+    assert!(unwanted(&mut link), "a frame outside SAE was taken");
+    link.sae_start([2, 0, 0, 0, 0, 2]);
+    // Frames of another station count for nothing.
+    for _ in 0..2 * AUTH_FRAMES {
+        assert!(unwanted(&mut link), "a frame of another station was taken");
+    }
+    link.sae_start([2, 0, 0, 0, 0, 1]);
     for _ in 0..AUTH_FRAMES {
         assert!(matches!(link.receive(&frame, 5), Ok(Received::Event(_))));
     }
@@ -309,6 +365,35 @@ fn authentication_frames_have_a_rate() {
         link.receive(&frame, 1_000_000_005),
         Ok(Received::Event(_))
     ));
+    link.sae_end();
+    assert!(unwanted(&mut link));
+}
+
+#[test]
+fn an_event_of_another_interface_is_refused() {
+    let mut link = Link::new();
+    for at in [2, 4 + 70] {
+        let mut data = made(event::LINK, 0, &[]);
+        data[at] = 1;
+        assert!(matches!(
+            link.receive(&framed(EVENT, 5, &data), 0),
+            Ok(Received::Dropped(Why::Unwanted))
+        ));
+    }
+}
+
+#[test]
+fn a_list_of_too_many_frames_counts_for_nothing() {
+    let mut link = Link::new();
+    let mut list = framed(GLOM, 5, &[24, 0].repeat(33));
+    list[5] |= 0x80;
+    for _ in 0..2 * VIOLATIONS {
+        assert!(matches!(
+            link.receive(&list, 0),
+            Ok(Received::Dropped(Why::Layout(Layout::Parts)))
+        ));
+    }
+    assert_eq!((link.fault(), link.superframe()), (None, None));
 }
 
 #[test]

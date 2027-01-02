@@ -6,7 +6,10 @@
 //! step, what the step does, the length of its bytes in two bytes, and the bytes.
 //!
 //! No panic. Every wait ends in its time and no byte moves its end. A fault stays until the
-//! reset. A frame is sent only inside a window the chip gave. An announced frame of several
+//! reset. A run ends for its credit only after a command waited for a window shut for it too.
+//! The wanted network of a scan stays listed, and no scan starts while one is drained. An
+//! authentication frame is of the chosen access point. A frame is sent only inside a window
+//! the chip gave. An announced frame of several
 //! fits a cell. An event comes from the event channel and holds the data it tells. A command
 //! gets its own answer alone, and a variable takes its own length alone. A data frame of the
 //! air never counts as a wrong layout.
@@ -14,8 +17,9 @@
 #![no_main]
 
 use cyw::command::{self, Request, Variable};
-use cyw::link::{ANSWER_NS, CREDIT_NS, Link, Next, Received, SUPERFRAME_NS, Why};
-use cyw::scan::{NAME, NETWORKS, Scan};
+use cyw::event::{self, AUTH_FRAME, SCAN_RESULT};
+use cyw::link::{ANSWER_NS, CREDIT_NS, Fault, Link, Next, Received, Refused, SUPERFRAME_NS, Why};
+use cyw::scan::{DEADLINE_NS, DRAIN_NS, NAME, NETWORKS, Progress, Scan};
 use cyw::sdpcm::{self, CELL, DATA, EVENT, HEADER, Layout};
 use libfuzzer_sys::fuzz_target;
 
@@ -43,17 +47,82 @@ fn takes(variable: Variable, value: &[u8]) -> bool {
     }
 }
 
+/// The name every scan looks for, and one of fakes.
+const WANTED: &[u8; 4] = b"home";
+
+/// A result event of the scan `sync`: one network with this address, name and signal.
+fn found(sync: u16, address: u8, name: &[u8; 4], signal: i16) -> Vec<u8> {
+    let mut bss = [0; 128];
+    bss[4..8].copy_from_slice(&128u32.to_le_bytes());
+    bss[8..14].copy_from_slice(&[2, 0, 0, 0, 0, address]);
+    bss[18] = 4;
+    bss[19..23].copy_from_slice(name);
+    bss[78..80].copy_from_slice(&signal.to_le_bytes());
+    bss[116..118].copy_from_slice(&128u16.to_le_bytes());
+    let mut frame = vec![0; 72];
+    frame[12..14].copy_from_slice(&event::ETHERTYPE_EVENT.to_be_bytes());
+    frame[19..24].copy_from_slice(&[0, 0x10, 0x18, 0, 1]);
+    frame[28..32].copy_from_slice(&SCAN_RESULT.to_be_bytes());
+    frame[32..36].copy_from_slice(&8u32.to_be_bytes());
+    frame[44..48].copy_from_slice(&140u32.to_be_bytes());
+    frame.extend(140u32.to_le_bytes());
+    frame.extend([0; 4]);
+    frame.extend(sync.to_le_bytes());
+    frame.extend(1u16.to_le_bytes());
+    frame.extend(bss);
+    frame
+}
+
+/// What the harness knows of the scan list.
+#[derive(Default)]
+struct Listed {
+    sync: Option<u16>,
+    wanted: bool,
+    /// Until this moment no scan may start, unless the end of the running one comes.
+    busy: Option<u64>,
+}
+
+impl Listed {
+    fn give(&mut self, scan: &mut Scan, event: &event::Event<'_>, now: u64) {
+        let before = scan.until();
+        let progress = scan.event(event, now);
+        let after = scan.until();
+        assert!(
+            after == before || after.is_none() || before.is_some_and(|at| now >= at),
+            "a scan was moved"
+        );
+        if event.code == SCAN_RESULT && event.status != 8 {
+            self.busy = None;
+        }
+        if progress == Progress::Network {
+            let listed = scan.networks().iter().any(|n| n.name() == WANTED);
+            self.wanted |= listed;
+        }
+        assert!(
+            !self.wanted || scan.networks().iter().any(|n| n.name() == WANTED),
+            "the wanted network was put out"
+        );
+        assert!(scan.networks().len() <= NETWORKS);
+        assert!(scan.networks().iter().all(|n| n.name().len() <= NAME));
+    }
+}
+
 #[derive(Default)]
 struct Model {
     window: u8,
     sequence: u8,
     command: Option<(u16, u64)>,
     list: Option<u64>,
+    /// Since when a command, and data, were refused for the window.
+    command_waits: Option<u64>,
+    data_waits: Option<u64>,
+    sae: Option<[u8; 6]>,
 }
 
 /// What came of one frame of the channel `channel` with the data `data`.
 fn taken(
     model: &mut Model,
+    listed: &mut Listed,
     scan: &mut Scan,
     channel: u8,
     data: &[u8],
@@ -66,14 +135,15 @@ fn taken(
             let start = 4 + 4 * usize::from(data[3]);
             let told = u32::from_be_bytes(data[start + 44..start + 48].try_into().unwrap());
             assert_eq!(event.data.len(), told as usize, "an event was cut");
-            let until = scan.until();
-            scan.event(&event, now);
-            assert!(
-                scan.until().is_none() || scan.until() == until,
-                "a scan was moved"
-            );
-            assert!(scan.networks().len() <= NETWORKS);
-            assert!(scan.networks().iter().all(|n| n.name().len() <= NAME));
+            assert_eq!(event.interface, 0, "an event of another interface");
+            if event.code == AUTH_FRAME {
+                assert_eq!(
+                    model.sae,
+                    Some(event.address),
+                    "an authentication frame of a stranger"
+                );
+            }
+            listed.give(scan, &event, now);
         }
         Received::Data(frame) => assert!(frame.ethernet.len() <= sdpcm::DATA_MAX),
         Received::Answer(answer) => {
@@ -107,7 +177,7 @@ fuzz_target!(|input: &[u8]| {
     let mut frame = Vec::new();
     let mut now = 0;
     let mut fault = None;
-    let mut sync_started = false;
+    let mut listed = Listed::default();
     while let [time, what, low, high, rest @ ..] = input {
         let len = usize::from(u16::from_le_bytes([*low, *high])).min(rest.len());
         let (bytes, rest) = rest.split_at(len);
@@ -124,12 +194,18 @@ fuzz_target!(|input: &[u8]| {
             );
             assert!(model.list.is_none_or(|at| now < at + SUPERFRAME_NS));
         }
+        if result == Err(Fault::Credit) {
+            assert!(
+                model.command_waits.is_some_and(|at| now >= at + CREDIT_NS),
+                "the run ended for the credit of data"
+            );
+        }
         fault = result.err();
         assert!(
             link.until()
                 .is_none_or(|at| at <= now + ANSWER_NS.max(CREDIT_NS))
         );
-        match *what % 8 {
+        match *what % 12 {
             // A frame as it is, and a frame whose header holds.
             kind @ (0 | 1) => {
                 frame.clear();
@@ -172,6 +248,10 @@ fuzz_target!(|input: &[u8]| {
                         "a window too far ahead was taken"
                     );
                     model.window = header.window;
+                    let left = header.window.wrapping_sub(model.sequence);
+                    if (1..=64).contains(&left) {
+                        model.command_waits = None;
+                    }
                 }
                 match got {
                     Received::List => {
@@ -185,13 +265,21 @@ fuzz_target!(|input: &[u8]| {
                         assert!(announced.is_some());
                         for (channel, data) in parts {
                             let got = link.deliver((channel, data), now);
-                            taken(&mut model, &mut scan, channel, data, got, now);
+                            taken(&mut model, &mut listed, &mut scan, channel, data, got, now);
                         }
                     }
                     got if announced.is_none() => {
                         if let Some(header) = header {
                             let data = &frame[header.offset..header.len];
-                            taken(&mut model, &mut scan, header.channel, data, got, now);
+                            taken(
+                                &mut model,
+                                &mut listed,
+                                &mut scan,
+                                header.channel,
+                                data,
+                                got,
+                                now,
+                            );
                         }
                     }
                     _ => {}
@@ -222,18 +310,26 @@ fuzz_target!(|input: &[u8]| {
                         let id = u16::from_le_bytes([out[HEADER + 10], out[HEADER + 11]]);
                         assert!(len <= HEADER + command::HEADER + command::BUFFER);
                         model.command = Some((id, now));
+                        model.command_waits = None;
+                    }
+                    Err(Refused::Credit) => {
+                        model.command_waits.get_or_insert(now);
                     }
                     Err(_) => {}
                 }
             }
-            3 => {
-                if let Ok(len) = link.data(bytes, what >> 3, 0, &mut out, now) {
+            3 => match link.data(bytes, what >> 4, 0, &mut out, now) {
+                Ok(len) => {
                     assert_eq!(out[4], model.sequence);
                     assert!(model.window.wrapping_sub(model.sequence) > 1);
                     assert_eq!(len, HEADER + 4 + bytes.len());
                     model.sequence = model.sequence.wrapping_add(1);
                 }
-            }
+                Err(Refused::Credit) => {
+                    model.data_waits.get_or_insert(now);
+                }
+                Err(_) => {}
+            },
             4 => {
                 link.reset();
                 model = Model {
@@ -243,12 +339,56 @@ fuzz_target!(|input: &[u8]| {
                 fault = None;
             }
             5 => {
-                if !sync_started || scan.until().is_none() {
-                    scan.start(now);
-                    sync_started = true;
+                if let Some(sync) = scan.start(Some(WANTED), now) {
+                    assert!(
+                        listed.busy.is_none_or(|at| now >= at),
+                        "a scan started over one that was not drained"
+                    );
+                    listed = Listed {
+                        sync: Some(sync),
+                        wanted: false,
+                        busy: Some(now + DEADLINE_NS),
+                    };
                 }
             }
-            _ => {}
+            // A run of results: the name, the first address, the signal and how many.
+            6 => {
+                if let (Some(sync), &[name, address, signal, count, ..]) = (listed.sync, bytes) {
+                    let name = if name & 1 == 0 { WANTED } else { b"fake" };
+                    for i in 0..count % 80 {
+                        let address = address.wrapping_add(i);
+                        let frame = found(sync, address, name, i16::from(signal as i8));
+                        let event = event::parse(&frame).unwrap();
+                        listed.give(&mut scan, &event, now);
+                    }
+                }
+            }
+            7 => {
+                let running = listed.busy.is_some_and(|at| now < at) && scan.until().is_some();
+                scan.abort(now);
+                if running {
+                    listed.busy = Some(now + DRAIN_NS);
+                }
+            }
+            8 => {
+                if link.starved(now) {
+                    assert!(model.data_waits.is_some_and(|at| now >= at + CREDIT_NS));
+                    model.data_waits = None;
+                }
+            }
+            9 => {
+                link.cancel_data();
+                model.data_waits = None;
+            }
+            10 => {
+                let address = [2, 0, 0, 0, 0, bytes.first().copied().unwrap_or(1)];
+                link.sae_start(address);
+                model.sae = Some(address);
+            }
+            _ => {
+                link.sae_end();
+                model.sae = None;
+            }
         }
     }
 });

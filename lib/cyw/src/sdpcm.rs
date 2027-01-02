@@ -39,8 +39,10 @@ pub enum Layout {
     Channel,
     /// A window more than 64 frames ahead.
     Window,
-    /// A list of lengths that is no list: empty, odd or too long, or a slot too short.
+    /// A list of lengths that is no list: empty or odd, or a slot too short.
     List,
+    /// A list of more than [`SUBFRAMES`] frames.
+    Parts,
     /// The slots of a list do not fit in a cell.
     Sum,
     /// A frame inside a frame of several does not fit its slot, or the whole does not fit the
@@ -121,8 +123,11 @@ impl List {
 
     pub fn parse(data: &[u8]) -> Result<List, Layout> {
         let count = data.len() / 2;
-        if !data.len().is_multiple_of(2) || !(1..=SUBFRAMES).contains(&count) {
+        if !data.len().is_multiple_of(2) || count == 0 {
             return Err(Layout::List);
+        }
+        if count > SUBFRAMES {
+            return Err(Layout::Parts);
         }
         let mut list = List {
             slots: [0; SUBFRAMES],

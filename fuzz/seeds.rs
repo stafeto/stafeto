@@ -130,6 +130,22 @@ fn wifi(root: &Path) {
     ]
     .concat();
     put(root, "cyw_link", "run", &run);
+    // A scan, the wanted network, fakes past the size of the list, and data past the window.
+    let scan = [
+        step(5, &[]),
+        step(6, &[0, 1, 0xb0, 1]),
+        step(6, &[1, 10, 0xec, 79]),
+        step(6, &[1, 1, 0xec, 1]),
+        step(7, &[]),
+        step(5, &[]),
+        step(3, &[0; 60]),
+        step(3, &[0; 60]),
+        step(3, &[0; 60]),
+        step(3, &[0; 60]),
+        step(8, &[]),
+    ]
+    .concat();
+    put(root, "cyw_link", "scan", &scan);
     let list = [&framed(0x83, &[100, 0, 88, 0])[..]].concat();
     put(root, "cyw_link", "list", &step(1, &list));
 }

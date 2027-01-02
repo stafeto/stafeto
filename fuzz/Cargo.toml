@@ -41,6 +41,11 @@ break-cyw-stale-answer = ["cyw/break-stale-answer"]
 break-cyw-var-length = ["cyw/break-var-length"]
 break-cyw-erom-bounds = ["cyw/break-erom-bounds"]
 break-cyw-scan-extends = ["cyw/break-scan-extends"]
+break-cyw-scan-evicts = ["cyw/break-scan-evicts"]
+break-cyw-scan-address = ["cyw/break-scan-address"]
+break-cyw-scan-drain = ["cyw/break-scan-drain"]
+break-cyw-data-faults = ["cyw/break-data-faults"]
+break-cyw-auth-any = ["cyw/break-auth-any"]
 
 [dependencies]
 cyw = { path = "../lib/cyw" }

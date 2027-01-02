@@ -23,7 +23,10 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Ok(cores) = erom::scan(word) {
         assert!(cores.list().len() <= CORES);
-        assert!(cores.find(CORE_SDIO).is_some() && cores.find(CORE_ARM_CR4).is_some());
+        for id in [CORE_SDIO, CORE_ARM_CR4] {
+            let core = cores.find(id).unwrap();
+            assert!(core.base != 0 && core.wrapper != 0);
+        }
         for core in cores.list() {
             for address in [core.base, core.wrapper] {
                 assert!(

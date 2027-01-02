@@ -11,6 +11,11 @@
 //! The driver reads the first bytes of a frame, asks [`Link::peek`] for its length, reads the
 //! whole into its own memory and gives it to [`Link::receive`]. After a list of lengths the
 //! next transfer is the frame of several, of [`Link::superframe`] bytes.
+//!
+//! One credit of the window stays for a command. Data that waits [`CREDIT_NS`] for the rest of
+//! the window is no fault, since a jammed channel or a lost access point shut it:
+//! [`Link::starved`] tells the driver, which drops what waits and sends a command on the credit
+//! left. A command that is not answered, or a window shut for commands too, ends the run.
 
 use crate::command::{self, Request};
 use crate::event::{self, Event, Frame};
@@ -18,7 +23,8 @@ use crate::sdpcm::{self, HEADER, Layout, List, Subframes};
 
 /// How long the answer to a command may take.
 pub const ANSWER_NS: u64 = 2_500_000_000;
-/// How long a frame may wait for the window of the chip to open.
+/// How long data waits for the window before [`Link::starved`] tells the driver to drop it,
+/// and how long a command may wait for a window that is shut for commands too.
 pub const CREDIT_NS: u64 = 2_000_000_000;
 /// How long the frame of several may take after its list.
 pub const SUPERFRAME_NS: u64 = 500_000_000;
@@ -37,7 +43,7 @@ const WINDOW: u8 = 64;
 pub enum Fault {
     /// The answer to a command did not come.
     Answer,
-    /// The window stayed shut.
+    /// The window stayed shut for a command too.
     Credit,
     /// The frame of several did not come.
     Superframe,
@@ -45,7 +51,8 @@ pub enum Fault {
     Layout,
 }
 
-/// Why a frame was not taken. Only [`Why::Layout`] counts towards a fault.
+/// Why a frame was not taken. Only [`Why::Layout`] counts towards a fault, but for
+/// [`Layout::Parts`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     Layout(Layout),
@@ -116,7 +123,11 @@ pub struct Link {
     id: u16,
     out: Option<Out>,
     list: Option<(List, u64)>,
-    starved: Option<u64>,
+    /// The end of the wait of data, and of a command, for the window.
+    data_wait: Option<u64>,
+    command_wait: Option<u64>,
+    /// The access point of the running authentication by SAE.
+    sae: Option<[u8; 6]>,
     violations: [u64; VIOLATIONS],
     violation_count: usize,
     second: u64,
@@ -139,7 +150,9 @@ impl Link {
             id: 0,
             out: None,
             list: None,
-            starved: None,
+            data_wait: None,
+            command_wait: None,
+            sae: None,
             violations: [0; VIOLATIONS],
             violation_count: 0,
             second: 0,
@@ -164,7 +177,8 @@ impl Link {
         [
             self.out.map(|out| out.until),
             self.list.map(|(_, until)| until),
-            self.starved,
+            self.data_wait,
+            self.command_wait,
         ]
         .into_iter()
         .flatten()
@@ -184,16 +198,44 @@ impl Link {
                 self.fault = Some(Fault::Answer);
             } else if over(self.list.map(|(_, until)| until)) {
                 self.fault = Some(Fault::Superframe);
-            } else if over(self.starved) {
+            } else if over(self.command_wait)
+                || cfg!(feature = "break-data-faults") && over(self.data_wait)
+            {
                 self.fault = Some(Fault::Credit);
             }
         }
         let result = self.fault.map_or(Ok(()), Err);
         // The fault told once and then gone, with the wait that ended in it.
         if cfg!(feature = "break-sticky") && result.is_err() {
-            (self.fault, self.out, self.list, self.starved) = (None, None, None, None);
+            (self.fault, self.out, self.list, self.command_wait) = (None, None, None, None);
         }
         result
+    }
+
+    /// Whether data has waited too long for the window. True once for one wait: the driver
+    /// drops what waits and sends a command, whose answer brings the window.
+    pub fn starved(&mut self, now: u64) -> bool {
+        let over = self.data_wait.is_some_and(|at| now >= at);
+        if over {
+            self.data_wait = None;
+        }
+        over
+    }
+
+    /// The driver has no data waiting any more.
+    pub fn cancel_data(&mut self) {
+        self.data_wait = None;
+    }
+
+    /// An authentication by SAE with `access_point` begins: its authentication frames are
+    /// taken until [`Link::sae_end`]. The address of a frame of the air can be forged, so the
+    /// frames are still judged by SAE itself.
+    pub fn sae_start(&mut self, access_point: [u8; 6]) {
+        self.sae = Some(access_point);
+    }
+
+    pub fn sae_end(&mut self) {
+        self.sae = None;
     }
 
     fn violation(&mut self, layout: Layout, now: u64) -> Why {
@@ -224,8 +266,11 @@ impl Link {
         }
         self.window = window;
         self.flow = flow;
+        if self.credits() > 0 {
+            self.command_wait = None;
+        }
         if self.credits() > 1 {
-            self.starved = None;
+            self.data_wait = None;
         }
         Ok(())
     }
@@ -270,6 +315,9 @@ impl Link {
                     self.list = Some((list, now.saturating_add(SUPERFRAME_NS)));
                     Received::List
                 }
+                // A burst of the air may make the firmware join more frames than are taken:
+                // the list is dropped and counts for nothing.
+                Err(Layout::Parts) => Received::Dropped(Why::Layout(Layout::Parts)),
                 Err(layout) => Received::Dropped(self.violation(layout, now)),
             },
             sdpcm::EVENT | sdpcm::DATA => self.deliver((header.channel, data), now),
@@ -303,10 +351,14 @@ impl Link {
             Ok(event) => event,
             Err(bad) => return Received::Dropped(Why::Bad(bad)),
         };
-        if !event::WANTED.contains(&event.code) {
+        // The station is the one interface.
+        if !event::WANTED.contains(&event.code) || event.interface != 0 || frame.interface != 0 {
             return Received::Dropped(Why::Unwanted);
         }
         if event.code == event::AUTH_FRAME {
+            if !cfg!(feature = "break-auth-any") && self.sae != Some(event.address) {
+                return Received::Dropped(Why::Unwanted);
+            }
             let second = now / 1_000_000_000;
             if second != self.second {
                 (self.second, self.auth_frames) = (second, 0);
@@ -349,7 +401,12 @@ impl Link {
             return Err(Refused::Length);
         }
         if self.credits() <= reserve {
-            self.starved.get_or_insert(now.saturating_add(CREDIT_NS));
+            let wait = if channel == sdpcm::CONTROL {
+                &mut self.command_wait
+            } else {
+                &mut self.data_wait
+            };
+            wait.get_or_insert(now.saturating_add(CREDIT_NS));
             return Err(Refused::Credit);
         }
         let Some(head) = out.first_chunk_mut::<HEADER>() else {
@@ -358,8 +415,10 @@ impl Link {
         sdpcm::write(head, len, self.sequence, channel);
         self.sequence = self.sequence.wrapping_add(1);
         // A command may take the last credit while data still waits.
-        if channel == sdpcm::DATA {
-            self.starved = None;
+        if channel == sdpcm::CONTROL {
+            self.command_wait = None;
+        } else {
+            self.data_wait = None;
         }
         Ok(())
     }
