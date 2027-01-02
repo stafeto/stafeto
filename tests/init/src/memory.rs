@@ -111,8 +111,10 @@ fn mem_create_checks_its_arguments() -> Outcome {
         (abi::MAX_MEMORY + page, 0),
         (1 << 40, 0),
         (u64::MAX, 0),
-        (page, 2),
-        (page, 8),
+        (page, abi::MEM_UNCACHED),
+        (page, abi::MEM_CLEANED | abi::MEM_CONTIGUOUS),
+        (page, abi::MEM_CLEANED | abi::MEM_LAZY),
+        (page, 1 << 4),
         (page, 1 << 63),
         (0, 1),
     ]
