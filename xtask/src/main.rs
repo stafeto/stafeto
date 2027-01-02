@@ -2109,6 +2109,7 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || *pkg == "obj-watch"
             || features.contains(&"obj-watch")
             || *pkg == "wake-latency"
+            || *pkg == "call-cost"
             || features.contains(&"wake-latency")
             || features.contains(&"whole-card")
             || features.contains(&"timeline")
@@ -4526,6 +4527,8 @@ commands:
   debug-run [--key FILE] [--ssh PORT] [--serial PORT]
             boot the debug image in QEMU: SSH on PORT (2222), the console here
             or on a TCP port as a serial line
+  pi5 --call-cost [--limit SECONDS] [--out DIR]
+             the board image with the probe of the cost of a call to a service on the same CPU and on another (docs/pi5-boot.md)
   pi5 --debug [--key FILE] [--limit SECONDS] [--out DIR]
             the files of the boot partition of a Raspberry Pi 5 with the debugger
   debug HOST PID | -- COMMAND... | --serial DEVICE  gdb or lldb on a program of a running guest (docs/debugging.md)
@@ -4751,6 +4754,7 @@ commands:
   cmd-queue-break  run the kernel tests with a reader of the queue of commands
             that steps over a position not yet filled: the test of the order must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
+  pi5-call-cost  the probe of the cost of a call (pi5 --call-cost) on QEMU with a few calls a row: every row prints; no time limit on a number
   pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
   device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
   its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught, and LPIs taken 200 ms late must leave MSI on
@@ -4878,6 +4882,7 @@ fn main() {
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("pi5-call-cost") => pi5::call_cost_qemu(),
         Some("gpio-probe") => gpio_probe::command(&args[1..]),
         Some("radio-power") => radio_power::command(&args[1..]),
         Some("bthci") => bthci::command(&args[1..]),

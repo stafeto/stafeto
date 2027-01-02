@@ -268,6 +268,22 @@ The two S5x rows again on 26 December 2026, at commit 826176301, with `cargo xta
 
 The figures of the last row that stood here before (23.2 % on 4 CPUs) and the shares the console reports of EC2 printed for #1283, were too low: the counters took the sleep of an idle CPU for kernel time (#1332).
 
+## A call to a service on another CPU (Raspberry Pi 5)
+
+One run of `cargo xtask pi5 --call-cost` on 2027-01-02 (the probe at dfb9a9ab0, docs/pi5-boot.md). The client stands on CPU 2, the service on CPU 2 or CPU 3. Times are in nanoseconds of the 54 MHz counter, median, 99th percentile and longest. Each row is 100,000 calls, and 20,000 with the gap of 1 ms. The kernel of the board does not poll in its idle loop, so an idle CPU 3 sleeps in `wfi`.
+
+| service | gap | CPU 3 | whole call | to the service | back |
+|---|---|---|---|---|---|
+| same CPU | 0 | | 796 / 814 / 1444 | 314 / 333 / 759 | 462 / 462 / 962 |
+| other CPU | 0 | idle | 2740 / 2777 / 3388 | 1518 / 1537 / 2111 | 1222 / 1240 / 1814 |
+| other CPU | 0 | level 5 | 2611 / 2629 / 3166 | 1425 / 1444 / 1907 | 1166 / 1185 / 1388 |
+| other CPU | 50 us | idle | 2759 / 2777 / 3314 | 1518 / 1537 / 1777 | 1222 / 1222 / 1740 |
+| other CPU | 50 us | level 5 | 2629 / 2648 / 3296 | 1444 / 1462 / 2018 | 1166 / 1185 / 1833 |
+| other CPU | 1 ms | idle | 2759 / 2796 / 3203 | 1518 / 1574 / 1888 | 1222 / 1222 / 1611 |
+| other CPU | 1 ms | level 5 | 2629 / 2685 / 3092 | 1444 / 1499 / 1592 | 1166 / 1185 / 1611 |
+
+Under QEMU with HVF on the M4 host, in a run on a loaded host, the same kind of call took 4 us to a CPU that still polled and 14 to 26 us to a sleeping one, so the larger figures of HVF belong to the wake of a virtual CPU.
+
 ## What the storm says about `OBJ`
 
 The storm is the worst case: every CPU but one does nothing but calls of the kernel on one table and one memory object, and the last one calls a service on its own CPU. Every call of the kernel on a shared object goes through the one lock. On a c6gn.2xlarge (Graviton2, counter of 121.875 MHz, 25 December 2026, the images of #1283) the wait for `OBJ` took about 16, 63 and 84 % of the kernel time on 2, 4 and 8 CPUs. These are the reports of the console recomputed without the one entry of millions of ticks in each that held the idle time, and the hour of the soak on 8 CPUs, which had no such entry in its long windows, gave 84 % too. On 8 CPUs a call to a local service went from 1.2 to 23 µs under the storm. More CPUs did not raise the rate of takes: a loop of `handle_duplicate` and `close` alone made 1.9, 1.6 and 1.7 million takes a second on 2, 4 and 8 CPUs, and the soak 1.2 million a second on 8.
