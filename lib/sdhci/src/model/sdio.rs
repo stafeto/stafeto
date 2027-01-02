@@ -98,10 +98,14 @@ pub(super) struct Sdio {
     pub(super) bus: BTreeMap<u32, u8>,
     /// The block of CMD53 in the buffer of the controller.
     block: Option<Block>,
+    /// The bytes of the frames of function 2 that the card has to give, and those it was given.
+    pub(super) waiting: std::collections::VecDeque<u8>,
+    pub(super) sent: std::vec::Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
 struct Block {
+    function: u32,
     at: u32,
     read: bool,
     len: usize,
@@ -259,9 +263,22 @@ impl Sdio {
             self.enabled & 2 != 0,
             "the backplane of a function that is off"
         );
-        assert_eq!((arg >> 28) & 7, 1, "CMD53 of function 1");
+        let function = (arg >> 28) & 7;
+        assert!(
+            function == 1 || function == 2,
+            "CMD53 of function {function}"
+        );
         assert_eq!(arg & (1 << 27), 0, "CMD53 in block mode");
-        assert!(arg & (1 << 26) != 0, "CMD53 at a fixed address");
+        let read = arg >> 31 == 0;
+        assert_eq!(
+            arg & (1 << 26) != 0,
+            function == 1 || !read,
+            "the address of CMD53 of function {function}"
+        );
+        assert!(
+            function == 1 || self.enabled & 4 != 0,
+            "a frame of a function that is off"
+        );
         let (address, count) = (((arg >> 9) & 0x1_FFFF), (arg & 0x1FF) as usize);
         assert!(
             count != 0 && count <= 64 && count % 4 == 0,
@@ -272,12 +289,16 @@ impl Sdio {
             "CMD53 across the window: {address:#x} and {count}"
         );
         let at = self.base() + (address - 0x8000);
-        let read = arg >> 31 == 0;
         let mut bytes = [0; 64];
         for (i, byte) in (0..).zip(&mut bytes[..count]) {
-            *byte = if read { self.bus_byte(at + i) } else { 0 };
+            *byte = match (read, function) {
+                (true, 1) => self.bus_byte(at + i),
+                (true, _) => self.waiting.pop_front().unwrap_or(0),
+                _ => 0,
+            };
         }
         self.block = Some(Block {
+            function,
             at,
             read,
             len: count,
@@ -311,7 +332,9 @@ impl Sdio {
         block.bytes[block.done..block.done + 4].copy_from_slice(&value.to_le_bytes());
         block.done += 4;
         let whole = block.done == block.len;
-        if whole {
+        if whole && block.function == 2 {
+            self.sent.extend_from_slice(&block.bytes[..block.len]);
+        } else if whole {
             for (i, byte) in (0..).zip(&block.bytes[..block.len]) {
                 self.bus.insert(block.at + i, *byte);
             }
@@ -336,6 +359,7 @@ impl Sdio {
                 self.enabled = value;
                 value
             }
+            (0, 0x210 | 0x211, true) => value,
             (0, 0x02, false) => self.enabled,
             (0, 0x03, false) => {
                 let up = !self.faults.function_stuck && now >= self.enabled_at + 5_000_000;

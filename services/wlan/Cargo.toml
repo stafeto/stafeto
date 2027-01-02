@@ -10,6 +10,9 @@ license = "GPL-3.0-or-later"
 description = "The Wi-Fi driver of the Raspberry Pi 5: in this step it recognises the radio chip, loads its firmware and ends"
 
 [features]
+# Function 2 gets a block size of 512 before the load (`cargo xtask pi5 --wlan --block-512`): the
+# first thing to try should the firmware not answer.
+block-512 = []
 # The session of the power is closed before the recognition (`cargo xtask wlan-breaks`).
 break-wlan-early-close = []
 

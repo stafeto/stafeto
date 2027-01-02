@@ -37,8 +37,6 @@ pub enum Layout {
     Offset,
     /// A channel that has no place here.
     Channel,
-    /// A window more than 64 frames ahead.
-    Window,
     /// A list of lengths that is no list: empty or odd, or a slot too short.
     List,
     /// A list of more than [`SUBFRAMES`] frames.

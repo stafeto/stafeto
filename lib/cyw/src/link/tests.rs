@@ -6,6 +6,15 @@ use crate::command::Variable;
 use crate::event::tests::made;
 use crate::sdpcm::{CELL, CONTROL, DATA, DATA_MAX, EVENT, GLOM};
 
+/// A link whose chip has given a window of four frames, numbered from 0.
+fn link() -> Link {
+    Link {
+        sequence: 0,
+        window: 4,
+        ..Link::new()
+    }
+}
+
 /// A frame of the chip with `data` on `channel` and a window.
 fn framed(channel: u8, window: u8, data: &[u8]) -> Vec<u8> {
     let len = HEADER + data.len();
@@ -41,7 +50,7 @@ fn send(link: &mut Link, now: u64) -> u16 {
 
 #[test]
 fn a_command_gets_its_answer_cut_to_the_asked_length() {
-    let mut link = Link::new();
+    let mut link = link();
     let id = send(&mut link, 0);
     let bytes = framed(CONTROL, 5, &answer(id, &[7; 40]));
     let Ok(Received::Answer(Ok(data))) = link.receive(&bytes, 1) else {
@@ -53,7 +62,7 @@ fn a_command_gets_its_answer_cut_to_the_asked_length() {
 
 #[test]
 fn one_command_is_out_and_a_stranger_is_dropped() {
-    let mut link = Link::new();
+    let mut link = link();
     let id = send(&mut link, 0);
     let mut out = [0; 512];
     assert_eq!(
@@ -76,7 +85,7 @@ fn one_command_is_out_and_a_stranger_is_dropped() {
 
 #[test]
 fn an_answer_that_does_not_come_ends_the_run() {
-    let mut link = Link::new();
+    let mut link = link();
     send(&mut link, 10);
     // Other frames do not move the deadline.
     let data = framed(DATA, 5, &ethernet(0x0800, 60));
@@ -93,7 +102,7 @@ fn an_answer_that_does_not_come_ends_the_run() {
 
 #[test]
 fn a_fault_stays_until_the_reset() {
-    let mut link = Link::new();
+    let mut link = link();
     let id = send(&mut link, 0);
     assert_eq!(link.check(ANSWER_NS), Err(Fault::Answer));
     let late = framed(CONTROL, 5, &answer(id, &[0; 6]));
@@ -112,24 +121,42 @@ fn a_fault_stays_until_the_reset() {
 }
 
 #[test]
-fn a_window_too_far_ahead_is_refused() {
-    let mut link = Link::new();
-    assert!(
-        matches!(
-            link.receive(&framed(DATA, 200, &[]), 0),
-            Ok(Received::Dropped(Why::Layout(Layout::Window)))
-        ),
+fn a_window_too_far_ahead_is_cut_to_two_frames() {
+    let mut link = link();
+    assert!(matches!(
+        link.receive(&framed(DATA, 200, &[]), 0),
+        Ok(Received::Nothing)
+    ));
+    assert_eq!(
+        (link.credits(), link.wrong_windows()),
+        (2, 1),
         "a window 200 ahead was taken"
     );
     assert!(matches!(
         link.receive(&framed(DATA, WINDOW, &[]), 0),
         Ok(Received::Nothing)
     ));
+    assert_eq!((link.credits(), link.wrong_windows()), (WINDOW, 1));
+}
+
+#[test]
+fn the_first_frame_goes_on_one_credit_with_the_number_255() {
+    let mut link = Link::new();
+    let mut out = [0; 256];
+    assert_eq!(link.credits(), 1);
+    link.command(Request::Up, 0, &mut out, 0).unwrap();
+    assert_eq!((out[4], link.credits()), (255, 0));
+    // A frame the chip sent before it took ours.
+    assert!(matches!(
+        link.receive(&framed(DATA, 0, &[]), 0),
+        Ok(Received::Nothing)
+    ));
+    assert_eq!(link.wrong_windows(), 0);
 }
 
 /// A link whose window holds the one credit of a command, and data refused at `now`.
 fn starving(now: u64) -> Link {
-    let mut link = Link::new();
+    let mut link = link();
     let mut out = [0; 256];
     for _ in 0..3 {
         link.data(&[0; 60], 0, 0, &mut out, 0).unwrap();
@@ -182,7 +209,7 @@ fn a_wait_of_data_ends_with_the_window_or_the_queue() {
 
 #[test]
 fn a_window_shut_for_commands_too_ends_the_run() {
-    let mut link = Link::new();
+    let mut link = link();
     // A window that gives no frame at all.
     assert!(link.receive(&framed(DATA, 0, &[]), 0).is_ok());
     let mut out = [0; 256];
@@ -197,7 +224,7 @@ fn a_window_shut_for_commands_too_ends_the_run() {
 
 #[test]
 fn a_held_priority_waits_and_counts_for_nothing() {
-    let mut link = Link::new();
+    let mut link = link();
     let mut held = framed(DATA, 4, &[]);
     held[8] = 1 << 2;
     assert!(link.receive(&held, 0).is_ok());
@@ -227,7 +254,7 @@ fn several() -> (Vec<u8>, Vec<u8>) {
 
 #[test]
 fn a_frame_of_several_gives_its_parts() {
-    let mut link = Link::new();
+    let mut link = link();
     let (list, whole) = several();
     assert!(matches!(link.receive(&list, 0), Ok(Received::List)));
     assert_eq!(link.superframe(), Some(whole.len()));
@@ -251,7 +278,7 @@ fn a_frame_of_several_must_fit_its_list() {
     let (list, whole) = several();
     // Each byte of the headers of the parts, changed, gives a refusal or the same parts.
     for at in 0..whole.len() {
-        let mut link = Link::new();
+        let mut link = link();
         link.receive(&list, 0).unwrap();
         let mut wrong = whole.clone();
         wrong[at] ^= 0x13;
@@ -269,14 +296,14 @@ fn a_frame_of_several_must_fit_its_list() {
         whole
     };
     for wrong in [nested, control] {
-        let mut link = Link::new();
+        let mut link = link();
         link.receive(&list, 0).unwrap();
         assert!(matches!(
             link.receive(&wrong, 0),
             Ok(Received::Dropped(Why::Layout(Layout::Channel)))
         ));
     }
-    let mut link = Link::new();
+    let mut link = link();
     link.receive(&list, 0).unwrap();
     assert_eq!(link.check(SUPERFRAME_NS), Err(Fault::Superframe));
 }
@@ -287,7 +314,7 @@ fn the_slots_of_a_list_fit_in_a_cell() {
     let data = [slot.to_le_bytes(), slot.to_le_bytes()].concat();
     let mut list = framed(GLOM, 5, &data);
     list[5] |= 0x80;
-    let mut link = Link::new();
+    let mut link = link();
     assert!(
         matches!(
             link.receive(&list, 0),
@@ -307,7 +334,7 @@ fn the_slots_of_a_list_fit_in_a_cell() {
 
 #[test]
 fn an_event_on_the_data_channel_is_not_an_event() {
-    let mut link = Link::new();
+    let mut link = link();
     let spoof = framed(DATA, 5, &made(event::LINK, 0, &[]));
     assert!(
         matches!(
@@ -327,7 +354,7 @@ fn an_event_on_the_data_channel_is_not_an_event() {
 
 #[test]
 fn long_frames_of_the_air_never_end_the_run() {
-    let mut link = Link::new();
+    let mut link = link();
     let long = framed(DATA, 5, &ethernet(0x0800, DATA_MAX + 1));
     for i in 0..2 * VIOLATIONS as u64 {
         assert!(
@@ -339,7 +366,7 @@ fn long_frames_of_the_air_never_end_the_run() {
 
 #[test]
 fn authentication_frames_of_the_chosen_access_point_alone_have_a_rate() {
-    let mut link = Link::new();
+    let mut link = link();
     let frame = framed(EVENT, 5, &made(event::AUTH_FRAME, 0, &[0; 30]));
     let unwanted = |link: &mut Link| {
         matches!(
@@ -371,7 +398,7 @@ fn authentication_frames_of_the_chosen_access_point_alone_have_a_rate() {
 
 #[test]
 fn an_event_of_another_interface_is_refused() {
-    let mut link = Link::new();
+    let mut link = link();
     for at in [2, 4 + 70] {
         let mut data = made(event::LINK, 0, &[]);
         data[at] = 1;
@@ -384,7 +411,7 @@ fn an_event_of_another_interface_is_refused() {
 
 #[test]
 fn a_list_of_too_many_frames_counts_for_nothing() {
-    let mut link = Link::new();
+    let mut link = link();
     let mut list = framed(GLOM, 5, &[24, 0].repeat(33));
     list[5] |= 0x80;
     for _ in 0..2 * VIOLATIONS {
@@ -408,7 +435,7 @@ fn a_list_of_too_many_frames_counts_for_nothing() {
 
 #[test]
 fn sixteen_wrong_layouts_in_a_minute_end_the_run() {
-    let mut link = Link::new();
+    let mut link = link();
     let mut wrong = framed(DATA, 5, &[]);
     wrong[2] ^= 1;
     // Far apart they are forgotten.
@@ -429,7 +456,7 @@ fn sixteen_wrong_layouts_in_a_minute_end_the_run() {
 fn a_cut_or_changed_frame_never_panics() {
     let frame = framed(EVENT, 5, &made(event::LINK, 0, &[1, 2, 3]));
     for end in 0..frame.len() {
-        let mut link = Link::new();
+        let mut link = link();
         let _ = link.peek(&frame[..end], 0).unwrap();
         assert!(matches!(
             link.receive(&frame[..end], 0),
@@ -440,13 +467,13 @@ fn a_cut_or_changed_frame_never_panics() {
         for value in [0, 1, 0x7f, 0xff] {
             let mut wrong = frame.clone();
             wrong[at] = value;
-            let _ = Link::new().receive(&wrong, 0);
+            let _ = link().receive(&wrong, 0);
         }
     }
     let mut out = [0; 8];
     assert_eq!(
-        Link::new().command(Request::Up, 0, &mut out, 0),
+        link().command(Request::Up, 0, &mut out, 0),
         Err(Refused::Length)
     );
-    assert!(matches!(Link::new().peek(&[0; 12], 0), Ok(Next::Nothing)));
+    assert!(matches!(link().peek(&[0; 12], 0), Ok(Next::Nothing)));
 }

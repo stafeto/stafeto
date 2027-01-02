@@ -96,6 +96,10 @@ break-sdio-function2-open = []
 break-sdio-awake-open = []
 # The gate lets any value force the fast clock of the chip.
 break-sdio-force-ht-open = []
+# The gate lets frames of function 2 through before the owner opened them, and of any length.
+break-sdio-frames-open = []
+# The gate lets any value into the opened block size of function 2.
+break-sdio-block-open = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }
