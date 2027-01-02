@@ -229,8 +229,11 @@ static int jump_handler_forks(void) {
 
 static void jump_none(void) {}
 
-/* A handler that allocates and registers an exit function while the thread forks: none runs while
- * fork holds a lock of the library. */
+/* A handler that allocates while the thread forks: none runs while fork holds the allocator's
+ * lock, whose section stays to the end of the handlers of fork. The locks fork takes before it
+ * (aio, timers, streams, keys, time, the exit functions) and the list of fork's handlers are held
+ * for a moment with no section, and a handler that jumps or forks there can still hang (#1955).
+ * The parent registers an exit function after each fork: that list and the allocator are free. */
 static int jump_signals_in_fork(void) {
     timer_t timer;
     alarm(60);
@@ -263,7 +266,8 @@ static void *jump_allocator_thread(void *arg) {
 }
 
 /* Two threads in the allocator while a third forks, its child execs, and at the end the process
- * with its threads execs. */
+ * with its threads execs. The larger blocks stay small: with blocks of 256 KiB and more, execve in
+ * the child of a second fork answers ENOMEM (#1956). */
 static int jump_threads_fork_exec(void) {
     struct sigaction action = {0};
     action.sa_handler = jump_alarm;
