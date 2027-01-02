@@ -17905,35 +17905,49 @@ pub fn a_lower_sender_does_not_take_the_payment_under_a_ceiling(
 
 /// The reply of the first half of `reply_receive` ends the boost while a
 /// sender at 40 queues and the holder still has its budget: the holder takes
-/// that level when its budget ends between the halves.
+/// that level when its budget ends between the halves. The holder runs from
+/// `pick` to the check, so a host that holds the emulator for its 10 ms uses
+/// the budget up, and the lift is then due: such a run starts over.
 pub fn a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender(
     _: &Boot,
 ) -> Result<(), &'static str> {
-    with_holder_of(true, WHOLE_C, |h, others| {
-        give_channel(h);
-        let t2 = *others[0].insert(running_at(h.client, 40)?);
-        h.queue(t2)?;
-        pick(h.r)?;
-        syscall::force_poll();
-        // SAFETY: the test holds the thread, which is the running one.
-        let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
-        x[0] = h.token;
-        x[1] = 0;
-        syscall::dispatch(h.r, Call::ReplyReceive.number());
-        check(
-            thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
-            "the poll with an interrupt pending did not start the call over",
-        )?;
-        check(
-            level_of(h.r) == 5,
-            "a holder with its budget was lifted between the halves",
-        )?;
-        h.run_out_of(WHOLE_C)?;
-        check(
-            level_of(h.r) == 40,
-            "a holder that ran out between the halves did not take the queued sender's level",
-        )
-    })
+    const RUNS: usize = 5;
+    for _ in 0..RUNS {
+        let mut stalled = false;
+        with_holder_of(true, WHOLE_C, |h, others| {
+            give_channel(h);
+            let t2 = *others[0].insert(running_at(h.client, 40)?);
+            h.queue(t2)?;
+            pick(h.r)?;
+            syscall::force_poll();
+            // SAFETY: the test holds the thread, which is the running one.
+            let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+            x[0] = h.token;
+            x[1] = 0;
+            syscall::dispatch(h.r, Call::ReplyReceive.number());
+            check(
+                thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
+                "the poll with an interrupt pending did not start the call over",
+            )?;
+            if level_of(h.r) != 5 {
+                let b = h.server_budget.ok_or("no budget")?;
+                stalled = left_of(b) == 0;
+                return check(
+                    stalled,
+                    "a holder with its budget was lifted between the halves",
+                );
+            }
+            h.run_out_of(WHOLE_C)?;
+            check(
+                level_of(h.r) == 40,
+                "a holder that ran out between the halves did not take the queued sender's level",
+            )
+        })?;
+        if !stalled {
+            return Ok(());
+        }
+    }
+    Err("the host held the emulator past the holder's budget in every run of the case")
 }
 
 /// A holder of a notification that a queued sender left its level with sends
