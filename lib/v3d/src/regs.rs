@@ -13,8 +13,8 @@
 //! Only numbers and the meaning of bits come from those files.
 //!
 //! Two lists stand apart: [`linux_only`] holds the numbers that are known only from the driver
-//! of Linux (GPL-2.0), taken as facts, and [`unconfirmed`] holds the numbers that none of the
-//! sources above states.
+//! of Linux (GPL-2.0), taken as facts, and [`unconfirmed`] holds the numbers that no source
+//! states.
 
 /// A register block of the GPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +79,19 @@ pub const MMU_PT_PA_BASE: u32 = 0x1204;
 /// The page that takes the refused accesses, and its enable bit (Ewok).
 pub const MMU_ILLEGAL_ADDR: u32 = 0x1230;
 pub const MMU_ILLEGAL_ENABLE: u32 = 1 << 31;
+/// The client of the last refused access (Ewok). Clients below [`VIO_ID_L2T_END`] are the
+/// L2T.
+pub const MMU_VIO_ID: u32 = 0x122c;
+pub const VIO_ID_MASK: u32 = 0x7f;
+pub const VIO_ID_L2T_END: u32 = 0x30;
+/// The address of the last refused access, shifted right by the width of the GPU's addresses
+/// less 32 (Ewok).
+pub const MMU_VIO_ADDR: u32 = 0x1234;
+/// Bits 7:4 are the width of the GPU's addresses less 30 (Ewok, Mesa).
+pub const MMU_DEBUG_INFO: u32 = 0x1238;
+/// The revision in [`HUB_IDENT3`] that sends a trailing L2T request with a bad address after
+/// a job that ran to its end (Ewok).
+pub const REVISION_STRAY_L2T: u32 = 10;
 
 // Core 0.
 
@@ -109,8 +122,14 @@ pub const CTL_INT_MSK_SET: u32 = 0x0060;
 pub const CTL_INT_MSK_CLR: u32 = 0x0064;
 /// The current address of list thread 0, the binner (Ewok).
 pub const CLE_CT0CA: u32 = 0x0110;
-/// The return address of list thread 0: where a sub-list goes back to (Ewok).
+/// A second address of list thread 0: Linux calls it the return address (where a sub-list
+/// goes back to), Ewok the read address.
 pub const CLE_CT0RA: u32 = 0x0118;
+/// Control and status of list thread 1 (Ewok). Ewok writes zero before a render list and says
+/// that the thread stands still without it; Linux does not. A setting until the board answers.
+pub const CLE_CT1CS: u32 = 0x0104;
+/// The configuration of the queue of thread 1; zero before each render list (Ewok).
+pub const CLE_CT1QCFG: u32 = 0x0178;
 /// The counts of the flushes that ended binning and rendering (Ewok).
 pub const CLE_BFC: u32 = 0x0134;
 pub const CLE_RFC: u32 = 0x0138;
@@ -146,38 +165,48 @@ pub const SMS_ISOLATING: u32 = 0xa;
 pub const SMS_RESETTING: u32 = 0xb;
 
 /// Numbers known only from the driver of Linux (GPL-2.0), as the design note records them
-/// (stafeto#1900): the facts alone, taken from no code.
+/// (stafeto#1900, 3.4): the facts alone, taken from no code.
 pub mod linux_only {
-    /// Hub: the cap of the addresses the MMU accepts. The unit of the field is unknown, so the
-    /// driver takes the raw value from its configuration; step 3 measures it.
+    /// Hub: the cap of the addresses the MMU accepts: the enable in bit 31 and the value in
+    /// bits 11:0. The unit of the value is unknown (1 MiB or 16 MiB); step 3 measures it.
     pub const MMU_ADDR_CAP: u32 = 0x1214;
+    pub const MMU_ADDR_CAP_ENABLE: u32 = 1 << 31;
+    pub const MMU_ADDR_CAP_FIELD: u32 = 0xfff;
     /// Hub: the two registers of the range that goes past the page table. Both must read zero.
     pub const MMU_BYPASS_FIRST: u32 = 0x121c;
     pub const MMU_BYPASS_LAST: u32 = 0x1220;
-    /// Hub: the counts of the requests that the memory bus has yet to answer. The layout of the
-    /// fields is unknown, so the driver waits for the whole word to read zero.
+    /// Hub: the state of the GMP. Writes not yet answered in bits 30:24, reads in bits 22:16,
+    /// the configuration being applied in bit 3. Bit 2 is an overflow of a counter, bits 1:0
+    /// are violations of the past.
     pub const GMP_STATUS: u32 = 0x0600;
+    /// The bits that are zero when the bus is idle.
+    pub const GMP_IDLE_MASK: u32 = 0x7f7f_0008;
+    /// With this bit a count of zero proves nothing.
+    pub const GMP_OVERFLOW: u32 = 1 << 2;
     /// Hub: bit 1 asks the GMP to stop the requests to the bus.
     pub const GMP_CFG: u32 = 0x0604;
     pub const GMP_CFG_STOP: u32 = 1 << 1;
-}
-
-/// Numbers that neither Ewok, Mesa nor the design note states. Each one follows from the order
-/// of the neighbouring registers or is the usual layout of the older V3D, and each has to be
-/// confirmed before a step writes to the board with it.
-pub mod unconfirmed {
-    /// Core: the current address of list thread 1; the registers of the two threads alternate.
+    /// Hub: the state of the texture formatting unit; bit 0 is busy. It goes past the GMP.
+    pub const TFU_STATUS: u32 = 0x0700;
+    pub const TFU_BUSY: u32 = 1 << 0;
+    /// Core: the current address and the return address of list thread 1.
     pub const CLE_CT1CA: u32 = 0x0114;
-    /// Core: the return address of list thread 1.
     pub const CLE_CT1RA: u32 = 0x011c;
-    /// Core: the address of the overflow memory of the binner, beside `PTB_BPOS`.
+    /// Core: the address of the overflow memory of the binner.
     pub const PTB_BPOA: u32 = 0x0308;
-    /// Core interrupt: the end of rendering and the end of binning.
+    /// Core interrupts: the end of rendering, the end of binning, and the binner out of
+    /// overflow memory.
     pub const INT_FRDONE: u32 = 1 << 0;
     pub const INT_FLDONE: u32 = 1 << 1;
-    /// Hub: mask set and clear, at the offsets of the core's.
+    pub const INT_OUTOMEM: u32 = 1 << 2;
+    /// Hub: interrupt mask set and clear.
     pub const HUB_INT_MSK_SET: u32 = 0x0060;
     pub const HUB_INT_MSK_CLR: u32 = 0x0064;
-    /// The bits of the flush counts that are compared.
+}
+
+/// Numbers that no source states.
+pub mod unconfirmed {
+    /// The bits of the flush counts that are compared, as a start value of the setting: the
+    /// width of the counters is unknown and step 3 measures it.
     pub const FLUSH_COUNT_MASK: u32 = 0xff;
 }

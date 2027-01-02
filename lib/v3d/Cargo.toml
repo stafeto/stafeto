@@ -25,5 +25,15 @@ break-faults-kept = []
 break-no-flush = []
 # The interrupt of the end of a list is taken as the proof that the GPU is idle.
 break-idle-by-interrupt = []
+# The end of the write-back of the L2T is not waited for.
+break-no-write-back-wait = []
+# The L2T is cleaned where it has to be flushed: its clean lines stay.
+break-stale-lines = []
+# The cache of the page table is not flushed.
+break-no-table-cache-flush = []
+# The caches of the slices are not invalidated.
+break-no-slice-invalidate = []
+# No barrier stands between the writes of the tables and the registers that use them.
+break-no-barrier = []
 
 [dependencies]

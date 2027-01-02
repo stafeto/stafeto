@@ -4,15 +4,17 @@
 //! The reset of a hung GPU (the design note, 6), in this order: the interrupts masked, the
 //! requests to the memory bus stopped through the GMP and confirmed to have ended, the reset of
 //! the SMS block, the reset of the whole block through the power manager (done by init for the
-//! service), the setup from the start, and one job of the service as a check.
+//! service), and the setup from the start. The caller then runs one job of the service as a
+//! check ([`Engine::begin_clean`]).
 //!
 //! A reset in the middle of a bus transaction can hang the bus, so a step that is not confirmed
 //! ends the sequence: the GPU counts as dead, the service ends, and init quiesces the device.
 
 use crate::Bus;
 use crate::regs::Block::{Core, Hub, Sms};
-use crate::regs::{self, linux_only, unconfirmed};
-use crate::switch::{Engine, Fault, SetupError, Wait};
+use crate::regs::{self, linux_only};
+use crate::service::Init;
+use crate::switch::{Engine, SetupError, Wait};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResetError {
@@ -21,18 +23,24 @@ pub enum ResetError {
     /// Init refused or failed the reset of the block.
     Device,
     Setup(SetupError),
-    /// The job of the check did not run.
-    Check(Fault),
 }
 
-pub fn reset<B: Bus>(engine: &mut Engine<B>, wait_us: u32, step_us: u32) -> Result<(), ResetError> {
+pub fn reset<B: Bus + Init>(
+    engine: &mut Engine<B>,
+    wait_us: u32,
+    step_us: u32,
+) -> Result<(), ResetError> {
     engine.forget();
     let bus = engine.bus_mut();
     bus.write(Core, regs::CTL_INT_MSK_SET, !0);
-    bus.write(Hub, unconfirmed::HUB_INT_MSK_SET, !0);
+    bus.write(Hub, linux_only::HUB_INT_MSK_SET, !0);
     bus.write(Hub, linux_only::GMP_CFG, linux_only::GMP_CFG_STOP);
     confirm(bus, wait_us, step_us, Wait::Bus, |b| {
-        b.read(Hub, linux_only::GMP_STATUS) == 0
+        b.read(Hub, linux_only::GMP_STATUS) & (linux_only::GMP_IDLE_MASK | linux_only::GMP_OVERFLOW)
+            == 0
+    })?;
+    confirm(bus, wait_us, step_us, Wait::Tfu, |b| {
+        b.read(Hub, linux_only::TFU_STATUS) & linux_only::TFU_BUSY == 0
     })?;
     bus.write(Sms, regs::SMS_REE, regs::SMS_RESET);
     confirm(bus, wait_us, step_us, Wait::SmsReset, |b| {
@@ -42,7 +50,7 @@ pub fn reset<B: Bus>(engine: &mut Engine<B>, wait_us: u32, step_us: u32) -> Resu
     bus.device_reset().map_err(|()| ResetError::Device)?;
     engine.setup().map_err(ResetError::Setup)?;
     engine.forget_dirt();
-    engine.clean().map_err(ResetError::Check)
+    Ok(())
 }
 
 fn confirm<B: Bus>(

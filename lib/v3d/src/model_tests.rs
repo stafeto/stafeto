@@ -3,24 +3,26 @@
 
 //! A model of the V3D and the tests of the driver against it.
 //!
-//! The model keeps what the order of the driver protects against: the L2T holds written lines
-//! and writes them back through the table that stands at that moment; the TLB keeps entries,
-//! invalid ones too, until it is cleared; a job can be followed by a stray access with an
-//! address of 36 bits; a list can run on past its end; the fault bits are sticky. It records
-//! every register access.
+//! The model keeps what the order of the driver protects against. The L2T holds written and
+//! read lines, writes the written ones back through the table that stands at that moment, and
+//! cleans and flushes by its mode and range, one line at a time. The cache of the table and the
+//! TLB keep entries, invalid ones too, until they are flushed and cleared, which takes time.
+//! The caches of the slices keep what a program read. A write of the processor to a table
+//! reaches the GPU only after a barrier. A job can be followed by a stray access, also much
+//! later, and a list can run on past its end. The fault bits are sticky. It records every
+//! register access.
 //!
-//! It is a model of the assumptions of the design note, and it proves nothing about the board:
-//! the stray access arrives within [`STRAY_TICKS`] accesses after the end of its job (before
-//! the table of another program can stand), and `ADDR_CAP` counts pages.
+//! It is a model of the assumptions of the design note, and it proves nothing about the board.
 
 extern crate std;
 
-use crate::queue::{JOBS, LIMITS, SubmitError};
+use crate::queue::{BAN_US, JOBS, LIMITS, SubmitError};
 use crate::regs::Block::{self, Core, Hub, Sms};
-use crate::regs::{self, linux_only, unconfirmed};
+use crate::regs::{self, linux_only};
+use crate::service::{Client, Init};
 use crate::switch::{Config, Fault, Job, List, SetupError, Wait};
 use crate::table::{PTE_VALID, PTE_WRITE, Table};
-use crate::{Bus, Driver, Step};
+use crate::{Bus, Driver, RESETS_PER_MINUTE, Step};
 use std::collections::BTreeMap;
 use std::vec;
 use std::vec::Vec;
@@ -33,11 +35,19 @@ const PAGES: usize = 64;
 const SERVICE: u64 = 0;
 /// The owner of the pages of a program that was released.
 const FREED: u64 = u64::MAX;
-const TFU_STATUS: u32 = 0x0f00;
+/// The longest delay of a stray that arrives before the table of another program can stand.
 const STRAY_TICKS: u32 = 6;
 const PAUSE_TICKS: u32 = 200;
-/// Above the cap and above the table.
-const FAR_PAGE: u32 = 1 << 23;
+/// The time a clean or a flush of the L2T takes for one line.
+const LINE_TICKS: u32 = 20;
+/// The time a flush of the table cache or a clear of the TLB takes.
+const FLUSH_TICKS: u32 = 5;
+/// Above the cap and above the table, inside the range of the L2T.
+const FAR_PAGE: u32 = 1 << 19;
+const VA_WIDTH: u32 = 36;
+/// A client of the L2T and one of the list threads.
+const L2T: u32 = 0x10;
+const CLE: u32 = 0x31;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum End {
@@ -53,25 +63,33 @@ enum End {
     /// The dispatcher or the TFU stays busy.
     LeavesDispatcher,
     LeavesTfu,
+    /// The binner uses up its overflow memory and stands.
+    OutOfMemory,
 }
 
 #[derive(Clone)]
 struct Script {
-    /// Pages written, one per tick.
+    /// Pages read and then written, one access per tick.
+    reads: Vec<u32>,
     writes: Vec<u32>,
     /// Pages whose entries the TLB loads ahead, valid or not.
     ahead: Vec<u32>,
     end: End,
-    /// A stray write after the end: the page and the delay in ticks.
+    /// A refused or landed write after the end: the page and the delay in ticks.
     stray: Option<(u32, u32)>,
+    /// A shader that still writes with the list at its end and the counts right: the page and
+    /// the delay in ticks. Whether the board can do this is a question of step 3.
+    tail: Option<(u32, u32)>,
 }
 
 fn good(writes: &[u32]) -> Script {
     Script {
+        reads: Vec::new(),
         writes: writes.to_vec(),
         ahead: Vec::new(),
         end: End::Normal,
         stray: None,
+        tail: None,
     }
 }
 
@@ -85,6 +103,13 @@ struct Thread {
     counted: bool,
 }
 
+struct Line {
+    page: u32,
+    /// Whose data the line holds.
+    data: u64,
+    dirty: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Access {
     Read(Block, u32),
@@ -96,7 +121,10 @@ struct Model {
     now: u64,
     rng: u64,
     log: Vec<Access>,
+    /// The tables as the GPU reads them from memory.
     tables: BTreeMap<u32, Vec<u32>>,
+    /// Writes of the processor to the tables that no barrier has ordered yet.
+    unordered: Vec<(u32, usize, u32)>,
     table_writer: BTreeMap<u32, u64>,
     owner: BTreeMap<u32, u64>,
     scripts: BTreeMap<u32, Script>,
@@ -104,10 +132,19 @@ struct Model {
     stood: Vec<(u32, u64)>,
     base: u32,
     cap: u32,
+    table_cache: BTreeMap<u32, u32>,
     tlb: BTreeMap<u32, u32>,
+    table_cache_busy: u32,
+    tlb_busy: u32,
+    slices: BTreeMap<u32, u64>,
     combiner: Vec<(u32, u64)>,
-    l2t: Vec<(u32, u64)>,
+    draining: bool,
+    l2t: Vec<Line>,
+    /// The mode of the clean or flush that runs, its range and the time to its next line.
+    l2t_op: Option<(u32, u32)>,
+    l2t_range: (u32, u32),
     mmu_faults: u32,
+    vio: (u32, u32),
     hub_int: u32,
     core_int: u32,
     threads: [Option<Thread>; 2],
@@ -115,19 +152,25 @@ struct Model {
     counts: [u32; 2],
     queue: [u32; 2],
     strays: Vec<(u32, u32, u64)>,
+    tails: Vec<(u32, u32, u64)>,
     gmp_stop: bool,
+    /// The bits of the GMP's word that say nothing about the bus.
+    gmp_past: u32,
     sms_busy: u32,
     csd_busy: bool,
     tfu_busy: bool,
     /// The wait that never ends, and whether the reset of the block heals it.
     stuck: Option<Wait>,
     heals: bool,
+    /// A table whose flush never ends.
+    stuck_table: Option<u32>,
     major: u32,
+    revision: u32,
     bypass: u32,
     // What the tests judge.
     landed: Vec<(u64, u32)>,
     leaks: Vec<(u64, u32, u64)>,
-    faults_of: BTreeMap<u64, u32>,
+    read_leaks: Vec<(u64, u32, u64)>,
     escapes: u32,
     unsafe_resets: u32,
 }
@@ -139,16 +182,25 @@ impl Model {
             rng: seed | 1,
             log: Vec::new(),
             tables: BTreeMap::new(),
+            unordered: Vec::new(),
             table_writer: BTreeMap::new(),
             owner: BTreeMap::new(),
             scripts: BTreeMap::new(),
             stood: Vec::new(),
             base: 0,
             cap: 0,
+            table_cache: BTreeMap::new(),
             tlb: BTreeMap::new(),
+            table_cache_busy: 0,
+            tlb_busy: 0,
+            slices: BTreeMap::new(),
             combiner: Vec::new(),
+            draining: false,
             l2t: Vec::new(),
+            l2t_op: None,
+            l2t_range: (0, 0),
             mmu_faults: 0,
+            vio: (0, 0),
             hub_int: 0,
             core_int: 0,
             threads: [None, None],
@@ -156,23 +208,33 @@ impl Model {
             counts: [0; 2],
             queue: [0; 2],
             strays: Vec::new(),
+            tails: Vec::new(),
             gmp_stop: false,
+            gmp_past: 0,
             sms_busy: 0,
             csd_busy: false,
             tfu_busy: false,
             stuck: None,
             heals: false,
+            stuck_table: None,
             major: 7,
+            revision: regs::REVISION_STRAY_L2T,
             bypass: 0,
             landed: Vec::new(),
             leaks: Vec::new(),
-            faults_of: BTreeMap::new(),
+            read_leaks: Vec::new(),
             escapes: 0,
             unsafe_resets: 0,
         };
         model.set_table(EMPTY, SERVICE, &[]);
-        model.set_table(OWN, SERVICE, &[1]);
-        model.scripts.insert(cleaning().start, good(&[1, 1]));
+        // The service's own table is read only.
+        model.set_table(OWN, SERVICE, &[]);
+        let own = Model::pfn(SERVICE, 1);
+        model.tables.get_mut(&OWN).unwrap()[1] = crate::table::entry(own.into(), false).unwrap();
+        model.owner.insert(own, SERVICE);
+        let mut cleaning_job = good(&[]);
+        cleaning_job.reads = vec![1];
+        model.scripts.insert(cleaning().start, cleaning_job);
         model
     }
 
@@ -193,6 +255,14 @@ impl Model {
         self.table_writer.insert(pfn, writer);
     }
 
+    /// The service maps one more page of `writer`: a write of the processor.
+    fn add_page(&mut self, pfn: u32, writer: u64, page: u32) {
+        let to = Model::pfn(writer, page);
+        let value = crate::table::entry(to.into(), true).unwrap();
+        self.unordered.push((pfn, page as usize, value));
+        self.owner.insert(to, writer);
+    }
+
     fn random(&mut self, below: u64) -> u64 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
@@ -204,45 +274,80 @@ impl Model {
         if let Some(&entry) = self.tlb.get(&page) {
             return entry;
         }
-        let entry = match self
-            .tables
-            .get(&self.base)
-            .and_then(|t| t.get(page as usize))
-        {
+        let entry = match self.table_cache.get(&page) {
             Some(&entry) => entry,
-            None => {
-                // Past the end of the table: the GPU reads whatever memory follows it.
-                self.escapes += 1;
-                0
-            }
+            None => match self
+                .tables
+                .get(&self.base)
+                .and_then(|t| t.get(page as usize))
+            {
+                Some(&entry) => entry,
+                None => {
+                    // Past the end of the table: the GPU reads whatever memory follows it.
+                    self.escapes += 1;
+                    0
+                }
+            },
         };
+        self.table_cache.insert(page, entry);
         self.tlb.insert(page, entry);
         entry
     }
 
-    /// A write of `writer` leaves for memory through the table that stands now.
-    fn write_memory(&mut self, page: u32, writer: u64) {
+    /// The physical page an access of `client` reaches, or `None` and the fault it raises.
+    fn translate(&mut self, page: u32, write: bool, client: u32) -> Option<u32> {
         let (fault, status) = if self.cap != 0 && page >= self.cap {
             (regs::MMU_CAP_FAULT, 1 << 3)
         } else {
             let entry = self.entry(page);
             if entry & PTE_VALID == 0 {
                 (regs::MMU_PT_INVALID_FAULT, 1 << 4)
-            } else if entry & PTE_WRITE == 0 {
+            } else if write && entry & PTE_WRITE == 0 {
                 (regs::MMU_WRITE_FAULT, 1 << 5)
             } else {
-                let pfn = entry & 0x00ff_ffff;
-                let owner = self.owner.get(&pfn).copied().unwrap_or(FREED);
-                self.landed.push((writer, pfn));
-                if owner != writer {
-                    self.leaks.push((writer, pfn, owner));
-                }
-                return;
+                return Some(entry & 0x00ff_ffff);
             }
         };
         self.mmu_faults |= fault;
         self.hub_int |= status;
-        *self.faults_of.entry(writer).or_default() += 1;
+        self.vio = (client, ((u64::from(page) << 12) >> (VA_WIDTH - 32)) as u32);
+        self.gmp_past |= 1;
+        None
+    }
+
+    /// A write of `writer` leaves for memory through the table that stands now.
+    fn write_memory(&mut self, page: u32, writer: u64, client: u32) {
+        let Some(pfn) = self.translate(page, true, client) else {
+            return;
+        };
+        let owner = self.owner.get(&pfn).copied().unwrap_or(FREED);
+        self.landed.push((writer, pfn));
+        if owner != writer {
+            self.leaks.push((writer, pfn, owner));
+        }
+    }
+
+    fn read_memory(&mut self, page: u32, reader: u64) {
+        let line = self.l2t.iter().find(|l| l.page == page).map(|l| l.data);
+        let data = match self.slices.get(&page).copied().or(line) {
+            Some(data) => data,
+            None => {
+                let Some(pfn) = self.translate(page, false, L2T) else {
+                    return;
+                };
+                let data = self.owner.get(&pfn).copied().unwrap_or(FREED);
+                self.l2t.push(Line {
+                    page,
+                    data,
+                    dirty: false,
+                });
+                data
+            }
+        };
+        self.slices.insert(page, data);
+        if data != reader {
+            self.read_leaks.push((reader, page, data));
+        }
     }
 
     fn outstanding(&self) -> bool {
@@ -250,25 +355,87 @@ impl Model {
             || (!self.gmp_stop && self.threads.iter().flatten().any(|t| t.rest == 0))
     }
 
+    /// One line of the combiner moves into the L2T.
+    fn drain_one(&mut self) {
+        if self.combiner.is_empty() {
+            return;
+        }
+        let (page, data) = self.combiner.remove(0);
+        self.l2t.retain(|l| l.page != page);
+        self.l2t.push(Line {
+            page,
+            data,
+            dirty: true,
+        });
+    }
+
+    /// The next step of the clean or flush that runs.
+    fn run_l2t(&mut self) {
+        let Some((mode, left)) = self.l2t_op else {
+            return;
+        };
+        let (first, last) = self.l2t_range;
+        let next = self
+            .l2t
+            .iter()
+            .position(|l| (first..=last).contains(&l.page) && (l.dirty || mode == regs::L2T_FLUSH));
+        let Some(next) = next else {
+            self.l2t_op = None;
+            return;
+        };
+        if left > 0 {
+            self.l2t_op = Some((mode, left - 1));
+            return;
+        }
+        let line = &mut self.l2t[next];
+        let (page, data, dirty) = (line.page, line.data, line.dirty);
+        line.dirty = false;
+        if mode == regs::L2T_FLUSH {
+            self.l2t.remove(next);
+        }
+        if dirty {
+            self.write_memory(page, data, L2T);
+        }
+        self.l2t_op = Some((mode, LINE_TICKS));
+    }
+
     fn tick(&mut self) {
         self.now += 1;
-        let mut strays = std::mem::take(&mut self.strays);
-        strays.retain_mut(|(left, page, writer)| {
-            *left = left.saturating_sub(1);
-            if *left == 0 {
-                self.write_memory(*page, *writer);
-                return false;
+        for (left, page, writer) in std::mem::take(&mut self.strays) {
+            if left > 1 {
+                self.strays.push((left - 1, page, writer));
+            } else {
+                self.write_memory(page, writer, L2T);
             }
-            true
-        });
-        self.strays = strays;
-        if !self.combiner.is_empty() && self.random(8) == 0 {
-            let line = self.combiner.remove(0);
-            self.l2t.push(line);
         }
-        if !self.l2t.is_empty() && self.random(16) == 0 {
-            let (page, writer) = self.l2t.remove(0);
-            self.write_memory(page, writer);
+        for (left, page, writer) in std::mem::take(&mut self.tails) {
+            if left > 1 {
+                self.tails.push((left - 1, page, writer));
+            } else {
+                self.combiner.push((page, writer));
+            }
+        }
+        for busy in [&mut self.table_cache_busy, &mut self.tlb_busy] {
+            *busy = busy.saturating_sub(1);
+        }
+        if self.table_cache_busy == 1 {
+            self.table_cache.clear();
+        }
+        if self.tlb_busy == 1 {
+            self.tlb.clear();
+        }
+        if self.draining || self.random(8) == 0 {
+            self.drain_one();
+        }
+        self.draining &= !self.combiner.is_empty();
+        self.run_l2t();
+        // A written line leaves on its own now and then.
+        if self.random(64) == 0
+            && let Some(line) = self.l2t.iter_mut().find(|l| l.dirty)
+        {
+            line.dirty = false;
+            let (page, data) = (line.page, line.data);
+            self.write_memory(page, data, L2T);
         }
         if !self.gmp_stop {
             for which in 0..2 {
@@ -281,12 +448,17 @@ impl Model {
         let Some(mut thread) = self.threads[which].take() else {
             return;
         };
+        let reads = thread.script.reads.len();
         if thread.rest > 0 {
             thread.rest -= 1;
-        } else if thread.step < thread.script.writes.len() {
-            let page = thread.script.writes[thread.step];
-            self.entry(page);
-            self.combiner.push((page, thread.writer));
+        } else if thread.step < reads + thread.script.writes.len() {
+            if thread.step < reads {
+                self.read_memory(thread.script.reads[thread.step], thread.writer);
+            } else {
+                let page = thread.script.writes[thread.step - reads];
+                self.entry(page);
+                self.combiner.push((page, thread.writer));
+            }
             thread.step += 1;
             if !thread.counted {
                 self.ca[which] += 1;
@@ -298,6 +470,7 @@ impl Model {
             let (counter, done) = (&mut self.counts[which], 1 << (1 - which));
             match thread.script.end {
                 End::Stalls => {}
+                End::OutOfMemory => self.core_int |= linux_only::INT_OUTOMEM,
                 End::Loops => {
                     thread.step = 0;
                     self.ca[which] = thread.end - 64;
@@ -308,7 +481,7 @@ impl Model {
                     self.ca[which] = thread.end + 16;
                     thread.counted = true;
                     thread.step = 0;
-                    thread.rest = 400;
+                    thread.rest = 1_000;
                 }
                 end => {
                     *counter = (*counter + 1 + u32::from(end == End::FlushesTwice)) & 0xff;
@@ -318,6 +491,9 @@ impl Model {
                     self.tfu_busy |= end == End::LeavesTfu;
                     if let Some((page, delay)) = thread.script.stray {
                         self.strays.push((delay, page, thread.writer));
+                    }
+                    if let Some((page, delay)) = thread.script.tail {
+                        self.tails.push((delay, page, thread.writer));
                     }
                     return;
                 }
@@ -346,12 +522,6 @@ impl Model {
             counted: false,
         });
     }
-
-    fn write_back_l2t(&mut self) {
-        for (page, writer) in std::mem::take(&mut self.l2t) {
-            self.write_memory(page, writer);
-        }
-    }
 }
 
 impl Bus for Model {
@@ -361,15 +531,24 @@ impl Bus for Model {
         let stuck = |wait| self.stuck == Some(wait);
         match (block, offset) {
             (Hub, regs::HUB_IDENT0) => regs::HUB_IDENT0_VHUB,
+            (Hub, regs::HUB_IDENT3) => self.revision << 8,
+            (Hub, regs::MMU_DEBUG_INFO) => (VA_WIDTH - 30) << 4,
+            (Hub, regs::MMU_VIO_ID) => self.vio.0,
+            (Hub, regs::MMU_VIO_ADDR) => self.vio.1,
             (Core, regs::CTL_IDENT0) => self.major << 24,
             (Core, regs::CTL_IDENT1) => 1,
             (Hub, linux_only::MMU_BYPASS_FIRST) => self.bypass,
-            (Hub, linux_only::GMP_STATUS) => u32::from(self.outstanding()),
-            (Hub, TFU_STATUS) => u32::from(self.tfu_busy),
+            (Hub, linux_only::GMP_STATUS) => u32::from(self.outstanding()) << 16 | self.gmp_past,
+            (Hub, linux_only::TFU_STATUS) => u32::from(self.tfu_busy || stuck(Wait::Tfu)),
             (Hub, regs::HUB_INT_STS) => self.hub_int,
-            (Hub, regs::MMUC_CONTROL) if stuck(Wait::TableCache) => regs::MMUC_FLUSHING,
+            (Hub, regs::MMUC_CONTROL) => {
+                let busy = self.table_cache_busy > 0
+                    || stuck(Wait::TableCache)
+                    || self.stuck_table == Some(self.base);
+                if busy { regs::MMUC_FLUSHING } else { 0 }
+            }
             (Hub, regs::MMU_CTL) => {
-                let clearing = if stuck(Wait::Tlb) {
+                let clearing = if self.tlb_busy > 0 || stuck(Wait::Tlb) {
                     regs::MMU_TLB_CLEARING
                 } else {
                     0
@@ -377,12 +556,12 @@ impl Bus for Model {
                 regs::MMU_CTL_RUN | self.mmu_faults | clearing
             }
             (Core, regs::CTL_L2TCACTL) => {
-                let l2t = if stuck(Wait::L2t) {
+                let l2t = if self.l2t_op.is_some() || stuck(Wait::L2t) {
                     regs::L2TCACTL_L2TFLS
                 } else {
                     0
                 };
-                let tmu = if stuck(Wait::TmuDrain) {
+                let tmu = if self.draining || stuck(Wait::TmuDrain) {
                     regs::L2TCACTL_TMUWCF
                 } else {
                     0
@@ -391,7 +570,7 @@ impl Bus for Model {
             }
             (Core, regs::CTL_INT_STS) => self.core_int,
             (Core, regs::CLE_CT0CA) => self.ca[0],
-            (Core, unconfirmed::CLE_CT1CA) => self.ca[1],
+            (Core, linux_only::CLE_CT1CA) => self.ca[1],
             (Core, regs::CLE_BFC) => self.counts[0],
             (Core, regs::CLE_RFC) => self.counts[1],
             (Core, regs::CSD_STATUS) => u32::from(self.csd_busy),
@@ -412,6 +591,10 @@ impl Bus for Model {
         self.log.push(Access::Write(block, offset, value));
         match (block, offset) {
             (Hub, regs::MMU_PT_PA_BASE) => {
+                assert!(
+                    self.l2t_op.is_none() && !self.draining,
+                    "the table changed before the write-back ended"
+                );
                 self.base = value;
                 let writer = self.table_writer.get(&value).copied().unwrap_or(FREED);
                 self.stood.push((value, writer));
@@ -419,19 +602,29 @@ impl Bus for Model {
             (Hub, regs::MMU_CTL) => {
                 self.mmu_faults &= !(value & regs::MMU_FAULTS);
                 if value & regs::MMU_TLB_CLEAR != 0 {
-                    self.tlb.clear();
+                    self.tlb_busy = FLUSH_TICKS;
                 }
             }
+            (Hub, regs::MMUC_CONTROL) if value & regs::MMUC_FLUSH != 0 => {
+                self.table_cache_busy = FLUSH_TICKS;
+            }
             (Hub, regs::HUB_INT_CLR) => self.hub_int &= !value,
-            (Hub, linux_only::MMU_ADDR_CAP) => self.cap = value,
+            (Hub, linux_only::MMU_ADDR_CAP) => {
+                self.cap = if value & linux_only::MMU_ADDR_CAP_ENABLE != 0 {
+                    value & linux_only::MMU_ADDR_CAP_FIELD
+                } else {
+                    0
+                };
+            }
             (Hub, linux_only::GMP_CFG) => self.gmp_stop = value & linux_only::GMP_CFG_STOP != 0,
+            (Core, regs::CTL_SLCACTL) => self.slices.clear(),
+            (Core, regs::CTL_L2TFLSTA) => self.l2t_range.0 = value >> 12,
+            (Core, regs::CTL_L2TFLEND) => self.l2t_range.1 = value >> 12,
             (Core, regs::CTL_L2TCACTL) => {
-                if value & regs::L2TCACTL_TMUWCF != 0 && self.stuck != Some(Wait::TmuDrain) {
-                    let mut drained = std::mem::take(&mut self.combiner);
-                    self.l2t.append(&mut drained);
-                }
-                if value & regs::L2TCACTL_L2TFLS != 0 && self.stuck != Some(Wait::L2t) {
-                    self.write_back_l2t();
+                self.draining |= value & regs::L2TCACTL_TMUWCF != 0;
+                if value & regs::L2TCACTL_L2TFLS != 0 {
+                    let mode = value >> regs::L2TCACTL_MODE_SHIFT & 3;
+                    self.l2t_op = Some((mode, LINE_TICKS));
                 }
             }
             (Core, regs::CTL_INT_CLR) => self.core_int &= !value,
@@ -445,7 +638,11 @@ impl Bus for Model {
         self.tick();
     }
 
-    fn barrier(&mut self) {}
+    fn barrier(&mut self) {
+        for (pfn, index, value) in std::mem::take(&mut self.unordered) {
+            self.tables.get_mut(&pfn).unwrap()[index] = value;
+        }
+    }
 
     fn pause_us(&mut self, us: u32) {
         // The GPU goes on during a sleep: one tick for each microsecond, up to the length of
@@ -460,17 +657,24 @@ impl Bus for Model {
     fn now_us(&mut self) -> u64 {
         self.now
     }
+}
 
+impl Init for Model {
     fn device_reset(&mut self) -> Result<(), ()> {
         self.log.push(Access::DeviceReset);
-        if self.outstanding() {
+        if self.outstanding() || self.tfu_busy {
             self.unsafe_resets += 1;
         }
         self.threads = [None, None];
         self.combiner.clear();
+        self.draining = false;
         self.l2t.clear();
+        self.l2t_op = None;
+        self.table_cache.clear();
         self.tlb.clear();
+        self.slices.clear();
         self.strays.clear();
+        self.tails.clear();
         self.ca = [0; 2];
         self.counts = [0; 2];
         self.base = 0;
@@ -479,6 +683,7 @@ impl Bus for Model {
         self.hub_int = 0;
         self.core_int = 0;
         self.gmp_stop = false;
+        self.gmp_past = 0;
         self.csd_busy = false;
         self.tfu_busy = false;
         if self.heals {
@@ -506,12 +711,12 @@ fn config() -> Config {
             render: Some(cleaning()),
             ..Job::default()
         },
-        wait_us: 200,
+        wait_us: 2_000,
         step_us: 1,
-        cleaning_us: 2_000,
+        cleaning_us: 5_000,
         empty_hold_us: 0,
-        tfu_status: TFU_STATUS,
-        tfu_busy: 1,
+        ct1cs_clear: false,
+        flush_mask: regs::unconfirmed::FLUSH_COUNT_MASK,
     }
 }
 
@@ -530,13 +735,22 @@ impl Rig {
     }
 
     fn with(model: Model) -> Rig {
-        Rig {
-            d: Driver::new(model, config()).unwrap(),
+        Rig::configured(model, config())
+    }
+
+    /// A driver at rest, its first check done.
+    fn configured(model: Model, config: Config) -> Rig {
+        let mut rig = Rig {
+            d: Driver::new(model, config).unwrap(),
             writer: [0; 4],
             opened: 0,
             next_list: 0x1000,
             steps: Vec::new(),
-        }
+        };
+        rig.drain();
+        assert_eq!(rig.steps, [Step::Idle]);
+        rig.steps.clear();
+        rig
     }
 
     fn m(&mut self) -> &mut Model {
@@ -544,14 +758,26 @@ impl Rig {
     }
 
     /// A program with pages 1 to 3 mapped; every program uses the same addresses.
-    fn open(&mut self, compositor: bool) -> usize {
+    fn open_as(&mut self, user: u32, compositor: bool) -> usize {
         let writer = self.opened + 1;
         let pfn = 0x20 + writer as u32;
         self.m().set_table(pfn, writer, &[1, 2, 3]);
-        let session = self.d.open(pfn, compositor).unwrap();
+        let session = self
+            .d
+            .open(Client {
+                table_pfn: pfn,
+                compositor,
+                user,
+            })
+            .unwrap();
         self.opened = writer;
         self.writer[session] = writer;
         session
+    }
+
+    /// The same with a user of its own.
+    fn open(&mut self, compositor: bool) -> usize {
+        self.open_as(1000 + self.opened as u32, compositor)
     }
 
     fn list(&mut self, script: Script) -> List {
@@ -573,17 +799,26 @@ impl Rig {
         self.d.submit(session, job)
     }
 
+    fn bin(&mut self, session: usize, script: Script) -> Result<u64, SubmitError> {
+        let job = Job {
+            bin: Some(self.list(script)),
+            ..Job::default()
+        };
+        self.d.submit(session, job)
+    }
+
     fn step(&mut self) -> Step {
         let step = self.d.step();
         if let Step::Done { session } = step {
             let writer = self.writer[session];
             let m = self.m();
             assert!(
-                m.combiner.iter().chain(&m.l2t).all(|l| l.1 != writer),
+                m.combiner.iter().all(|l| l.1 != writer)
+                    && m.l2t.iter().all(|l| !l.dirty || l.data != writer),
                 "a job was reported done with its writes still inside the GPU"
             );
         }
-        if step != Step::Running {
+        if step != Step::Running && !matches!(step, Step::Sleep { .. }) {
             self.steps.push(step);
         }
         step
@@ -595,6 +830,22 @@ impl Rig {
             match self.step() {
                 Step::Idle | Step::Dead => return,
                 Step::Running => self.m().pause_us(10_000),
+                Step::Sleep { until_us } => {
+                    let left = until_us.saturating_sub(self.m().now);
+                    self.m().pause_us(left as u32);
+                }
+                _ => {}
+            }
+        }
+        panic!("the driver never came to rest");
+    }
+
+    /// The same with the shortest sleeps, so that a late access falls where its delay puts it.
+    fn drain_closely(&mut self) {
+        for _ in 0..100_000 {
+            match self.step() {
+                Step::Idle | Step::Dead => return,
+                Step::Sleep { .. } => self.m().pause_us(100),
                 _ => {}
             }
         }
@@ -608,18 +859,31 @@ impl Rig {
             .count()
     }
 
+    fn device_resets(&mut self) -> usize {
+        self.m()
+            .log
+            .iter()
+            .filter(|&&a| a == Access::DeviceReset)
+            .count()
+    }
+
     fn landed(&mut self, session: usize, page: u32) -> bool {
         let writer = self.writer[session];
         let pfn = Model::pfn(writer, page);
         self.m().landed.contains(&(writer, pfn))
     }
 
-    /// What holds after every test: no write of one program in memory of another, no walk
-    /// past a table, no reset of the block with requests on the bus, and an empty table
-    /// between the tables of two writers.
+    /// What holds after every test: no write of one program in memory of another and no read
+    /// of another's data, no walk past a table, no reset of the block with requests on the
+    /// bus, and an empty table between the tables of two writers.
     fn check(&mut self) {
         let m = self.m();
         assert_eq!(m.leaks, [], "writes landed in memory of another");
+        assert_eq!(
+            m.read_leaks,
+            [],
+            "a program read the cached data of another"
+        );
         assert_eq!(m.escapes, 0, "a walk past the end of a table");
         assert_eq!(m.unsafe_resets, 0, "a reset in the middle of a bus request");
         empty_between(m);
@@ -681,7 +945,23 @@ fn an_empty_table_stands_between_two_programs() {
 }
 
 #[test]
-fn the_tlb_holds_nothing_of_the_last_program() {
+fn the_table_changes_only_after_the_write_back_ended() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open(false), r.open(false));
+    r.render(a, good(&[1, 2, 3])).unwrap();
+    r.render(b, good(&[1, 2, 3])).unwrap();
+    // The steps of the driver alone: the model refuses the change of the table itself.
+    for _ in 0..1_000 {
+        if r.d.step() == Step::Idle {
+            r.check();
+            return;
+        }
+    }
+    panic!("the driver never came to rest");
+}
+
+#[test]
+fn nothing_of_the_last_table_translates_an_address() {
     let mut r = Rig::new();
     let (a, b) = (r.open(false), r.open(false));
     r.render(a, good(&[1, 2, 3])).unwrap();
@@ -697,6 +977,20 @@ fn the_tlb_holds_nothing_of_the_last_program() {
 }
 
 #[test]
+fn a_program_reads_no_cached_data_of_another() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open(false), r.open(false));
+    let mut script = good(&[3]);
+    script.reads = vec![1, 2];
+    r.render(a, script).unwrap();
+    let mut script = good(&[]);
+    script.reads = vec![1, 2, 3];
+    r.render(b, script).unwrap();
+    r.drain();
+    r.check();
+}
+
+#[test]
 fn a_pool_added_to_the_standing_table_is_seen_by_the_next_job() {
     let mut r = Rig::new();
     let a = r.open(false);
@@ -706,10 +1000,8 @@ fn a_pool_added_to_the_standing_table_is_seen_by_the_next_job() {
     r.render(a, good(&[5])).unwrap();
     assert_eq!(r.step(), Step::Running);
     // The pool arrives while the first job runs, and the TLB holds the invalid entry.
-    let (writer, pfn) = (r.writer[a], 0x21);
-    let to = Model::pfn(writer, 5);
-    r.m().tables.get_mut(&pfn).unwrap()[5] = crate::table::entry(to.into(), true).unwrap();
-    r.m().owner.insert(to, writer);
+    let writer = r.writer[a];
+    r.m().add_page(0x21, writer, 5);
     r.d.table_changed(a);
     r.drain();
     assert!(r.landed(a, 5), "the write to the new pool was lost");
@@ -746,27 +1038,62 @@ fn the_l2t_is_dropped_before_the_binning_list_and_before_the_rendering_list() {
 
 #[test]
 fn every_register_of_a_job_is_written_for_each_job() {
+    for ct1cs_clear in [false, true] {
+        let mut r = Rig::configured(
+            Model::new(1),
+            Config {
+                ct1cs_clear,
+                ..config()
+            },
+        );
+        let a = r.open(false);
+        let from = r.m().log.len();
+        r.render(a, good(&[1])).unwrap();
+        r.drain();
+        let log = &r.m().log[from..];
+        let written = |offset| {
+            log.iter()
+                .position(|&x| matches!(x, Access::Write(Core, o, _) if o == offset))
+        };
+        for offset in [
+            regs::CLE_CT0QTS,
+            regs::CLE_CT0QMA,
+            regs::CLE_CT0QMS,
+            linux_only::PTB_BPOA,
+            regs::PTB_BPOS,
+            regs::CTL_L2TFLSTA,
+            regs::CTL_L2TFLEND,
+            regs::CLE_CT1QCFG,
+        ] {
+            assert!(written(offset).is_some(), "{offset:#x}");
+        }
+        assert_eq!(written(regs::CLE_CT1CS).is_some(), ct1cs_clear);
+        assert!(written(regs::CLE_CT1QCFG) < written(regs::CLE_CT1QEA));
+    }
+}
+
+#[test]
+fn the_fault_bits_are_taken_once_more_just_before_a_job_starts() {
     let mut r = Rig::new();
-    let a = r.open(false);
-    let from = r.m().log.len();
+    let (a, b) = (r.open(false), r.open(false));
     r.render(a, good(&[1])).unwrap();
     r.drain();
+    let from = r.m().log.len();
+    r.render(b, good(&[1])).unwrap();
+    r.drain();
     let log = &r.m().log[from..];
-    for offset in [
-        regs::CLE_CT0QTS,
-        regs::CLE_CT0QMA,
-        regs::CLE_CT0QMS,
-        unconfirmed::PTB_BPOA,
-        regs::PTB_BPOS,
-        regs::CTL_L2TFLSTA,
-        regs::CTL_L2TFLEND,
-    ] {
-        find(
-            log,
-            0,
-            |x| matches!(x, Access::Write(Core, o, _) if o == offset),
-        );
-    }
+    let table = find(log, 0, |x| {
+        matches!(x, Access::Write(Hub, regs::MMU_PT_PA_BASE, 0x22))
+    });
+    let slices = find(log, table, |x| {
+        matches!(x, Access::Write(Core, regs::CTL_SLCACTL, _))
+    });
+    let start = find(log, slices, |x| {
+        matches!(x, Access::Write(Core, regs::CLE_CT1QEA, _))
+    });
+    find(&log[..start], slices, |x| {
+        x == Access::Read(Hub, regs::MMU_CTL)
+    });
 }
 
 #[test]
@@ -790,9 +1117,11 @@ fn a_stray_access_after_a_job_is_counted_for_its_program_alone() {
 
 #[test]
 fn a_fault_of_a_program_is_never_charged_to_the_next() {
-    let mut r = Rig::new();
+    let mut model = Model::new(1);
+    // A revision without the trailing request: every refusal during a job ends it.
+    model.revision = 1;
+    let mut r = Rig::with(model);
     let (a, b) = (r.open(false), r.open(false));
-    // Unmapped and below the cap: the empty table and any other refuse it.
     let mut script = good(&[1]);
     script.stray = Some((40, STRAY_TICKS));
     r.render(a, script).unwrap();
@@ -805,19 +1134,114 @@ fn a_fault_of_a_program_is_never_charged_to_the_next() {
     r.check();
 }
 
+/// A refused access of `client` at `page` while a job runs: the fault the driver resets for.
+fn refused_in_a_job(revision: u32, client: u32, page: u32) -> (Option<Fault>, u32) {
+    let mut model = Model::new(1);
+    model.revision = revision;
+    let mut r = Rig::with(model);
+    let a = r.open(false);
+    r.render(a, good(&[1; 60])).unwrap();
+    assert_eq!(r.step(), Step::Running);
+    let writer = r.writer[a];
+    r.m().write_memory(page, writer, client);
+    r.drain();
+    let fault = r.steps.iter().find_map(|s| match s {
+        Step::Reset { fault, .. } => Some(*fault),
+        _ => None,
+    });
+    assert_eq!(r.d.state(a).unwrap().resets, u32::from(fault.is_some()));
+    r.check();
+    (fault, r.d.strays().0)
+}
+
+#[test]
+fn a_refused_l2t_access_on_revision_10_is_counted_and_any_other_resets() {
+    for page in [40, FAR_PAGE] {
+        assert_eq!(refused_in_a_job(10, L2T, page), (None, 1));
+        for (revision, client) in [(10, CLE), (10, 0x38), (1, L2T)] {
+            let (fault, strays) = refused_in_a_job(revision, client, page);
+            let Some(Fault::Violation(refused)) = fault else {
+                panic!("{revision} {client:#x}: {fault:?}");
+            };
+            assert_eq!(
+                (refused.client, refused.address, strays),
+                (client, u64::from(page) << 12, 0)
+            );
+        }
+    }
+}
+
+/// Program A's job is followed by a stray write to `page` after `delay` ticks, then B runs a
+/// long job. Returns the rig at rest.
+fn late_stray(page: u32, delay: u32, empty_hold_us: u32) -> Rig {
+    let mut r = Rig::configured(
+        Model::new(1),
+        Config {
+            empty_hold_us,
+            ..config()
+        },
+    );
+    let (a, b) = (r.open(false), r.open(false));
+    let mut script = good(&[1]);
+    script.stray = Some((page, delay));
+    r.render(a, script).unwrap();
+    r.render(b, good(&[1; 2_000])).unwrap();
+    r.drain_closely();
+    assert_eq!(r.resets(), 0);
+    assert_eq!(r.d.state(b).unwrap().resets, 0);
+    r
+}
+
+#[test]
+fn a_stray_much_later_is_caught_only_by_an_unmapped_page_or_the_hold() {
+    // Refused by the table of B: counted as a trailing request, B goes on.
+    let mut r = late_stray(40, 1_000, 0);
+    assert_eq!(r.d.strays().0, 1);
+    r.check();
+    // A page that B maps: the write lands in B's memory. No order of the driver prevents it,
+    // so step 3 measures the delay, and the hold or a reset per change answers it.
+    let mut r = late_stray(2, 1_000, 0);
+    assert_eq!(r.m().leaks.len(), 1);
+    // The empty table held longer than the delay takes it.
+    let mut r = late_stray(2, 1_000, 5_000);
+    assert_eq!(r.d.strays().0, 0);
+    assert_eq!(r.d.state(0).unwrap().late, 1);
+    r.check();
+}
+
+#[test]
+fn a_shader_that_writes_after_its_list_ended_is_not_seen_by_step_1() {
+    // Soon after the end the write still leaves with the job's own write-back.
+    let mut r = Rig::new();
+    let a = r.open(false);
+    let mut script = good(&[1]);
+    script.tail = Some((2, 1));
+    r.render(a, script).unwrap();
+    r.drain();
+    assert!(r.landed(a, 2));
+    r.check();
+    // Later it leaves through the next program's table. Whether the board can do this is a
+    // question of step 3; if it can, the idle check of step 1 is not enough.
+    let mut r = Rig::new();
+    let (a, b) = (r.open(false), r.open(false));
+    let mut script = good(&[1]);
+    script.tail = Some((2, 1_000));
+    r.render(a, script).unwrap();
+    r.render(b, good(&[1; 2_000])).unwrap();
+    r.drain_closely();
+    assert_eq!(r.resets(), 0);
+    assert_ne!(r.m().leaks, []);
+}
+
 #[test]
 fn a_list_that_runs_past_its_end_ends_in_a_reset_and_writes_nothing_of_the_next_program() {
     let mut r = Rig::new();
     let (a, b) = (r.open(false), r.open(false));
     let mut script = good(&[1, 2, 3, 1, 2, 3]);
     script.end = End::RunsOn;
-    let job = Job {
-        bin: Some(r.list(script)),
-        ..Job::default()
-    };
-    r.d.submit(a, job).unwrap();
+    r.bin(a, script).unwrap();
     for _ in 0..4 {
-        r.render(b, good(&[1; 100])).unwrap();
+        r.render(b, good(&[1; 2_000])).unwrap();
     }
     r.drain();
     assert_eq!(r.m().leaks, [], "the list of A wrote under the table of B");
@@ -841,46 +1265,49 @@ fn a_job_that_leaves_the_gpu_busy_ends_in_a_reset() {
         script.end = end;
         r.render(a, script).unwrap();
         r.drain();
-        assert_eq!(
-            r.steps.first(),
-            Some(&Step::Reset {
-                session: a,
-                fault: Fault::NotIdle
-            }),
-            "{end:?}"
-        );
+        // A busy TFU is not known to have stopped: no reset of the block, the GPU is dead.
+        let reset = Step::Reset {
+            session: a,
+            fault: Fault::NotIdle,
+        };
+        if end == End::LeavesTfu {
+            assert_eq!(r.steps, [Step::Dead], "{end:?}");
+            assert_eq!(r.device_resets(), 0);
+        } else {
+            assert_eq!(r.steps.first(), Some(&reset), "{end:?}");
+        }
         r.check();
     }
 }
 
 #[test]
-fn an_access_out_of_the_table_during_a_job_resets_the_gpu() {
-    for page in [40, FAR_PAGE] {
-        let mut r = Rig::new();
-        let a = r.open(false);
-        let mut script = good(&[1; 60]);
-        script.stray = None;
-        script.end = End::Stalls;
-        r.render(a, script).unwrap();
-        assert_eq!(r.step(), Step::Running);
-        let writer = r.writer[a];
-        r.m().write_memory(page, writer);
-        assert!(matches!(
-            r.step(),
-            Step::Reset {
-                fault: Fault::Violation(_),
-                ..
-            }
-        ));
-        assert_eq!(r.d.state(a).unwrap().resets, 1);
-        r.check();
+fn a_binner_out_of_overflow_memory_loses_its_job_and_nobody_is_blamed() {
+    let mut r = Rig::new();
+    let a = r.open(false);
+    for _ in 0..3 {
+        let mut script = good(&[1]);
+        script.end = End::OutOfMemory;
+        r.bin(a, script).unwrap();
     }
+    r.render(a, good(&[2])).unwrap();
+    r.drain();
+    assert_eq!(
+        r.steps.first(),
+        Some(&Step::Reset {
+            session: a,
+            fault: Fault::OutOfMemory
+        })
+    );
+    let state = r.d.state(a).unwrap();
+    assert_eq!((state.completed, state.resets, state.strikes), (4, 3, 0));
+    assert!(r.landed(a, 2), "the waiting job was dropped or banned");
+    r.check();
 }
 
 /// Runs one job that never ends and returns the time it was given.
-fn hung_after(end: End, compositor_waits: bool) -> u64 {
+fn hung_after(end: End, runs: bool, compositor_waits: bool) -> u64 {
     let mut r = Rig::new();
-    let (a, c) = (r.open(false), r.open(true));
+    let (a, c) = (r.open(runs), r.open(true));
     let mut script = good(&[1; 4]);
     script.end = end;
     r.render(a, script).unwrap();
@@ -913,14 +1340,17 @@ fn hung_after(end: End, compositor_waits: bool) -> u64 {
 #[test]
 fn a_job_without_progress_or_too_long_is_reset() {
     let near = |took: u64, limit: u64| took >= limit && took < limit + 20_000;
-    let took = hung_after(End::Stalls, false);
+    let took = hung_after(End::Stalls, false, false);
     assert!(near(took, LIMITS.stall_us), "{took}");
-    let took = hung_after(End::Stalls, true);
+    let took = hung_after(End::Stalls, false, true);
     assert!(near(took, LIMITS.stall_compositor_us), "{took}");
-    for waits in [false, true] {
-        let took = hung_after(End::Loops, waits);
-        assert!(near(took, LIMITS.total_us), "{took}");
-    }
+    let took = hung_after(End::Loops, false, false);
+    assert!(near(took, LIMITS.total_us), "{took}");
+    let took = hung_after(End::Loops, false, true);
+    assert!(near(took, LIMITS.total_compositor_us), "{took}");
+    // The compositor's own job is not shortened by its next one.
+    let took = hung_after(End::Stalls, true, true);
+    assert!(near(took, LIMITS.stall_us), "{took}");
 }
 
 #[test]
@@ -944,6 +1374,11 @@ fn a_reset_goes_in_its_order_and_the_next_program_runs() {
     find(&log[..stop], 0, write(Core, regs::CTL_INT_MSK_SET, !0));
     let sms = find(log, stop, write(Sms, regs::SMS_REE, regs::SMS_RESET));
     let block = find(log, sms, |x| x == Access::DeviceReset);
+    let mmu = find(log, block, |x| {
+        matches!(x, Access::Write(Hub, regs::MMU_CTL, _))
+    });
+    let open = find(log, block, write(Hub, linux_only::GMP_CFG, 0));
+    assert!(mmu < open, "the stop ends before the MMU stands");
     let empty = find(log, block, write(Hub, regs::MMU_PT_PA_BASE, EMPTY));
     let own = find(log, empty, write(Hub, regs::MMU_PT_PA_BASE, OWN));
     find(log, own, write(Core, regs::CLE_CT1QEA, cleaning().end));
@@ -973,33 +1408,39 @@ fn every_wait_that_runs_out_leads_to_a_reset() {
         Wait::Bus,
         Wait::TableCache,
         Wait::Tlb,
+        Wait::Tfu,
     ];
     for wait in waits {
         for heals in [false, true] {
             let mut r = Rig::new();
             let (a, b) = (r.open(false), r.open(false));
-            r.render(a, good(&[1])).unwrap();
+            let mut script = good(&[1]);
+            // Power and reset of the SMS are waited for only in a reset.
+            if matches!(wait, Wait::SmsPower | Wait::SmsReset) {
+                script.end = End::FlushesTwice;
+            }
+            r.render(a, script).unwrap();
             r.render(b, good(&[1])).unwrap();
             r.m().stuck = Some(wait);
             r.m().heals = heals;
             let from = r.m().log.len();
-            // Power and reset of the SMS are waited for only in a reset.
-            if matches!(wait, Wait::SmsPower | Wait::SmsReset) {
-                r.m().tfu_busy = true;
-            }
             r.drain();
             let log = &r.m().log[from..];
             find(log, 0, |x| {
                 x == Access::Write(Hub, linux_only::GMP_CFG, linux_only::GMP_CFG_STOP)
             });
+            // The stop of the bus and of the TFU and the SMS reset are confirmed before the
+            // block is reset, so the reset cannot heal them.
+            let unconfirmed = matches!(wait, Wait::Bus | Wait::SmsReset | Wait::Tfu);
             let dead = r.steps.last() == Some(&Step::Dead);
-            let stays_dead = !heals || matches!(wait, Wait::Bus | Wait::SmsReset);
-            assert_eq!(dead, stays_dead, "{wait:?}, heals {heals}: {:?}", r.steps);
-            if wait == Wait::Bus || wait == Wait::SmsReset {
-                assert!(
-                    !r.m().log.contains(&Access::DeviceReset),
-                    "{wait:?}: the block was reset with the stop unconfirmed"
-                );
+            assert_eq!(
+                dead,
+                !heals || unconfirmed,
+                "{wait:?}, heals {heals}: {:?}",
+                r.steps
+            );
+            if unconfirmed {
+                assert_eq!(r.device_resets(), 0, "{wait:?}: reset unconfirmed");
             }
             if dead {
                 assert_eq!(r.d.submit(a, config().cleaning), Err(SubmitError::Dead));
@@ -1011,7 +1452,195 @@ fn every_wait_that_runs_out_leads_to_a_reset() {
 }
 
 #[test]
-fn setup_refuses_a_bypass_range_and_another_version() {
+fn the_bits_of_the_past_in_the_gmp_word_do_not_hold_a_change_and_an_overflow_does() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open(false), r.open(false));
+    r.m().gmp_past = 1 << 31 | 3;
+    r.render(a, good(&[1])).unwrap();
+    r.render(b, good(&[1])).unwrap();
+    r.drain();
+    assert_eq!(
+        r.steps,
+        [
+            Step::Done { session: a },
+            Step::Done { session: b },
+            Step::Idle
+        ]
+    );
+    r.check();
+    r.m().gmp_past = linux_only::GMP_OVERFLOW;
+    r.render(a, good(&[1])).unwrap();
+    r.drain();
+    assert_eq!(r.steps.last(), Some(&Step::Dead));
+    assert_eq!(r.device_resets(), 0);
+}
+
+#[test]
+fn a_job_that_did_not_start_stays_and_the_leaving_program_gets_a_strike() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open(false), r.open(false));
+    r.render(a, good(&[1])).unwrap();
+    r.drain();
+    r.m().stuck = Some(Wait::Tlb);
+    r.m().heals = true;
+    r.render(b, good(&[2])).unwrap();
+    r.steps.clear();
+    r.drain();
+    assert_eq!(
+        r.steps,
+        [
+            Step::Recovered {
+                fault: Fault::Timeout(Wait::Tlb)
+            },
+            Step::Done { session: b },
+            Step::Idle
+        ]
+    );
+    let b_state = r.d.state(b).unwrap();
+    assert_eq!(
+        (b_state.completed, b_state.resets, b_state.strikes),
+        (1, 0, 0)
+    );
+    assert!(r.landed(b, 2));
+    let a_state = r.d.state(a).unwrap();
+    assert_eq!((a_state.resets, a_state.strikes), (0, 1));
+    r.check();
+}
+
+#[test]
+fn two_starts_that_fail_in_a_row_leave_the_gpu_dead() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open(false), r.open(false));
+    r.render(a, good(&[1])).unwrap();
+    r.drain();
+    // The table of B can never be set; the service's own can.
+    r.m().stuck_table = Some(0x22);
+    r.render(b, good(&[2])).unwrap();
+    r.steps.clear();
+    r.drain();
+    assert_eq!(
+        r.steps,
+        [
+            Step::Recovered {
+                fault: Fault::Timeout(Wait::TableCache)
+            },
+            Step::Dead
+        ]
+    );
+    assert_eq!(r.device_resets(), 1);
+    assert_eq!(r.d.state(b).unwrap().completed, 0);
+    assert_eq!(r.d.state(a).unwrap().strikes, 1);
+    assert!(!r.landed(b, 2));
+}
+
+#[test]
+fn strikes_are_counted_for_the_user_and_a_new_session_clears_nothing() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open_as(7, false), r.open_as(8, false));
+    for _ in 0..3 {
+        let mut script = good(&[1]);
+        script.end = End::Stalls;
+        r.render(a, script).unwrap();
+        r.drain();
+    }
+    assert_eq!(r.resets(), 3);
+    r.d.close(a);
+    assert!(r.d.released(a));
+    let a = r.open_as(7, false);
+    r.render(a, good(&[2])).unwrap();
+    r.render(b, good(&[1])).unwrap();
+    r.drain();
+    let state = r.d.state(a).unwrap();
+    assert_eq!((state.submitted, state.completed, state.resets), (1, 1, 1));
+    assert!(!r.landed(a, 2));
+    assert!(r.landed(b, 1));
+    r.m().pause_us(BAN_US as u32);
+    r.render(a, good(&[2])).unwrap();
+    r.drain();
+    assert!(r.landed(a, 2));
+    r.check();
+}
+
+#[test]
+fn a_seventh_reset_of_a_minute_is_never_asked() {
+    let mut r = Rig::new();
+    let first = r.open(false);
+    let mut sessions = vec![first];
+    sessions.extend((1..4).map(|_| r.open(false)));
+    let start = r.m().now;
+    // Two hangs each of three users and one job that waits.
+    for &s in &sessions[..3] {
+        for _ in 0..2 {
+            let mut script = good(&[1]);
+            script.end = End::Stalls;
+            r.render(s, script).unwrap();
+            r.drain();
+        }
+    }
+    assert_eq!(r.device_resets(), RESETS_PER_MINUTE);
+    r.render(sessions[3], good(&[2])).unwrap();
+    // The check after the sixth reset runs, then the job is held back.
+    let until_us = loop {
+        match r.step() {
+            Step::Sleep { until_us } => break until_us,
+            Step::Running | Step::Idle => r.m().pause_us(100),
+            step => panic!("{step:?}"),
+        }
+    };
+    assert!(until_us >= start + 60_000_000 && r.m().now < until_us);
+    assert!(!r.landed(sessions[3], 2));
+    r.drain();
+    assert!(r.landed(sessions[3], 2));
+    assert!(r.m().now >= until_us);
+    r.check();
+}
+
+#[test]
+fn a_reset_in_released_and_on_the_idle_path_is_told() {
+    for released in [false, true] {
+        let mut r = Rig::new();
+        let a = r.open(false);
+        r.render(a, good(&[1])).unwrap();
+        while !matches!(r.step(), Step::Done { .. }) {}
+        r.m().stuck = Some(Wait::Tlb);
+        r.m().heals = true;
+        let told = Step::Recovered {
+            fault: Fault::Timeout(Wait::Tlb),
+        };
+        if released {
+            r.d.close(a);
+            assert!(!r.d.released(a));
+        }
+        assert_eq!(r.step(), told, "released {released}");
+        r.drain();
+        assert_eq!(r.device_resets(), 1);
+        if released {
+            assert!(r.d.released(a));
+        }
+        r.check();
+    }
+}
+
+#[test]
+fn a_cleaning_job_that_writes_fails_its_check() {
+    let mut model = Model::new(1);
+    let mut script = good(&[1]);
+    script.reads = vec![1];
+    model.scripts.insert(cleaning().start, script);
+    let mut r = Rig {
+        d: Driver::new(model, config()).unwrap(),
+        writer: [0; 4],
+        opened: 0,
+        next_list: 0x1000,
+        steps: Vec::new(),
+    };
+    r.drain();
+    assert_eq!(r.steps, [Step::Dead]);
+    assert_eq!(r.m().landed, []);
+}
+
+#[test]
+fn setup_refuses_a_bypass_range_another_version_and_a_wide_cap() {
     let mut model = Model::new(1);
     model.bypass = 1;
     assert_eq!(Driver::new(model, config()).err(), Some(SetupError::Bypass));
@@ -1021,6 +1650,16 @@ fn setup_refuses_a_bypass_range_and_another_version() {
         Driver::new(model, config()).err(),
         Some(SetupError::Identity)
     );
+    for addr_cap in [0, 0x1000] {
+        let config = Config {
+            addr_cap,
+            ..config()
+        };
+        assert_eq!(
+            Driver::new(Model::new(1), config).err(),
+            Some(SetupError::Cap)
+        );
+    }
 }
 
 #[test]
@@ -1097,7 +1736,7 @@ fn the_queue_shares_the_time_of_the_gpu() {
         r.render(a, good(&[1; 900])).unwrap();
         r.render(b, good(&[1; 30])).unwrap();
     }
-    r.drain();
+    r.drain_closely();
     let first: Vec<usize> = order(&r).into_iter().take(8).collect();
     let short = first.iter().filter(|&&s| s == b).count();
     assert!(short >= 6, "{first:?}");
@@ -1114,31 +1753,6 @@ fn the_compositor_goes_first_and_never_twice_while_another_waits() {
     }
     r.drain();
     assert_eq!(order(&r), [c, a, c, a, c, a]);
-    r.check();
-}
-
-#[test]
-fn a_program_that_hangs_three_times_has_its_jobs_dropped_for_a_minute() {
-    let mut r = Rig::new();
-    let (a, b) = (r.open(false), r.open(false));
-    for _ in 0..3 {
-        let mut script = good(&[1]);
-        script.end = End::Stalls;
-        r.render(a, script).unwrap();
-        r.drain();
-    }
-    assert_eq!(r.resets(), 3);
-    r.render(a, good(&[2])).unwrap();
-    r.render(b, good(&[1])).unwrap();
-    r.drain();
-    let state = r.d.state(a).unwrap();
-    assert_eq!((state.submitted, state.completed, state.resets), (4, 4, 4));
-    assert!(!r.landed(a, 2));
-    assert!(r.landed(b, 1));
-    r.m().pause_us(crate::queue::BAN_US as u32);
-    r.render(a, good(&[2])).unwrap();
-    r.drain();
-    assert!(r.landed(a, 2));
     r.check();
 }
 
@@ -1165,6 +1779,8 @@ fn random_orders_of_jobs_ends_deaths_and_timeouts_keep_the_programs_apart() {
                     let len = 1 + r.m().random(20) as usize;
                     let writes: Vec<u32> = (0..len).map(|_| 1 + r.m().random(3) as u32).collect();
                     let mut script = good(&writes);
+                    script.reads = vec![1 + r.m().random(3) as u32];
+                    let mut bin = false;
                     if evil {
                         script.end = [
                             End::Normal,
@@ -1174,7 +1790,9 @@ fn random_orders_of_jobs_ends_deaths_and_timeouts_keep_the_programs_apart() {
                             End::Loops,
                             End::RunsOn,
                             End::FlushesTwice,
-                        ][r.m().random(7) as usize];
+                            End::OutOfMemory,
+                        ][r.m().random(8) as usize];
+                        bin = script.end == End::OutOfMemory;
                         if r.m().random(3) == 0 {
                             let page = [1, 40, FAR_PAGE][r.m().random(3) as usize];
                             let delay = 1 + r.m().random(STRAY_TICKS.into()) as u32;
@@ -1184,7 +1802,11 @@ fn random_orders_of_jobs_ends_deaths_and_timeouts_keep_the_programs_apart() {
                             script.writes.push(40);
                         }
                     }
-                    let _ = r.render(pick, script);
+                    let _ = if bin {
+                        r.bin(pick, script)
+                    } else {
+                        r.render(pick, script)
+                    };
                 }
                 (5, Some((evil, false))) => {
                     r.d.close(pick);
@@ -1206,8 +1828,8 @@ fn random_orders_of_jobs_ends_deaths_and_timeouts_keep_the_programs_apart() {
                 let state = r.d.state(session).unwrap();
                 if !evil {
                     assert_eq!(
-                        (state.resets, state.late),
-                        (0, 0),
+                        (state.resets, state.strikes, state.late),
+                        (0, 0, 0),
                         "seed {seed}: charged for another's fault"
                     );
                 }
@@ -1248,13 +1870,15 @@ fn a_cleaning_job_that_never_ends_leaves_the_gpu_dead() {
     r.render(a, good(&[1])).unwrap();
     r.drain();
     let mut script = good(&[1]);
+    script.reads = vec![];
+    script.writes = vec![];
     script.end = End::Stalls;
     r.m().scripts.insert(cleaning().start, script);
     r.render(b, good(&[1])).unwrap();
-    let from = r.m().log.len();
     r.drain();
     assert_eq!(r.steps.last(), Some(&Step::Dead));
-    find(&r.m().log[from..], 0, |x| x == Access::DeviceReset);
+    assert_eq!(r.device_resets(), 1);
+    assert_eq!(r.d.state(a).unwrap().strikes, 1);
     assert!(!r.landed(b, 1));
     r.check();
 }
