@@ -3213,7 +3213,6 @@ int main(void) {
     lazy_stacks();
     lock_after_join();
     mmap_after_join();
-    malloc_after_join();
     stage = 8;
     leave_sigwait();
     stage = 9;
@@ -3230,6 +3229,8 @@ int main(void) {
     timed_waits_across_a_second();
     stage = 15;
     lazy_accounting();
+    /* The last one: the allocator keeps what it freed, and the rows above measure a small program. */
+    malloc_after_join();
     printf("relibc-threads: ok\n");
     return 0;
 }
