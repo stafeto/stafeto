@@ -824,6 +824,18 @@ pub const WLAN_IMAGE: &str = "boot-pi5-wlan.img";
 /// The stack of the driver, which holds the settings and two pieces of the upload.
 pub const WLAN_STACK_SIZE: u32 = 64 * 1024;
 
+/// The same with the driver that gives function 2 a block size (`--block-512`).
+fn wlan_block_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = wlan_programs().to_vec();
+        if let Some(wlan) = programs.iter_mut().find(|p| p.0 == "wlan") {
+            wlan.3 = &["block-512"];
+        }
+        programs
+    })
+}
+
 pub fn wlan_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
@@ -977,6 +989,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut with_radio = false;
     let mut radio_board = false;
     let mut with_wlan = false;
+    let mut block_512 = false;
     let mut with_screen = false;
     let mut with_pins = false;
     let mut pins_measured = false;
@@ -1040,6 +1053,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--radio" => with_radio = true,
             "--radio-board" => (with_radio, radio_board) = (true, true),
             "--wlan" => (with_radio, with_wlan) = (true, true),
+            "--block-512" => block_512 = true,
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
@@ -1078,7 +1092,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan, each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan [--block-512], each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
@@ -1149,6 +1163,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             || gem_net)
     {
         return Err("pi5: --radio is an image of its own".into());
+    }
+    if block_512 && !with_wlan {
+        return Err("pi5: --block-512 goes with --wlan".into());
     }
     if with_radio && limit.is_none_or(|l| l == 0) {
         return Err("pi5: --radio and --wlan take a time limit: give --limit SECONDS".into());
@@ -1256,7 +1273,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             BOOT_PROFILE,
         )?
     } else if with_wlan {
-        build_boot_image(WLAN_IMAGE, wlan_programs(), BOOT_PROFILE)?
+        let programs = if block_512 {
+            wlan_block_programs()
+        } else {
+            wlan_programs()
+        };
+        build_boot_image(WLAN_IMAGE, programs, BOOT_PROFILE)?
     } else if with_radio {
         build_boot_image(RADIO_IMAGE, radio_programs(), BOOT_PROFILE)?
     } else if with_screen {

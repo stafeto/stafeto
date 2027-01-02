@@ -7,6 +7,7 @@
 //! are facts of the sources named in `NOTICE`.
 
 use crate::command::{Request, Variable};
+use crate::erom::CHIPCOMMON_BASE;
 use crate::event::Event;
 use crate::link::{self, Link, Next, Received, Why};
 use crate::load::{Gate, REGISTERS, Target};
@@ -27,10 +28,14 @@ const TO_CHIP_MAILBOX: u32 = 0x40;
 const TO_HOST_DATA: u32 = 0x4C;
 /// The mail of the chip: its four bits, of which one says that a frame waits and one that the
 /// mailbox holds a word. The chip also says there that it woke.
+/// Two of the four bits of mail (0x10 and 0x20) are the flow control of data; they are cleared
+/// with the rest and forgotten. A path for data must keep them.
 const MAIL: u32 = 0xF0;
 const FRAME_WAITS: u32 = 1 << 6;
 const MAILBOX_HOLDS: u32 = 1 << 7;
 const ACTIVE: u32 = 1 << 29;
+/// The bit of the mailbox's word with which the firmware says that it stopped.
+const HALTED: u32 = 1 << 4;
 /// The answer to a word of the mailbox: it was read.
 const MAILBOX_READ: u32 = 1 << 1;
 
@@ -55,6 +60,8 @@ pub enum Error<E> {
     Refused(link::Refused),
     /// A frame with a wrong layout: nothing of what follows it can be told apart.
     Frame(Why),
+    /// The firmware says that it stopped.
+    Halted,
 }
 
 impl<E> From<E> for Error<E> {
@@ -100,8 +107,10 @@ pub struct Talk<'a, T: Frames> {
     /// A frame may wait, and when the last look was.
     waits: bool,
     looked: u64,
-    /// The word of the mailbox was told.
-    told: bool,
+    /// The word of the mailbox that was told last.
+    told: Option<u32>,
+    /// Every bit the status of the bus's core has shown.
+    seen: u32,
 }
 
 impl<'a, T: Frames> Talk<'a, T> {
@@ -117,10 +126,11 @@ impl<'a, T: Frames> Talk<'a, T> {
         let mut registers = [0; REGISTERS];
         registers[0] = bus + INT_STATUS;
         registers[1] = bus + TO_CHIP_MAILBOX;
+        // The frames go through the window of the chip's common core.
         t.open(&Gate {
             registers,
             function2: true,
-            frames: Some(bus),
+            frames: Some(CHIPCOMMON_BASE),
             ..Gate::default()
         });
         Talk {
@@ -131,7 +141,8 @@ impl<'a, T: Frames> Talk<'a, T> {
             tx,
             waits: true,
             looked: 0,
-            told: false,
+            told: None,
+            seen: 0,
         }
     }
 
@@ -147,7 +158,9 @@ impl<'a, T: Frames> Talk<'a, T> {
 
     /// What the chip says it has for the host: its word is read and cleared.
     fn mail(&mut self) -> Result<(), Error<T::Error>> {
-        let status = self.word(INT_STATUS)? & (MAIL | ACTIVE);
+        let raw = self.word(INT_STATUS)?;
+        self.seen |= raw;
+        let status = raw & (MAIL | ACTIVE);
         if status == 0 {
             return Ok(());
         }
@@ -155,10 +168,13 @@ impl<'a, T: Frames> Talk<'a, T> {
         if status & MAILBOX_HOLDS != 0 {
             let data = self.word(TO_HOST_DATA)?;
             self.set(TO_CHIP_MAILBOX, MAILBOX_READ)?;
-            if !self.told {
-                self.told = true;
+            if self.told != Some(data) {
+                self.told = Some(data);
                 self.t
                     .say(format_args!("wlan: the mailbox says {data:#010x}"));
+            }
+            if data & HALTED != 0 {
+                return Err(Error::Halted);
             }
         }
         self.waits |= status & FRAME_WAITS != 0;
@@ -222,9 +238,46 @@ impl<'a, T: Frames> Talk<'a, T> {
         Ok(())
     }
 
+    /// The frames whose window was out of range.
+    pub fn wrong_windows(&self) -> u32 {
+        self.link.wrong_windows()
+    }
+
+    /// Tells the status of the bus's core after a failure, as it reads and as it has shown:
+    /// 0x100 and 0x200 say that a write or a read of frames is out of step.
+    fn tell_status(&mut self) {
+        match self.word(INT_STATUS) {
+            Ok(now) => {
+                let seen = self.seen | now;
+                self.t.say(format_args!(
+                    "wlan: the status of the bus's core reads {now:#010x}, has shown {seen:#010x}"
+                ));
+            }
+            Err(_) => {
+                let seen = self.seen;
+                self.t.say(format_args!(
+                    "wlan: the status of the bus's core is not read, has shown {seen:#010x}"
+                ));
+            }
+        }
+    }
+
     /// Sends `request` and waits for its answer, with the events that come before it given to
     /// `events`.
     pub fn command_with(
+        &mut self,
+        request: Request<'_>,
+        answer: &mut [u8],
+        events: &mut dyn FnMut(&Event<'_>, u64),
+    ) -> Result<Result<usize, i32>, Error<T::Error>> {
+        let result = self.exchange(request, answer, events);
+        if result.is_err() {
+            self.tell_status();
+        }
+        result
+    }
+
+    fn exchange(
         &mut self,
         request: Request<'_>,
         answer: &mut [u8],

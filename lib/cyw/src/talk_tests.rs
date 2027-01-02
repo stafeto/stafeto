@@ -4,6 +4,7 @@
 //! The commands against a model of a running firmware. Its answers are made up.
 
 use super::*;
+use crate::erom::CHIPCOMMON_BASE;
 use crate::{command, le32};
 use std::collections::VecDeque;
 use std::format;
@@ -31,6 +32,12 @@ struct Model {
     mute_status: bool,
     /// The frame of the answer has a wrong complement.
     broken: bool,
+    /// Before the answer the chip sends a frame that tells the window it began with, or one
+    /// that tells a window far off.
+    early: Option<u8>,
+    /// The words the mailbox shows, one after another, and the word that stands there.
+    mail: VecDeque<u32>,
+    held: u32,
     now: u64,
     said: Vec<String>,
 }
@@ -53,7 +60,24 @@ impl Model {
         }
         let mut frame = [&head[..], &reply[..]].concat();
         frame.resize(len.next_multiple_of(4), 0);
+        if let Some(window) = self.early {
+            let mut head = [0; sdpcm::HEADER];
+            sdpcm::write(&mut head, sdpcm::HEADER, 0, sdpcm::DATA);
+            head[9] = window;
+            self.waiting.extend(head);
+            self.status |= FRAME_WAITS;
+        }
         self.due = Some((self.now + ANSWER_TAKES, frame));
+    }
+
+    /// The next word of the mailbox is shown once the one before it was taken.
+    fn post(&mut self) {
+        if self.status & MAILBOX_HOLDS == 0
+            && let Some(word) = self.mail.pop_front()
+        {
+            self.held = word;
+            self.status |= MAILBOX_HOLDS;
+        }
     }
 
     /// The answer reaches the chip's side of function 2 at its time.
@@ -74,7 +98,7 @@ impl Target for Model {
         self.arrive();
         let word = match address - BUS {
             INT_STATUS => self.status,
-            TO_HOST_DATA => 0x0004_0008,
+            TO_HOST_DATA => self.held,
             other => panic!("a read of {other:#x}"),
         };
         out.copy_from_slice(&word.to_le_bytes());
@@ -109,6 +133,7 @@ impl Target for Model {
 
     fn pause(&mut self, ns: u64) {
         self.now += ns;
+        self.post();
     }
 
     fn beat(&mut self) {}
@@ -120,7 +145,11 @@ impl Target for Model {
 
 impl Frames for Model {
     fn frame_read(&mut self, out: &mut [u8]) -> Result<(), ()> {
-        assert_eq!(self.gate.frames, Some(BUS), "frames that are not open");
+        assert_eq!(
+            self.gate.frames,
+            Some(CHIPCOMMON_BASE),
+            "frames away from the common core"
+        );
         assert!(out.len().is_multiple_of(4));
         self.arrive();
         for byte in out {
@@ -132,6 +161,7 @@ impl Frames for Model {
     fn frame_write(&mut self, data: &[u8]) -> Result<(), ()> {
         assert!(data.len().is_multiple_of(4) && data.len() <= SEND);
         self.sent.push(data.to_vec());
+        self.post();
         if !self.silent {
             self.answer(data);
         }
@@ -157,13 +187,14 @@ fn version(model: &mut Model) -> Result<Result<Option<String>, i32>, Error<()>> 
 #[test]
 fn the_version_is_asked_with_one_command_and_its_word_alone_is_told() {
     let mut model = Model {
-        status: MAILBOX_HOLDS,
+        mail: [0x0004_0008].into(),
         ..Model::default()
     };
     assert_eq!(version(&mut model), Ok(Ok(Some(BOARD_VERSION.into()))));
     assert_eq!(model.sent.len(), 1, "one command");
     let sent = &model.sent[0];
     // The channel of commands, the code of a read of a variable, its name.
+    assert_eq!(sent[4], 255, "the number of the first frame");
     assert_eq!(sent[5], sdpcm::CONTROL);
     assert_eq!(le32(sent, sdpcm::HEADER), 262);
     assert_eq!(&sent[sdpcm::HEADER + command::HEADER..][..4], b"ver\0");
@@ -218,4 +249,51 @@ fn the_word_of_a_version_holds_nothing_else() {
     assert_eq!(version_word(b"version 1\n2"), Some("1"));
     assert_eq!(version_word(b"version \0"), None);
     assert_eq!(version_word(b"no word here"), None);
+}
+
+#[test]
+fn a_frame_before_the_command_is_taken_tells_a_window_that_fits() {
+    let mut model = Model {
+        early: Some(0),
+        ..Model::default()
+    };
+    assert_eq!(version(&mut model), Ok(Ok(Some(BOARD_VERSION.into()))));
+    assert!(model.said.is_empty(), "{:?}", model.said);
+}
+
+#[test]
+fn a_window_far_off_does_not_end_the_talk() {
+    let mut model = Model {
+        early: Some(200),
+        ..Model::default()
+    };
+    let (mut rx, mut tx) = buffers();
+    let mut talk = Talk::new(&mut model, BUS, &mut rx, &mut tx);
+    let mut answer = [0; 256];
+    assert_eq!(
+        ask_version(&mut talk, &mut answer),
+        Ok(Ok(Some(BOARD_VERSION)))
+    );
+    assert_eq!(talk.wrong_windows(), 1);
+}
+
+#[test]
+fn each_new_word_of_the_mailbox_is_told_and_a_halt_ends_at_once() {
+    let mut model = Model {
+        silent: true,
+        mail: [8, 8, 0x0004_0008, 0x10].into(),
+        status: 0x100,
+        ..Model::default()
+    };
+    assert_eq!(version(&mut model), Err(Error::Halted));
+    assert!(model.now < link::ANSWER_NS);
+    assert_eq!(
+        model.said,
+        [
+            "wlan: the mailbox says 0x00000008",
+            "wlan: the mailbox says 0x00040008",
+            "wlan: the mailbox says 0x00000010",
+            "wlan: the status of the bus's core reads 0x00000100, has shown 0x00000180",
+        ]
+    );
 }

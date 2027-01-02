@@ -127,7 +127,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "cyw/break-credit",
-        "link::tests::a_window_too_far_ahead_is_refused",
+        "link::tests::a_window_too_far_ahead_is_cut_to_two_frames",
         "a window 200 ahead was taken",
     ),
     (
@@ -1121,6 +1121,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-sdio-frames-open",
         "sdio::tests::a_frame_past_its_span_is_refused",
         "a frame outside what was opened went",
+    ),
+    (
+        "sdhci/break-sdio-block-open",
+        "sdio::tests::the_block_size_of_function_2_takes_512_alone_once_opened",
+        "another block size went",
     ),
     (
         "sdhci/break-sdio-window-open",

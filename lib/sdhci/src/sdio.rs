@@ -85,6 +85,8 @@ pub const PIECE: usize = PIO_BYTES;
 const FAST_HZ: u64 = 25_000_000;
 /// A window of the chip's bus covers this many bytes.
 const WINDOW_BYTES: u32 = 0x8000;
+/// The two bytes of the block size of function 2 (SDIO 6.10) with their values for 512.
+const BLOCK_SIZE_2: [(u32, u8); 2] = [(0x210, 0x00), (0x211, 0x02)];
 /// The most bytes a frame that is written has.
 pub const FRAME_SPAN: u32 = 2048;
 /// The registers `Open` holds.
@@ -274,6 +276,8 @@ pub struct Open {
     /// The base of the core of the bus, whose addresses carry the frames of function 2. The
     /// enable of function 2 opens them with it.
     pub frames: Option<u32>,
+    /// The block size of function 2, 512 bytes, may be written.
+    pub block_size: bool,
 }
 
 impl Open {
@@ -337,8 +341,13 @@ fn may_write(arg: u32, open: &Open) -> bool {
     match function {
         0 => {
             let second = open.function2 || cfg!(feature = "break-sdio-function2-open");
-            address == CCCR_ENABLE
-                && (arg as u8 == FUNCTION_1 || second && arg as u8 == FUNCTION_1 | FUNCTION_2)
+            let blocks = open.block_size
+                && (BLOCK_SIZE_2.contains(&(address, arg as u8))
+                    || cfg!(feature = "break-sdio-block-open")
+                        && BLOCK_SIZE_2.iter().any(|&(at, _)| at == address));
+            blocks
+                || address == CCCR_ENABLE
+                    && (arg as u8 == FUNCTION_1 || second && arg as u8 == FUNCTION_1 | FUNCTION_2)
         }
         1 => {
             let forces = address == CLOCK_CSR && arg as u8 & FORCE_HT != 0;

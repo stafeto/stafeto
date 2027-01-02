@@ -176,6 +176,7 @@ impl load::Target for Chip<'_, '_> {
             keep_awake: gate.keep_awake,
             force_ht: gate.force_ht,
             frames: gate.frames,
+            block_size: false,
         });
     }
 
@@ -214,7 +215,7 @@ fn ask_version(chip: &mut Chip<'_, '_>, bus: u32) -> bool {
     let (rx, tx) = unsafe { (&mut *rx, &mut *tx) };
     let mut talk = Talk::new(chip, bus, rx, tx);
     let mut answer = [0; 256];
-    match talk::ask_version(&mut talk, &mut answer) {
+    let answered = match talk::ask_version(&mut talk, &mut answer) {
         Ok(Ok(word)) => {
             let word = word.unwrap_or("with no version in it");
             rt::println!("wlan: the firmware answers, version {word}");
@@ -234,7 +235,12 @@ fn ask_version(chip: &mut Chip<'_, '_>, bus: u32) -> bool {
             rt::println!("wlan: no answer of the firmware: {error:?}");
             false
         }
+    };
+    let wrong = talk.wrong_windows();
+    if wrong != 0 {
+        rt::println!("wlan: {wrong} frames told a window out of range");
     }
+    answered
 }
 
 /// Asks for the line of this half. The answer comes once the half is ready. The session is
@@ -354,6 +360,15 @@ fn main(_: u64) -> u64 {
             return Ok(None);
         };
         sdio.fast_clock()?;
+        if cfg!(feature = "block-512") {
+            sdio.open(Open {
+                block_size: true,
+                ..Open::default()
+            });
+            sdio.register_byte(0, 0x210, Some(0))?;
+            sdio.register_byte(0, 0x211, Some(2))?;
+            rt::println!("wlan: function 2 has blocks of 512 bytes");
+        }
         let mut chip = Chip {
             sdio,
             sleeper: &sleeper,

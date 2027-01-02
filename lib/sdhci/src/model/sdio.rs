@@ -359,6 +359,7 @@ impl Sdio {
                 self.enabled = value;
                 value
             }
+            (0, 0x210 | 0x211, true) => value,
             (0, 0x02, false) => self.enabled,
             (0, 0x03, false) => {
                 let up = !self.faults.function_stuck && now >= self.enabled_at + 5_000_000;

@@ -430,6 +430,7 @@ fn the_gate_lets_no_other_transfer_through() {
         keep_awake: None,
         force_ht: None,
         frames: None,
+        block_size: false,
     };
     rules.open.registers[0] = 0x18_1408;
     let sent = m.commands().len();
@@ -646,4 +647,25 @@ fn a_frame_past_its_span_is_refused() {
         "a frame outside what was opened went"
     );
     assert_eq!(m.frames_sent().len(), FRAME_SPAN as usize);
+}
+
+#[test]
+fn the_block_size_of_function_2_takes_512_alone_once_opened() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        let shut = d.register_byte(0, 0x211, Some(2));
+        assert!(shut.is_err(), "the block size before it was opened");
+        d.open(Open {
+            block_size: true,
+            ..Open::default()
+        });
+        assert!(
+            d.register_byte(0, 0x211, Some(1)).is_err(),
+            "another block size went"
+        );
+        d.register_byte(0, 0x210, Some(0))?;
+        d.register_byte(0, 0x211, Some(2))
+    });
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
 }

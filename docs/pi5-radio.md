@@ -57,6 +57,8 @@ The load is tested on the host against a model of the chip.
 
 The one command the driver sends is the read of the variable `ver`, and of the answer it prints the word behind "version " alone, with a notice when it is another than the 7.45.265 the board's own Linux reports. It asks for no country and does not start the radio. This is tested on the host against a model of a firmware; it has not run on the board.
 
+The frames are read and written at the window of the chip's common core, and the first of them has the number 255. A window of the chip out of range is cut to two frames and counted. Each new word of the mailbox is printed, and the one with which the firmware says that it stopped ends the talk. After a failure the status of the bus's core is printed. No block size of function 2, no watermark and no `MESBUSYCTRL` is written: this exchange needs none, and `cargo xtask pi5 --wlan --block-512` builds a driver that sets blocks of 512 bytes, the first thing to try should no answer come.
+
 ### The runs on the board
 
 2 January 2027, a warm start from the board's own Linux, an image with a limit of 120 s.
