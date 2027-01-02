@@ -1359,7 +1359,7 @@ pub fn leaving() {
         sys::process_exit(127);
     }
     #[cfg(feature = "leaving-hook")]
-    probe_leaving_window();
+    probe_window(&LEAVING_PROBE);
     block_signals(block);
     // This path hands the role over itself: the exit hook has nothing left to do. A handler
     // that ended the thread before the signals were blocked found the hook in place.
@@ -1381,21 +1381,47 @@ pub fn leaving() {
 }
 
 #[cfg(feature = "leaving-hook")]
-static LEAVING_HOOK: AtomicUsize = AtomicUsize::new(0);
+static LEAVING_PROBE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "leaving-hook")]
+static EXIT_HOOK_PROBE: AtomicUsize = AtomicUsize::new(0);
 
 /// Probes: a function that runs once, in the next thread that leaves, before its signals are
 /// blocked.
 #[cfg(feature = "leaving-hook")]
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_leaving_hook(hook: extern "C" fn()) {
-    LEAVING_HOOK.store(hook as usize, Ordering::SeqCst);
+    LEAVING_PROBE.store(hook as usize, Ordering::SeqCst);
+}
+
+/// Probes: the same for the next exit hook of a thread, before it blocks the signals.
+#[cfg(feature = "leaving-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_exit_hook(hook: extern "C" fn()) {
+    EXIT_HOOK_PROBE.store(hook as usize, Ordering::SeqCst);
+}
+
+/// Probes: the records of opens that a thread still owns.
+#[cfg(feature = "leaving-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_owned_opens() -> usize {
+    crate::shared::with_files(|files| {
+        Ok(files
+            .open_tokens()
+            .filter(|&token| {
+                files
+                    .open_snapshot(token)
+                    .is_ok_and(|snapshot| snapshot.owner.is_some())
+            })
+            .count())
+    })
+    .unwrap_or(usize::MAX)
 }
 
 #[cfg(feature = "leaving-hook")]
-fn probe_leaving_window() {
-    let hook = LEAVING_HOOK.swap(0, Ordering::SeqCst);
+fn probe_window(site: &AtomicUsize) {
+    let hook = site.swap(0, Ordering::SeqCst);
     if hook != 0 {
-        // SAFETY: only `stafeto_probe_leaving_hook` stores a value, such a function.
+        // SAFETY: only the two probes above store a value, such a function.
         let hook: extern "C" fn() = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
         hook();
     }
@@ -1602,8 +1628,10 @@ fn successor(own: u64) -> Option<usize> {
 /// 1 to 4, for a thread that ends without pthread_exit. Cleanup handlers and key
 /// destructors do not run and a joiner gets no value. When no other thread
 /// lives the process ends as `exit(0)` ends it (atexit handlers, stdio).
-/// `leaving` removes the hook once it blocked the signals, so the end of a thread that went
-/// through it runs nothing here, before its place, stack or TCB can go to another thread.
+/// The hook stays set until the signals are blocked, here and in `leaving`: a handler that ends
+/// the thread before that runs this whole way and never returns. It is removed right after, so
+/// the end of a thread that went through either runs nothing here, before its place, stack or
+/// TCB can go to another thread.
 pub(crate) fn exit_hook() {
     crate::tls::with_process(|| {
         let block = crate::threads::own_block();
@@ -1611,19 +1639,26 @@ pub(crate) fn exit_hook() {
         if own == 0 || block.flags.load(Ordering::SeqCst) & flag::EXITING != 0 {
             return;
         }
+        #[cfg(feature = "leaving-hook")]
+        probe_window(&EXIT_HOOK_PROBE);
         block_signals(block);
-        // A handler that ends the thread inside a call on /data or a wait of epoll leaves them
-        // to be given up here.
+        rt::upcall::set_exit_hook(None);
+        // A handler that ends the thread inside a call on /data leaves its cell and lease to be
+        // given up here. Of epoll only what is kept between two calls ends: in the middle of a
+        // wait the state is BUSY and this call leaves it.
         crate::data::abandon_thread();
         crate::epoll::thread_ended(own);
         leave_task_list(own);
+        // A handler that ends the thread inside an open leaves its record: it loses its owner
+        // here and waits for the next `collect`, which pays its cancel and frees the place.
+        if let Some(owner) = owner_token(own) {
+            detach_open_owner(owner);
+        }
         crate::signals::leaving();
         if !leave_table(own) {
             // The last thread of the process ends it as `exit(0)` does
             // (POSIX: the last thread's pthread_exit), atexit handlers and
-            // stdio included. The mark EXITING keeps this hook from
-            // running again when `exit` ends the thread.
-            rt::upcall::set_exit_hook(None);
+            // stdio included.
             end_process();
         }
     });

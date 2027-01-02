@@ -38,7 +38,8 @@
  * before and after the library's thread is made.
  * past-*: a thread of pthread_create ends by the call of rt, without pthread_exit: detached,
  * joinable, as the last thread, the only thread of a child of fork, beside the routing thread, as
- * the router of the signals, and in a handler that interrupts its pthread_exit.
+ * the router of the signals, in a handler that interrupts its pthread_exit or its exit hook, and in
+ * a handler that interrupts its open of a FIFO.
  *
  * On two CPUs: the six ways with the receiver on each CPU; high-router (the
  * receiver on a free CPU, a higher thread on a busy one, made first);
@@ -54,6 +55,7 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <semaphore.h>
@@ -67,6 +69,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1467,6 +1470,8 @@ static void past_router_body(void) {
 }
 
 extern void stafeto_probe_leaving_hook(void (*hook)(void));
+extern void stafeto_probe_exit_hook(void (*hook)(void));
+extern size_t stafeto_probe_owned_opens(void);
 
 static void past_end_in_handler(int signal) {
     (void)signal;
@@ -1489,6 +1494,47 @@ static void past_leaving_body(void) {
     CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
     past_thread(past_exits, NULL, 1);
     sleep_ms(100);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static void *past_ends_twice(void *arg) {
+    stafeto_probe_exit_hook(past_kill_self);
+    recipe_end_thread();
+    return arg;
+}
+
+/* A handler that runs in the exit hook, before the thread blocked its signals, ends the thread
+ * again: the hook is still there and the inner end runs all of it. */
+static void past_hook_body(void) {
+    struct sigaction on = {.sa_handler = past_end_in_handler};
+    CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    past_thread(past_ends_twice, NULL, 1);
+    sleep_ms(100);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+#define PAST_FIFO "/tmp/past-fifo"
+
+static void *past_opens(void *arg) {
+    open(PAST_FIFO, O_RDONLY);
+    _exit(24);
+    return arg;
+}
+
+/* A handler ends a thread inside an open of a FIFO that has no writer: the record of the open
+ * has no owner after it, with no thread made or joined in between. */
+static void past_open_body(void) {
+    struct sigaction on = {.sa_handler = past_end_in_handler};
+    CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    CHECK(mkfifo(PAST_FIFO, 0600) == 0);
+    pthread_t opener = past_thread(past_opens, NULL, 1);
+    sleep_ms(50);
+    CHECK(stafeto_probe_owned_opens() == 1);
+    CHECK(pthread_kill(opener, SIGUSR1) == 0);
+    sleep_ms(50);
+    CHECK(stafeto_probe_owned_opens() == 0);
     past_armed = 1;
     pthread_exit(NULL);
 }
@@ -1532,6 +1578,8 @@ static int run(const char *row) {
     if (strcmp(row, "past-routed") == 0) return past_ends(past_routed_body);
     if (strcmp(row, "past-router") == 0) return past_ends(past_router_body);
     if (strcmp(row, "past-leaving") == 0) return past_ends(past_leaving_body);
+    if (strcmp(row, "past-hook") == 0) return past_ends(past_hook_body);
+    if (strcmp(row, "past-open") == 0) return past_ends(past_open_body);
     if (strcmp(row, "full") == 0) return full_row();
     if (strcmp(row, "high-router") == 0) return high_router_row();
     if (strcmp(row, "lowered") == 0) return lowered_row();
@@ -1550,6 +1598,8 @@ int signal_rows(int argc, char **argv) {
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
         "past-detached", "past-joinable", "past-last", "past-fork", "past-routed", "past-router",
         "past-leaving",
+        "past-hook",
+        "past-open",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

@@ -551,6 +551,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-router-cpu",
     "posix-abi/break-attach-no-exit-hook",
     "posix-abi/leaving-hook",
+    "rt/break-exit-hook-swap",
 ];
 
 #[cfg(test)]

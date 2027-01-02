@@ -49,3 +49,5 @@ break-router-default = ["posix-abi/break-router-default"]
 break-router-cpu = ["posix-abi/break-router-cpu"]
 # The same command: posix-abi/break-attach-no-exit-hook.
 break-attach-no-exit-hook = ["posix-abi/break-attach-no-exit-hook"]
+# The same command: rt/break-exit-hook-swap.
+break-exit-hook-swap = ["rt/break-exit-hook-swap"]
