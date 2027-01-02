@@ -9963,6 +9963,7 @@ fn relibc_hello_probe() -> Result<(), String> {
         "relibc-hello: an input stream with no buffer ok",
         "relibc-hello: lines after a byte pushed back, and the end of a file ok",
         "relibc-hello: getentropy gives bytes from the service",
+        "relibc-hello: byteswap.h turns the bytes around",
         "relibc-hello: ok",
         "RELIBC PANIC: ",
     ] {
