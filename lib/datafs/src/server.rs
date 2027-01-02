@@ -539,7 +539,8 @@ impl Default for Server {
 
 /// `path` in its canonical form: absolute, no empty component, no `.`, no `..`; the root is `/`.
 pub fn canonical(path: &[u8], out: &mut [u8; MAX_PATH]) -> Result<usize, Status> {
-    if path.len() > MAX_PATH {
+    // The slash that says the name is a directory's is no part of the path: one byte more.
+    if path.len() - usize::from(path.ends_with(b"/")) > MAX_PATH {
         return Err(p::code(p::NAME_TOO_LONG));
     }
     if path.first() != Some(&b'/') {

@@ -2531,7 +2531,14 @@ pub fn rename(from: &Vol, to: &Vol) -> Result<(), i32> {
     if is_root(from) || is_root(to) {
         return Err(EBUSY);
     }
-    ask(|w| p::rename(from.change_path(), to.change_path(), w)).map(drop)
+    let (first, second) = (from.change_path(), to.change_path());
+    let slashes = (from.trailing_slash, to.trailing_slash);
+    let second = match pure::rename_slashes(first.len(), second.len(), slashes, 2 * p::MAX_PATH) {
+        Some(true) => second,
+        Some(false) => to.bytes(),
+        None => return Err(ENAMETOOLONG),
+    };
+    ask(|w| p::rename(first, second, w)).map(drop)
 }
 
 /// What a `rename` or `link` of two paths needs: the routes of both (None for a path elsewhere).
