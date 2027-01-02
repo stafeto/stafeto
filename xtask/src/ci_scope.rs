@@ -240,6 +240,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("lib/gpio-bank/", SERVICE),
     ("services/gpio/", SERVICE),
     ("proto/gpio/", SERVICE),
+    ("proto/v3d/", SERVICE),
     ("apps/gpio/", SERVICE),
     ("services/wdog/", SERVICE),
     ("services/rp1/", SERVICE),

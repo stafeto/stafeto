@@ -1,0 +1,503 @@
+v3d: on stafeto the buffers are cacheable memory (V3D_STAFETO). The driver
+tells the lower layer each range the processor writes (command lists, uploads,
+transfers, tiled stores, query slots) and asks for a range to be read anew
+before it reads what the GPU wrote; the uploaders are unmapped before each job,
+so that their written ranges are flushed. No persistent or coherent map is
+offered (u_screen.c turns the capability on), and what the processor writes
+while a job runs keeps a line of the cache apart from what the job writes
+(occlusion query slots, primitive counters).
+A tiled copy asks once for its box (one lock and one barrier). The page of
+the driver's sizes is the board's 4 KiB on every host that builds it, so the
+command lists of the tests are the same on a host with larger pages.
+
+SPDX-License-Identifier: MIT
+Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+diff --git a/src/broadcom/common/v3d_device_info.c b/src/broadcom/common/v3d_device_info.c
+index 7ac214e..fe2f966 100644
+--- a/src/broadcom/common/v3d_device_info.c
++++ b/src/broadcom/common/v3d_device_info.c
+@@ -78,7 +78,12 @@ v3d_get_device_info(int fd, struct v3d_device_info* devinfo, v3d_ioctl_fun drm_i
+     uint64_t os_page_size;
+     os_get_page_size(&os_page_size);
+     assert(os_page_size <= UINT32_MAX);
++#ifdef V3D_STAFETO
++    /* The pages of the board, which a test host may not share. */
++    devinfo->page_size = 4096;
++#else
+     devinfo->page_size = (uint32_t)os_page_size;
++#endif
+     devinfo->max_render_targets = V3D_MAX_RENDER_TARGETS(devinfo->ver);
+     devinfo->max_framebuffer_size = V3D_MAX_FRAMEBUFFER_SIZE(devinfo->ver);
+ 
+diff --git a/src/broadcom/common/v3d_tiling.c b/src/broadcom/common/v3d_tiling.c
+index f6fbcf9..f3f4f8e 100644
+--- a/src/broadcom/common/v3d_tiling.c
++++ b/src/broadcom/common/v3d_tiling.c
+@@ -32,6 +32,9 @@
+ #include "util/log.h"
+ #include "v3d_tiling.h"
+ #include "broadcom/common/v3d_cpu_tiling.h"
++#ifdef V3D_STAFETO
++#include "broadcom/common/v3d_util.h"
++#endif
+ 
+ /** Return the width in pixels of a 64-byte microtile. */
+ uint32_t
+@@ -239,6 +242,12 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
+                                           pixel_offset);
+                         }
+ 
++#if defined(V3D_STAFETO) && defined(V3D_STAFETO_BREAK_PER_PIXEL)
++                        v3d_stafeto_touch(gpu + pixel_offset, cpp);
++                        if (!is_load)
++                                v3d_stafeto_wrote(gpu + pixel_offset, cpp);
++#endif
++
+                         if (is_load) {
+                                 memcpy(cpu_row + x * cpp,
+                                        gpu + pixel_offset,
+@@ -255,6 +264,56 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
+ /* Breaks the image down into utiles and calls either the fast whole-utile
+  * load/store functions, or the unaligned fallback case.
+  */
++#ifdef V3D_STAFETO
++/* Each line of 64 bytes (a utile) the copy of `box` reaches into. Before the
++ * copy it is read anew when the processor reads it, or writes only part of it
++ * (the rest holds what the GPU wrote); after the copy (`done`) the written
++ * lines are marked. A job another context submits during the copy cleans the
++ * marks there are, so a mark made after the bytes stays for the next job.
++ * Each pass takes one lock and one barrier for the box. */
++static void
++v3d_stafeto_box(void *gpu, int cpp, uint32_t image_h, const struct pipe_box *box,
++                uint32_t (*get_pixel_offset)(uint32_t cpp, uint32_t image_h,
++                                             uint32_t x, uint32_t y),
++                bool is_load, bool done)
++{
++        const uint32_t utile_w = v3d_utile_width(cpp);
++        const uint32_t utile_h = v3d_utile_height(cpp);
++        struct v3d_stafeto_batch batch;
++
++#ifdef V3D_STAFETO_BREAK_MARKS_BEFORE_COPY
++        const bool mark = !is_load && !done;
++        if (done)
++                return;
++#else
++        const bool mark = !is_load && done;
++        if (done && is_load)
++                return;
++#endif
++        if (!box->width || !box->height || !v3d_stafeto_begin(&batch, gpu))
++                return;
++        for (uint32_t y = box->y - box->y % utile_h;
++             y < box->y + box->height; y += utile_h) {
++                for (uint32_t x = box->x - box->x % utile_w;
++                     x < box->x + box->width; x += utile_w) {
++                        const bool partial = x < box->x || y < box->y ||
++                                             x + utile_w > box->x + box->width ||
++                                             y + utile_h > box->y + box->height;
++                        bool written = mark;
++#ifdef V3D_STAFETO_BREAK_TILE_UNMARKED
++                        written = written && partial;
++#endif
++                        v3d_stafeto_line(&batch,
++                                         gpu + get_pixel_offset(cpp, image_h, x, y),
++                                         !done && (is_load || partial), written);
++                }
++        }
++        v3d_stafeto_end(&batch);
++        if (!done)
++                v3d_stafeto_copying(&batch);
++}
++#endif
++
+ static inline void
+ v3d_move_pixels_general_percpp(void *gpu, uint32_t gpu_stride,
+                                void *cpu, uint32_t cpu_stride,
+@@ -363,6 +422,9 @@ v3d_move_pixels_general(void *gpu, uint32_t gpu_stride,
+                                                             uint32_t x, uint32_t y),
+                                bool is_load)
+ {
++#ifdef V3D_STAFETO
++        v3d_stafeto_box(gpu, cpp, image_h, box, get_pixel_offset, is_load, false);
++#endif
+         switch (cpp) {
+         case 1:
+                 v3d_move_pixels_general_percpp(gpu, gpu_stride,
+@@ -400,6 +462,9 @@ v3d_move_pixels_general(void *gpu, uint32_t gpu_stride,
+                                                is_load);
+                 break;
+         }
++#ifdef V3D_STAFETO
++        v3d_stafeto_box(gpu, cpp, image_h, box, get_pixel_offset, is_load, true);
++#endif
+ }
+ 
+ static inline void
+diff --git a/src/gallium/drivers/v3d/v3d_cl.c b/src/gallium/drivers/v3d/v3d_cl.c
+index 88d5257..f02ae27 100644
+--- a/src/gallium/drivers/v3d/v3d_cl.c
++++ b/src/gallium/drivers/v3d/v3d_cl.c
+@@ -24,6 +24,19 @@
+ #include "util/u_math.h"
+ #include "util/ralloc.h"
+ #include "v3d_context.h"
++#ifdef V3D_STAFETO
++#include "broadcom/common/v3d_util.h"
++#endif
++
++#ifdef V3D_STAFETO
++/* The list so far: written by the processor, not yet sent to memory. */
++void
++v3d_cl_wrote(struct v3d_cl *cl)
++{
++        if (cl->bo)
++                v3d_stafeto_wrote(cl->base, cl_offset(cl));
++}
++#endif
+ /* We don't expect that the packets we use in this file change across across
+  * hw versions, so we just explicitly set the V3D_VERSION and include
+  * v3dx_pack here
+@@ -63,6 +76,9 @@ v3d_cl_ensure_space(struct v3d_cl *cl, uint32_t space, uint32_t alignment)
+                 space = MAX2(MIN2(cl->bo->size * 2, V3D_CL_MAX_GROW_SIZE),
+                              space);
+ 
++#ifdef V3D_STAFETO
++        v3d_cl_wrote(cl);
++#endif
+         v3d_bo_unreference(&cl->bo);
+         cl->bo = v3d_bo_alloc(cl->job->v3d->screen, space, "CL");
+         cl->base = v3d_bo_map(cl->bo);
+@@ -105,6 +121,9 @@ v3d_cl_ensure_space_with_branch(struct v3d_cl *cl, uint32_t space)
+                 cl_emit(cl, BRANCH, branch) {
+                         branch.address = cl_address(new_bo, 0);
+                 }
++#ifdef V3D_STAFETO
++                v3d_cl_wrote(cl);
++#endif
+                 v3d_bo_unreference(&cl->bo);
+         } else {
+                 /* Root the first RCL/BCL BO in the job. */
+@@ -124,5 +143,9 @@ v3d_cl_ensure_space_with_branch(struct v3d_cl *cl, uint32_t space)
+ void
+ v3d_destroy_cl(struct v3d_cl *cl)
+ {
++#ifdef V3D_STAFETO
++        /* A list that never went to the service: its pages are reused. */
++        v3d_cl_wrote(cl);
++#endif
+         v3d_bo_unreference(&cl->bo);
+ }
+diff --git a/src/gallium/drivers/v3d/v3d_cl.h b/src/gallium/drivers/v3d/v3d_cl.h
+index 422a7fb..7772a79 100644
+--- a/src/gallium/drivers/v3d/v3d_cl.h
++++ b/src/gallium/drivers/v3d/v3d_cl.h
+@@ -73,6 +73,9 @@ struct v3d_cl {
+ 
+ void v3d_init_cl(struct v3d_job *job, struct v3d_cl *cl);
+ void v3d_destroy_cl(struct v3d_cl *cl);
++#ifdef V3D_STAFETO
++void v3d_cl_wrote(struct v3d_cl *cl);
++#endif
+ void v3d_dump_cl(void *cl, uint32_t size, bool is_render);
+ uint32_t v3d_gem_hindex(struct v3d_job *job, struct v3d_bo *bo);
+ 
+diff --git a/src/gallium/drivers/v3d/v3d_context.c b/src/gallium/drivers/v3d/v3d_context.c
+index e7006fe..400a75a 100644
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -234,9 +234,17 @@ v3d_ensure_prim_counts_allocated(struct v3d_context *ctx)
+                 return;
+ 
+         /* Init all 7 counters and 1 padding to 0 */
++#ifdef V3D_STAFETO
++        /* The processor writes the uploader's buffer beside the counters
++         * while a job writes them: a line of the cache of their own. */
++        uint32_t zeroes[16] = { 0 };
++        u_upload_data_ref(ctx->uploader,
++                      0, sizeof(zeroes), 64, zeroes,
++#else
+         uint32_t zeroes[8] = { 0 };
+         u_upload_data_ref(ctx->uploader,
+                       0, sizeof(zeroes), 32, zeroes,
++#endif
+                       &ctx->prim_counts_offset,
+                       &ctx->prim_counts);
+ }
+diff --git a/src/gallium/drivers/v3d/v3d_job.c b/src/gallium/drivers/v3d/v3d_job.c
+index 229754c..b3d623e 100644
+--- a/src/gallium/drivers/v3d/v3d_job.c
++++ b/src/gallium/drivers/v3d/v3d_job.c
+@@ -29,6 +29,12 @@
+ #include <xf86drm.h>
+ #include <libsync.h>
+ #include "v3d_context.h"
++#ifdef V3D_STAFETO
++#include "broadcom/common/v3d_util.h"
++#endif
++#ifdef V3D_STAFETO
++#include "util/u_upload_mgr.h"
++#endif
+ /* The OQ/semaphore packets are the same across V3D versions. */
+ #define V3D_VERSION 42
+ #include "broadcom/cle/v3dx_pack.h"
+@@ -141,6 +147,9 @@ v3d_job_add_bo(struct v3d_job *job, struct v3d_bo *bo)
+ void
+ v3d_job_add_write_resource(struct v3d_job *job, struct pipe_resource *prsc)
+ {
++#ifdef V3D_STAFETO
++        v3d_resource(prsc)->gpu_written = true;
++#endif
+         struct v3d_context *v3d = job->v3d;
+ 
+         if (!job->write_prscs) {
+@@ -529,6 +538,9 @@ v3d_read_and_accumulate_primitive_counters(struct v3d_context *v3d)
+         struct v3d_resource *rsc = v3d_resource(v3d->prim_counts);
+         if (v3d_bo_wait(rsc->bo, OS_TIMEOUT_INFINITE, "prim-counts")) {
+                 uint32_t *map = v3d_bo_map(rsc->bo) + v3d->prim_counts_offset;
++#ifdef V3D_STAFETO
++                v3d_stafeto_touch(map, 8 * sizeof(*map));
++#endif
+                 v3d->tf_prims_generated += map[V3D_PRIM_COUNTS_TF_WRITTEN];
+                 /* When we only have a vertex shader with no primitive
+                  * restart, we determine the primitive count in the CPU so
+@@ -706,6 +718,18 @@ v3d_job_submit(struct v3d_context *v3d, struct v3d_job *job)
+                 job->submit.qts = job->tile_state->offset;
+         }
+ 
++#ifdef V3D_STAFETO
++        /* What the processor wrote for this job: the uploads (the unmap
++         * flushes the range written since the last one) and the lists. */
++#ifndef V3D_STAFETO_BREAK_NO_UNMAP
++        u_upload_unmap(v3d->uploader);
++        u_upload_unmap(v3d->state_uploader);
++#endif
++        v3d_cl_wrote(&job->bcl);
++        v3d_cl_wrote(&job->rcl);
++        v3d_cl_wrote(&job->indirect);
++#endif
++
+         v3d_clif_dump(v3d, job);
+ 
+         if (!V3D_DBG(NORAST)) {
+diff --git a/src/gallium/drivers/v3d/v3d_query_pipe.c b/src/gallium/drivers/v3d/v3d_query_pipe.c
+index ccb708c..b8918ee 100644
+--- a/src/gallium/drivers/v3d/v3d_query_pipe.c
++++ b/src/gallium/drivers/v3d/v3d_query_pipe.c
+@@ -34,13 +34,23 @@
+  */
+ 
+ #include "v3d_query.h"
++#ifdef V3D_STAFETO
++/* The lower layer and its deliberate breaks. */
++#include "broadcom/common/v3d_util.h"
++#endif
+ 
+ /* Occlusion counters come in groups of 16 at consecutive 4-byte addresses,
+  * each group aligned to 1024 bytes.
+  */
+ #define V3D_OQ_BO_SIZE          4096
+ #define V3D_OQ_GROUP_SIZE       1024
++#if defined(V3D_STAFETO) && !defined(V3D_STAFETO_BREAK_QUERY_SLOTS)
++/* The processor zeroes a slot while a job counts into the one before it, and
++ * the two may not share a line of the cache: one slot in each group. */
++#define V3D_OQ_PER_GROUP        1
++#else
+ #define V3D_OQ_PER_GROUP        16
++#endif
+ #define V3D_OQ_SLOTS            ((V3D_OQ_BO_SIZE / V3D_OQ_GROUP_SIZE) * \
+                                  V3D_OQ_PER_GROUP)
+ 
+@@ -129,6 +139,9 @@ v3d_begin_query_pipe(struct v3d_context *v3d, struct v3d_query *query)
+                  */
+                 uint32_t *map = v3d_bo_map_unsynchronized(pquery->bo);
+                 map[pquery->oq_offset / 4] = 0;
++#ifdef V3D_STAFETO
++                v3d_stafeto_wrote(&map[pquery->oq_offset / 4], 4);
++#endif
+ 
+                 v3d->current_oq = pquery->bo;
+                 v3d->current_oq_offset = pquery->oq_offset;
+@@ -259,13 +272,22 @@ v3d_get_query_result_pipe(struct v3d_context *v3d, struct v3d_query *query,
+ 
+                 if (pquery->type == PIPE_QUERY_TIMESTAMP) {
+                         uint64_t *map = v3d_bo_map(pquery->bo);
++#ifdef V3D_STAFETO
++                        v3d_stafeto_touch(map, sizeof(*map));
++#endif
+                         pquery->time_result = *map;
+                 } else if (pquery->type == PIPE_QUERY_TIME_ELAPSED) {
+                         uint64_t *map = v3d_bo_map(pquery->bo);
++#ifdef V3D_STAFETO
++                        v3d_stafeto_touch(map, 2 * sizeof(*map));
++#endif
+                         pquery->time_result = map[1] - map[0];
+                 } else {
+                         /* XXX: Sum up per-core values. */
+                         uint32_t *map = v3d_bo_map(pquery->bo);
++#ifdef V3D_STAFETO
++                        v3d_stafeto_touch(&map[pquery->oq_offset / 4], 4);
++#endif
+                         pquery->result = map[pquery->oq_offset / 4];
+                 }
+         }
+@@ -323,6 +345,9 @@ v3d_create_query_pipe(struct v3d_context *v3d, unsigned query_type, unsigned ind
+                 pquery->bo = v3d_bo_alloc(v3d->screen, 4096, "query");
+                 uint32_t *map = v3d_bo_map(pquery->bo);
+                 *map = 0;
++#ifdef V3D_STAFETO
++                v3d_stafeto_wrote(map, sizeof(*map));
++#endif
+ 
+                 drmSyncobjCreate(v3d->fd, 0, &pquery->sync[0]);
+                 if (pquery->type == PIPE_QUERY_TIME_ELAPSED)
+diff --git a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
+index ff49052..c4c373a 100644
+--- a/src/gallium/drivers/v3d/v3d_resource.c
++++ b/src/gallium/drivers/v3d/v3d_resource.c
+@@ -37,6 +37,9 @@
+ #include "drm-uapi/drm_fourcc.h"
+ #include "v3d_screen.h"
+ #include "v3d_context.h"
++#ifdef V3D_STAFETO
++#include "broadcom/common/v3d_util.h"
++#endif
+ #include "v3d_resource.h"
+ /* The packets used here the same across V3D versions. */
+ #include "broadcom/cle/v3d_packet_v42_pack.h"
+@@ -120,6 +123,9 @@ v3d_resource_bo_alloc(struct v3d_resource *rsc)
+                 v3d_bo_unreference(&rsc->bo);
+                 rsc->bo = bo;
+                 rsc->serial_id++;
++#ifdef V3D_STAFETO
++                rsc->gpu_written = false;
++#endif
+                 v3d_debug_resource_layout(rsc, "alloc");
+                 return true;
+         } else {
+@@ -127,6 +133,48 @@ v3d_resource_bo_alloc(struct v3d_resource *rsc)
+         }
+ }
+ 
++#ifdef V3D_STAFETO
++/* The rows of `box`, in blocks, of a level the processor reads and writes in
++ * place, handed to the lower layer: to be read anew, or as written. */
++static void
++v3d_stafeto_rows(struct v3d_resource *rsc, unsigned level,
++                 const struct pipe_box *box, bool written)
++{
++        const struct v3d_resource_slice *slice = &rsc->slices[level];
++
++        for (int z = 0; z < box->depth; z++) {
++                for (int y = 0; y < box->height; y++) {
++                        void *row = rsc->bo->map + slice->offset +
++                                    (box->y + y) * slice->stride +
++                                    box->x * rsc->cpp +
++                                    (box->z + z) * rsc->cube_map_stride;
++                        if (written)
++                                v3d_stafeto_wrote(row, box->width * rsc->cpp);
++                        else
++                                v3d_stafeto_touch(row, box->width * rsc->cpp);
++                }
++        }
++}
++
++static void
++v3d_stafeto_flush_region(struct pipe_context *pctx,
++                         struct pipe_transfer *ptrans,
++                         const struct pipe_box *box)
++{
++        struct v3d_resource *rsc = v3d_resource(ptrans->resource);
++
++        if (rsc->tiled)
++                return;
++
++        struct pipe_box blocks;
++        u_box_pixels_to_blocks(&blocks, box, ptrans->resource->format);
++        blocks.x += ptrans->box.x;
++        blocks.y += ptrans->box.y;
++        blocks.z += ptrans->box.z;
++        v3d_stafeto_rows(rsc, ptrans->level, &blocks, true);
++}
++#endif
++
+ static void
+ v3d_resource_transfer_unmap(struct pipe_context *pctx,
+                             struct pipe_transfer *ptrans)
+@@ -158,6 +206,14 @@ v3d_resource_transfer_unmap(struct pipe_context *pctx,
+                 free(trans->map);
+         }
+ 
++#ifdef V3D_STAFETO
++        struct v3d_resource *written = v3d_resource(ptrans->resource);
++        if (!written->tiled && (ptrans->usage & PIPE_MAP_WRITE) &&
++            !(ptrans->usage & PIPE_MAP_FLUSH_EXPLICIT) && written->bo->map) {
++                v3d_stafeto_rows(written, ptrans->level, &ptrans->box, true);
++        }
++#endif
++
+         pipe_resource_reference(&ptrans->resource, NULL);
+         slab_free(&v3d->transfer_pool, ptrans);
+ }
+@@ -360,6 +416,18 @@ v3d_resource_transfer_map(struct pipe_context *pctx,
+                 ptrans->stride = slice->stride;
+                 ptrans->layer_stride = rsc->cube_map_stride;
+ 
++#ifdef V3D_STAFETO
++                /* Before the processor reads, or writes beside what the GPU
++                 * wrote. No job has written a buffer whose flag is off, so a
++                 * write there needs nothing (an uploader's maps among them). */
++                if ((usage & PIPE_MAP_READ) ||
++#ifdef V3D_STAFETO_BREAK_CIVAC_ALL_WRITES
++                    true)
++#else
++                    !(prsc->target == PIPE_BUFFER && !rsc->gpu_written))
++#endif
++                        v3d_stafeto_rows(rsc, level, &ptrans->box, false);
++#endif
+                 return buf + slice->offset +
+                         ptrans->box.y * ptrans->stride +
+                         ptrans->box.x * rsc->cpp +
+@@ -1179,7 +1247,11 @@ static const struct u_transfer_vtbl transfer_vtbl = {
+         .resource_destroy         = v3d_resource_destroy,
+         .transfer_map             = v3d_resource_transfer_map,
+         .transfer_unmap           = v3d_resource_transfer_unmap,
++#ifdef V3D_STAFETO
++        .transfer_flush_region    = v3d_stafeto_flush_region,
++#else
+         .transfer_flush_region    = u_default_transfer_flush_region,
++#endif
+         .get_internal_format      = v3d_resource_get_internal_format,
+         .set_stencil              = v3d_resource_set_stencil,
+         .get_stencil              = v3d_resource_get_stencil,
+diff --git a/src/gallium/drivers/v3d/v3d_resource.h b/src/gallium/drivers/v3d/v3d_resource.h
+index d698ae7..2f990cc 100644
+--- a/src/gallium/drivers/v3d/v3d_resource.h
++++ b/src/gallium/drivers/v3d/v3d_resource.h
+@@ -51,6 +51,10 @@ struct v3d_resource_slice {
+ struct v3d_resource {
+         struct pipe_resource base;
+         struct v3d_bo *bo;
++#ifdef V3D_STAFETO
++        /* A job has written it: its lines may be stale in the caches. */
++        bool gpu_written;
++#endif
+         struct renderonly_scanout *scanout;
+         struct v3d_resource_slice slices[V3D_MAX_MIP_LEVELS];
+         uint32_t cube_map_stride;
+diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
+index b4e30be..6400660 100644
+--- a/src/gallium/drivers/v3d/v3d_screen.c
++++ b/src/gallium/drivers/v3d/v3d_screen.c
+@@ -296,6 +296,11 @@ v3d_init_screen_caps(struct v3d_screen *screen)
+         caps->texture_transfer_modes = PIPE_TEXTURE_TRANSFER_BLIT;
+ 
+         caps->compute = screen->has_csd;
++#ifdef V3D_STAFETO
++        /* The buffers are cacheable and the caches are seen to at a submit
++         * and after a wait, so no map can stay open across either. */
++        caps->buffer_map_persistent_coherent = false;
++#endif
+ 
+         caps->generate_mipmap = v3d_has_feature(screen, DRM_V3D_PARAM_SUPPORTS_TFU);
+ 

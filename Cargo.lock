@@ -2130,6 +2130,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "proto-v3d"
+version = "0.1.0"
+dependencies = [
+ "proto-wire",
+]
+
+[[package]]
 name = "proto-wire"
 version = "0.1.0"
 dependencies = [

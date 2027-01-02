@@ -3979,6 +3979,8 @@ commands:
             --fresh-store makes it new
   kani      check the kcore proofs on the host (see docs/kani.md)
   interleave  check two-CPU protocols and their controls with Loom (docs/verification.md)
+  v3d-test  build Mesa's v3d driver for the host and run it against a stub of the graphics
+            service (tools/build-mesa.py --v3d-test; Linux arm64 and macOS)
   rta       compute service response times by image and CPU (docs/levels.md)
   evidence [--check]  write docs/evidence.md, each real-time claim beside its probe, number
             and deliberate break; --check fails when the page or a row is stale
@@ -4882,6 +4884,9 @@ fn main() {
         Some("kani") => kani(),
         Some("fuzz") => fuzz(&args[1..]),
         Some("interleave") => run_cmd(&mut build_script(root().join("tools/interleave.py"))),
+        Some("v3d-test") => {
+            run_cmd(build_script(root().join("tools/build-mesa.py")).arg("--v3d-test"))
+        }
         Some("rta") => rta::run(),
         Some("evidence") => evidence::command(&args[1..]),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
@@ -18026,6 +18031,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "proto-gpu",
         "--package",
+        "proto-v3d",
+        "--package",
         "wfd",
         "--package",
         "wfc",
@@ -21998,6 +22005,8 @@ fn ci_lints() -> Result<(), String> {
         "posix-random",
         "--package",
         "proto-gpu",
+        "--package",
+        "proto-v3d",
         "--package",
         "wfd",
         "--package",

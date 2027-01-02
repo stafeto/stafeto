@@ -2286,6 +2286,11 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])
     }));
+    // Mesa's v3d driver against a stub of the graphics service, so that a patch of ports/mesa that
+    // no longer applies or builds is seen.
+    steps.push(step("host", "v3d driver", &[], || {
+        xtask_again(&["v3d-test"])
+    }));
     steps.push(step(
         "host",
         "cache generation breaks",

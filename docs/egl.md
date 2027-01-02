@@ -14,6 +14,12 @@ This page describes the platform of EGL for stafeto, the part of Mesa that
 `ports/mesa/stafeto/platform_stafeto.c` adds. The rest (the configurations
 softpipe offers, the extensions, GLES 2.0, 3.0 and 3.1) is Mesa's own.
 
+The driver of the GPU of the Raspberry Pi 5 (Mesa's v3d, tested on the host
+alone so far) keeps its buffers in cached memory and maintains the caches
+itself, at each job and at each map. A program that writes unsynchronized into a
+cache line which a running job writes can spoil the result
+(`GL_MAP_UNSYNCHRONIZED_BIT`).
+
 ## Functions and extensions
 
 The functions are those of Mesa's EGL 1.5 (`<EGL/egl.h>`) over the platform

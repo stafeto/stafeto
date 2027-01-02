@@ -31,6 +31,7 @@ stream step: device window gate
 stream step: layer C names
 stream step: rp1-window-breaks
 stream step: interleave
+stream step: v3d driver
 stream step: cache generation breaks
 stream step: tools tests
 stream step: no Cyrillic
