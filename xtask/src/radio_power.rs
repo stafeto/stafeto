@@ -177,9 +177,9 @@ fn board_list(
     }
     .to_vec();
     let init: &'static [&'static str] = if qemu {
-        &["table-pi5", "pi5-qemu", "pi5-radio-board"]
+        &["table-pi5", "pi5-qemu", "pi5-radio-board", "watchdog"]
     } else {
-        &["table-pi5", "pi5-radio-board"]
+        &["table-pi5", "pi5-radio-board", "watchdog"]
     };
     list[0] = ("init", "init", INIT_STACK_SIZE, init);
     list.push(("radio-power", "radio-power", SVC_STACK_SIZE, service));

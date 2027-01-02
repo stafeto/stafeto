@@ -229,8 +229,8 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("fuzz/", TOOLING),
     // The port and the protocol of the Bluetooth chip: no guest links them until their service
     // is there, and the host tests judge them.
-    ("lib/bthci/", TOOLING),
-    ("lib/uart16550/", TOOLING),
+    ("lib/bthci/", SERVICE),
+    ("lib/uart16550/", SERVICE),
     // The protocol of the Wi-Fi chip: no guest links it until its service is there, and the
     // host tests judge it.
     ("lib/cyw/", TOOLING),
@@ -249,6 +249,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("lib/radio-lines/", SERVICE),
     ("proto/radio/", SERVICE),
     ("services/radio-power/", SERVICE),
+    ("services/bthci/", SERVICE),
     ("tests/radio-power-probe/", SERVICE),
     ("services/wlan/", SERVICE),
     ("services/gpio/", SERVICE),

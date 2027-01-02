@@ -78,10 +78,13 @@ tail step: pi5-rp1 beat fifo
 tail step: pi5-rp1 beat fifo break
 tail step: pi5-dialog
 tail step: pi5-dialog-break
+tail step: pi5-call-cost
 tail step: radio-power
 tail step: radio-power break
 tail step: radio-power board
 tail step: radio-power board break
+tail step: bthci
+tail step: bthci break
 tail step: wlan-probe
 tail step: wlan-breaks
 tail step: gpio-probe
@@ -95,6 +98,8 @@ tail step: ctl-loop hang
 tail step: ctl-loop hang-break
 tail step: pi5-fb
 tail step: pi5-fb break
+tail step: v3d-probe
+tail step: v3d-probe breaks
 tail step: screen-probe
 tail step: screen-probe break
 tail step: screen-probe shell

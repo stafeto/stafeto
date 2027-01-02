@@ -116,6 +116,21 @@ name = "bthci"
 version = "0.1.0"
 dependencies = [
  "sha2",
+ "uart16550",
+]
+
+[[package]]
+name = "bthci-service"
+version = "0.12.0-pre.0"
+dependencies = [
+ "abi",
+ "bthci",
+ "levels",
+ "proto-init",
+ "proto-radio",
+ "proto-wire",
+ "rt",
+ "uart16550",
 ]
 
 [[package]]
@@ -139,6 +154,14 @@ name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
+
+[[package]]
+name = "call-cost"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "rt",
+]
 
 [[package]]
 name = "cc"
@@ -2983,6 +3006,15 @@ name = "v3d"
 version = "0.12.0-pre.0"
 
 [[package]]
+name = "v3d-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "rt",
+ "v3d",
+]
+
+[[package]]
 name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3355,6 +3387,7 @@ dependencies = [
  "textscreen",
  "trace",
  "uart",
+ "v3d-probe",
  "virtio-pci",
  "wfc-ref",
 ]

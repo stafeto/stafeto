@@ -279,7 +279,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 34] = [
+pub(crate) const OWN_STEPS: [&[&str]; 39] = [
     // The upstream tests of BusyBox under the guest's shell, in a process of their own: the
     // suite's image and script are settled once in a process (stafeto#1830).
     &["busybox-tests"],
@@ -293,10 +293,13 @@ pub(crate) const OWN_STEPS: [&[&str]; 34] = [
     &["pi5-rp1", "beat", "fifo", "break"],
     &["pi5-dialog"],
     &["pi5-dialog-break"],
+    &["pi5-call-cost"],
     &["radio-power"],
     &["radio-power", "break"],
     &["radio-power", "board"],
     &["radio-power", "board", "break"],
+    &["bthci"],
+    &["bthci", "break"],
     &["wlan-probe"],
     &["wlan-breaks"],
     &["gpio-probe"],
@@ -310,6 +313,8 @@ pub(crate) const OWN_STEPS: [&[&str]; 34] = [
     &["ctl-loop", "hang-break"],
     &["pi5-fb"],
     &["pi5-fb", "break"],
+    &["v3d-probe"],
+    &["v3d-probe", "breaks"],
     &["screen-probe"],
     &["screen-probe", "break"],
     &["screen-probe", "shell"],
@@ -2284,6 +2289,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     // of the board and of the probes on QEMU.
     steps.push(step("host", "init tests of the radio tables", &[], || {
         for features in [
+            "table-pi5,pi5-call-cost",
             "table-pi5,pi5-radio",
             "table-pi5,pi5-radio-probe,pi5-qemu",
             "table-pi5,pi5-wlan",
@@ -2666,8 +2672,10 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
         (_, n)
             if n.starts_with("pi5-")
                 || n.starts_with("screen-probe")
+                || n.starts_with("v3d-probe")
                 || n.starts_with("gpio-probe")
                 || n.starts_with("radio-power")
+                || n.starts_with("bthci")
                 || n.starts_with("wlan-")
                 || n.starts_with("ctl-loop")
                 || n == "busybox-tests"

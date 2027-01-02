@@ -1,6 +1,6 @@
 # The radio chip of the Raspberry Pi 5: power and pins
 
-The chip of Wi-Fi and Bluetooth has one power line for each half, `WL_ON` (GPIO28) and `BT_ON` (GPIO29). The service `radio-power` (`services/radio-power`, stafeto#1928) is their one owner, and the owner of the pins of the chip's ports. No release image has it. Nothing of it has written a register on a board yet.
+The chip of Wi-Fi and Bluetooth has one power line for each half, `WL_ON` (GPIO28) and `BT_ON` (GPIO29). The service `radio-power` (`services/radio-power`, stafeto#1928) is their one owner, and the owner of the pins of the chip's ports. No release image has it. The probe of the board wrote its registers on one board on 2 January 2027 (below).
 
 ## Why one owner
 
@@ -36,6 +36,42 @@ An orderly stop of the system lowers both lines.
 `cargo xtask radio-power` runs the service on QEMU over a model of the words (`radio_lines::model`, with the values the board's firmware leaves). `cargo xtask pi5 --radio --limit SECONDS` builds the board's image with it. A time limit is required until stafeto#1905 is closed.
 
 `cargo xtask pi5 --radio-board --limit SECONDS` builds the image of the probe of the service on the board: two clients raise and close both lines, end the service with both up, and compare the six words at every step, stopping at the first difference; nothing is written when the words differ from the firmware's. `cargo xtask radio-power board` runs the same probe on QEMU, and once more with a failure while `wlan` is up: after any failure the probe has `wlan` close its line and prints whether both lines are low.
+
+## The Bluetooth driver
+
+The service `bthci` (`services/bthci`, record `bthci`) starts the chip as far as its answer to a reset. It asks `radio-power` for `BT_ON`, sets up the UART of the chip (`0x10_7d50_c000`, INTID 308) at 115,200 baud from a clock of 96 MHz that nobody sets, reads the registers back, waits for CTS, sends HCI_Reset and Read Local Version, prints the version and the maker and ends, which gives `BT_ON` back. It loads no firmware. The chip drives its RTS, our CTS, low only once our RTS is low, so the port is set up before the wait; CTS up before `BT_ON` rises ends the start. RAISE is given 2 s, CTS 1 s, each command 2 s, the drain of a command 1 s and the whole start 10 s. Every end takes the port off: no interrupt, RTS down, the FIFOs clear. After an error of the port, a second interrupt with no cause or 16 wakes with nothing new the interrupt stays masked. The port's `clock-frequency` is taken from the device tree of the board and is not read from it at run time.
+
+A kill of `bthci` leaves the port set up; the kernel masks the interrupt when the handle of the line closes, and the end of the session of the power takes the chip's power.
+
+`cargo xtask bthci` runs it on QEMU over a model of the chip behind a model of the port: one that answers, a silent one and one that answers bytes that are no packet.
+
+## On the board
+
+The probe of the board (`cargo xtask pi5 --radio-board`, commit `ebc937d23`) ran once on a Raspberry Pi 5 on 2 January 2027, after a warm boot, and ended with `done, 0 differences`. The service said `both lines down` twice, once at each of its two starts.
+
+| Moment | mux 0x108 | mux 0x10c | pulls 0x114 | pulls 0x118 | data | directions |
+|---|---|---|---|---|---|---|
+| before | `00000000` | `00000000` | `15555655` | `0aaaa595` | `00500002` | `ffffffff` |
+| started | `00004444` | `00000000` | `15588655` | `0aaaa595` | `0f500002` | `cfffffff` |
+| `WL_ON` up | `11004444` | `00001111` | `28588655` | `0aaaa5aa` | `9f500002` | `cfffffff` |
+| `BT_ON` up | `11004444` | `00001111` | `28588655` | `0aaaa5aa` | `af500002` | `cfffffff` |
+| both up | `11004444` | `00001111` | `28588655` | `0aaaa5aa` | `bf500002` | `cfffffff` |
+| at the end | `11004444` | `00001111` | `28588655` | `0aaaa5aa` | `8f500002` | `cfffffff` |
+
+Bits 28 and 29 of `data` are the two lines; the bits that differ from one row to another besides them are inputs, the pins of the ports.
+
+The four rises that the probe timed:
+
+| Line | Low before the rise | Answer after the rise |
+|---|---|---|
+| `WL_ON`, first | 10,006 us | 150,009 us |
+| `BT_ON`, first | 160,065 us | 150,003 us |
+| `WL_ON`, again | 10,002 us | 150,003 us |
+| `BT_ON`, again | 10,002 us | 150,003 us |
+
+After the probe ended the service with both lines up, the next instance read bits 28 and 29 set before its first write and lowered both. The firmware's watchdog reset the board 135 s after its boot, and the Linux that started then found Wi-Fi and Bluetooth. That image did not arm the kernel's watchdog over init; the images of the radio chip arm it since.
+
+The first run of `bthci` (`cargo xtask pi5 --radio`, commit `547c7df32`) passed at the first attempt on 2 January 2027. The port kept what was written (`DLL=34 DLM=00 LCR=03 MCR=22 IER=05`) before and after the drain. The modem status read `0x01` before RAISE, `0x00` after it and `0x10` when CTS came: bit `0x01` of the first value says that CTS changed since the last read, and CTS itself was down (bit `0x10`) until the chip was powered. No stray byte and no line error came before the reset. The chip, with no firmware loaded, answered `HCI 7.0000, manufacturer 15, LMP 7 subversion 0x6119`. The run took 2 interrupts with no empty timeout, no other event and no error; the session ended, `BT_ON` fell and `bthci` ended with code 0.
 
 ## The Wi-Fi driver
 

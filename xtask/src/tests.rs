@@ -615,6 +615,7 @@ fn no_release_image_has_the_radio() {
         crate::pi5::gpio_programs(),
     ] {
         assert!(programs.iter().all(|p| p.1 != "radio-power"
+            && p.1 != "bthci-service"
             && p.1 != "wlan"
             && !p.3.contains(&"pi5-radio")
             && !p.3.contains(&"pi5-wlan")));
@@ -629,6 +630,18 @@ fn no_release_image_has_the_radio() {
             .iter()
             .any(|p| p.1 == "radio-power" && p.3.is_empty())
     );
+    assert!(
+        crate::pi5::radio_programs()
+            .iter()
+            .any(|p| p.1 == "bthci-service" && p.3.is_empty())
+    );
+    // Both images of the board arm the kernel's watchdog over init.
+    for programs in [
+        crate::pi5::radio_programs(),
+        crate::radio_power::board_programs(),
+    ] {
+        assert!(crate::armed::is_armed(programs), "an unarmed radio image");
+    }
 }
 
 #[test]

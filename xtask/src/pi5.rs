@@ -25,9 +25,12 @@ use super::*;
 
 mod fb;
 mod uc;
+mod v3d;
 pub use fb::qemu_double as fb_qemu;
 pub(crate) use fb::{rgb_of, with_framebuffer};
 pub use uc::run as uc_qemu;
+pub(crate) use v3d::IMAGES as V3D_IMAGES;
+pub use v3d::run as v3d_qemu;
 
 /// The image of the board's shell.
 pub const IMAGE: &str = "boot-pi5.img";
@@ -88,6 +91,73 @@ pub fn wake_programs() -> &'static [ImageProgram] {
         programs.push(("pc-capture", "wake-latency", SVC_STACK_SIZE, &[]));
         programs
     })
+}
+
+/// The image of the probe of the cost of a call (`cargo xtask pi5 --call-cost`): the board's with
+/// the program of tests/call-cost, init arming the kernel's watchdog.
+pub const CALL_COST_IMAGE: &str = "boot-pi5-call-cost.img";
+/// The same on QEMU's virt machine (`cargo xtask pi5-call-cost`), with a few calls a row.
+pub const CALL_COST_QEMU_IMAGE: &str = "boot-pi5-call-cost-qemu.img";
+
+fn call_cost(init: &'static [&'static str], probe: &'static [&'static str]) -> Vec<ImageProgram> {
+    let mut programs = programs().to_vec();
+    programs[0] = ("init", "init", INIT_STACK_SIZE, init);
+    programs.push(("call-cost", "call-cost", SVC_STACK_SIZE, probe));
+    programs
+}
+
+/// The programs of the board's image.
+pub fn call_cost_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| call_cost(&["table-pi5", "pi5-call-cost", "watchdog"], &[]))
+}
+
+/// The programs of the image for QEMU.
+pub fn call_cost_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        call_cost(
+            &["table-pi5", "pi5-qemu", "pi5-call-cost", "watchdog"],
+            &["check"],
+        )
+    })
+}
+
+/// `cargo xtask pi5-call-cost`: every row of the probe prints on QEMU. The numbers of an
+/// emulator are no claim, and none of them is checked.
+pub fn call_cost_qemu() -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(DEFAULT_LIMIT))
+        .map_err(|_| "pi5-call-cost: the limit is set twice")?;
+    shell_parts()?;
+    let kernel = probe_kernel(call_cost_qemu_programs())?;
+    let image = build_boot_image(
+        CALL_COST_QEMU_IMAGE,
+        call_cost_qemu_programs(),
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    // The probe takes CPUs 2 and 3, as the board has them.
+    cmd.args(["-smp", "4"]);
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = run.expect("call-cost done", BOOT_TIMEOUT);
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    driven?;
+    let rows: Vec<&String> = outcome
+        .lines
+        .iter()
+        .filter(|l| l.contains("call-cost row "))
+        .collect();
+    for row in &rows {
+        println!("{row}");
+    }
+    if rows.len() != 7 || outcome.lines.iter().any(|l| l.contains("call-cost error")) {
+        return Err(format!("pi5-call-cost: {} rows of 7", rows.len()));
+    }
+    println!("pi5-call-cost: the seven rows printed");
+    Ok(())
 }
 
 /// The image of the probe of the RP1 (`cargo xtask pi5 --rp1`, stafeto#1230 step 1): the board's
@@ -812,8 +882,16 @@ pub fn radio_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = programs().to_vec();
-        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-radio"]);
+        // The kernel's watchdog over init is named here: no table of this machine asks for it
+        // by itself (`armed::ships`), and a held CPU is found by it.
+        programs[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pi5", "pi5-radio", "watchdog"],
+        );
         programs.push(("radio-power", "radio-power", SVC_STACK_SIZE, &[]));
+        programs.push(("bthci", "bthci-service", SVC_STACK_SIZE, &[]));
         programs
     })
 }
@@ -979,13 +1057,14 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read | --call-cost] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
     let mut out = None::<PathBuf>;
     let mut limit = None;
     let mut wake = false;
+    let mut call_cost = false;
     let mut with_radio = false;
     let mut radio_board = false;
     let mut with_wlan = false;
@@ -1015,6 +1094,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--uc-probe") {
         return uc::board(args);
+    }
+    if args.iter().any(|a| a == "--v3d-probe") {
+        return v3d::board(args);
     }
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;
@@ -1047,6 +1129,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "--wake" => wake = true,
+            "--call-cost" => call_cost = true,
             "--hdmi" => with_screen = true,
             "--gpio" => with_pins = true,
             "--gpio-measure" => (with_pins, pins_measured) = (true, true),
@@ -1101,10 +1184,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan [--block-512] [--country CC], each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read | --call-cost] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan [--block-512] [--country CC], each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
+    }
+    if call_cost
+        && (stop_probe.is_some()
+            || wake
+            || sd_read
+            || with_screen
+            || with_pins
+            || with_radio
+            || break_init
+            || break_power
+            || rp1
+            || rp1_phy
+            || gem_probe
+            || gem_net)
+    {
+        return Err("pi5: --call-cost stands alone: it is an image of its own kind".into());
     }
     if stop_probe.is_some()
         && (wake
@@ -1217,6 +1316,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if gem_probe => "pi5-gem-probe",
             _ if gem_net => "pi5-gem-net",
             _ if sd_read => "pi5-sd-read",
+            _ if call_cost => "pi5-call-cost",
             _ if with_screen => "pi5-hdmi",
             _ if radio_board => "pi5-radio-board",
             _ if with_wlan => "pi5-wlan",
@@ -1276,6 +1376,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(GEM_IMAGE, programs, BOOT_PROFILE)?
     } else if sd_read {
         build_boot_image(SD_IMAGE, sd_read_programs(), BOOT_PROFILE)?
+    } else if call_cost {
+        let initrd = build_boot_image(CALL_COST_IMAGE, call_cost_programs(), BOOT_PROFILE)?;
+        crate::armed::require(&initrd)?;
+        initrd
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else if radio_board {
@@ -2004,12 +2108,15 @@ pub fn feed(args: &[String]) -> Result<(), String> {
         run.expect("# ", BOOT_TIMEOUT)?;
         run.send("while :; do :; done &")?;
         run.send("while :; do :; done &")?;
+        // The power service asks for a reset when ten looks in a row have found the file service
+        // gone, some 13 s after its end: the wait stops short of that, so that no second boot is
+        // needed, and an image that arms the watchdog runs with `-no-reboot`.
         run.expect_line(
-            "a feed after 44 s of the boot",
+            "a feed after 41 s of the boot",
             |l| {
                 fed_times(&[l.to_string()])
                     .first()
-                    .is_some_and(|&t| t >= 44_000)
+                    .is_some_and(|&t| t >= 41_000)
             },
             std::time::Duration::from_secs(150),
         )
@@ -2140,6 +2247,143 @@ fn files_lost(kernel: &Artifacts) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every image that `cargo xtask pi5` builds for the board.
+    fn board_images() -> Vec<(&'static str, &'static [ImageProgram])> {
+        let mut list = vec![
+            (IMAGE, programs()),
+            (SCREEN_IMAGE, screen_programs()),
+            (WAKE_IMAGE, wake_programs()),
+            (GPIO_IMAGE, gpio_programs()),
+            (GPIO_MEASURE_IMAGE, gpio_measure_programs()),
+            (CTL_IMAGE, ctl_programs()),
+            (RP1_IMAGE, rp1_programs()),
+            (RP1_PHY_IMAGE, rp1_phy_programs(false)),
+            (RP1_PHY_RO_IMAGE, rp1_phy_programs(true)),
+            (GEM_PROBE_IMAGE, gem_probe_programs()),
+            (GEM_IMAGE, gem_net_programs()),
+            (BREAK_INIT_IMAGE, break_init_programs()),
+            (BREAK_POWER_IMAGE, break_power_programs()),
+            (SHELL_NET_IMAGE, shell_net_programs()),
+            (
+                crate::debug_image::PI5_IMAGE,
+                crate::debug_image::pi5_programs(),
+            ),
+        ];
+        for variant in [
+            GemVariant::Die,
+            GemVariant::Poll,
+            GemVariant::NoIack,
+            GemVariant::Faults,
+            GemVariant::Cycle,
+            GemVariant::CycleRp1,
+            GemVariant::CycleBoth,
+        ] {
+            list.push((GEM_IMAGE, gem_variant_programs(variant)));
+        }
+        for probe in StopProbe::ALL {
+            list.push((probe.image(), probe.programs(false)));
+        }
+        list.extend(fb::board_images());
+        list.extend(uc::board_images());
+        list.extend(v3d::board_images());
+        list.extend([
+            (SD_IMAGE, sd_read_programs()),
+            (RADIO_IMAGE, radio_programs()),
+            (RADIO_BOARD_IMAGE, crate::radio_power::board_programs()),
+            (WLAN_IMAGE, wlan_programs()),
+            (CALL_COST_IMAGE, call_cost_programs()),
+        ]);
+        list
+    }
+
+    /// The images of the board that do not arm the kernel's watchdog, each with the reason why an
+    /// armed one would spoil its experiment. None needs that today: the probes of a hung init,
+    /// of a hung power service and of a long stop are ended by the firmware's watchdog after
+    /// 15 s, long before the 30 s of the kernel's.
+    const UNARMED: [(&str, &str); 0] = [];
+
+    /// The images of `pi5.rs` and `pi5/` that run on QEMU alone.
+    const QEMU_ONLY: [&str; 40] = [
+        "boot-pi5-qemu.img",
+        "boot-pi5-call-cost-qemu.img",
+        "boot-pi5-rp1-qemu.img",
+        "boot-pi5-rp1-phy-qemu.img",
+        "boot-pi5-rp1-beat.img",
+        "boot-pi5-rp1-beat-break.img",
+        "boot-pi5-rp1-fifo.img",
+        "boot-pi5-rp1-fifo-break.img",
+        "boot-pi5-rp1-break-qemu.img",
+        "boot-pi5-shell-net-qemu.img",
+        "boot-pi5-shell-net-break.img",
+        "boot-pi5-files-lost.img",
+        "boot-pi5-no-lend.img",
+        "boot-pi5-feed-load.img",
+        "boot-pi5-feed-hang.img",
+        "boot-pi5-feed-refuse.img",
+        "boot-pi5-feed-break.img",
+        "boot-pi5-feed-stop.img",
+        "boot-pi5-feed-stop-hang.img",
+        "boot-pi5-feed-stop-break.img",
+        "boot-pi5-fb-break.img",
+        "boot-pi5-v3d-probe-qemu.img",
+        "boot-pi5-v3d-probe-break.img",
+        "boot-pi5-fb-16.img",
+        "boot-pi5-fb-32.img",
+        "boot-pi5-fb-720.img",
+        "boot-pi5-sd-read-qemu.img",
+        "boot-pi5-sd-read-break.img",
+        "boot-pi5-sd-read-part.img",
+        "boot-pi5-wlan-qemu.img",
+        "boot-pi5-wlan-break.img",
+        "boot-pi5-uc-probe-qemu.img",
+        "boot-pi5-uc-cached-qemu.img",
+        "boot-pi5-uc-time-qemu.img",
+        "boot-pi5-radio-power.img",
+        "boot-pi5-radio-power-break.img",
+        "boot-pi5-radio-board-qemu.img",
+        "boot-pi5-radio-board-break.img",
+        "boot-pi5-radio-board-fail.img",
+        "boot-pi5-radio-board-agent.img",
+    ];
+
+    /// An image for the board arms the kernel's watchdog, or stands on the list with a reason.
+    #[test]
+    fn every_image_of_the_board_arms_the_watchdog_or_says_why_not() {
+        for (name, programs) in board_images() {
+            let armed = crate::armed::is_armed(&crate::armed::arm(programs));
+            let listed = UNARMED.iter().any(|(n, why)| *n == name && !why.is_empty());
+            assert!(
+                armed != listed,
+                "{name}: armed {armed}, on the list of the unarmed {listed}"
+            );
+        }
+    }
+
+    /// No image of these files escapes the two lists above.
+    #[test]
+    fn every_image_name_is_of_the_board_or_of_qemu() {
+        let board = board_images();
+        for source in [
+            include_str!("pi5.rs"),
+            include_str!("pi5/fb.rs"),
+            include_str!("pi5/uc.rs"),
+            include_str!("radio_power.rs"),
+            include_str!("pi5/v3d.rs"),
+        ] {
+            for name in source.split('"').filter(|w| {
+                w.starts_with("boot-pi5") && w.ends_with(".img") && !w.contains([' ', '*'])
+            }) {
+                assert!(
+                    board.iter().any(|(n, _)| *n == name) || QEMU_ONLY.contains(&name),
+                    "{name}"
+                );
+            }
+        }
+        // A new file of `pi5/` has to stand in the list of sources above.
+        let files = std::fs::read_dir(crate::root().join("xtask/src/pi5")).unwrap();
+        assert_eq!(files.count(), 3);
+    }
 
     #[test]
     fn the_command_line_of_the_debug_image_holds_the_key() {

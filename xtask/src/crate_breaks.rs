@@ -10,6 +10,16 @@ use super::caught;
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     // bthci
     (
+        "bthci/break-bt-no-cts-wait",
+        "bringup::tests::a_chip_that_raises_cts_after_our_rts_is_waited_for",
+        "a command was sent with no CTS",
+    ),
+    (
+        "bthci/break-bt-unmask-error",
+        "bringup::tests::a_cause_that_never_clears_ends_the_start_and_stays_masked",
+        "the interrupt was opened after an error",
+    ),
+    (
         "bthci/break-bt-credit-wait",
         "command::tests::a_chip_with_no_credit_has_a_deadline",
         "no end of the wait for a credit",
@@ -498,6 +508,21 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "datafs/break-datafs-chain-stale-mode",
         "tests_deep::an_access_time_set_between_the_turns_of_a_rename_stays",
         "the rename wrote the old access time",
+    ),
+    (
+        "datafs/break-datafs-mkdir-two-commits",
+        "tests_cut::a_cut_of_a_mkdir_leaves_no_name_without_its_record",
+        "a name without its record",
+    ),
+    (
+        "datafs/break-datafs-create-two-commits",
+        "tests_cut::a_cut_of_a_creation_leaves_no_file_without_its_record",
+        "a name without its record",
+    ),
+    (
+        "datafs/break-datafs-create-record-kept",
+        "tests_perm::a_sync_of_a_new_file_leaves_the_mode_a_chmod_gave_it",
+        "the sync wrote the record of the creation again",
     ),
     (
         "datafs/break-datafs-walk-waiter-unlent",
@@ -1398,6 +1423,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // uart16550
     (
+        "uart16550/break-uart-no-readback",
+        "tests::what_set_up_wrote_reads_back_and_a_register_that_holds_less_is_told",
+        "the read back saw nothing",
+    ),
+    (
         "uart16550/break-uart-line-forgotten",
         "tests::an_error_seen_by_a_send_is_not_forgotten",
         "the overrun was forgotten",
@@ -1411,6 +1441,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "uart16550/break-uart-no-afe",
         "tests::a_late_service_loses_no_byte",
         "left: Err(Line)",
+    ),
+    // v3d-probe
+    (
+        "v3d-probe/break-read-when-off",
+        "tests::a_block_that_is_off_is_not_read",
+        "assertion `left == right` failed",
     ),
     // vpn-userdata
     (
