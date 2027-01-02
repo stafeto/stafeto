@@ -422,7 +422,7 @@ pub const READ_CHECKS: [&str; 33] = [
 ];
 
 /// The checks of the write role.
-pub const WRITE_CHECKS: [&str; 26] = [
+pub const WRITE_CHECKS: [&str; 27] = [
     "rename between a deep path and a short one",
     "create with umask 027",
     "create owner is the effective uid",
@@ -431,6 +431,7 @@ pub const WRITE_CHECKS: [&str; 26] = [
     "fork shares the write position",
     "ftruncate grows with zeros",
     "fsync returns",
+    "synced writes under signals",
     "unlink while open reads on",
     "rename over an open file",
     "rename of directories and across",
