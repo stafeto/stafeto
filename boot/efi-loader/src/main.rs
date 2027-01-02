@@ -240,37 +240,43 @@ impl Volume {
         &mut self,
         path: &CStr16,
         use_it: &mut dyn FnMut(&mut RegularFile) -> uefi::Result<T>,
-    ) -> T {
-        self.again_on_time_out(path, |files| {
+    ) -> Look<T> {
+        let done = self.again_on_time_out(path, |files| {
             let mut root = files.open_volume().map_err(|e| ("open the volume of", e))?;
             injected_open_time_out().map_err(|e| ("open", e))?;
+            injected_missing(path).map_err(|e| ("open", e))?;
             let handle = root
                 .open(path, FileMode::Read, FileAttribute::empty())
                 .map_err(|e| ("open", e))?;
             match handle.into_type().map_err(|e| ("open", e))? {
-                FileType::Regular(mut file) => use_it(&mut file).map_err(|e| ("read", e)),
-                FileType::Dir(_) => refuse(&format!("{path} is not a file")),
+                FileType::Regular(mut file) => use_it(&mut file).map(Some).map_err(|e| ("read", e)),
+                FileType::Dir(_) => Ok(None),
             }
-        })
+        })?;
+        done.ok_or_else(|| format!("{path} is not a file"))
     }
 
     /// Runs `ask`, and runs it again on a reconnected volume while it ends in TIMEOUT, up to
     /// `TIME_OUT_REPEATS` times, with a line for each repeat. A volume that does not come back
     /// uses up one repeat too: a stall longer than one command also times out the reads of the
-    /// connect. Every other status of `ask` refuses. An error names what could not be done to
-    /// `path`, and after the last repeat it is the time-out that began them.
+    /// connect. Every other status of `ask` is the caller's, for a second look at the files. An
+    /// error names what could not be done to `path`, and a refusal after the last repeat names
+    /// the time-out that began them.
     fn again_on_time_out<T>(
         &mut self,
         path: &CStr16,
         mut ask: impl FnMut(&mut SimpleFileSystem) -> Result<T, (&'static str, uefi::Error)>,
-    ) -> T {
+    ) -> Look<T> {
         let mut repeats = 0;
         loop {
             let (what, e) = match ask(self.files()) {
-                Ok(value) => return value,
+                Ok(value) => return Ok(value),
                 Err(failed) => failed,
             };
-            if e.status() != Status::TIMEOUT || cfg!(feature = "break-no-read-repeat") {
+            if e.status() != Status::TIMEOUT {
+                return Err(format!("cannot {what} {path}: {e}"));
+            }
+            if cfg!(feature = "break-no-read-repeat") {
                 refuse(&format!("cannot {what} {path}: {e}"));
             }
             loop {
@@ -294,19 +300,20 @@ impl Volume {
         }
     }
 
-    fn size(&mut self, path: &CStr16) -> u64 {
+    fn size(&mut self, path: &CStr16) -> Look<u64> {
         let mut buf = [0u8; 512];
-        self.with_file(path, &mut |file| {
+        let size = self.with_file(path, &mut |file| {
             file.get_info::<FileInfo>(&mut buf)
                 .map(|info| info.file_size())
                 .map_err(|e| e.to_err_without_payload())
-        })
+        })?;
+        Ok(injected_stale_size(path, size))
     }
 
     /// Reads the whole file into `dest`, which is at least its size. Every attempt reads a
     /// freshly opened file, from its first byte into the first byte of `dest`, so the bytes of an
     /// attempt that timed out are all written again before anything looks at them.
-    fn read(&mut self, path: &CStr16, dest: &mut [u8]) {
+    fn read(&mut self, path: &CStr16, dest: &mut [u8]) -> Look<()> {
         let done = self.with_file(path, &mut |file| {
             injected_read_time_out(file, dest)?;
             let mut done = 0;
@@ -317,9 +324,12 @@ impl Volume {
                 }
             }
             Ok(done)
-        });
-        ensure!(done == dest.len(), "{path} is shorter than its size");
+        })?;
+        if done != dest.len() {
+            return Err(format!("{path} is shorter than its size"));
+        }
         injected_stale_page(path, dest);
+        Ok(())
     }
 }
 
@@ -366,6 +376,32 @@ fn injected_stale_page(path: &CStr16, dest: &mut [u8]) {
     }
 }
 
+/// A size of boot.img that a stale page of the directory gives, with no error, until the drivers
+/// are connected again: `probe-stale-size` gives one page less, `probe-large-size` one page more.
+fn injected_stale_size(path: &CStr16, size: u64) -> u64 {
+    if path != BOOT_IMAGE_PATH || RECONNECTED.load(Ordering::Relaxed) {
+        return size;
+    }
+    if cfg!(feature = "probe-stale-size") {
+        size.saturating_sub(PAGE)
+    } else if cfg!(feature = "probe-large-size") {
+        size + PAGE
+    } else {
+        size
+    }
+}
+
+/// boot.img not found until the drivers are connected again (`probe-missing-once`).
+fn injected_missing(path: &CStr16) -> uefi::Result {
+    if cfg!(feature = "probe-missing-once")
+        && path == BOOT_IMAGE_PATH
+        && !RECONNECTED.load(Ordering::Relaxed)
+    {
+        return Status::NOT_FOUND.to_result();
+    }
+    Ok(())
+}
+
 /// The read's side of `injected_open_time_out`: half of the file is read into `dest` and then
 /// overwritten with other bytes, so a system that starts shows that the repeat wrote them all.
 fn injected_read_time_out(file: &mut RegularFile, dest: &mut [u8]) -> uefi::Result {
@@ -381,33 +417,124 @@ fn injected_read_time_out(file: &mut RegularFile, dest: &mut [u8]) -> uefi::Resu
     Ok(())
 }
 
-/// Reads `DIGESTS_PATH` and compares the digests of `kernel` and `image` with its lines. At the
-/// first file that differs or has no line the drivers of the volume are connected again and all
-/// three files are read again: a stall of the disk before the loader or during its reads leaves a
-/// stale page of the firmware's cache with no error. The second failure refuses the start.
-/// Returns the list.
-fn check_digests(volume: &mut Volume, kernel: &mut [u8], image: &mut [u8]) -> Vec<u8> {
-    let mut first = !cfg!(feature = "break-no-second-look");
+/// A look at the files that failed: the words of the refusal.
+type Look<T> = Result<T, String>;
+
+/// Pages of the firmware for one of the two files, kept from one look to the next.
+struct Buffer {
+    at: Option<core::ptr::NonNull<u8>>,
+    pages: usize,
+}
+
+impl Buffer {
+    const EMPTY: Buffer = Buffer { at: None, pages: 0 };
+
+    /// The first `len` bytes of the buffer. Pages of another count than the buffer has go back to
+    /// the firmware first, so a file whose size changed takes no memory twice.
+    fn fit(&mut self, len: u64, place: AllocateType, name: &str) -> Look<&'static mut [u8]> {
+        let pages = len.div_ceil(PAGE) as usize;
+        if pages != self.pages {
+            if let Some(old) = self.at.take() {
+                let held = core::mem::take(&mut self.pages);
+                // SAFETY: the buffer's own pages; the slice of the look that used them is gone.
+                unsafe { boot::free_pages(old, held) }
+                    .map_err(|e| format!("cannot free the memory of {name}: {e}"))?;
+            }
+            let at = boot::allocate_pages(place, MemoryType::LOADER_DATA, pages)
+                .map_err(|e| format!("cannot take memory for {name}: {e}"))?;
+            (self.at, self.pages) = (Some(at), pages);
+        }
+        let at = self.at.ok_or_else(|| format!("no memory for {name}"))?;
+        // SAFETY: the pages of the buffer, which hold `len` bytes.
+        Ok(unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), len as usize) })
+    }
+}
+
+/// The kernel, the boot image and the list of their digests, as one look read them.
+struct Read {
+    kernel: &'static mut [u8],
+    image: &'static mut [u8],
+    list: Vec<u8>,
+}
+
+/// One look at the three files: the sizes, the bytes of the two files and their digests in
+/// `DIGESTS_PATH`. Both files are checked before anything of theirs is parsed.
+fn look(
+    volume: &mut Volume,
+    kernel: &mut Buffer,
+    image: &mut Buffer,
+    first_sizes: &mut Option<(u64, u64)>,
+) -> Look<Read> {
+    let sizes = match *first_sizes {
+        Some(sizes) if cfg!(feature = "break-size-kept") => sizes,
+        _ => (volume.size(KERNEL_PATH)?, volume.size(BOOT_IMAGE_PATH)?),
+    };
+    *first_sizes = Some(sizes);
+    let (kernel_len, image_len) = sizes;
+    if kernel_len < 64 {
+        return Err(format!("Image is {kernel_len} bytes"));
+    }
+    if image_len == 0 || !image_len.is_multiple_of(PAGE) {
+        return Err(format!("boot.img is {image_len} bytes: not whole pages"));
+    }
+    let kernel = kernel.fit(kernel_len, AllocateType::AnyPages, "Image")?;
+    volume.read(KERNEL_PATH, kernel)?;
+    let below = AllocateType::MaxAddress(BELOW_512_GIB - PAGE);
+    let image = image.fit(image_len, below, "boot.img")?;
+    volume.read(BOOT_IMAGE_PATH, image)?;
+    let length = volume.size(DIGESTS_PATH)?;
+    if length > PAGE {
+        return Err(format!("{DIGESTS_PATH} is {length} bytes"));
+    }
+    let mut list = alloc::vec![0; length as usize];
+    volume.read(DIGESTS_PATH, &mut list)?;
+    if let Some(why) = difference(&list, KERNEL_PATH, "Image", kernel)
+        .or_else(|| difference(&list, BOOT_IMAGE_PATH, "boot.img", image))
+    {
+        return Err(why);
+    }
+    Ok(Read {
+        kernel,
+        image,
+        list,
+    })
+}
+
+/// How many times the loader looks at the files before a refusal.
+const LOOKS: u32 = if cfg!(feature = "break-no-second-look") {
+    1
+} else if cfg!(feature = "break-third-look") {
+    3
+} else {
+    2
+};
+
+/// Reads the files. A look that fails (a size, a file that is not found or ends early, an error of
+/// a read, a digest) is made again from the sizes after the drivers of the volume are connected
+/// again: a stall of the disk before the loader or during its reads leaves a stale page of the
+/// firmware's cache with no error. The second failure refuses the start.
+fn read_files(volume: &mut Volume) -> Read {
+    let (mut kernel, mut image) = (Buffer::EMPTY, Buffer::EMPTY);
+    let mut sizes = None;
+    let mut looks = 1;
     loop {
-        let length = volume.size(DIGESTS_PATH);
-        ensure!(length <= PAGE, "{DIGESTS_PATH} is {length} bytes");
-        let mut list = alloc::vec![0; length as usize];
-        volume.read(DIGESTS_PATH, &mut list);
-        let failed = difference(&list, KERNEL_PATH, "Image", kernel)
-            .or_else(|| difference(&list, BOOT_IMAGE_PATH, "boot.img", image));
-        let Some(why) = failed else {
-            return list;
+        let why = match look(volume, &mut kernel, &mut image, &mut sizes) {
+            Ok(read) => {
+                if looks > 1 {
+                    say("efi-loader: the files are right at the second look\n");
+                }
+                return read;
+            }
+            Err(why) => why,
         };
-        if !first {
+        if looks == LOOKS {
             refuse(&why);
         }
-        first = false;
+        looks += 1;
         say(&format!("efi-loader: {why}: reading the files again\n"));
         if !cfg!(feature = "break-no-reconnect") {
             volume.reconnect_or_refuse();
         }
-        volume.read(KERNEL_PATH, kernel);
-        volume.read(BOOT_IMAGE_PATH, image);
     }
 }
 
@@ -833,14 +960,6 @@ fn main() -> Status {
     let mut volume = Volume::of_the_loader();
     #[cfg(feature = "break-writes-sector")]
     write_one_sector();
-    let kernel_len = volume.size(KERNEL_PATH);
-    let image_len = volume.size(BOOT_IMAGE_PATH);
-    ensure!(kernel_len >= 64, "Image is {kernel_len} bytes");
-    ensure!(
-        image_len > 0 && image_len.is_multiple_of(PAGE),
-        "boot.img is {image_len} bytes: not whole pages"
-    );
-
     let Acpi {
         mut platform,
         tables,
@@ -875,21 +994,11 @@ fn main() -> Status {
     // The buffers first, then the map that finds the slot: an allocation
     // after the map could take the slot's pages.
     let buf = pages(16);
-    let kernel_buf = pages(kernel_len.div_ceil(PAGE) as usize);
-    let kernel = &mut kernel_buf[..kernel_len as usize];
-    volume.read(KERNEL_PATH, kernel);
-    // The boot image. Both files are checked before anything of theirs is parsed.
-    let image_ptr = boot::allocate_pages(
-        AllocateType::MaxAddress(BELOW_512_GIB - PAGE),
-        MemoryType::LOADER_DATA,
-        (image_len / PAGE) as usize,
-    )
-    .unwrap_or_else(|e| refuse(&format!("cannot take memory for boot.img: {e}")));
-    // SAFETY: the pages were just allocated for the image.
-    let image_buf =
-        unsafe { core::slice::from_raw_parts_mut(image_ptr.as_ptr(), image_len as usize) };
-    volume.read(BOOT_IMAGE_PATH, image_buf);
-    let list = check_digests(&mut volume, kernel, image_buf);
+    let Read {
+        kernel,
+        image: image_buf,
+        list,
+    } = read_files(&mut volume);
     let image_size = check::image_size(kernel).unwrap_or_else(|e| refuse(&e));
     let first = snapshot(buf);
     if cfg!(feature = "dump") {
@@ -942,8 +1051,8 @@ fn main() -> Status {
             size: efimap::TREE_ROOM,
         },
         image: Region {
-            base: image_ptr.as_ptr() as u64,
-            size: image_len,
+            base: image_buf.as_ptr() as u64,
+            size: image_buf.len() as u64,
         },
     };
     say(&format!(
