@@ -143,9 +143,8 @@ pub struct Client<'a> {
 /// What a handler has done with the reply: written it, or written it and has a pass to send. The
 /// step that goes on (`Continue`) is the rare one and the one a job keeps, so its size is no cost.
 #[allow(clippy::large_enum_variant)]
-pub enum Done<P> {
+pub enum Done {
     Written,
-    Pass(P),
     /// The OPEN of a file of the layer goes on with its next call to the data file service
     /// (`Core::open_continue`); `Core::open` never returns it.
     Continue(OpenCont),
@@ -217,6 +216,7 @@ pub struct Core<'a, V: Volume, L: Lower> {
     pub(crate) writes: crate::change::Writes,
     /// The copies up (`copy`).
     pub copies: crate::copy::Table,
+    pub(crate) checked: crate::copy::Checked,
     /// The names `work/` held when the service started: what an earlier instance left.
     pub cleared: u32,
     /// `work/` is still to be emptied (the first steps of the build do it, so that READY does not
@@ -281,10 +281,6 @@ pub struct Core<'a, V: Volume, L: Lower> {
     /// The layer the service's own check gave way at (a queued order took the hasher): the next check
     /// of all the layers starts at it (`hashing::check_yield`).
     pub check_resume: Option<u8>,
-    /// The descriptions whose close the loop could not post (the place of the job was busy): the
-    /// next answers of the data thread post them again (`drain_closes`). The bound is `JOBS`.
-    pending_closes: [u32; crate::orders::JOBS],
-    pending_count: usize,
     /// A step of a job is under way: its STAT is an order. The same call in the step of a request
     /// (the break `break-layerd-stat-in-request`) is the loop's own.
     pub in_job: bool,
@@ -386,14 +382,24 @@ impl Prewalk {
     }
 }
 
-/// What is left of an OPEN of a file of the layer once its name is walked: the three calls to the
-/// data file service (the rights of the file, its description, the pass and the close), one in each
+/// Which request of an open this is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks {
+    /// OPEN: no file of the upper layer opens by it (NOT_SUPPORTED).
+    Open,
+    /// OPEN_PLACE with the client's empty place at the data file service, if it has one.
+    Place(Option<u32>),
+}
+
+/// What is left of an open of a file of the layer once its name is walked: the two calls to the
+/// data file service (the rights of the file, its description in the client's place), one in each
 /// request of a job. A request that is not deferred runs them one after the other in its own step.
 pub struct OpenCont {
     vp: [u8; 512],
     len: usize,
     phase: OpenPhase,
-    handle: u32,
+    /// The client's place at the data file service.
+    place: u32,
     /// The flags of the OPEN: the rights asked and the flags of the description.
     flags: u32,
     /// The OPEN is for writing and counts in `Core::open_writers`.
@@ -403,8 +409,7 @@ pub struct OpenCont {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpenPhase {
     Stat,
-    Open,
-    Export,
+    Into,
 }
 
 impl Walked {
@@ -535,6 +540,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             resolving: 0,
             writes: crate::change::Writes::default(),
             copies: crate::copy::Table::new(),
+            checked: crate::copy::Checked::new(),
             cleared: 0,
             work_pending: false,
             work_walking: false,
@@ -560,8 +566,6 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             in_job: false,
             open_writers: 0,
             check_resume: None,
-            pending_closes: [0; crate::orders::JOBS],
-            pending_count: 0,
             waiting: false,
         }
     }
@@ -1803,14 +1807,20 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     }
 
     /// OPEN (`names::read_open` has checked the request).
-    pub fn open(
+    pub fn open(&mut self, c: &Client<'_>, flags: u32, path: &[u8], w: &mut Writer) -> R<Done> {
+        self.open_walked(c, Asks::Open, flags, None, false, path, w)
+    }
+
+    /// OPEN_PLACE (`names::read_open_place` has checked the request).
+    pub fn open_place(
         &mut self,
         c: &Client<'_>,
+        place: Option<u32>,
         flags: u32,
         path: &[u8],
         w: &mut Writer,
-    ) -> R<Done<V::Pass>> {
-        self.open_walked(c, flags, None, false, path, w)
+    ) -> R<Done> {
+        self.open_walked(c, Asks::Place(place), flags, None, false, path, w)
     }
 
     /// OPEN of a path the walk of which was made in steps (`prewalk_step`), or of `path` when None.
@@ -1818,15 +1828,17 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// data file service go on with `open_continue`, one in each step (a copy of the state is a
     /// copy of 530 bytes, 1,600 ticks under -icount, so the request that does all the calls in
     /// its own step does not make it).
+    #[allow(clippy::too_many_arguments)]
     pub fn open_walked(
         &mut self,
         c: &Client<'_>,
+        asks: Asks,
         flags: u32,
         walked: Option<Walked>,
         stepwise: bool,
         path: &[u8],
         w: &mut Writer,
-    ) -> R<Done<V::Pass>> {
+    ) -> R<Done> {
         self.gate()?;
         let creates = flags & proto_fs::CREATE != 0;
         let excl = flags & proto_fs::EXCLUSIVE != 0;
@@ -1846,7 +1858,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let writes = n::open_writes(flags);
         let makes = creates && matches!(outcome, Outcome::Lower | Outcome::Absent);
         if (makes || writes && (outcome == Outcome::Lower || self.frozen_file(outcome)))
-            && let Some(done) = self.create_and_open(c, flags, &walked, w)?
+            && let Some(done) = self.create_and_open(c, asks, flags, &walked, w)?
         {
             return Ok(done);
         }
@@ -1889,6 +1901,16 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             return Err(st(proto_fs::NOT_DIRECTORY));
         }
         self.freeze_refuses(flags)?;
+        // A file of the layer opens into a place the client holds at the data file service; no
+        // pass of it is ever made.
+        let place = match asks {
+            Asks::Open => return Err(st(proto_fs::NOT_SUPPORTED)),
+            Asks::Place(None) => {
+                OpenAnswer::NeedPlace.write(w)?;
+                return Ok(Done::Written);
+            }
+            Asks::Place(Some(place)) => place,
+        };
         let mut vp = [0u8; 512];
         let len = self.vpath_of(&walked, id, &mut vp)?;
         if stepwise {
@@ -1896,7 +1918,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 vp,
                 len,
                 phase: OpenPhase::Stat,
-                handle: 0,
+                place,
                 flags,
                 counted: false,
             }));
@@ -1904,25 +1926,50 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         let path = &vp[..len];
         self.open_rights(c, path, flags)
             .map_err(|e| self.moving(e))?;
-        let handle = self
-            .volume
-            .open(path, Self::wire_flags(flags), 0)
-            .map_err(open_from_volume)
-            .map_err(|e| self.moving(e))?;
-        self.open_pass(handle, w)
+        self.open_into(c, place, flags, path, w)
+    }
+
+    /// OPEN_INTO of the file at `path` into the client's `place`, and the answer for it.
+    fn open_into(
+        &mut self,
+        c: &Client<'_>,
+        place: u32,
+        flags: u32,
+        path: &[u8],
+        w: &mut Writer,
+    ) -> R<Done> {
+        let wire = Self::wire_flags(flags);
+        let opened = self.volume.open_into(place, c.who.pid, wire, path, b"");
+        let answer = match opened {
+            Ok(()) => OpenAnswer::Placed,
+            Err(e) => match Self::place_answer(&e) {
+                Some(answer) => answer,
+                None => return Err(self.moving(open_from_volume(e))),
+            },
+        };
+        answer.write(w)?;
+        Ok(Done::Written)
+    }
+
+    /// The answer for a status of OPEN_INTO that says something about the client's place.
+    pub(crate) fn place_answer(status: &Status) -> Option<OpenAnswer<'static>> {
+        match *status {
+            Status::Unknown(d::PLACE_LAPSED) => Some(OpenAnswer::Lapsed),
+            Status::Unknown(d::BAD_HANDLE | d::STALE) => Some(OpenAnswer::Gone),
+            _ => None,
+        }
     }
 
     /// The flags of the data file service for the flags of an OPEN of a file of the layer: the
     /// access asked, and for a write the cut and the append.
     pub(crate) fn wire_flags(flags: u32) -> u32 {
         let writes = n::open_writes(flags);
-        // The open is for the program that gets the pass: it takes from the places of programs.
-        let mut wire = d::FOR_PROGRAM;
+        let mut wire = 0;
         if flags & 3 != proto_fs::WRITE_ONLY {
             wire |= d::READ;
         }
         // The description keeps it, F_GETFL and a later F_SETFL included: every write through
-        // the pass is synced before it is answered.
+        // the description is synced before it is answered.
         if flags & proto_fs::SYNC != 0 && !cfg!(feature = "break-layerd-sync") {
             wire |= d::SYNC;
         }
@@ -1955,32 +2002,14 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
     }
 
-    /// The pass of the description `handle`, which closes whatever the pass came to.
-    pub(crate) fn open_pass(&mut self, handle: u32, w: &mut Writer) -> R<Done<V::Pass>> {
-        let pass = self.volume.export(handle);
-        // The answer of a posted EXPORT is not there: the description stays open for the next try.
-        if pass.as_ref().is_err_and(crate::volume::is_wait) {
-            return Err(crate::volume::wait());
-        }
-        let _ = self.volume.close(handle);
-        let pass = pass.map_err(from_volume)?;
-        OpenAnswer::Pass.write(w)?;
-        Ok(Done::Pass(pass))
-    }
-
-    /// The next call of the OPEN of a file of the layer: the rights, then the description, then
-    /// the pass (and the close of the description, whatever the pass came to).
-    pub fn open_continue(
-        &mut self,
-        c: &Client<'_>,
-        mut cont: OpenCont,
-        w: &mut Writer,
-    ) -> R<Done<V::Pass>> {
+    /// The next call of the open of a file of the layer: the rights, then the description in the
+    /// client's place.
+    pub fn open_continue(&mut self, c: &Client<'_>, mut cont: OpenCont, w: &mut Writer) -> R<Done> {
         let place = self.post_place;
         self.post_on(place);
         let stepped = self.open_phase(c, &mut cont, w);
         self.post_off();
-        // The OPEN for writing that ends here (its pass is given, or it failed) no longer counts.
+        // The open for writing that ends here (its file is open, or it failed) no longer counts.
         if cont.counted
             && !matches!(&stepped, Ok(None))
             && !matches!(&stepped, Err(e) if crate::volume::is_wait(e))
@@ -2010,13 +2039,13 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         c: &Client<'_>,
         cont: &mut OpenCont,
         w: &mut Writer,
-    ) -> R<Option<Done<V::Pass>>> {
+    ) -> R<Option<Done>> {
         let path = &cont.vp[..cont.len];
         match cont.phase {
             OpenPhase::Stat => {
                 self.open_rights(c, path, cont.flags)
                     .map_err(|e| self.moving(e))?;
-                cont.phase = OpenPhase::Open;
+                cont.phase = OpenPhase::Into;
                 // From here the description may be opened at any time: a FREEZE waits for it.
                 if n::open_writes(cont.flags) {
                     cont.counted = true;
@@ -2024,19 +2053,12 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 }
                 Ok(None)
             }
-            OpenPhase::Open => {
+            OpenPhase::Into => {
                 self.freeze_refuses(cont.flags)?;
-                // WALKING is answered as it is (`open_from_volume`): the data service did nothing, so
-                // no description is open and none needs a close; the client asks again.
-                cont.handle = self
-                    .volume
-                    .open(path, Self::wire_flags(cont.flags), 0)
-                    .map_err(open_from_volume)
-                    .map_err(|e| self.moving(e))?;
-                cont.phase = OpenPhase::Export;
-                Ok(None)
+                // WALKING is answered as it is (`open_from_volume`): the data service did nothing,
+                // and the client asks again with its place.
+                self.open_into(c, cont.place, cont.flags, path, w).map(Some)
             }
-            OpenPhase::Export => self.open_pass(cont.handle, w).map(Some),
         }
     }
 
@@ -2050,7 +2072,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         e
     }
 
-    /// An OPEN given up between its calls (its client went): the description it holds closes.
+    /// An open given up between its calls (its client went): no description of it exists.
     pub fn open_abandon(&mut self, cont: OpenCont) {
         if cont.counted {
             debug_assert!(
@@ -2059,44 +2081,6 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
             );
             self.open_writers -= 1;
         }
-        if cont.phase == OpenPhase::Export {
-            let place = self.post_place;
-            self.post_on(place);
-            let closed = self.volume.close(cont.handle);
-            self.post_off();
-            // The place of the job is busy (an order of it is at the thread): the close waits in the
-            // list, `JOBS` entries at most, and the answers of the data thread post it.
-            if closed.is_err_and(|e| crate::volume::is_wait(&e))
-                && self.pending_count < self.pending_closes.len()
-            {
-                self.pending_closes[self.pending_count] = cont.handle;
-                self.pending_count += 1;
-            }
-        }
-    }
-
-    /// The closes that wait for a place (`open_abandon`) go out in the spare places. True while
-    /// some are left.
-    pub fn drain_closes(&mut self) -> bool {
-        let mut kept = 0;
-        for i in 0..self.pending_count {
-            let handle = self.pending_closes[i];
-            let spare = crate::orders::SPARE[i % crate::orders::SPARE.len()];
-            self.post_on(spare);
-            let closed = self.volume.close(handle);
-            self.post_off();
-            if closed.is_err_and(|e| crate::volume::is_wait(&e)) {
-                self.pending_closes[kept] = handle;
-                kept += 1;
-            }
-        }
-        self.pending_count = kept;
-        kept != 0
-    }
-
-    /// The closes that wait for a place.
-    pub fn pending_closes(&self) -> usize {
-        self.pending_count
     }
 
     /// STAT of `path` on the volume for a job: an order of the data thread when the service posts.

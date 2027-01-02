@@ -30,6 +30,23 @@ bench = false
 # `break-layerd-one-step`: the build of the index walks the whole layer in one step of the loop, so
 # the longest step grows with the layer (`cargo xtask layer-steps breaks`).
 [features]
+# The wait for the end of the search for the volume gives up after 20 s (`cargo xtask
+# layer-slow-disk never`).
+probe-short-search-cap = []
+# Deliberate break (`cargo xtask layer-slow-disk breaks`): the call that the search holds is made
+# first, with no wait and no heartbeat.
+break-layerd-call-first = []
+# Deliberate break (`cargo xtask layer-slow-disk breaks`): a `datafs` that ends during the wait is
+# not connected again.
+break-layerd-no-reconnect = []
+# Deliberate break (`cargo xtask layer-slow-disk breaks`): the wait of an instance that follows one
+# which served the layered root keeps its cap (the host tests of `gaveup` fail).
+break-layerd-cap-after-root = []
+# The instance that gave the volume up ends once, after READY (`cargo xtask layer-slow-disk never`).
+probe-end-once-gave-up = []
+# Deliberate break (`cargo xtask layer-slow-disk breaks`): the instance that follows makes a held
+# call from its loop after READY.
+break-layerd-stray-call = []
 # Deliberate break of `cargo xtask layer-posix clone-share`: the table of sessions holds a process
 # to its share and no user (#1837).
 break-layerd-clone-share = []
@@ -348,6 +365,9 @@ break-layerd-freeze-patient = []
 # limit of the calls of a step of kind 63).
 break-layerd-stat-in-request = []
 break-layerd-no-mark = []
+# `break-layerd-place-late`: an OPEN that creates or cuts makes the file before the client has
+# brought its place (#1864).
+break-layerd-place-late = []
 break-layerd-sticky = []
 # `break-layerd-truncate-gap`: a TRUNCATE by path grows the file by any gap under the lock of the
 # changes (the host test `a_truncate_by_path_grows_by_one_slice_at_the_most`).

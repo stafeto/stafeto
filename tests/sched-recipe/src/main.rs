@@ -18,3 +18,21 @@ extern "C" fn recipe_level() -> u32 {
         .and_then(|thread| rt::sys::thread_info(&thread))
         .map_or(0, |info| u32::from(info.base))
 }
+
+/// The layer notes the handlers it calls from now on (the row handler-jump of signal.c).
+#[unsafe(no_mangle)]
+extern "C" fn recipe_note_handlers() {
+    posix_abi::handlers::track();
+}
+
+/// Whether the calling thread is inside a noted handler (the same row).
+#[unsafe(no_mangle)]
+extern "C" fn recipe_in_handler() -> bool {
+    posix_abi::handlers::active()
+}
+
+/// Whether the program runs the rows of signal.c (`cargo xtask sched-recipe signal`).
+#[unsafe(no_mangle)]
+extern "C" fn recipe_signal_rows() -> bool {
+    cfg!(feature = "signal-rows")
+}

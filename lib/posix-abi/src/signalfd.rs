@@ -157,7 +157,7 @@ fn record(info: &SigInfo, out: &mut [u8]) {
     out[8..12].copy_from_slice(&code.to_ne_bytes());
     out[12..16].copy_from_slice(&(pid as u32).to_ne_bytes());
     out[16..20].copy_from_slice(&uid.to_ne_bytes());
-    if code == proto_process::SI_QUEUE || code == proto_process::SI_TIMER {
+    if proto_process::carries_value(code) {
         // The value of sigqueue (and a timer's): ssi_int is its low word, ssi_ptr all of it.
         out[44..48].copy_from_slice(&(info.si_value as u32).to_ne_bytes());
         out[48..56].copy_from_slice(&info.si_value.to_ne_bytes());

@@ -36,6 +36,9 @@ layer = ["data", "posix-abi/layer"]
 map-probe = []
 # Deliberate break (`cargo xtask posix-resources breaks`): setgroups takes 16 groups, as before NGROUPS_MAX was 32.
 break-setgroups-16 = []
+# Deliberate break (`cargo xtask data-posix atomic-break break-posix-aio-kind-asked`): aio asks the
+# service about a file of /data at each submission.
+break-fd-data-unknown = []
 # The probe of the grants of the pipe service for a shortened memfd (`stafeto_memfd_zero_probe`).
 memfd-probe = []
 # The callback of the probes at the stages of a fork (`stafeto_probe_fork_observe`).

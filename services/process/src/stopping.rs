@@ -7,7 +7,12 @@
 //! struct lives in the service's zeroed memory.
 
 /// How long the processes have to end after SIGTERM.
-pub const WAIT_NS: u64 = 3_000_000_000;
+pub const WAIT_NS: u64 = if cfg!(feature = "break-stop-no-wait") {
+    // Deliberate breakage: SIGKILL follows SIGTERM at once.
+    0
+} else {
+    3_000_000_000
+};
 
 /// What the service does next.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,9 +32,10 @@ pub enum Act {
 pub struct Report {
     /// Processes SIGTERM was posted to (one whose action ignores it is not counted).
     pub termed: u32,
-    /// Processes that were alive at the sweep and ended before the kill.
+    /// Processes that were alive by the records at the sweep of SIGTERM and had
+    /// ended at the kill, one that ended before its SIGTERM among them.
     pub ended: u32,
-    /// Processes that were alive at the kill and got SIGKILL.
+    /// Processes that had not ended at the kill and got SIGKILL.
     pub killed: u32,
 }
 
@@ -89,7 +95,7 @@ impl Stop {
         }
     }
 
-    /// SIGKILL went to the `alive` processes that were left.
+    /// SIGKILL went to the processes that were left, `alive` of which had not ended.
     pub fn killed(&mut self, alive: u32) {
         self.killed = alive;
         self.over = true;

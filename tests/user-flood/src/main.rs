@@ -26,9 +26,14 @@
 //! sleeps 1 ms with clock_nanosleep, which goes to the kernel with no service, so it is late only
 //! when the machine is. Each expiry over 12 ms late and each sleep over 2 ms late has a line of
 //! its own.
+//!
+//! With the arguments `abort` and `abort-flood` two programs end an exec of the first while the
+//! second holds the processor (`abort`).
 
 #![no_std]
 #![no_main]
+
+mod abort;
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::mem::ManuallyDrop;
@@ -643,6 +648,12 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char, _: *const *const c_c
     };
     if role == c"timer" {
         return timer();
+    }
+    if role == c"abort" {
+        return abort::run();
+    }
+    if role == c"abort-flood" {
+        return abort::flood();
     }
     let fails = role == c"fail";
     // SAFETY: getuid takes nothing and cannot fail.

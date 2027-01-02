@@ -80,13 +80,17 @@ pub enum Step {
     Start(Release),
 }
 
-/// The gate of one record: which of its waits are met, and the one deadline
-/// (the longest of its waits, counted from the moment the gate opened).
+/// The gate of one record: which of its waits are met, and the moment it opened. Its deadline is
+/// the longest of the waits that are not met, counted from then: a service with a long wait holds
+/// the record no longer than it takes that service to say READY.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gate {
     waits: &'static [Wait],
+    /// The wait is met or settled: READY came, or the service ended before it.
     ready: [bool; WAITS_MAX],
-    deadline: u64,
+    /// The first service that ended before its READY.
+    over: Option<&'static str>,
+    opened: u64,
 }
 
 impl Gate {
@@ -102,30 +106,18 @@ impl Gate {
         let mut gate = Gate {
             waits: record.waits,
             ready: [false; WAITS_MAX],
-            deadline: now.saturating_add(
-                u64::from(
-                    record
-                        .waits
-                        .iter()
-                        .map(|w| w.deadline_ms)
-                        .max()
-                        .unwrap_or(0),
-                ) * MS,
-            ),
+            over: None,
+            opened: now,
         };
         for (i, wait) in record.waits.iter().enumerate() {
             match standing(wait.service) {
                 Standing::Ready | Standing::Gone => gate.ready[i] = true,
-                Standing::Over => {
-                    return Err(Release::Ended {
-                        service: wait.service,
-                    });
-                }
+                Standing::Over => gate.settle_over(i),
                 Standing::NotReady => {}
             }
         }
         match gate.met() {
-            true => Err(Release::Ready),
+            true => Err(gate.release()),
             false => Ok(gate),
         }
     }
@@ -133,11 +125,37 @@ impl Gate {
     /// The deadline, in ns on the clock of `open`'s `now`: where the
     /// record's timer goes.
     pub fn deadline(&self) -> u64 {
-        self.deadline
+        self.opened
+            .saturating_add(u64::from(self.longest_unmet()) * MS)
+    }
+
+    /// The longest of the waits that are not met, in ms; 0 when all are.
+    fn longest_unmet(&self) -> u32 {
+        self.waits
+            .iter()
+            .zip(self.ready)
+            .filter(|(_, ready)| !ready)
+            .map(|(wait, _)| wait.deadline_ms)
+            .max()
+            .unwrap_or(0)
     }
 
     fn met(&self) -> bool {
         self.ready[..self.waits.len()].iter().all(|&r| r)
+    }
+
+    /// The wait at `i` ends with no READY to come.
+    fn settle_over(&mut self, i: usize) {
+        self.ready[i] = true;
+        self.over.get_or_insert(self.waits[i].service);
+    }
+
+    /// Why a record whose waits are all settled starts.
+    fn release(&self) -> Release {
+        match self.over {
+            Some(service) => Release::Ended { service },
+            None => Release::Ready,
+        }
     }
 
     fn position(&self, service: &str) -> Option<usize> {
@@ -152,20 +170,24 @@ impl Gate {
             self.ready[i] = true;
         }
         if self.met() {
-            Step::Start(Release::Ready)
+            Step::Start(self.release())
         } else {
             Step::Hold
         }
     }
 
     /// An instance of `service` ended: before its READY that is the end of
-    /// the wait, since no READY comes from a service that is gone (spec 5,
-    /// section 4); after it, nothing.
+    /// the wait for it, since no READY comes from a service that is gone (spec 5,
+    /// section 4); the other waits go on. After the READY, nothing.
     pub fn ended(&mut self, service: &str) -> Step {
         match self.position(service) {
-            Some(i) if !self.ready[i] => Step::Start(Release::Ended {
-                service: self.waits[i].service,
-            }),
+            Some(i) if !self.ready[i] => {
+                self.settle_over(i);
+                match self.met() {
+                    true => Step::Start(self.release()),
+                    false => Step::Hold,
+                }
+            }
             _ => Step::Hold,
         }
     }
@@ -174,15 +196,15 @@ impl Gate {
     /// starts, naming the first service that is not ready; an expiry before
     /// it is a stale one (a deadline that moved) and changes nothing.
     pub fn expired(&self, now: u64) -> Step {
-        if now < self.deadline {
+        if now < self.deadline() {
             return Step::Hold;
         }
         match self.waits.iter().zip(self.ready).find(|(_, ready)| !ready) {
             Some((wait, _)) => Step::Start(Release::Late {
                 service: wait.service,
-                deadline_ms: self.waits.iter().map(|w| w.deadline_ms).max().unwrap_or(0),
+                deadline_ms: self.longest_unmet(),
             }),
-            None => Step::Start(Release::Ready),
+            None => Step::Start(self.release()),
         }
     }
 }
@@ -308,9 +330,62 @@ mod tests {
             two.expired(30_000 * MS),
             Step::Start(Release::Late {
                 service: "blk",
+                deadline_ms: 10_000
+            })
+        );
+    }
+
+    /// The end of one service leaves the waits for the others: the record starts when each is
+    /// settled, and the line names the one that ended.
+    #[test]
+    fn an_end_settles_its_own_wait_alone() {
+        let mut two = open(WAIT_TWO, 0);
+        assert_eq!(two.ended("blk"), Step::Hold);
+        assert_eq!(
+            two.ready("pkgd"),
+            Step::Start(Release::Ended { service: "blk" })
+        );
+        let record = waiter(WAIT_TWO);
+        let mut gate = Gate::open(&record, 0, |s| match s {
+            "blk" => Standing::Over,
+            _ => Standing::NotReady,
+        })
+        .unwrap();
+        assert_eq!(gate.deadline(), 30_000 * MS);
+        assert_eq!(
+            gate.ready("pkgd"),
+            Step::Start(Release::Ended { service: "blk" })
+        );
+    }
+
+    /// A wait that is met takes its time with it: the deadline is the longest of the waits that
+    /// are left.
+    #[test]
+    fn a_met_wait_takes_its_deadline_with_it() {
+        const UNEVEN: &[Wait] = &[
+            Wait {
+                service: "layerd",
+                deadline_ms: 210_000,
+            },
+            Wait {
+                service: "pkgd",
+                deadline_ms: 30_000,
+            },
+        ];
+        let mut gate = open(UNEVEN, 0);
+        assert_eq!(gate.deadline(), 210_000 * MS);
+        assert_eq!(gate.ready("layerd"), Step::Hold);
+        assert_eq!(gate.deadline(), 30_000 * MS);
+        assert_eq!(
+            gate.expired(30_000 * MS),
+            Step::Start(Release::Late {
+                service: "pkgd",
                 deadline_ms: 30_000
             })
         );
+        let mut gate = open(UNEVEN, 0);
+        assert_eq!(gate.ready("pkgd"), Step::Hold);
+        assert_eq!(gate.expired(30_000 * MS), Step::Hold);
     }
 
     /// The end of a service before its READY starts the record; after its

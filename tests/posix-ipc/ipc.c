@@ -6,11 +6,13 @@
  * section checks a property and says which line failed. */
 
 #define _GNU_SOURCE
+#include <aio.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <mqueue.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
@@ -2268,6 +2270,9 @@ static int shared_anonymous_keyed(void) { return shared_keyed(0); }
 static int shared_named_keyed(void) { return shared_keyed(1); }
 static int shared_named_idle(void) { return shared_idle(1); }
 
+#include "aio_close.c"
+#include "aio_queue.c"
+
 int main(int argc, char **argv) {
     (void)argv;
     /* A file-loaded image supplies the region map required by fork. */
@@ -2278,6 +2283,22 @@ int main(int argc, char **argv) {
     }
     printf("posix-ipc: start\n");
     fflush(stdout);
+    RUN(aio_close_pipe);
+    RUN(aio_close_dup);
+    RUN(aio_close_file);
+    RUN(aio_close_handler);
+    RUN(aio_close_stale);
+    RUN(aio_close_file_handler);
+    RUN(aio_close_fork);
+    RUN(aio_close_no_number);
+    RUN(aio_close_high);
+    RUN(aio_close_in_notice);
+    RUN(aio_two_ways);
+    RUN(aio_notice_again);
+    RUN(aio_notice_code);
+    RUN(aio_notice_attributes);
+    RUN(aio_refused_wakes);
+    RUN(aio_notice_holds_nothing);
     RUN(mq_order);
     RUN(mq_blocking);
     RUN(mq_interrupts);

@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The guest probe of the host key service (`datakey`): what the boot script of Dropbear does about
-//! the host key, without the shell. A session with `datakey` holds it back until the service has put the key of the volume in place. A key in `/etc/dropbear` is
+//! the host key, without the shell. The record of the probe waits for the READY of `datakey`, by which
+//! the service has put the key of the volume in place. A key in `/etc/dropbear` is
 //! kept; with none, the probe makes one of 64 bytes from the counter (test bytes, no key of any server)
 //! and writes it with mode 0600. Either way one line tells the checksum of the file, in the form of the
 //! script's line:
@@ -75,8 +76,8 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = start.take::<rt::handle::Resource>("console") {
         rt::console::set(console);
     }
-    // The service registers once it has put the key of the volume into the file service: the
-    // session comes then (an end of the service after that makes it fail, and the key is in place).
+    // The probe starts after the READY of the service (the wait of its record), when the key of
+    // the volume is in place. An end of the service after that makes the session fail.
     let session = rt::service::connect(&start.parent, "datakey").ok();
     let Ok(startup) = StartupFiles::connect(&start.parent, false) else {
         rt::println!("datakey-probe: failed: no file service");

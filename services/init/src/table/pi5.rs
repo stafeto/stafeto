@@ -189,6 +189,23 @@ const USER_FAIL: Record = Record {
     ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
 };
 
+/// The same program for the end of an aborted exec under a flood (`pi5-user-abort`), with no
+/// other beside these two: the one whose exec is ended, of the record of the failing spawns.
+#[cfg(feature = "pi5-user-flood")]
+const USER_ABORT: Record = Record {
+    name: "user-abort",
+    args: b"user-flood\0abort\0",
+    ..USER_FAIL
+};
+
+/// The flood beside it.
+#[cfg(feature = "pi5-user-flood")]
+const USER_ABORT_FLOOD: Record = Record {
+    name: "user-flood",
+    args: b"user-flood\0abort-flood\0",
+    ..USER_FLOOD
+};
+
 /// The same program as root, with SCHED_FIFO timers of 10 ms on CPU 0 and CPU 1; in the timer
 /// boot (`pi5-user-timer`) on CPU 1 alone, main thread and all.
 #[cfg(feature = "pi5-user-flood")]
@@ -242,7 +259,11 @@ pub const TABLE: &[Record] = &{
     // The shell's launcher leaves its place to the timer: a table has one root process.
     // With `pi5-user-timer` there is no victim: the thread at 40 keeps the timer's signal
     // waiting for it, so the lateness is read in a boot of its own.
-    const M: usize = N + 3;
+    const M: usize = if cfg!(feature = "pi5-user-abort") {
+        N + 1
+    } else {
+        N + 3
+    };
     let mut out = [BASE_TABLE[0]; M];
     let (mut from, mut at) = (0, 0);
     while from < N {
@@ -253,14 +274,19 @@ pub const TABLE: &[Record] = &{
         from += 1;
     }
     assert!(at == N - 1);
-    out[at] = USER_TIMER;
-    out[at + 1] = USER_FLOOD;
-    out[at + 2] = USER_FAIL;
-    out[at + 3] = if cfg!(feature = "pi5-user-timer") {
-        WITNESS
+    if cfg!(feature = "pi5-user-abort") {
+        out[at] = USER_ABORT;
+        out[at + 1] = USER_ABORT_FLOOD;
     } else {
-        VICTIM
-    };
+        out[at] = USER_TIMER;
+        out[at + 1] = USER_FLOOD;
+        out[at + 2] = USER_FAIL;
+        out[at + 3] = if cfg!(feature = "pi5-user-timer") {
+            WITNESS
+        } else {
+            VICTIM
+        };
+    }
     out
 };
 

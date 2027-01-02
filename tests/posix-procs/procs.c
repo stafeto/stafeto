@@ -3168,7 +3168,9 @@ static int fork_malloc(void) {
 static void *hold_allocator(void *arg) {
     (void)arg;
     stafeto_probe_mmap_sleep(200000);
-    free(malloc(1024 * 1024));
+    /* Small enough that createexec's last thread fits beside it: the allocator keeps the segment
+     * after the free, and which of the two comes first is open on several processors. */
+    free(malloc(256 * 1024));
     __atomic_store_n(&slow_returned, 1, __ATOMIC_RELEASE);
     return NULL;
 }
@@ -3230,6 +3232,9 @@ static int create_against_stop(void) {
     fork_trace("stopped-create-before", -1, 0);
     int created = pthread_create(&made, NULL, idle_until_stop, NULL);
     fork_trace("stopped-create-return", -1, created);
+    if (created)
+        printf("posix-procs: the thread was refused at %llu pages used of %llu\n",
+               stafeto_probe_memory_used() / 4096, stafeto_probe_memory_quota() / 4096);
     expect("a thread made against a stop", created, 0);
     idle_stop = 1;
     if (!created) expect("join the made thread", pthread_join(made, NULL), 0);

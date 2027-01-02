@@ -5,7 +5,8 @@
 //! blocks, ends the call with EINTR: sigsuspend, a sleep, and the reads of a
 //! timerfd and a signalfd. A hook of the layer raises the signal at that
 //! place. A second thread sends a rescue after a second, so that a wait
-//! that forgot the handler ends and the case says so.
+//! that forgot the handler ends and the case says so. A sigwait takes the
+//! signal such a handler sends to its thread or to the process.
 use super::*;
 use crate::layer::signals::{self as api, SigAction};
 use posix_abi::timers::Spec;
@@ -15,8 +16,21 @@ static RESCUE: AtomicUsize = AtomicUsize::new(0);
 static DONE: AtomicUsize = AtomicUsize::new(0);
 static RESCUED: AtomicUsize = AtomicUsize::new(0);
 static MAIN: AtomicU64 = AtomicU64::new(0);
+/// What the handler sends: nothing (0), SIGUSR2 to its thread (1) or to the
+/// process (2).
+static SENDS: AtomicUsize = AtomicUsize::new(0);
 
-unsafe extern "C" fn handler(_: c_int) {}
+unsafe extern "C" fn handler(_: c_int) {
+    match SENDS.swap(0, Ordering::SeqCst) {
+        1 => {
+            ffi::pthread_kill(ffi::pthread_self(), SIGUSR2);
+        }
+        2 => {
+            let _ = abi::process::kill(abi::process::getpid(), SIGUSR2);
+        }
+        _ => {}
+    }
+}
 
 fn raise() {
     ffi::pthread_kill(ffi::pthread_self(), SIGUSR1);
@@ -43,8 +57,8 @@ unsafe extern "C" fn rescue(_: *mut c_void) -> *mut c_void {
 }
 
 /// Runs `wait` with the signal raised at its gap: the wait ends by itself,
-/// with EINTR.
-fn case(name: &str, signal: c_int, wait: impl FnOnce() -> c_int) -> bool {
+/// with `ends`.
+fn case(name: &str, signal: c_int, ends: c_int, wait: impl FnOnce() -> c_int) -> bool {
     DONE.store(0, Ordering::SeqCst);
     RESCUED.store(0, Ordering::SeqCst);
     RESCUE.store(signal as usize, Ordering::SeqCst);
@@ -57,7 +71,7 @@ fn case(name: &str, signal: c_int, wait: impl FnOnce() -> c_int) -> bool {
     let error = wait();
     DONE.store(1, Ordering::SeqCst);
     let joined = unsafe { ffi::pthread_join(thread, ptr::null_mut()) } == 0;
-    let ok = joined && error == EINTR && RESCUED.load(Ordering::SeqCst) == 0;
+    let ok = joined && error == ends && RESCUED.load(Ordering::SeqCst) == 0;
     if !ok {
         rt::println!("posix-thread-probe: a handler before the block of {name} was forgotten");
     }
@@ -110,6 +124,31 @@ fn signal_read() -> c_int {
     error
 }
 
+/// A sigwait for SIGUSR2, blocked, whose gap gets a handler that sends it as
+/// `sends` says: 0 when the wait took it without help.
+fn sent(name: &str, sends: usize) -> bool {
+    let blocked = 1u64 << (SIGUSR2 - 1);
+    let mut old = 0;
+    if unsafe { api::pthread_sigmask(SIG_BLOCK, &blocked, &mut old) } != 0 {
+        return false;
+    }
+    SENDS.store(sends, Ordering::SeqCst);
+    let ok = case(name, SIGUSR2, 0, || {
+        match abi::signals::sigtimedwait(blocked, None, None) {
+            Ok(SIGUSR2) => 0,
+            _ => -1,
+        }
+    });
+    // The rescue's signal, sent after a wait that forgot: take it before the
+    // mask opens.
+    let now = abi::metadata::Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let _ = abi::signals::sigtimedwait(blocked, None, Some(now));
+    ok && unsafe { api::pthread_sigmask(SIG_SETMASK, &old, ptr::null_mut()) } == 0
+}
+
 pub(super) fn run() -> bool {
     let action = SigAction {
         handler: handler as *const () as u64,
@@ -120,8 +159,8 @@ pub(super) fn run() -> bool {
         return failed(2100);
     }
     MAIN.store(ffi::pthread_self(), Ordering::SeqCst);
-    let ok = case("sigsuspend", SIGUSR1, || abi::signals::suspend(0))
-        && case("a sleep", SIGUSR1, || {
+    let ok = case("sigsuspend", SIGUSR1, EINTR, || abi::signals::suspend(0))
+        && case("a sleep", SIGUSR1, EINTR, || {
             abi::threads::sleep::clock_nanosleep(
                 abi::clock::CLOCK_MONOTONIC,
                 0,
@@ -133,8 +172,10 @@ pub(super) fn run() -> bool {
             .err()
             .map_or(0, |(error, _)| error)
         })
-        && case("a read of a timerfd", SIGUSR1, timer_read)
-        && case("a read of a signalfd", SIGUSR2, signal_read);
+        && case("a read of a timerfd", SIGUSR1, EINTR, timer_read)
+        && case("a read of a signalfd", SIGUSR2, EINTR, signal_read)
+        && sent("a sigwait", 1)
+        && sent("a sigwait for the process", 2);
     if ok {
         rt::println!("posix-thread-probe: handlers before a block ok");
     }

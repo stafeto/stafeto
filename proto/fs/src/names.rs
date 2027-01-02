@@ -101,9 +101,11 @@
 use crate::{MAX_PATH, NodeInfo, Redirect};
 use proto_wire::{Header, Reader, Replay, Status, Writer};
 
-/// The first and the last number of the methods of the names, both given.
+/// The methods of the names have the numbers from `NAMES_FIRST` to `NAMES_LAST`, and
+/// `OPEN_PLACE_NUMBER` (86 to 88 are the file service's).
 pub const NAMES_FIRST: u16 = 70;
 pub const NAMES_LAST: u16 = 85;
+pub const OPEN_PLACE_NUMBER: u16 = 89;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NameMethod {
@@ -123,10 +125,14 @@ pub enum NameMethod {
     Readlink = 83,
     Change = 84,
     Wait = 85,
+    /// OPEN for a client of the data file service that holds an empty place there
+    /// (`proto_data::Method::Empty`): the service opens a file of the upper layer into it and
+    /// gives no pass.
+    OpenPlace = 89,
 }
 
 impl NameMethod {
-    pub const ALL: [NameMethod; 16] = [
+    pub const ALL: [NameMethod; 17] = [
         NameMethod::Session,
         NameMethod::VerifySession,
         NameMethod::Bind,
@@ -143,6 +149,7 @@ impl NameMethod {
         NameMethod::Readlink,
         NameMethod::Change,
         NameMethod::Wait,
+        NameMethod::OpenPlace,
     ];
 
     pub const fn number(self) -> u16 {
@@ -181,7 +188,9 @@ impl NameMethod {
             | NameMethod::Readlink
             | NameMethod::Wait => Replay::Read,
             // A close drops a description of the instance that went: the next one has none.
-            NameMethod::Close | NameMethod::Open | NameMethod::Change => Replay::Change,
+            NameMethod::Close | NameMethod::Open | NameMethod::OpenPlace | NameMethod::Change => {
+                Replay::Change
+            }
         }
     }
 }
@@ -247,6 +256,12 @@ pub fn replay_of(request: &[u8]) -> Replay {
             Ok(flags) => open_replay(flags, permissions_of(flags)),
             Err(_) => Replay::Change,
         },
+        // Sent again with its place it is answered as the first one, or finds the place filled
+        // and changes nothing (`OpenAnswer::Gone`).
+        NameMethod::OpenPlace => match r.u64().and_then(|_| r.u32()) {
+            Ok(flags) => open_replay(flags, permissions_of(flags)),
+            Err(_) => Replay::Change,
+        },
         NameMethod::Change => match Change::read(r) {
             Ok(change) => change.op.replay(),
             Err(_) => Replay::Change,
@@ -273,8 +288,8 @@ pub fn has_eintr(request: &[u8]) -> bool {
 }
 
 /// The numbers of the names, for a service's list of methods.
-pub const NAMES: [u16; 16] = {
-    let mut out = [0; 16];
+pub const NAMES: [u16; 17] = {
+    let mut out = [OPEN_PLACE_NUMBER; 17];
     let mut i = 0;
     while i < 16 {
         out[i] = NAMES_FIRST + i as u16;
@@ -323,6 +338,11 @@ pub const STAT_NO_FOLLOW: u32 = 1;
 /// The forms of an OK answer of OPEN.
 pub const OPEN_PASS: u32 = 1;
 pub const OPEN_DIRECTORY: u32 = 2;
+/// The forms of OPEN_PLACE alone (`OpenAnswer`).
+pub const OPEN_NEED_PLACE: u32 = 3;
+pub const OPEN_PLACED: u32 = 4;
+pub const OPEN_LAPSED: u32 = 5;
+pub const OPEN_GONE: u32 = 6;
 /// The mode of a file OPEN creates rides in the bits 16 to 27 of the flags (`OPEN_PERMISSIONS_SHIFT`),
 /// with the creation mask of the process applied, and only with `CREATE`.
 pub const OPEN_PERMISSIONS_SHIFT: u32 = 16;
@@ -373,6 +393,35 @@ pub fn write_open(flags: u32, path: &[u8], w: &mut Writer) -> Result<(), Status>
     NameMethod::Open.header().write(w)?;
     w.u32(flags)?;
     w.bytes(path)
+}
+
+/// The word of the place in OPEN_PLACE: 0 for none, else the handle with `PLACE_GIVEN`.
+const PLACE_GIVEN: u64 = 1 << 32;
+
+/// The request OPEN_PLACE after its header: the place, then the body of OPEN.
+pub fn write_open_place(
+    place: Option<u32>,
+    flags: u32,
+    path: &[u8],
+    w: &mut Writer,
+) -> Result<(), Status> {
+    check_path(path)?;
+    NameMethod::OpenPlace.header().write(w)?;
+    w.u64(place.map_or(0, |handle| PLACE_GIVEN | u64::from(handle)))?;
+    w.u32(flags)?;
+    w.bytes(path)
+}
+
+/// The place, the flags and the path of an OPEN_PLACE.
+pub fn read_open_place<'a>(mut body: Reader<'a>) -> Result<(Option<u32>, u32, &'a [u8]), Status> {
+    let word = body.u64()?;
+    let place = match word {
+        0 => None,
+        _ if word >> 32 == 1 => Some(word as u32),
+        _ => return Err(Status::BadSize),
+    };
+    let (flags, path) = read_open(body)?;
+    Ok((place, flags, path))
 }
 
 /// The flags and the path of an OPEN: BAD_SIZE for a path that is none, INVALID_ARGUMENT status
@@ -527,6 +576,16 @@ pub enum OpenAnswer<'a> {
     Pass,
     /// A directory description of the service.
     Directory { handle: u32 },
+    /// OPEN_PLACE with no place of a file that opens into one: take a place and ask again.
+    /// Nothing was made or cut.
+    NeedPlace,
+    /// The file is open in the place the request gave.
+    Placed,
+    /// The binding of the client's session with the data file service lapsed: bind it and ask
+    /// again with the same place.
+    Lapsed,
+    /// The place of the request is no empty place of this process: take a new one and ask again.
+    Gone,
 }
 
 impl<'a> OpenAnswer<'a> {
@@ -544,6 +603,10 @@ impl<'a> OpenAnswer<'a> {
                 w.u32(OPEN_DIRECTORY)?;
                 w.u32(*handle)
             }
+            OpenAnswer::NeedPlace => form(w, OPEN_NEED_PLACE),
+            OpenAnswer::Placed => form(w, OPEN_PLACED),
+            OpenAnswer::Lapsed => form(w, OPEN_LAPSED),
+            OpenAnswer::Gone => form(w, OPEN_GONE),
         }
     }
 
@@ -563,9 +626,20 @@ impl<'a> OpenAnswer<'a> {
         match (form, handle) {
             (OPEN_PASS, 0) => Ok(OpenAnswer::Pass),
             (OPEN_DIRECTORY, h) if h != 0 => Ok(OpenAnswer::Directory { handle: h }),
+            (OPEN_NEED_PLACE, 0) => Ok(OpenAnswer::NeedPlace),
+            (OPEN_PLACED, 0) => Ok(OpenAnswer::Placed),
+            (OPEN_LAPSED, 0) => Ok(OpenAnswer::Lapsed),
+            (OPEN_GONE, 0) => Ok(OpenAnswer::Gone),
             _ => Err(Status::BadSize),
         }
     }
+}
+
+/// A reply of OPEN_PLACE that has no handle.
+fn form(w: &mut Writer, form: u32) -> Result<(), Status> {
+    w.u32(0)?;
+    w.u32(form)?;
+    w.u32(0)
 }
 
 /// The reply of STAT and FSTAT: the status and the node information.
@@ -898,9 +972,10 @@ mod tests {
 
     #[test]
     fn the_methods_are_70_to_85_each_once_and_clear_of_the_ram_service() {
-        assert_eq!(NameMethod::ALL.len(), 16);
+        assert_eq!(NameMethod::ALL.len(), 17);
         for (i, m) in NameMethod::ALL.iter().enumerate() {
-            assert_eq!(m.number(), 70 + i as u16);
+            let number = if i < 16 { 70 + i as u16 } else { 89 };
+            assert_eq!(m.number(), number);
             assert_eq!(NameMethod::from_number(m.number()), Some(*m));
             assert_eq!(NAMES[i], m.number());
             assert!(crate::Method::from_number(m.number()).is_none());
@@ -1044,6 +1119,10 @@ mod tests {
         for answer in [
             OpenAnswer::Redirect(redirect),
             OpenAnswer::Pass,
+            OpenAnswer::NeedPlace,
+            OpenAnswer::Placed,
+            OpenAnswer::Lapsed,
+            OpenAnswer::Gone,
             OpenAnswer::Directory {
                 handle: 0x0001_0207,
             },
@@ -1053,7 +1132,13 @@ mod tests {
             assert_eq!(OpenAnswer::read(w.as_bytes()), Ok(answer));
         }
         // A forged form, a pass with a handle word, a directory with none.
-        for (form, handle) in [(0, 0), (3, 0), (OPEN_PASS, 5), (OPEN_DIRECTORY, 0)] {
+        for (form, handle) in [
+            (0, 0),
+            (7, 0),
+            (OPEN_PLACED, 5),
+            (OPEN_PASS, 5),
+            (OPEN_DIRECTORY, 0),
+        ] {
             let mut w = Writer::new();
             w.u32(0).unwrap();
             w.u32(form).unwrap();
@@ -1263,6 +1348,24 @@ mod tests {
     }
 
     #[test]
+    fn open_place_carries_its_place_and_goes_again_as_its_flags_say() {
+        for place in [None, Some(0), Some(u32::MAX)] {
+            let mut w = Writer::new();
+            write_open_place(place, crate::READ_ONLY, b"/etc/motd", &mut w).unwrap();
+            let mut r = Reader::new(w.as_bytes());
+            assert_eq!(Header::read(&mut r), Ok(NameMethod::OpenPlace.header()));
+            assert_eq!(
+                read_open_place(r),
+                Ok((place, crate::READ_ONLY, &b"/etc/motd"[..]))
+            );
+            assert_eq!(replay_of(w.as_bytes()), Replay::Read);
+        }
+        let mut w = Writer::new();
+        write_open_place(Some(1), crate::TRUNCATE | crate::WRITE_ONLY, b"/a", &mut w).unwrap();
+        assert_eq!(replay_of(w.as_bytes()), Replay::Change);
+    }
+
+    #[test]
     fn the_numbers_of_the_ram_service_keep_the_top_bits_clear() {
         // The number of a node is its place plus one in the low half and its generation in the
         // high half (services/ramfs `inode`): a generation under 2^30 leaves bits 62 and 63
@@ -1274,7 +1377,7 @@ mod tests {
 
     /// The class of every method of the names, written out: a method added to `NameMethod` fails
     /// the first test until it has a line here.
-    const REPLAY: [(NameMethod, Replay); 16] = [
+    const REPLAY: [(NameMethod, Replay); 17] = [
         (NameMethod::Session, Replay::Read),
         (NameMethod::VerifySession, Replay::Read),
         (NameMethod::Bind, Replay::Read),
@@ -1291,6 +1394,7 @@ mod tests {
         (NameMethod::Readlink, Replay::Read),
         (NameMethod::Change, Replay::Change),
         (NameMethod::Wait, Replay::Read),
+        (NameMethod::OpenPlace, Replay::Change),
     ];
 
     #[test]

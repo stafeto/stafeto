@@ -7,7 +7,7 @@
 //! so a client waits behind the longest step ahead of it; `READS_PER_STEP` is the ceiling of a step
 //! (256 reads, about 85 ms at 0.33 ms a read on an EBS gp3 volume).
 
-use crate::reads::{READS_CEILING, reads_per_step};
+use crate::reads::{DEEP_COMPS, READS_CEILING, reads_per_step};
 use crate::server::Prewalk;
 use crate::tests_perm::{ROOT, Rig};
 use proto_data as p;
@@ -242,6 +242,33 @@ pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
             let h = u32::from_le_bytes(r[..4].try_into().unwrap());
             m.rig.close(ROOT, h);
         });
+    // OPEN_INTO with a name: the open and the rename of one job, each on a deep path.
+    let h = m
+        .rig
+        .call(crate::tests_perm::OWNER, |w| p::header_only(M::Empty, w))
+        .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+        .unwrap();
+    let work = format!("{deep}/work");
+    let made = m
+        .rig
+        .open(ROOT, work.as_bytes(), p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    m.rig.close(ROOT, made);
+    let named = format!("{other}/named");
+    let _ = m
+        .serve(M::OpenInto, "deep work file, deep name", ROOT, |w| {
+            let request = p::OpenInto {
+                handle: h,
+                pid: crate::tests_perm::user(1000, 100, &[]).pid,
+                flags: p::READ | p::WRITE,
+                mode: 0o644,
+                path: work.as_bytes(),
+                name: named.as_bytes(),
+            };
+            p::open_into(&request, w)
+        })
+        .unwrap();
+    m.rig.close(crate::tests_perm::OWNER, h);
     let _ = m.serve(M::Rename, "deep file, deep name", ROOT, |w| {
         p::rename(leaf.as_bytes(), format!("{deep}/g").as_bytes(), w)
     });
@@ -270,6 +297,62 @@ pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
     let _ = m.serve(M::Unlink, "deep", ROOT, |w| {
         p::path_call(M::Unlink, format!("{deep}/g").as_bytes(), w)
     });
+    // A job with one deep path and one of 32 names, the longest that has no walk in steps: the
+    // short one is walked from the root by the job's own step.
+    let mut short = String::new();
+    for n in 0..DEEP_COMPS - 1 {
+        short.push_str("/c");
+        m.rig.mkdir(ROOT, short.as_bytes(), 0o755).unwrap();
+        // Files between, so that the blocks of the chain lie apart.
+        m.rig
+            .put(ROOT, format!("{other}/s{n}").as_bytes(), 0o644, &[1; 900]);
+    }
+    let end = format!("{short}/f");
+    m.rig.put(ROOT, end.as_bytes(), 0o644, b"x");
+    let far = format!("{deep}/from-short");
+    let _ = m
+        .serve(M::Rename, "32 names to a deep name", ROOT, |w| {
+            p::rename(end.as_bytes(), far.as_bytes(), w)
+        })
+        .unwrap();
+    let _ = m
+        .serve(M::Rename, "a deep file to 32 names", ROOT, |w| {
+            p::rename(far.as_bytes(), end.as_bytes(), w)
+        })
+        .unwrap();
+    for (shape, work, name) in [
+        (
+            "work of 32 names, deep name",
+            end.clone(),
+            format!("{other}/n32"),
+        ),
+        (
+            "deep work file, name of 32 names",
+            format!("{deep}/work32"),
+            format!("{short}/g"),
+        ),
+    ] {
+        m.rig.put(ROOT, work.as_bytes(), 0o644, b"");
+        let h = m
+            .rig
+            .call(crate::tests_perm::OWNER, |w| p::header_only(M::Empty, w))
+            .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+            .unwrap();
+        let _ = m
+            .serve(M::OpenInto, shape, ROOT, |w| {
+                let request = p::OpenInto {
+                    handle: h,
+                    pid: crate::tests_perm::user(1000, 100, &[]).pid,
+                    flags: p::READ | p::WRITE,
+                    mode: 0o644,
+                    path: work.as_bytes(),
+                    name: name.as_bytes(),
+                };
+                p::open_into(&request, w)
+            })
+            .unwrap();
+        m.rig.close(crate::tests_perm::OWNER, h);
+    }
     // The wide directory.
     let d = m
         .serve(M::Open, "wide, directory", ROOT, |w| {
@@ -289,6 +372,31 @@ pub(crate) fn worst_steps(map: bool) -> Vec<Row> {
     let _ = m.serve(M::Rename, "wide file in the same directory", ROOT, |w| {
         p::rename(b"/w/f0500", b"/w/g0500", w)
     });
+    // OPEN_INTO with a name in the wide directory: the name is looked for among all its entries.
+    let h = m
+        .rig
+        .call(crate::tests_perm::OWNER, |w| p::header_only(M::Empty, w))
+        .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+        .unwrap();
+    let made = m
+        .rig
+        .open(ROOT, b"/work", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    m.rig.close(ROOT, made);
+    let _ = m
+        .serve(M::OpenInto, "a name in a wide directory", ROOT, |w| {
+            let request = p::OpenInto {
+                handle: h,
+                pid: crate::tests_perm::user(1000, 100, &[]).pid,
+                flags: p::READ | p::WRITE,
+                mode: 0o644,
+                path: b"/work",
+                name: b"/w/named",
+            };
+            p::open_into(&request, w)
+        })
+        .unwrap();
+    m.rig.close(crate::tests_perm::OWNER, h);
     // The volume at the cap of pairs: what a removal or a move of a directory finds before it.
     m.make_pairs();
     let _ = m.serve(
@@ -463,6 +571,57 @@ fn a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map() {
 #[ignore = "the walk of the release before the map: prints rows and fails on Rmdir"]
 fn a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map_off() {
     check(&worst_steps(false), "map off");
+}
+
+/// The name an OPEN_INTO gives its file is looked for once: the job reads no more than an open into
+/// a place and a rename to a name of the same directory. The cache of metadata blocks is off, so
+/// that every look at a directory counts: on a volume whose blocks share the sets of the cache a
+/// second look reads from the device (`cargo xtask layer-steps`, a name in a directory of the layer
+/// of 1,024 names: 217 reads of a step, over the row of 192).
+#[test]
+fn an_open_into_with_a_name_looks_for_the_name_once() {
+    let mut rig = Rig::new();
+    rig.mkdir(ROOT, b"/w", 0o755).unwrap();
+    rig.mkdir(ROOT, b"/work", 0o700).unwrap();
+    for n in 0..300 {
+        rig.put(ROOT, format!("/w/f{n:04}").as_bytes(), 0o644, b"");
+    }
+    for name in [&b"/work/1"[..], b"/work/2"] {
+        rig.put(ROOT, name, 0o644, b"");
+    }
+    rig.fs.set_cache(false);
+    let reads = |rig: &mut Rig, build: &dyn Fn(&mut Writer) -> Result<(), Status>| {
+        let before = rig.fs.device().reads;
+        rig.call(ROOT, build).unwrap();
+        rig.fs.device().reads - before
+    };
+    let into = |rig: &mut Rig, work: &[u8], name: &[u8]| {
+        let h = rig
+            .call(crate::tests_perm::OWNER, |w| {
+                p::header_only(p::Method::Empty, w)
+            })
+            .map(|r| u32::from_le_bytes(r[..4].try_into().unwrap()))
+            .unwrap();
+        let request = p::OpenInto {
+            handle: h,
+            pid: crate::tests_perm::user(1000, 100, &[]).pid,
+            flags: p::READ | p::WRITE,
+            mode: 0o644,
+            path: work,
+            name,
+        };
+        // The place stays: the file the rename moves is an open one in both costs.
+        reads(rig, &|w| p::open_into(&request, w))
+    };
+    // The open and the rename first: they count the entries of the directory once for all three.
+    let open = into(&mut rig, b"/work/2", b"");
+    let rename = reads(&mut rig, &|w| p::rename(b"/work/2", b"/w/named2", w));
+    let named = into(&mut rig, b"/work/1", b"/w/named1");
+    // A few reads of the open's own path besides; a second look at `/w` is more than fifty.
+    assert!(
+        named <= open + rename + 8,
+        "the name was looked for twice: {named} reads, an open {open} and a rename {rename}"
+    );
 }
 
 // ------------------------------------------------------------------ the stepped walk of a chain

@@ -133,6 +133,29 @@ pub const STOP_TABLE: &[Record] = &[
     },
 ];
 
+/// The table of the probe of the count of a stop (feature `table-stop-count`, `cargo xtask
+/// user-flood stop`): the services of a POSIX image, `relibc-stop save`, which has work to do at
+/// SIGTERM and ends, `relibc-stop ignore`, which the process service kills after its wait, and
+/// `power` (role `y`), which asks init to stop the system.
+pub const STOP_COUNT_TABLE: &[Record] = &[
+    super::normal::TABLE[0],
+    super::ramfs::RAM_CLOCKED,
+    super::ramfs::POSIX_ABI_TABLE[1],
+    super::ramfs::POSIX_ABI_TABLE[2],
+    super::aws::ENTROPY,
+    posix_program("stop-save", b"relibc-stop\0save\0", true),
+    posix_program("stop-ignore", b"relibc-stop\0ignore\0", false),
+    Record {
+        console: true,
+        connects: &[],
+        kind: Kind::Service(Watch {
+            period_ns: 20 * MS,
+            deadline_ns: 20_000 * MS,
+        }),
+        ..echo("power", 30, WATCH, b"y")
+    },
+];
+
 /// The table of the probe of the power button (feature `table-power-button`, `cargo xtask
 /// power-button`): the PL011's driver and the real service `power` (`aws::POWER`), on the
 /// kernel booted with no firmware. QEMU `virt` routes the monitor's `system_powerdown` to
@@ -216,6 +239,21 @@ mod tests {
         assert!(writer.console && power.console);
         assert_eq!(writer.waits.len(), 1);
         assert_eq!(STOP_TABLE.iter().filter(|r| r.is_posix()).count(), 2);
+    }
+
+    #[test]
+    fn the_stop_count_table_passes_the_check_and_stops_its_programs_with_the_process_service() {
+        crate::table::check(STOP_COUNT_TABLE).unwrap();
+        let place = |name: &str| {
+            STOP_COUNT_TABLE
+                .iter()
+                .position(|r| r.name == name)
+                .unwrap()
+        };
+        let first = shutdown::wave(STOP_COUNT_TABLE, (1u32 << STOP_COUNT_TABLE.len()) - 1);
+        for name in ["posix", "stop-save", "stop-ignore"] {
+            assert!(first & (1 << place(name)) != 0, "{name}");
+        }
     }
 
     #[test]

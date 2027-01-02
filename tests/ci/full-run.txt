@@ -122,15 +122,19 @@ lane 0: posix-tty clones-break-terminal
 lane 0: posix-tty-control-steps
 lane 0: posix-tty-steps
 lane 0: relibc-hello
+lane 0: relibc-hello break
 lane 0: core-probe
 lane 0: core-probe breaks
 lane 0: relibc-threads
 lane 0: relibc-threads breaks
 lane 0: sched-recipe
 lane 0: sched-recipe break
+lane 0: sched-recipe signal
+lane 0: sched-recipe signal breaks
 lane 0: cxx-probe
 lane 0: gles-probe
 lane 0: gles-probe steps
+lane 0: gles-probe reaper-break
 lane 0: gles-probe teardown-trace
 lane 0: deqp-smoke
 lane 0: posix-files
@@ -390,6 +394,12 @@ lane 0: data-probe reconnect
 lane 0: data-probe reconnect breaks
 lane 0: data-probe walk
 lane 0: data-probe walk breaks
+lane 0: layer-slow-disk
+lane 0: layer-slow-disk late
+lane 0: layer-slow-disk never
+lane 0: layer-slow-disk restart
+lane 0: layer-slow-disk breaks
+lane 0: layer-slow-disk breaks restart
 lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect
@@ -400,6 +410,8 @@ lane 2: ping-flood
 lane 3: user-flood
 lane 3: user-flood timer
 lane 3: user-flood breaks
+lane 3: user-flood ends
+lane 3: user-flood ends breaks
 lane 0: never-policy
 lane 0: never-policy breaks
 lane 0: pkg-slot
@@ -418,6 +430,7 @@ lane 0: data-posix
 lane 0: data-posix clone-share
 lane 0: data-posix clone-share break
 lane 0: data-posix write
+lane 0: data-posix write break
 lane 0: data-fast
 lane 0: data-fast breaks
 lane 0: data-atomic

@@ -258,6 +258,21 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion failed: matches!(step, crate::ops::SquashStep::Wait)",
     ),
     (
+        "datafs/break-datafs-slot-unwalked",
+        "tests_deep::a_short_path_is_checked_against_the_directories_on_it",
+        "a file was moved past a directory of mode 0700",
+    ),
+    (
+        "datafs/break-datafs-hint-any-chain",
+        "tests_deep::a_directory_opened_between_the_walks_of_a_job_is_open_for_both_paths",
+        "left: Err(1217)",
+    ),
+    (
+        "datafs/break-datafs-chain-stale-mode",
+        "tests_deep::a_directory_closed_after_a_deep_job_is_closed_for_the_next_one",
+        "right: Err(1217)",
+    ),
+    (
         "datafs/break-datafs-walk-waiter-unlent",
         "admit::tests::the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for",
         "assertion `left == right` failed",
@@ -585,6 +600,51 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "datafs/break-datafs-unsynced-unsaid",
         "tests_lease::a_part_of_a_synced_call_says_that_its_bytes_await_the_sync",
         "the layer is told",
+    ),
+    (
+        "posix-fd/break-open-number-replaced",
+        "tests::a_held_number_is_taken_and_names_nothing",
+        "the number is the open's",
+    ),
+    (
+        "posix-fd/break-open-cancel-errno",
+        "tests::a_helper_finishes_for_a_live_owner_and_the_owners_errno_stands",
+        "Failed(5)",
+    ),
+    (
+        "datafs/break-datafs-place-open",
+        "tests_place::an_empty_place_takes_close_alone",
+        "an empty place names nothing",
+    ),
+    (
+        "datafs/break-datafs-place-pid",
+        "tests_place::only_a_client_of_the_service_fills_the_place_of_the_process_it_names",
+        "the place of another process",
+    ),
+    (
+        "datafs/break-datafs-place-unlooked",
+        "tests_place::an_open_into_looks_at_the_session_of_the_place_first",
+        "the session of the place",
+    ),
+    (
+        "datafs/break-datafs-into-unnamed",
+        "tests_place::an_open_into_gives_the_file_its_name_in_the_same_job",
+        "the file took its name",
+    ),
+    (
+        "datafs/break-datafs-into-unbraked",
+        "tests_place::a_steady_stream_of_named_opens_into_places_does_not_keep_the_walk_from_ending",
+        "the walk never ends",
+    ),
+    (
+        "datafs/break-datafs-into-replaces",
+        "tests_place::a_place_takes_no_name_that_exists",
+        "the name is taken",
+    ),
+    (
+        "datafs/break-datafs-place-share",
+        "tests_place::the_share_of_files_is_asked_when_a_place_is_filled",
+        "the share of files",
     ),
     (
         "datafs/break-datafs-lapse-sync-dropped",

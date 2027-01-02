@@ -141,6 +141,8 @@ pub(crate) fn publish_initial() {
 static INFO_LOCK: LayerLock = LayerLock::raising();
 /// The top bit of the PID in `Taken::from`: the signal carries a value.
 const VALUED: u32 = 1 << 31;
+/// In `from`, with `VALUED`: the notice of an aio request. No process has this PID.
+const ASYNCIO_SENDER: u32 = VALUED - 1;
 struct Taken {
     /// The code and the status; for a signal that carries a value
     /// (sigqueue, a timer: `VALUED` in `from`) the bytes of sigval.
@@ -531,7 +533,7 @@ fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
     // A signal with a value has no status: the word holds the value, and
     // the top bit of the PID (PIDs stay below 2^31) says so. A timer has no
     // sender, so its PID 0 tells it from sigqueue.
-    let valued = info.si_code == proto_process::SI_QUEUE || info.si_code == proto_process::SI_TIMER;
+    let valued = proto_process::carries_value(info.si_code);
     let (word, mark) = if valued {
         (info.si_value, u64::from(VALUED))
     } else {
@@ -541,13 +543,20 @@ fn keep_taken(block: &Block, signal: i32, info: &SigInfo) {
         )
     };
     slot.code_status.store(word, Ordering::Relaxed);
+    // The notice of aio is the process's own: its PID's room says which it is.
+    let sender = if info.si_code == proto_process::SI_ASYNCIO {
+        ASYNCIO_SENDER
+    } else {
+        info.si_pid as u32 & !VALUED
+    };
     slot.from.store(
-        u64::from(info.si_pid as u32 & !VALUED) | mark | u64::from(info.si_uid) << 32,
+        u64::from(sender) | mark | u64::from(info.si_uid) << 32,
         Ordering::Release,
     );
 }
 
 /// Copy one owned sender under INFO_LOCK before a new assignment can replace it.
+#[inline(never)]
 fn taken(block: &Block, signal: i32) -> SigInfo {
     let slot = &taken_row(block)[signal as usize - 1];
     let from = slot.from.load(Ordering::Acquire);
@@ -561,10 +570,16 @@ fn taken(block: &Block, signal: i32) -> SigInfo {
             code_status as u32 as i32
         } else if pid == 0 {
             proto_process::SI_TIMER
+        } else if pid == ASYNCIO_SENDER {
+            proto_process::SI_ASYNCIO
         } else {
             proto_process::SI_QUEUE
         },
-        si_pid: pid as i32,
+        si_pid: if valued && pid == ASYNCIO_SENDER {
+            crate::process::getpid()
+        } else {
+            pid as i32
+        },
         si_uid: (from >> 32) as u32,
         si_status: if valued {
             0
@@ -854,6 +869,7 @@ pub(crate) fn route() -> bool {
         threads::each_block(|block| {
             let flags = block.flags.load(Ordering::SeqCst);
             if flags & (flag::SIGNAL_WAIT | flag::SIGNAL_POLL) != 0
+                && flags & flag::EXITING == 0
                 && block.end.load(Ordering::SeqCst) == 0
                 && block.wait_set.load(Ordering::SeqCst) & bit != 0
             {
@@ -1098,6 +1114,12 @@ fn take_from_page(signal: i32) -> Option<SigInfo> {
     let taken = claim_page(signal, ticket).map(|_| info);
     drop(_guard);
     if taken.is_some() {
+        // A wait that took it is over. Its mark goes before the service is asked for the next
+        // occurrence, so the router wakes this thread for nothing no more; the look at the page as
+        // the wait leaves (`look_again`) brings that occurrence to its waiter in any case.
+        if !cfg!(feature = "break-next-while-waiting") {
+            own().flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst);
+        }
         request_next(posix_signals::bit(signal).unwrap_or(0));
     }
     taken
@@ -1492,6 +1514,14 @@ fn take_in(block: &Block, set: SigSet) -> Option<(i32, SigInfo)> {
     }
 }
 
+/// Routes what waits on the page after a thread stopped waiting in sigwait: another waiter, or a
+/// thread that lets the signal through, takes it.
+fn look_again() {
+    if !cfg!(feature = "break-no-second-look") && route() {
+        deliver_now();
+    }
+}
+
 /// Waits for a signal of `set`, which the caller blocked, until `deadline`
 /// (monotonic ns, from `timeout` read after the pending check): the signal,
 /// EAGAIN once the deadline passed, EINVAL for a bad set or timeout. A
@@ -1515,6 +1545,8 @@ fn wait(
     block.flags.fetch_or(flag::SIGNAL_WAIT, Ordering::SeqCst);
     let leave = || {
         block.flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst);
+        // The router may have woken this thread for a signal it left on the page.
+        look_again();
     };
     // POSIX accepts a ready signal before validating the timeout value.
     if let Some(signal) = take() {
@@ -2054,7 +2086,7 @@ pub fn probe_park_now() {
     // Waits under the deferral for a stop, 1 s at most.
     let end = rt::time::ticks_to_ns(rt::time::now()) + 1_000_000_000;
     while !rt::time::reached(end) {
-        if stopped_by_other() {
+        if stopped_by_other(own()) {
             park();
             return;
         }
@@ -2254,9 +2286,9 @@ pub(crate) fn hold_for_core(me: &Block) -> bool {
 
 /// Whether the calling thread is to park: another thread stops the
 /// process for an exec, or takes a core.
-fn stopped_by_other() -> bool {
+fn stopped_by_other(block: &Block) -> bool {
     let stopping = STOP.owner();
-    stop_barrier::must_park(stopping, own() as *const Block as usize)
+    stop_barrier::must_park(stopping, block as *const Block as usize)
 }
 
 /// Called with installed resident TLS, outside TABLE, under common Defer.
@@ -2264,7 +2296,7 @@ fn stopped_by_other() -> bool {
 pub(crate) fn native_scope_barrier(block: &Block) -> Result<(), i32> {
     stop_barrier::before_renew(
         || {
-            if stopped_by_other() {
+            if stopped_by_other(block) {
                 park();
             }
         },
@@ -2315,7 +2347,7 @@ pub(crate) fn attach() -> Result<(), i32> {
     unsafe { upcall::enable() }.map_err(|_| EIO)?;
     // A thread whose start ends while another stops the process parks
     // now: the stopper waits for it (`stop_others`).
-    if stopped_by_other() {
+    if stopped_by_other(own()) {
         park();
     }
     // The thread may be the router the service was told of before its entry
@@ -2701,8 +2733,8 @@ pub fn probe_entry_deliveries() -> u64 {
 /// request of cancellation.
 fn idle(block: &Block) -> bool {
     block.flags.load(Ordering::Relaxed) & flag::ENTRY_DEFERRED == 0
-        && !stopped_by_other()
-        && !threads::cancel::requested()
+        && !stopped_by_other(block)
+        && !threads::cancel::requested_by(&block.flags)
         && process_pending() == 0
         && thread_pending(block) & !block.mask.load(Ordering::SeqCst) == 0
 }
@@ -2736,6 +2768,22 @@ fn take(block: &Block, held: u64) -> Option<(i32, SigAction, Option<SigInfo>, u6
         if let Some(action) = action {
             return Some((signal, action, from_process, ticket));
         }
+    }
+}
+
+/// Calls a handler with the entries of the thread open, when this delivery is an entry. Always in
+/// the frame of its caller: the rows S5 of rtbench count this path to the instruction.
+#[inline(always)]
+fn call_handler(entered: bool, handler: impl FnOnce()) {
+    if entered {
+        // SAFETY: the entry of this delivery is masked, and its handler may be interrupted.
+        unsafe { upcall::enable() }.expect("nested signal entry");
+    }
+    marks::mark(4);
+    crate::handlers::call(handler);
+    marks::report();
+    if entered {
+        upcall::mask().expect("signal handler mask restoration");
     }
 }
 
@@ -2898,7 +2946,7 @@ unsafe fn deliver_signal(
     // handler or a cleanup handler may wait by address itself
     // (posix_sync::abandon). The wait goes on as woken at the end.
     let abandoned = posix_sync::abandon();
-    if stopped_by_other() {
+    if stopped_by_other(block) {
         // Keep both forms of deferral through the parking effect.
         park_entry(if entered {
             native
@@ -2928,6 +2976,12 @@ unsafe fn deliver_signal(
     } else {
         0
     };
+    // A handler may leave the wait by siglongjmp: before the first one the signals of the process
+    // go on to others. A delivery that runs none leaves them for the interrupted wait.
+    let mut leaving_wait = signal_wait != 0 && !cfg!(feature = "break-no-second-look");
+    if cfg!(feature = "break-route-every-delivery") && core::mem::take(&mut leaving_wait) {
+        route();
+    }
     // The takes the limit still allows, and what the delivery leaves pending.
     let mut budget = limit;
     let mut skip = held;
@@ -3019,6 +3073,10 @@ unsafe fn deliver_signal(
         block
             .mask
             .store(mask & !posix_signals::UNBLOCKABLE, Ordering::SeqCst);
+        // Under the handler's mask, which keeps the wait's signals from this thread.
+        if core::mem::take(&mut leaving_wait) {
+            route();
+        }
         let mut restore_mask = old_mask;
         if action.flags & SA_SIGINFO != 0 {
             // A signal of the process carries its sender's information
@@ -3055,21 +3113,13 @@ unsafe fn deliver_signal(
             let place = handler_place(action.flags, native, entered);
             // The calls of the handler are operations of their own (`posix_thread::restart`).
             let depth = posix_thread::restart::suspend(&block.flags);
-            crate::altstack::run(place, || {
-                if entered {
-                    unsafe { upcall::enable() }.expect("nested signal entry");
-                }
-                marks::mark(4);
-                let noted = crate::handlers::enter();
-                unsafe { callback(signal) };
-                if noted {
-                    crate::handlers::leave();
-                }
-                marks::report();
-                if entered {
-                    upcall::mask().expect("signal handler mask restoration");
-                }
-            });
+            let call = || unsafe { callback(signal) };
+            if place == crate::altstack::Place::Plain {
+                // The path of every signal of a thread with no alternate stack, in this frame.
+                call_handler(entered, call);
+            } else {
+                crate::altstack::run(place, || call_handler(entered, call));
+            }
             posix_thread::restart::resume(&block.flags, depth);
             preparation = Some(SignalPreparation::begin(entered));
             block.handled.fetch_add(1, Ordering::SeqCst);
@@ -3080,15 +3130,36 @@ unsafe fn deliver_signal(
     // a delivery that stops at its limit passes it on to the next entry.
     let stopped_short = budget == 0;
     let deferred = stopped_short && preparation.as_ref().unwrap().local.take_deferred();
-    block.flags.fetch_or(signal_wait, Ordering::SeqCst);
     block.cancel_point.store(window, Ordering::SeqCst);
     unsafe { *errno = saved_errno };
     // Asynchronous cancellation (XSH 2.9.5.1): the entry that
     // `pthread_cancel` asked for outside a section of the layer acts at
     // once; the entries stay shut through the end of the thread.
     if entered && crate::relibc::async_cancel_due() {
+        // A cleanup handler may wait for another waiter of these signals: they go on first.
+        if signal_wait != 0 && !cfg!(feature = "break-cancel-leaves-signal") {
+            route();
+        }
         let _deferred = preparation.take().expect("a preparation").settle_for_exit();
+        // The wait's mark stays off: the dying thread takes no signal of the wait.
         crate::relibc::cancel_exit();
+    }
+    // The wait goes on. A signal of its set that came while its mark was off woke nobody: the
+    // thread's own channel says to look again.
+    if signal_wait != 0 {
+        // A handler that polled a signalfd left its own set there.
+        if !cfg!(feature = "break-sigwait-set-lost") {
+            block.wait_set.store(held, Ordering::SeqCst);
+        }
+        block.flags.fetch_or(signal_wait, Ordering::SeqCst);
+        if !cfg!(feature = "break-sigwait-late-signal")
+            && (thread_pending(block) | process_pending()) & block.wait_set.load(Ordering::SeqCst)
+                != 0
+        {
+            let channel =
+                Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
+            let _ = sys::notify(&channel, posix_sync::bit::WAKE);
+        }
     }
     // After the cancellation: a thread that ends here runs its cleanup
     // handlers with its wait ended.
@@ -3156,19 +3227,9 @@ unsafe fn with_context(
     // The calls of the handler are operations of their own (`posix_thread::restart`).
     let depth = posix_thread::restart::suspend(&block.flags);
     crate::altstack::run(place, || {
-        if entered {
-            unsafe { upcall::enable() }.expect("nested signal entry");
-        }
-        marks::mark(4);
-        let noted = crate::handlers::enter();
-        unsafe { callback(signal, &raw mut *info, (&raw mut context).cast()) };
-        if noted {
-            crate::handlers::leave();
-        }
-        marks::report();
-        if entered {
-            upcall::mask().expect("signal handler mask restoration");
-        }
+        call_handler(entered, || unsafe {
+            callback(signal, &raw mut *info, (&raw mut context).cast())
+        })
     });
     posix_thread::restart::resume(&block.flags, depth);
     *preparation = Some(SignalPreparation::begin(entered));
@@ -3208,9 +3269,7 @@ impl LinuxSigInfo {
             pad: 0,
             pid: info.si_pid,
             uid: info.si_uid,
-            value: if info.si_code == proto_process::SI_QUEUE
-                || info.si_code == proto_process::SI_TIMER
-            {
+            value: if proto_process::carries_value(info.si_code) {
                 info.si_value
             } else {
                 info.si_status as u32 as u64

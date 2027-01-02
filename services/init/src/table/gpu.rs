@@ -148,6 +148,7 @@ pub const GPU: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The first probe, the owner (role `o`): opens the screen, draws and
@@ -188,6 +189,7 @@ const PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The second probe (role `s`): takes the screen once the first ended,

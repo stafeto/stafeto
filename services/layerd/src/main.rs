@@ -51,9 +51,10 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::Ordering::{Acquire, Release};
 use layerd::changejob::{ChangeJob, ChangeStep, CommitStart};
 use layerd::copy::{self, Waiters};
+use layerd::gaveup;
 use layerd::identity::{Binding, Vouched, vouched_from};
 use layerd::index::Index;
-use layerd::names::{Begun, Client, Core, Done, OpenCont, Prewalk, StatCont, State};
+use layerd::names::{Asks, Begun, Client, Core, Done, OpenCont, Prewalk, StatCont, State};
 use layerd::scan::Scan;
 use layerd::sessions::{SESSIONS, admit, user_room};
 use layerd::volume::Volume as _;
@@ -399,6 +400,78 @@ fn report_stack_depth() {
 #[cfg(feature = "steps")]
 const LAYERD_STACK_BYTES: usize = 256 * 1024;
 
+/// An earlier instance of this boot served the layered root (`layerd::gaveup`).
+static ROOTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// An earlier instance gave the volume up, and this one makes no call for it.
+static SKIPPED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The search for the volume outlasted its cap in this boot (`layerd::gaveup`).
+static LATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The longest wait for the end of the search of `datafs` for its volume (stafeto#1839): the
+/// search ends by init at the first failure after 120 s, and one bring-up of the disk may take
+/// 60 s. Past it the boot has no volume.
+const SEARCH_CAP_NS: u64 = if cfg!(feature = "probe-short-search-cap") {
+    20_000_000_000
+} else {
+    200_000_000_000
+};
+
+/// Creates the empty file `path`, a mark of `layerd::gaveup`: an OPEN that creates goes in steps.
+fn leave_mark(files: &rt::fs::Files, path: &str) {
+    // The last place of the table of open jobs: the loop's reads of links use the first.
+    let key = proto_fs::OpenKey {
+        slot: proto_fs::JOB_KEY_PLACES as u32 - 1,
+        generation: 1,
+    };
+    let open = || -> Result<(), Status> {
+        let flags = proto_fs::WRITE_ONLY | proto_fs::CREATE;
+        let job = files.open_start(key, path.as_bytes(), flags, 0o644, 0)?;
+        while !files.open_advance(job, false)? {}
+        while !files.open_advance(job, true)? {}
+        let held = files.open_commit(job)?;
+        files.open_finish(key)?;
+        files.close_exact(held).map(|_| ())
+    };
+    if let Err(why) = open() {
+        rt::println!("layerd: the mark {path} was not left: {why:?}");
+    }
+}
+
+/// Waits until the search of `datafs` for its volume is over, beating: a call for the volume
+/// would be held until then, and the loop would send no heartbeat. False when the search did not
+/// end in `SEARCH_CAP_NS`, and then `datafs` gets no further call. A `datafs` that ends during the
+/// wait is connected again, and the wait goes on under the same cap. With `capped` false the wait
+/// has no cap (`layerd::gaveup`).
+fn volume_searched(
+    parent: &Handle<Channel>,
+    level: u8,
+    session: &mut Handle<Channel>,
+    capped: bool,
+) -> bool {
+    if cfg!(feature = "break-layerd-call-first") {
+        return true;
+    }
+    let mut w = proto_wire::Writer::new();
+    if proto_data::stats(&mut w).is_err() {
+        return true;
+    }
+    let cap = if capped { SEARCH_CAP_NS } else { u64::MAX };
+    rt::service::beat_while(parent, level, 1_000_000_000, cap, || {
+        let reply = match sys::send(session, w.as_bytes()) {
+            Ok(reply) => reply,
+            Err(abi::Error::PeerClosed) if !cfg!(feature = "break-layerd-no-reconnect") => {
+                // The next look asks the new instance; a service that broke ends the wait.
+                return rt::service::connect(parent, "datafs")
+                    .map(|new| *session = new)
+                    .is_ok();
+            }
+            Err(_) => return false,
+        };
+        let mut bytes = [0; abi::MESSAGE_MAX];
+        proto_data::Stats::read(reply.bytes(&mut bytes)).is_ok_and(|stats| stats.starting)
+    })
+}
+
 fn main(_: u64) -> u64 {
     // The clock of the build of the index starts here: the connections, the first read of the
     // volume and the table all count (the measurement reads READY of the data file service to
@@ -438,7 +511,7 @@ fn main(_: u64) -> u64 {
         rt::println!("layerd: no file service");
         return NOT_CONNECTED;
     };
-    let Ok(session) = rt::service::connect(&s.parent, "datafs") else {
+    let Ok(mut session) = rt::service::connect(&s.parent, "datafs") else {
         rt::println!("layerd: no data file service");
         return NOT_CONNECTED;
     };
@@ -447,6 +520,34 @@ fn main(_: u64) -> u64 {
     };
     if rt::service::register(&s.parent, &channel).is_err() {
         return NOT_REGISTERED;
+    }
+    let found = |path| {
+        files
+            .open(path, proto_fs::READ_ONLY)
+            .map(|fd| {
+                let _ = files.close(fd);
+            })
+            .is_ok()
+    };
+    let marks = gaveup::Marks {
+        no_layers: found(gaveup::NO_LAYERS_MARK),
+        late: found(gaveup::LATE_MARK),
+        root: found(gaveup::ROOT_MARK),
+    };
+    ROOTED.store(marks.root, Release);
+    let plan = gaveup::plan(marks);
+    let searched = gaveup::use_volume(
+        plan,
+        |capped| volume_searched(&s.parent, level, &mut session, capped),
+        || leave_mark(&files, gaveup::LATE_MARK),
+    );
+    if plan == gaveup::Plan::Skip {
+        SKIPPED.store(true, Release);
+        LATE.store(marks.late, Release);
+        rt::println!("layerd: the volume was given up earlier in this boot, no call for it");
+    } else if !searched {
+        LATE.store(true, Release);
+        rt::println!("layerd: the data volume was not ready in time, no call for it in this boot");
     }
     let Ok(step) = sys::handle_label(
         &channel,
@@ -498,13 +599,17 @@ fn main(_: u64) -> u64 {
     ) else {
         return NOT_REGISTERED;
     };
-    let kick = match worker::start(worker::Start {
-        process: &s.process,
-        files: worker_files,
-        data: worker_data,
-        done: copied,
-        budget: copy,
-    }) {
+    let started = match searched {
+        true => worker::start(worker::Start {
+            process: &s.process,
+            files: worker_files,
+            data: worker_data,
+            done: copied,
+            budget: copy,
+        }),
+        false => Ok(None),
+    };
+    let kick = match started {
         Ok(kick) => kick,
         Err(why) => {
             rt::println!("layerd: no thread for the copies: {why}");
@@ -653,7 +758,11 @@ fn main(_: u64) -> u64 {
     // break `break-layerd-data-in-loop` keeps them in the loop.
     core.posting = datathread::running() && !cfg!(feature = "break-layerd-data-in-loop");
     data::kind(layerd::calls::PREPARE);
-    core.prepare();
+    if searched {
+        core.prepare();
+    } else {
+        core.state = State::NoStore;
+    }
     // The probe of the instances that end in a row: this instance ends at its first request that
     // names `.die-first` when the counter on the volume says so.
     #[cfg(feature = "probe-die-first-request")]
@@ -952,7 +1061,7 @@ enum Stage {
 }
 
 enum JobKind {
-    Open { flags: u32 },
+    Open { asks: Asks, flags: u32 },
     Stat { flags: u32 },
     Access { bits: u32, flags: u32 },
     Readlink,
@@ -1206,6 +1315,8 @@ const BUILD_STALLED: u64 = layerd::buildwatch::STALL_EXIT_CODE;
 
 const TAIL_NONE: u8 = 0;
 const TAIL_GUARD: u8 = 1;
+/// Before `TAIL_GUARD`: the mark of the root is left.
+const TAIL_MARK: u8 = 5;
 const TAIL_REPORT: u8 = 2;
 const TAIL_CALLS: u8 = 3;
 const TAIL_STARTING: u8 = 4;
@@ -1242,6 +1353,7 @@ const METHODS: &[u16] = &[
     NameMethod::Readlink as u16,
     NameMethod::Change as u16,
     NameMethod::Wait as u16,
+    NameMethod::OpenPlace as u16,
 ];
 
 /// The payer that stands for the session `label` in `Owner::payer`: the counter of its label
@@ -1952,14 +2064,12 @@ impl Layerd {
                 self.probe_done(
                     job.label,
                     match &result {
-                        Ok(Done::Pass(_)) => (reply_code(w.as_bytes()), true),
                         Ok(_) => (reply_code(w.as_bytes()), false),
                         Err(status) => (reply_code(&proto_wire::reply(*status)), false),
                     },
                 );
                 let _ = match result {
                     Ok(Done::Written) => job.pending.answer(w.as_bytes(), none()),
-                    Ok(Done::Pass(pass)) => job.pending.answer(w.as_bytes(), [pass]),
                     Ok(Done::Continue(_)) => unreachable!(),
                     Err(status) => job.pending.answer(&proto_wire::reply(status), none()),
                 };
@@ -4132,7 +4242,7 @@ impl Layerd {
                     });
                 };
                 match kind {
-                    JobKind::Open { flags } => {
+                    JobKind::Open { asks, flags } => {
                         // An OPEN that creates a name the layer does not hold is a change job, and so
                         // is one that writes a name of the lower set (it is copied up first).
                         if (flags & proto_fs::CREATE != 0 && walked.is_missing())
@@ -4140,6 +4250,7 @@ impl Layerd {
                         {
                             return match self.changes[place].start_create(
                                 place as u8,
+                                asks,
                                 flags,
                                 walked.path(),
                                 walked.trailing(),
@@ -4163,7 +4274,7 @@ impl Layerd {
                             };
                         }
                         self.core
-                            .open_walked(&c, flags, Some(walked), true, b"", &mut w)
+                            .open_walked(&c, asks, flags, Some(walked), true, b"", &mut w)
                     }
                     JobKind::Stat { flags } => {
                         match self.core.stat_begin(&c, flags, Some(walked), b"", &mut w) {
@@ -4247,7 +4358,6 @@ impl Layerd {
         #[cfg(feature = "probe-waits")]
         match &done {
             Ok(Done::Continue(_)) => {}
-            Ok(Done::Pass(_)) => self.probe_done(label, (reply_code(w.as_bytes()), true)),
             Ok(Done::Written) => self.probe_done(label, (reply_code(w.as_bytes()), false)),
             Err(status) => self.probe_done(label, (reply_code(&proto_wire::reply(*status)), false)),
         }
@@ -4266,7 +4376,6 @@ impl Layerd {
                 });
             }
             Ok(Done::Written) => pending.answer(w.as_bytes(), none()),
-            Ok(Done::Pass(pass)) => pending.answer(w.as_bytes(), [pass]),
             Err(status) => pending.answer(&proto_wire::reply(status), none()),
         };
         None
@@ -4365,12 +4474,18 @@ impl Layerd {
             NameMethod::Bind => self.bind(place, r),
             NameMethod::Clone => self.clone_session(place, r),
             NameMethod::CloneMore => self.clone_more(place, r),
-            NameMethod::Open => {
+            NameMethod::Open | NameMethod::OpenPlace => {
                 let who = match needs(&who) {
                     Ok(w) => w,
                     Err(a) => return a,
                 };
-                let Ok((flags, path)) = n::read_open(body) else {
+                let read = if method == NameMethod::Open {
+                    n::read_open(body).map(|(flags, path)| (Asks::Open, flags, path))
+                } else {
+                    n::read_open_place(body)
+                        .map(|(place, flags, path)| (Asks::Place(place), flags, path))
+                };
+                let Ok((asks, flags, path)) = read else {
                     return bad;
                 };
                 #[cfg(feature = "probe-restart")]
@@ -4409,7 +4524,7 @@ impl Layerd {
                         r,
                         who,
                         label,
-                        JobKind::Open { flags },
+                        JobKind::Open { asks, flags },
                         Stage::Walking(Prewalk::new(path, false, follow)),
                     )
                 {
@@ -4423,7 +4538,7 @@ impl Layerd {
                 // path: the largest step is one exchange with the data file service.
                 let opened = self
                     .core
-                    .open_walked(&c, flags, None, true, path, r.reply());
+                    .open_walked(&c, asks, flags, None, true, path, r.reply());
                 #[cfg(feature = "steps")]
                 rt::service::step_detail(match &opened {
                     Ok(Done::Continue(_)) => 7301,
@@ -4432,9 +4547,14 @@ impl Layerd {
                 });
                 match opened {
                     Ok(Done::Written) => Answer::Reply(rt::handle::Outgoing::new()),
-                    Ok(Done::Pass(pass)) => Answer::Reply([pass].into()),
                     Ok(Done::Continue(cont)) => self
-                        .defer_walk(r, who, label, JobKind::Open { flags }, Stage::Opening(cont))
+                        .defer_walk(
+                            r,
+                            who,
+                            label,
+                            JobKind::Open { asks, flags },
+                            Stage::Opening(cont),
+                        )
                         .unwrap_or(Answer::Status(Status::BadSize)),
                     Err(status) => Answer::Status(status),
                 }
@@ -5020,8 +5140,7 @@ impl Service<0> for Layerd {
             for job in self.jobs.iter_mut().flatten() {
                 job.waits = false;
             }
-            // What nobody will take is dropped (a description a successful OPEN opened is closed),
-            // and the closes that waited for a place go out.
+            // What nobody will take is dropped (a description a successful OPEN opened is closed).
             let owned: [bool; layerd::orders::PLACES] = core::array::from_fn(|i| {
                 if i < JOBS {
                     self.jobs[i].is_some()
@@ -5043,7 +5162,6 @@ impl Service<0> for Layerd {
                         place == layerd::orders::REAPER && reaping
                     }
                 });
-            self.core.drain_closes();
             // The jobs, the commit job and the reaper that waited for an answer go on.
             if self.has_jobs() || self.core.reap_runnable() {
                 let _ = sys::notify(&self.walk_step, 1);
@@ -5094,6 +5212,14 @@ impl Service<0> for Layerd {
         // service that switches its write guard on, then each line (a line of the console is a few
         // thousand ticks, and a step stays under the gate of 0.9 B).
         match self.tail {
+            TAIL_MARK => {
+                if !ROOTED.load(Acquire) {
+                    leave_mark(&self.core.lower.files, gaveup::ROOT_MARK);
+                }
+                self.tail = TAIL_GUARD;
+                let _ = sys::notify(&self.step, 1);
+                return;
+            }
             TAIL_GUARD => {
                 #[cfg(feature = "steps")]
                 rt::service::step_detail(5010);
@@ -5276,9 +5402,20 @@ impl Service<0> for Layerd {
                     }
                     other => {
                         rt::println!("layerd: not serving: {other:?}");
+                        // Before READY: what programs write to memory from now on stays on top.
+                        if gaveup::leaves_mark(ROOTED.load(Acquire), other)
+                            && !SKIPPED.load(Acquire)
+                            && !LATE.load(Acquire)
+                        {
+                            leave_mark(&self.core.lower.files, gaveup::NO_LAYERS_MARK);
+                        }
                         if other == State::NoStore {
+                            let why = match LATE.load(Acquire) {
+                                false => "no data volume",
+                                true => "the data volume was not ready in time",
+                            };
                             rt::println!(
-                                "layerd: no data volume: the root is memory-only, writes to it go to the RAM file service and will not persist"
+                                "layerd: {why}: the root is memory-only, writes to it go to the RAM file service and will not persist"
                             );
                         }
                     }
@@ -5302,8 +5439,9 @@ impl Service<0> for Layerd {
                     );
                 }
                 if self.report.is_some() {
-                    // READY comes with the guard (`TAIL_GUARD`).
-                    self.tail = TAIL_GUARD;
+                    // READY comes with the guard (`TAIL_GUARD`), which comes after the mark of
+                    // the root (`TAIL_MARK`).
+                    self.tail = TAIL_MARK;
                     let _ = sys::notify(&self.step, 1);
                 } else {
                     if !self.ready_told
@@ -5313,6 +5451,15 @@ impl Service<0> for Layerd {
                     }
                     self.ready_told = true;
                     self.tell_ready();
+                    #[cfg(feature = "probe-end-once-gave-up")]
+                    if !SKIPPED.load(Acquire) {
+                        rt::println!("layerd: probe: this instance ends after it gave up");
+                        sys::process_exit(1);
+                    }
+                    #[cfg(feature = "break-layerd-stray-call")]
+                    if SKIPPED.load(Acquire) {
+                        stray_call(&self.parent);
+                    }
                 }
             }
         } else {
@@ -5326,6 +5473,17 @@ impl Service<0> for Layerd {
                 let _ = sys::notify(&self.step, 1);
             }
         }
+    }
+}
+
+/// The planted fault of `layer-slow-disk breaks`: a request that the search holds, from the loop.
+#[cfg(feature = "break-layerd-stray-call")]
+fn stray_call(parent: &Handle<Channel>) {
+    let mut w = proto_wire::Writer::new();
+    if let Ok(session) = rt::service::connect(parent, "datafs")
+        && proto_data::path_call(proto_data::Method::Stat, b"/", &mut w).is_ok()
+    {
+        let _ = sys::send(&session, w.as_bytes());
     }
 }
 

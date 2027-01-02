@@ -29,9 +29,9 @@
 //! * What OPEN answers. REDIRECT to the file service: the path is opened there with the process's
 //!   own session (`open_image`), so the rights of the process's identity are checked against the
 //!   lower attributes, and the description is marked so that its `fstat` reports the layered
-//!   device. REDIRECT to the data file service: the path goes to `posix_abi::data`. A pass of a
-//!   description of a file of a layer of the user: ADOPT in the session with the data file service
-//!   (`data::adopt`). A directory description of the service (a directory that has a name in a
+//!   device. REDIRECT to the data file service: the path goes to `posix_abi::data`. A file of a
+//!   layer of the user: NEED_PLACE, an empty place in the session with the data file service
+//!   (`data::empty_place`), and OPEN_PLACE with it. A directory description of the service (a directory that has a name in a
 //!   layer of the user, its listing merged): a `Target::Layer` with the path kept here. A directory
 //!   of the lower set alone is a REDIRECT, and the file service lists it.
 //! * `stat`, `lstat`, `fstatat`, `access`, `readlink`, `chdir` and `realpath` of a path of the
@@ -42,8 +42,10 @@
 //! * Changes. `unlink`, `rmdir`, `mkdir`, `symlink`, `rename`, `link`, `chmod`, `chown` and
 //!   `utimensat` of a path of the root are CHANGE requests to the service (`change`); an open that
 //!   creates sends its mode (the creation mask applied) in the flags. A file opened for writing is a
-//!   pass of a writable description of the data file service, which `ADOPT` takes, so the writes are
-//!   the data file service's. A name of the lower set that is written is copied up first: the service
+//!   writable description of the data file service in the program's own session, so the writes are
+//!   the data file service's. A cut of a file of the lower set makes an empty file as it opens, after
+//!   a check that it is no program (COPYING); every other write of a name of the lower set copies it
+//!   up first: the service
 //!   answers COPYING with a ticket, the layer sends WAIT with a notification (`wait_copy`: it waits in
 //!   `receive` on its own channel for as long as the file is big, and a signal ends the wait as it
 //!   ends a long operation: EINTR unless the handler has SA_RESTART, and the copy goes on either way)
@@ -499,10 +501,9 @@ impl Raw {
     }
 }
 
-/// What a call brought: the reply and the handle it carried (the pass of a file).
+/// What a call brought: the reply.
 struct Got {
     raw: Raw,
-    handle: Option<Handle<Channel>>,
 }
 
 /// BIND with a copy of the identity session: INVALID_ARGUMENT for a session that is bound already
@@ -662,6 +663,19 @@ fn call_with(request: &[u8], take: bool) -> Result<Got, i32> {
 /// without SA_RESTART, a cancelled thread): a `rename` waits on, since `mv` and the editors that
 /// rename a file do not ask again.
 fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32> {
+    call_held(request, take, interruptible, None)
+}
+
+/// `call_full`; with `held`, an OPEN_PLACE whose answer a number waits for: signal handlers are
+/// held off from the send and stay held after an answer, for the caller to drop once the number is
+/// published. A send that a signal interrupts runs its handler first, and so does every wait.
+#[inline(never)]
+fn call_held(
+    request: &[u8],
+    take: bool,
+    interruptible: bool,
+    mut held: Option<(&mut Option<rt::upcall::DeferredEntry>, &crate::data::Number)>,
+) -> Result<Got, i32> {
     let mut bound = false;
     // The time of the first close of a session of this call (the service went): a request that only
     // reads is sent to each new instance until `RESEND_WINDOW_NS` have passed since then.
@@ -706,10 +720,30 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             forget(session);
             continue;
         }
-        let mut reply = match rt::sys::send(&channel, request) {
+        if let Some((entry, number)) = held.as_mut() {
+            if !cfg!(feature = "break-posix-open-unheld") {
+                **entry = Some(rt::upcall::defer_entries().map_err(|_| EIO)?);
+            }
+            // A handler that ran before this pass forked: the number is the parent's, and the
+            // child's open begins again. Nothing of it was sent: the hold goes here, and its absence
+            // tells the caller that the open may start once more.
+            if !number.held() {
+                **entry = None;
+                return Err(EIO);
+            }
+        }
+        let reply = match rt::sys::send(&channel, request) {
             Ok(reply) => reply,
-            Err(Error::Interrupted) => continue,
+            Err(Error::Interrupted) => {
+                release(&mut held);
+                continue;
+            }
             Err(Error::PeerClosed) => {
+                // The service may have carried out the open of a number: its handlers stay held
+                // until the caller has its answer.
+                if n::replay_of(request).may_resend() {
+                    release(&mut held);
+                }
                 why!("the session closed: the service went");
                 forget(session);
                 // A request that only reads goes on with a session of the new instance, and again
@@ -766,13 +800,11 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             return Err(EIO);
         };
         if status == 0 || status == proto_fs::REDIRECT {
-            let handle = if reply.handles.is_empty() {
-                None
-            } else {
-                reply.handles.take::<Channel>(0).ok()
-            };
-            return Ok(Got { raw, handle });
+            return Ok(Got { raw });
         }
+        // The handlers stay held for a final answer, until the caller has looked: a fork in one
+        // would start a failed open again. A status that is tried again did nothing, and lets
+        // them run before its wait.
         why!("call answered with status {status}");
         // A place is what STARTING and the busy status refuse; any other answer ends the wait.
         let refused = status == pure::STARTING || status == crate::data::busy_code();
@@ -785,6 +817,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
         if status == proto_fs::COPYING && take {
             match pure::copying_ticket(raw.bytes()) {
                 Some(Ok(ticket)) => {
+                    release(&mut held);
                     wait_copy(ticket, interruptible)?;
                     // The wait has no window: the one of STARTING begins again.
                     if pure::wait_outside_window(status) {
@@ -803,6 +836,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             && !cfg!(feature = "break-posix-build-window")
         {
             BUILDING_ANSWERS.fetch_add(1, Ordering::Relaxed);
+            release(&mut held);
             wait_event(n::READY_TICKET, interruptible, true)?;
             if pure::wait_outside_window(status) {
                 busy.restart();
@@ -811,6 +845,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
         }
         if status == proto_fs::AUTHENTICATING && !bound {
             bound = true;
+            release(&mut held);
             bind(session)?;
             continue;
         }
@@ -822,6 +857,7 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
         if pure::again(status, crate::data::busy_code()) == pure::Again::Walking {
             WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
             if !cfg!(feature = "break-posix-walking-no-retry") {
+                release(&mut held);
                 crate::data::walk_wait(&mut last_walk_wait, interruptible, KIND_WALK_LAYER)?;
                 if pure::wait_outside_window(status) {
                     busy.restart();
@@ -829,8 +865,11 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
                 continue;
             }
         }
-        if is_busy(status) && busy.wait()? {
-            continue;
+        if is_busy(status) {
+            release(&mut held);
+            if busy.wait()? {
+                continue;
+            }
         }
         return Err(errno_of(status));
     }
@@ -1180,6 +1219,13 @@ fn behind_timer(
     *got = Ok(next);
 }
 
+/// Lets the handlers run that `call_held` holds off.
+fn release(held: &mut Option<(&mut Option<rt::upcall::DeferredEntry>, &crate::data::Number)>) {
+    if let Some((entry, _)) = held.as_mut() {
+        **entry = None;
+    }
+}
+
 fn write_failed<T>(_: T) -> i32 {
     ENAMETOOLONG
 }
@@ -1430,6 +1476,15 @@ fn ask(
     abs: &Abs,
     build: impl FnOnce(&Abs, &mut Writer) -> Result<(), i32>,
 ) -> Result<Answered, Next> {
+    ask_held(abs, build, None)
+}
+
+/// `ask`, with the handlers held off as `call_held` holds them.
+fn ask_held(
+    abs: &Abs,
+    build: impl FnOnce(&Abs, &mut Writer) -> Result<(), i32>,
+    held: Option<(&mut Option<rt::upcall::DeferredEntry>, &crate::data::Number)>,
+) -> Result<Answered, Next> {
     if !pure::belongs(abs.bytes()) {
         return Ok(Answered::Redirect {
             target: elsewhere(abs),
@@ -1438,7 +1493,7 @@ fn ask(
     }
     let mut w = Writer::new();
     build(abs, &mut w)?;
-    let got = call(w.as_bytes())?;
+    let got = call_held(w.as_bytes(), true, true, held)?;
     match proto_fs::Redirect::read_reply(got.raw.bytes()) {
         None => Ok(Answered::Done(got)),
         Some(Ok(redirect)) if redirect.index == 0 => {
@@ -1915,12 +1970,125 @@ pub fn attributes(
 
 // ---------------------------------------------------------------- descriptions
 
-/// What an attempt to open a path came to: a descriptor of another service (the RAM file service,
-/// the data file service), or the reply of the layer service and the path it was given.
+/// What an OPEN_PLACE of one path came to.
 #[allow(clippy::large_enum_variant)]
 enum Opened {
     Fd(c_int),
-    Reply(Got, Abs),
+    /// The name is another service's, and the number taken for it is given back.
+    Redirect {
+        target: u32,
+        path: Abs,
+    },
+}
+
+/// The open of one path of the root, `wire` as the service reads the flags and `flags` as the
+/// caller gave them. The descriptor's number is taken before the service is asked (#1873), and a
+/// file of the upper layer opens into an empty place at the data file service, which the service
+/// asks for (`OpenAnswer::NeedPlace`). A frame of its own: a redirect to the RAM file service
+/// stays within the stack of `posix_spawn` (`cargo xtask start-stack`).
+#[inline(never)]
+fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
+    // A `fork` inside a handler leaves the child's open with no number: it starts once more.
+    'anew: for _ in 0..if cfg!(feature = "break-posix-open-forked") {
+        1
+    } else {
+        2
+    } {
+        let number = crate::data::Number::take()?;
+        let (mut gone, mut lapsed) = (false, false);
+        loop {
+            let place = number.place();
+            // The handlers held for the open run when this goes: after the number is published,
+            // and before the number itself is given back.
+            let mut entry = None;
+            let answered = ask_held(
+                at,
+                |a, w| n::write_open_place(place, wire, a.bytes(), w).map_err(write_failed),
+                Some((&mut entry, &number)),
+            );
+            let got = match answered {
+                // A hold that stands says the request may have been carried out: a file that was
+                // made or cut is not made or cut again.
+                Err(_) if entry.is_none() && !number.held() => continue 'anew,
+                Err(next) => return Err(next),
+                Ok(Answered::Done(got)) => got,
+                Ok(Answered::Redirect { target, path }) => {
+                    return Ok(Opened::Redirect { target, path });
+                }
+            };
+            let answer = n::OpenAnswer::read(got.raw.bytes()).map_err(|_| EIO)?;
+            if matches!(
+                answer,
+                n::OpenAnswer::NeedPlace | n::OpenAnswer::Lapsed | n::OpenAnswer::Gone
+            ) {
+                // Nothing was done: the handlers run before the next request.
+                drop(entry.take());
+            }
+            match answer {
+                n::OpenAnswer::NeedPlace if place.is_none() => crate::data::empty_place(&number)?,
+                n::OpenAnswer::Placed => {
+                    match number.opened(flags) {
+                        Ok(fd) => return Ok(Opened::Fd(fd)),
+                        Err(left) => {
+                            // The place went (an `exec` of another thread that failed): a file
+                            // that was made or cut is not made or cut again.
+                            drop(entry.take());
+                            if let Some(place) = left {
+                                crate::data::close_place(place);
+                            }
+                            if flags & (O_CREAT | O_TRUNC) != 0 {
+                                return Err(EIO.into());
+                            }
+                            continue 'anew;
+                        }
+                    }
+                }
+                // The session of the place lost its identity between EMPTY and OPEN_INTO: after a
+                // `setuid` the data service asks for it again, and the process service may give no
+                // answer (no room for the copy of the identity session). BIND again, once.
+                n::OpenAnswer::Lapsed if !lapsed && !cfg!(feature = "break-posix-lapsed-final") => {
+                    lapsed = true;
+                    crate::data::bind_again()?;
+                }
+                n::OpenAnswer::Gone => {
+                    if !number.held() {
+                        continue 'anew;
+                    }
+                    if core::mem::replace(&mut gone, true) {
+                        return Err(EIO.into());
+                    }
+                    number.drop_place();
+                    crate::data::empty_place(&number)?;
+                }
+                n::OpenAnswer::Directory { handle } => {
+                    // No CLOSE is made while the handlers are held off: it would be sent for
+                    // ever with a signal pending.
+                    number.owe_place();
+                    if !DIRS.insert(handle, pure::DirPath::new(at.bytes())) {
+                        drop(entry.take());
+                        close_description(handle);
+                        return Err(EMFILE.into());
+                    }
+                    let target = Target::Layer(LayerTarget { handle });
+                    let published = number.publish(target, flags);
+                    drop(entry.take());
+                    crate::data::pay_debts();
+                    return match published {
+                        Ok(fd) => Ok(Opened::Fd(fd)),
+                        Err(errno) => {
+                            close_description(handle);
+                            Err(errno.into())
+                        }
+                    };
+                }
+                _ => return Err(EIO.into()),
+            }
+            if !number.held() {
+                continue 'anew;
+            }
+        }
+    }
+    Err(EIO.into())
 }
 
 /// open of a path of the root: `flags` are the layer's, the mode and the creation mask are the
@@ -1953,66 +2121,26 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
         wire |= proto_fs::SYNC;
     }
     let follow = flags & O_NOFOLLOW == 0 && flags & (O_CREAT | O_EXCL) != O_CREAT | O_EXCL;
-    let opened = run(abs, follow, |at| {
-        match ask(at, |a, w| {
-            n::write_open(wire, a.bytes(), w).map_err(write_failed)
-        })? {
-            Answered::Done(got) => Ok(Opened::Reply(got, at.clone())),
-            Answered::Redirect { target, path } => match target {
-                #[cfg(feature = "procfs")]
-                _ if in_proc(&path) => Ok(Opened::Fd(crate::procfs::open(path.bytes(), flags)?)),
-                proto_fs::REDIRECT_RAM => {
-                    let fd =
-                        crate::open_image(path.bytes(), flags & !(O_SYNC | O_SEARCH), mode, umask)
-                            .map_err(ram)?;
-                    if pure::belongs(path.bytes()) {
-                        mark(fd);
-                    }
-                    Ok(Opened::Fd(fd))
+    run(abs, follow, |at| match open_here(at, wire, flags)? {
+        Opened::Fd(fd) => Ok(fd),
+        Opened::Redirect { target, path } => match target {
+            #[cfg(feature = "procfs")]
+            _ if in_proc(&path) => Ok(crate::procfs::open(path.bytes(), flags)?),
+            proto_fs::REDIRECT_RAM => {
+                let fd = crate::open_image(path.bytes(), flags & !(O_SYNC | O_SEARCH), mode, umask)
+                    .map_err(ram)?;
+                if pure::belongs(path.bytes()) {
+                    mark(fd);
                 }
-                // A name the layered root passes through to the data file service.
-                proto_fs::REDIRECT_DATA => Ok(Opened::Fd(crate::data::open(
-                    &volume_of(&path)?,
-                    flags,
-                    mode,
-                    umask,
-                )?)),
-                _ => Err(EIO.into()),
-            },
-        }
-    })?;
-    let (got, abs) = match opened {
-        Opened::Fd(fd) => return Ok(fd),
-        Opened::Reply(got, abs) => (got, abs),
-    };
-    match n::OpenAnswer::read(got.raw.bytes()).map_err(|_| EIO)? {
-        n::OpenAnswer::Pass => {
-            let pass = got.handle.ok_or(EIO)?;
-            let fd = crate::data::adopt(
-                pass,
-                flags & O_CLOEXEC != 0,
-                flags & O_CLOFORK != 0,
-                Some(crate::data::Opened {
-                    synchronous: flags & O_SYNC != 0,
-                    truncated: flags & O_TRUNC != 0,
-                }),
-            )?;
-            // The file is of the root's device (`fstat` of it says so, as `stat` of its path).
-            if let Some(data) = crate::data::data_target(fd) {
-                pure::mark_data(data.handle);
+                Ok(fd)
             }
-            Ok(fd)
-        }
-        n::OpenAnswer::Directory { handle } => {
-            let target = LayerTarget { handle };
-            if !DIRS.insert(handle, pure::DirPath::new(abs.bytes())) {
-                close_description(handle);
-                return Err(EMFILE);
+            // A name the layered root passes through to the data file service.
+            proto_fs::REDIRECT_DATA => {
+                Ok(crate::data::open(&volume_of(&path)?, flags, mode, umask)?)
             }
-            insert_description(target, flags)
-        }
-        n::OpenAnswer::Redirect(_) => Err(EIO),
-    }
+            _ => Err(EIO.into()),
+        },
+    })
 }
 
 /// The description of the file service that `fd` names is the layered root's: its `fstat` reports
@@ -2033,24 +2161,6 @@ fn mark(fd: c_int) {
 pub fn mark_inherited(fds: &[u32]) {
     for &fd in fds {
         mark(fd as c_int);
-    }
-}
-
-/// The lowest free descriptor for the description `target`, with the close-on-exec and
-/// close-on-fork bits of `flags`; the description closes when no descriptor can be made.
-fn insert_description(target: LayerTarget, flags: c_int) -> Result<c_int, i32> {
-    let flags_of = crate::descriptor_flags(flags);
-    let inserted = crate::shared::growing(|files| {
-        files
-            .insert(Target::Layer(target), flags_of)
-            .map_err(crate::shared::page_error)
-    });
-    match inserted {
-        Ok(fd) => Ok(fd as c_int),
-        Err(errno) => {
-            close_description(target.handle);
-            Err(errno)
-        }
     }
 }
 
