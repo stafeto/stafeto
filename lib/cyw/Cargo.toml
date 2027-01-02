@@ -44,3 +44,5 @@ break-cyw-slot-unchecked = []
 break-cyw-forecast-only = []
 # The radio is started with no country set.
 break-no-country = []
+# The fast clock is forced after function 2 is enabled.
+break-cyw-force-ht-late = []
