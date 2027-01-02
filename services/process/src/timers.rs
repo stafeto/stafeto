@@ -73,16 +73,21 @@ const ROOT: usize = 0;
 const OTHERS: usize = 1;
 /// No look.
 const NEVER: u64 = u64::MAX;
+/// The key of a place that is not armed, and of one armed on the calendar,
+/// whose Slot says when it is due. Every instant of the kernel's scale a timer
+/// is armed at is below both.
+const DISARMED: u64 = u64::MAX;
+const CALENDAR: u64 = u64::MAX - 1;
 /// The timers a process makes with `timer_create` (the alarm is one more).
 pub const PER_PROCESS: usize = 32;
 /// What a notification of the kernel's timer may spend: an ordinary signal
 /// costs 1, a signal that stops or ends a process (SIGKILL, SIGSTOP, the
 /// job signals: a call of the kernel and a report to the parent) costs
-/// DEAR_COST. Four of the first took about 11,000 ticks, four of the second
-/// 24,000 (term B is 20,410); with the cost of 2 a step takes two of them at
-/// most and 16,197 ticks in the steps probe (the limit with a reserve is 18,369).
+/// DEAR_COST, the whole budget: a step takes one of the second at most. Beside
+/// a filled table two of them passed the 15,625 ticks a step of the timers of
+/// ordinary users may take in the steps probe (stafeto#1944).
 pub const EXPIRY_BUDGET: usize = 4;
-pub const DEAR_COST: usize = 2;
+pub const DEAR_COST: usize = 4;
 /// DELAYTIMER_MAX: the overrun count stops here.
 pub const DELAYTIMER_MAX: u32 = i32::MAX as u32;
 /// The least time between two looks of the service at a periodic timer, in
@@ -195,6 +200,9 @@ const NO_NEXT: Next = Next {
 /// The table.
 pub struct Timers {
     slots: [Slot; PLACES],
+    /// What a walk reads of each place, so that it passes the Slot by: the instant of the
+    /// kernel's scale it is due at, CALENDAR or DISARMED.
+    key: [u64; PLACES],
     /// The generation of each place, in the high bits of an id: an id of a
     /// timer that went names nothing even when its place is used again.
     generation: [u32; SLOTS],
@@ -365,6 +373,7 @@ impl Timers {
     pub const fn new() -> Self {
         Self {
             slots: [FREE; PLACES],
+            key: [DISARMED; PLACES],
             generation: [0; SLOTS],
             places: [[0; WORDS]; ALARMS],
             next: [NO_NEXT; ALARMS],
@@ -384,6 +393,13 @@ impl Timers {
     fn index(&mut self, slot: usize, owner: u8) {
         let s = &self.slots[slot];
         let armed = s.used && s.armed && s.owner == owner;
+        self.key[slot] = if !(s.used && s.armed) {
+            DISARMED
+        } else if s.real {
+            CALENDAR
+        } else {
+            s.deadline.max(s.not_before)
+        };
         if slot < SLOTS {
             let (word, bit) = (slot / 64, 1u64 << (slot % 64));
             let places = &mut self.places[usize::from(owner)];
@@ -746,25 +762,31 @@ impl Timers {
             ..NOT_OPENED
         };
         let mut left = false;
-        for (word, &bits) in self.places[usize::from(record)].iter().enumerate() {
-            let mut bits = bits;
-            while bits != 0 {
-                let place = word * 64 + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                // A place of the map is armed.
+        let mut next = NEVER;
+        let mut visit = |place: usize, opened: &mut Opened| {
+            let key = self.key[place];
+            if key <= now.mono {
+                left |= opened.due.add(key, place).is_some();
+            } else if key == CALENDAR {
                 match Self::expiry(&self.slots[place], now) {
                     Some(since) => left |= opened.due.add(since, place).is_some(),
                     None => self.look(place, now, &mut opened.looks),
                 }
+            } else {
+                // DISARMED leaves `next` as it is.
+                next = next.min(key);
+            }
+        };
+        for (word, &bits) in self.places[usize::from(record)].iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                visit(word * 64 + bits.trailing_zeros() as usize, &mut opened);
+                bits &= bits - 1;
             }
         }
-        let alarm = SLOTS + usize::from(record);
-        let s = &self.slots[alarm];
-        if s.used && s.armed {
-            match Self::expiry(s, now) {
-                Some(since) => left |= opened.due.add(since, alarm).is_some(),
-                None => self.look(alarm, now, &mut opened.looks),
-            }
+        visit(SLOTS + usize::from(record), &mut opened);
+        if next != NEVER {
+            nearer(&mut opened.looks.0, next);
         }
         if left {
             nearer(&mut opened.looks.0, now.mono);
