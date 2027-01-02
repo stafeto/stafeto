@@ -537,7 +537,8 @@ use proto_wire::{HEADER_LEN, Header, Reader, Replay, Status, Writer};
 pub const VERSION: u16 = 7;
 
 /// The longest path, in bytes: `/data` and a path reach `proto_fs::MAX_PATH` (511), and two of
-/// them with the fields of RENAME fill one message exactly. A fixed bound.
+/// them with the fields of RENAME fill one message exactly. A fixed bound. A slash at the end of a
+/// path of a request, which says the name is a directory's, is one byte more.
 pub const MAX_PATH: usize = 506;
 /// The largest size of a file, in bytes (2^31 - 1); an offset or size past it is TOO_BIG.
 pub const FILE_MAX: u64 = (1 << 31) - 1;

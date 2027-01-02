@@ -3839,3 +3839,27 @@ fn the_longest_path_takes_its_slash() {
     rig.call(ROOT, |w| p::path_call(p::Method::Rmdir, at, w))
         .unwrap();
 }
+
+/// RENAME of the longest names as the client sends them: 507 and 505 bytes with both slashes, and
+/// 507 and 505 where the second slash was left out to fit (stafeto#1964).
+#[test]
+fn the_longest_names_are_renamed() {
+    let mut rig = Rig::new();
+    let above = format!("/{}", "a".repeat(255));
+    let long = format!("{above}/{}", "b".repeat(p::MAX_PATH - above.len() - 1));
+    let shorter = [
+        long[..p::MAX_PATH - 2].to_string(),
+        long[..p::MAX_PATH - 1].to_string(),
+    ];
+    rig.mkdir(ROOT, above.as_bytes(), 0o755).unwrap();
+    rig.mkdir(ROOT, long.as_bytes(), 0o755).unwrap();
+    let from = format!("{long}/");
+    for (to, slash) in [(&shorter[0], "/"), (&shorter[1], "")] {
+        let to = format!("{to}{slash}");
+        assert_eq!(from.len() + to.len(), 2 * p::MAX_PATH);
+        rig.call(ROOT, |w| p::rename(from.as_bytes(), to.as_bytes(), w))
+            .unwrap();
+        rig.call(ROOT, |w| p::rename(to.as_bytes(), from.as_bytes(), w))
+            .unwrap();
+    }
+}
