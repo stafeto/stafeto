@@ -2304,12 +2304,13 @@ const BOOT_PROFILE: Profile = Profile::Release;
 const TEST_PROFILE: Profile = Profile::Checked;
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The limit of a probe that runs on several CPUs: TCG makes each crossing
-/// between vCPUs dear. posix-procs takes 130 s on a Mac with four CPUs and
-/// 167 to 180 s on the runners of ci, 54 s of them waits on purpose: 240 s; the
-/// pthread probe takes 11 s an image, and gets three times its limit on one.
+/// between vCPUs dear. posix-procs took 130 s on a Mac with four CPUs and
+/// 167 to 180 s on the runners of ci while its users stage waited 54 s on
+/// purpose, 27 s of them since (#1887): 240 s; the pthread probe takes 11 s
+/// an image, and gets three times its limit on one.
 const PROCS_SMP_TIMEOUT: Duration = Duration::from_secs(240);
-/// The limit of one CPU: a guard against a hang, not a measure. The probe takes 103 to 119 s on the
-/// runners of ci, 54 s of them waits on purpose (#1887).
+/// The limit of one CPU, a guard against a hang. The probe took 103 to 119 s on the runners of ci
+/// while its users stage waited 54 s on purpose; it waits 27 s of them since (#1887).
 const PROCS_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn boot_timeout() -> Duration {

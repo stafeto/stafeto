@@ -97,13 +97,16 @@ static void expect_glob_quiet(const char *pattern, int flags, int want, const ch
 }
 
 /* A wildcard component goes on below each of its matches. The walk takes no stack for one:
- * 400 of them, which is past what a call each would leave of a thread of the default size. Some
- * 800 fit below PATH_MAX, and resolving those paths takes the ramfs minutes under emulation. */
+ * DEEP_LEVELS of them on a thread of DEEP_STACK, which a call each of 328 bytes would pass. The
+ * ramfs resolves a path one component after another, so the row's time grows with the square of
+ * the levels: 400 levels on the default 128 KiB took a minute under emulation. */
+enum { DEEP_LEVELS = 100, DEEP_STACK = 32 * 1024 };
+
 static void *expect_deep_wildcards(void *unused) {
     static char deep[2500];
     strcpy(deep, "/tmp/g/one/");
     size_t at = strlen(deep);
-    for (int i = 0; i < 400; i++, at += 6) memcpy(deep + at, "a*/../", 6);
+    for (int i = 0; i < DEEP_LEVELS; i++, at += 6) memcpy(deep + at, "a*/../", 6);
     strcpy(deep + at, "zz*");
     expect_glob_quiet(deep, GLOB_ERR, GLOB_NOMATCH, "");
     return unused;
@@ -316,7 +319,11 @@ int main(void) {
         failures++;
     }
     pthread_t walker;
-    expect("a thread for glob", pthread_create(&walker, NULL, expect_deep_wildcards, NULL), 0);
+    pthread_attr_t small;
+    expect("attributes of the thread for glob", pthread_attr_init(&small), 0);
+    expect("its stack", pthread_attr_setstacksize(&small, DEEP_STACK), 0);
+    expect("a thread for glob", pthread_create(&walker, &small, expect_deep_wildcards, NULL), 0);
+    pthread_attr_destroy(&small);
     expect("join of the thread for glob", pthread_join(walker, NULL), 0);
 
     /* No match and a dangling link are no errors. */

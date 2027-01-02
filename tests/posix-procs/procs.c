@@ -4640,8 +4640,9 @@ static void refused_fork_beside_a_thread(struct forks *said) {
 }
 
 /* User `uid` in a group of its own, which ends with SIGKILL: bare forks up to 32, or loads held
- * open. Once it can start no more it forks, and after a refusal it tries an exec. */
-static int users_hog_role(uid_t uid, int loads) {
+ * open. With `asks`, once it can start no more it forks, and after a refusal it tries an exec;
+ * without, it says what it made and waits. */
+static int users_hog_role(uid_t uid, int loads, int asks) {
     struct claim said = {0, 0, 0};
     if (setpgid(0, 0) != 0 || setuid(uid) != 0) return 2;
     if (loads) {
@@ -4660,13 +4661,13 @@ static int users_hog_role(uid_t uid, int loads) {
         }
     }
     if (write(10, &said, sizeof said) != sizeof said) return 3;
-    if (said.refusal != 0 || said.made == 32) {
+    if (asks && (said.refusal != 0 || said.made == 32)) {
         struct forks forks = {0};
         refused_fork(&forks.error, &forks.ms, &forks.asks);
         if (loads) refused_fork_beside_a_thread(&forks);
         if (write(10, &forks, sizeof forks) != sizeof forks) return 5;
     }
-    if (said.refusal != 0) {
+    if (asks && said.refusal != 0) {
         char *next[] = {"procs-child", "usersexeced", NULL};
         char *envp[] = {NULL};
         unsigned long long before[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
@@ -4705,8 +4706,9 @@ struct claims {
     int children, short_of, fork_error, longest, shortest, fewest, beside_error, beside_asks, gap;
 };
 
-/* The holders of each of the `count` roles in turn. */
-static void users_claim(struct claims *all, const char *const *roles, int count) {
+/* The holders of each of the `count` roles in turn. With `asks` they are roles that ask for more
+ * once they are full, and report what those forks and that exec met. */
+static void users_claim(struct claims *all, const char *const *roles, int count, int asks) {
     *all = (struct claims){.exec = -1, .shortest = INT_MAX, .fewest = INT_MAX};
     for (int r = 0; r < count; r++) {
         while (all->holders < HOLDERS_MOST) {
@@ -4729,7 +4731,7 @@ static void users_claim(struct claims *all, const char *const *roles, int count)
             struct claim said = {0, -1, 0};
             if (read(up[0], &said, sizeof said) != sizeof said) said.refusal = -1;
             all->made += said.made;
-            if (said.refusal > 0 || said.made == 32) {
+            if (asks && (said.refusal > 0 || said.made == 32)) {
                 struct forks f = {0};
                 if (read(up[0], &f, sizeof f) != sizeof f) f.error = -1;
                 int first = all->children + all->short_of == 0;
@@ -4743,7 +4745,7 @@ static void users_claim(struct claims *all, const char *const *roles, int count)
                 if (f.beside_asks > all->beside_asks) all->beside_asks = f.beside_asks;
                 if (f.gap > all->gap) all->gap = f.gap;
             }
-            if (said.refusal > 0) {
+            if (asks && said.refusal > 0) {
                 all->refusal = said.refusal;
                 all->code = said.code;
                 int e[2] = {-1, -1};
@@ -4782,6 +4784,8 @@ static int users_other(void) {
 struct share {
     const char *what;
     const char *roles[3];
+    /* The same holders that take their share and ask for nothing more. */
+    const char *counted[3];
     int count, counter, refusal, other, made;
 };
 
@@ -4793,7 +4797,7 @@ static void users_case(const struct share *share) {
     unsigned long long rooted[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
     unsigned long counts = stafeto_probe_start_refusals(before, REFUSAL_COUNTS);
     struct claims all;
-    users_claim(&all, share->roles, share->count);
+    users_claim(&all, share->roles, share->count, 1);
     stafeto_probe_start_refusals(held, REFUSAL_COUNTS);
 
     pid_t child = fork();
@@ -4869,10 +4873,12 @@ static void users_case(const struct share *share) {
     }
     users_release(&all);
 
-    /* What an ended holder took comes back in the service's own work. */
+    /* What an ended holder took comes back in the service's own work. The count alone is
+     * checked, and a refused fork or exec of a loader takes a second: these holders ask for
+     * none. */
     int made = all.made;
     for (int try = 0;; try++) {
-        users_claim(&all, share->roles, share->count);
+        users_claim(&all, share->counted, share->count, 0);
         users_release(&all);
         if (all.made == made || try == 50) break;
         pause_ms(20);
@@ -4960,13 +4966,17 @@ static void bursts(void) {
 /* A superuser's child of init's client, as an SSH server is. `big`: the image whose pool holds
  * more programs than one user may have. */
 static int users_root_role(int big) {
-    static const struct share records = {"records", {"usersforks"}, 1, REFUSED_OF_USER, EAGAIN, 0, 0};
-    static const struct share memory = {"memory", {"usersforks"}, 1, REFUSED_OF_USER_POOL, ENOMEM,
-                                        ENOMEM, 0};
-    static const struct share one = {"loaders of one user", {"usersloads"}, 1,
-                                     REFUSED_OF_USER_LOADERS, EAGAIN, 0, 6};
-    static const struct share three = {"loaders", {"usersloads", "usersloads2", "usersloads3"}, 3,
-                                       REFUSED_OF_USER_LOADERS, EAGAIN, EAGAIN, 12};
+    static const struct share records = {"records", {"usersforks"}, {"usersforks-count"}, 1,
+                                        REFUSED_OF_USER, EAGAIN, 0, 0};
+    static const struct share memory = {"memory", {"usersforks"}, {"usersforks-count"}, 1,
+                                        REFUSED_OF_USER_POOL, ENOMEM, ENOMEM, 0};
+    static const struct share one = {"loaders of one user", {"usersloads"}, {"usersloads-count"},
+                                     1, REFUSED_OF_USER_LOADERS, EAGAIN, 0, 6};
+    static const struct share three = {"loaders",
+                                       {"usersloads", "usersloads2", "usersloads3"},
+                                       {"usersloads-count", "usersloads2-count",
+                                        "usersloads3-count"},
+                                       3, REFUSED_OF_USER_LOADERS, EAGAIN, EAGAIN, 12};
     if (big) {
         users_case(&records);
         bursts();
@@ -5143,10 +5153,14 @@ static int role(const char *name) {
     if (strcmp(name, "placesother") == 0) return places_other_role();
     if (strcmp(name, "usersroot") == 0) return users_root_role(0);
     if (strcmp(name, "usersbig") == 0) return users_root_role(1);
-    if (strcmp(name, "usersforks") == 0) return users_hog_role(1000, 0);
-    if (strcmp(name, "usersloads") == 0) return users_hog_role(1000, 1);
-    if (strcmp(name, "usersloads2") == 0) return users_hog_role(1002, 1);
-    if (strcmp(name, "usersloads3") == 0) return users_hog_role(1003, 1);
+    if (strcmp(name, "usersforks") == 0) return users_hog_role(1000, 0, 1);
+    if (strcmp(name, "usersforks-count") == 0) return users_hog_role(1000, 0, 0);
+    if (strcmp(name, "usersloads") == 0) return users_hog_role(1000, 1, 1);
+    if (strcmp(name, "usersloads-count") == 0) return users_hog_role(1000, 1, 0);
+    if (strcmp(name, "usersloads2") == 0) return users_hog_role(1002, 1, 1);
+    if (strcmp(name, "usersloads2-count") == 0) return users_hog_role(1002, 1, 0);
+    if (strcmp(name, "usersloads3") == 0) return users_hog_role(1003, 1, 1);
+    if (strcmp(name, "usersloads3-count") == 0) return users_hog_role(1003, 1, 0);
     if (strcmp(name, "usersexeced") == 0) return users_execed_role();
     if (strcmp(name, "usersother") == 0) return users_other_role();
     if (strcmp(name, "placesfill") == 0) return places_fill_role();
