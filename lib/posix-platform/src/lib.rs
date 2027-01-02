@@ -1699,6 +1699,18 @@ pub extern "C" fn stafeto_thread_start(id: c_int) -> c_int {
     }
 }
 
+/// relibc counts the section of its allocator itself, in the flags of the
+/// thread's block (their offset in the block is asserted by posix-thread).
+const _: () =
+    assert!(posix_thread::flag::DEPTH_SHIFT == 22 && posix_thread::flag::ENTRY_DEFERRED == 1 << 2);
+
+/// The end of such a section in which an entry was deferred: relibc calls it
+/// once its depth is back at zero.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_deferred_deliver() {
+    posix_sync::deliver_deferred();
+}
+
 /// Enters a critical section at the ceiling of the process (relibc takes
 /// its table of threads inside one: a holder that waits for no lower level).
 #[unsafe(no_mangle)]

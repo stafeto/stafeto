@@ -961,6 +961,7 @@ pub unsafe fn create(
     stack: usize,
     block: *mut Block,
 ) -> Result<u64, i32> {
+    debug_assert!(!posix_sync::critical(), "a thread is made inside a section");
     let me = crate::threads::own_block();
     // relibc maps the ABI page, the TLS and the TCB page in one piece
     // (`Tcb::os_new`) and gives it to the platform: the layer frees it
