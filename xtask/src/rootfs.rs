@@ -2659,6 +2659,9 @@ pub const IMAGES: &[&str] = &[
     "boot-sched-signal-last-owner.img",
     "boot-sched-signal-kept.img",
     "boot-sched-signal-stale.img",
+    "boot-sched-signal-end-leaves.img",
+    "boot-sched-signal-unpaid.img",
+    "boot-sched-signal-own.img",
     "boot-posix-procs.img",
     "boot-posix-procs-cwd.img",
     "boot-posix-procs-kept.img",
@@ -3631,6 +3634,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-sched-signal-last-owner.img"
         | "boot-sched-signal-kept.img"
         | "boot-sched-signal-stale.img"
+        | "boot-sched-signal-end-leaves.img"
+        | "boot-sched-signal-unpaid.img"
+        | "boot-sched-signal-own.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
         | "boot-posix-lock-rules.img"
@@ -5204,6 +5210,9 @@ mod tests {
                 "boot-sched-signal-last-owner.img" => &crate::sched_signal::LAST_OWNER_PROGRAMS,
                 "boot-sched-signal-kept.img" => &crate::sched_signal::KEPT_PROGRAMS,
                 "boot-sched-signal-stale.img" => &crate::sched_signal::STALE_PROGRAMS,
+                "boot-sched-signal-end-leaves.img" => &crate::sched_signal::END_LEAVES_PROGRAMS,
+                "boot-sched-signal-unpaid.img" => &crate::sched_signal::FULL_UNPAID_PROGRAMS,
+                "boot-sched-signal-own.img" => &crate::sched_signal::OWN_WAITED_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-glob.img" => &crate::POSIX_GLOB_PROGRAMS,

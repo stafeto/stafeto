@@ -1376,6 +1376,7 @@ pub fn leaving() {
     leave_task_list(own);
     detach_if_the_break_says(own);
     crate::signals::leaving();
+    end_own_opens(own);
     if !leave_table(own) {
         // No other thread lives: the process ends as exit(0) ends it
         // (POSIX: the last thread's pthread_exit), atexit handlers and
@@ -1383,6 +1384,16 @@ pub fn leaving() {
         end_process();
     }
     detach_own(own);
+}
+
+/// Thread `own`, the caller, pays the cancel of the opens it still holds: after
+/// a handler ended it inside one.
+fn end_own_opens(own: u64) {
+    if OPEN_DETACH.load(Ordering::Acquire) != 0
+        && let Some(owner) = owner_token(own)
+    {
+        crate::open_driver::end_own(owner);
+    }
 }
 
 /// The records of opens and changes of thread `own` lose their owner.
@@ -1671,6 +1682,7 @@ pub(crate) fn exit_hook() {
         leave_task_list(own);
         detach_if_the_break_says(own);
         crate::signals::leaving();
+        end_own_opens(own);
         if !leave_table(own) {
             // The last thread of the process ends it as `exit(0)` does
             // (POSIX: the last thread's pthread_exit), atexit handlers and

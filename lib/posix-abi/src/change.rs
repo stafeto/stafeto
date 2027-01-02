@@ -302,7 +302,8 @@ pub fn wake_places() {
 /// lock as the check. A thread that finds all sixteen places held by its own
 /// operations answers EAGAIN: it waits for itself (the nested handlers of one
 /// thread each hold one), and no other thread can free a place. Otherwise it
-/// collects what it left behind, and waits on the word of the places.
+/// collects what it left behind, pays what ended threads left, and waits on the
+/// word of the places.
 pub(crate) fn take_place<R>(
     owner: OwnerToken,
     here: Frame,
@@ -327,9 +328,35 @@ pub(crate) fn take_place<R>(
         })?;
         match step {
             Step::Taken(taken) => return Ok(taken),
-            Step::Wait(address, sequence) => wait_on(address, sequence),
+            Step::Wait(address, sequence) => {
+                pay_ended();
+                wait_on(address, sequence);
+            }
         }
     }
+}
+
+/// The places that ended threads hold: nobody else may call the collector of
+/// the threads while this one waits. Each thread the records name is checked
+/// for its end, then one cleanup phase is paid.
+fn pay_ended() {
+    // The deliberate break `break-full-place-unpaid`: a full table waits only.
+    if cfg!(feature = "break-full-place-unpaid") {
+        return;
+    }
+    let owners = crate::shared::with_files(|files| {
+        let mut owners = [None; 2 * JOBS_MAX];
+        for (place, owner) in owners.iter_mut().zip(files.job_owners()) {
+            *place = Some(owner);
+        }
+        Ok(owners)
+    });
+    if let Ok(owners) = owners {
+        for owner in owners.into_iter().flatten() {
+            let _ = crate::relibc::detach_ended_open_owner(owner.value());
+        }
+    }
+    crate::shared::help_open_recovery();
 }
 
 /// Sleeps on the word of the places while it stays at `sequence`.

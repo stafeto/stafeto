@@ -634,6 +634,9 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "bthci/break-bt-status",
     "bthci/break-bt-scan-address",
     "uart16550/break-uart-line-forgotten",
+    "posix-abi/break-end-leaves-opens",
+    "posix-abi/break-full-place-unpaid",
+    "posix-abi/break-own-open-waited",
 ];
 
 #[cfg(test)]
