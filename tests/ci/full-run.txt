@@ -128,6 +128,8 @@ lane 0: posix-shared
 lane 0: posix-input
 lane 0: posix-interrupt
 lane 0: posix-tty
+lane 0: posix-tty break-jump-keeps-waits
+lane 0: posix-tty break-jump-cancels-wait
 lane 0: posix-tty clones-break-clock
 lane 0: posix-tty clones-break-identity
 lane 0: posix-tty clones-break-pipe

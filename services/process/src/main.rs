@@ -1427,6 +1427,19 @@ impl Processes {
         long_reply(r, long::Reply::Armed)
     }
 
+    /// WaitAbandon of key k: the wait is over; nothing of a child is taken.
+    fn wait_abandon(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let Ok(key) = body.u64() else {
+            return Answer::Status(Status::BadSize);
+        };
+        if body.finish().is_err() {
+            return Answer::Status(Status::BadSize);
+        }
+        self.ops.finish(&mut s.data, r.label(), key);
+        long_reply(r, long::Reply::Cancelled)
+    }
+
     /// WaitCancel of key k: READY with what the wait finds now, else
     /// CANCELLED; the wait is over either way.
     fn wait_cancel(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
@@ -5780,6 +5793,7 @@ impl Service<0> for Processes {
             n if n == Method::ExecAbort as u16 => self.exec_abort(index, r),
             n if n == Method::WaitStart as u16 => self.wait_start(index, s, r),
             n if n == Method::WaitCancel as u16 => self.wait_cancel(s, r),
+            n if n == Method::WaitAbandon as u16 => self.wait_abandon(s, r),
             n if n == Method::Account as u16 => self.account(index, r),
             n if n == Method::Kill as u16 => self.kill(index, r),
             n if n == Method::Queue as u16 => self.queue(index, r),
