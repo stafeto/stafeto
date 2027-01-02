@@ -82,6 +82,8 @@ tail step: radio-power
 tail step: radio-power break
 tail step: radio-power board
 tail step: radio-power board break
+tail step: bthci
+tail step: bthci break
 tail step: wlan-probe
 tail step: wlan-breaks
 tail step: gpio-probe

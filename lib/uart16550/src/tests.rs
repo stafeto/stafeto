@@ -217,3 +217,33 @@ fn a_short_buffer_keeps_the_interrupt_up() {
     assert_eq!(port.interrupt(&mut buf).unwrap().received, 1);
     assert_eq!(buf[0], 4);
 }
+
+#[test]
+fn what_set_up_wrote_reads_back_and_a_register_that_holds_less_is_told() {
+    let mut port = port(115_200);
+    assert_eq!(port.read_back().map(|held| held[0]), Ok(52));
+    port.bus().stuck_mcr = MCR_AFE;
+    assert_eq!(
+        port.read_back().map_err(|m| m.register),
+        Err("MCR"),
+        "the read back saw nothing"
+    );
+}
+
+#[test]
+fn a_port_that_is_off_raises_nothing() {
+    let mut port = port(115_200);
+    port.bus().peer_sends(&[1, 2, 3]);
+    port.bus().advance(1_000_000);
+    port.off();
+    assert!(!port.bus().irq() && !port.bus().rts());
+    let mut buf = [0; FIFO];
+    assert_eq!(port.receive(&mut buf), Ok(0), "the FIFO kept its bytes");
+}
+
+#[test]
+fn a_cause_the_port_does_not_have_is_a_fault() {
+    let mut port = port(115_200);
+    port.bus().stuck_cause = Some(0x0a);
+    assert_eq!(port.interrupt(&mut [0; FIFO]), Err(Fault::Cause(0x0a)));
+}

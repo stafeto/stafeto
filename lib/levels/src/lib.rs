@@ -783,6 +783,16 @@ pub const RADIO_POWER: Row = row(
     How::Fixed,
     "services/init/src/table/pi5.rs",
 );
+/// The Bluetooth driver of the Raspberry Pi 5's radio chip: it starts the chip and ends.
+pub const BTHCI: Row = row(
+    "bthci",
+    31,
+    31,
+    0,
+    budget(0, 300, 10_000, 2),
+    How::Fixed,
+    "services/init/src/table/pi5.rs",
+);
 /// The Wi-Fi driver of the Raspberry Pi 5 (services/wlan): it recognises the chip and ends.
 /// Level 44 with a budget comes with the data path.
 pub const WLAN: Row = row(
@@ -886,6 +896,7 @@ pub const TABLE: &[Row] = &[
     GPIO_BAND,
     CTL_LOOP,
     RADIO_POWER,
+    BTHCI,
     WLAN,
     WAKE_LATENCY,
     POSIX_PROGRAM,

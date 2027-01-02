@@ -10,6 +10,16 @@ use super::caught;
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     // bthci
     (
+        "bthci/break-bt-no-cts-wait",
+        "bringup::tests::a_chip_that_raises_cts_after_our_rts_is_waited_for",
+        "a command was sent with no CTS",
+    ),
+    (
+        "bthci/break-bt-unmask-error",
+        "bringup::tests::a_cause_that_never_clears_ends_the_start_and_stays_masked",
+        "the interrupt was opened after an error",
+    ),
+    (
         "bthci/break-bt-credit-wait",
         "command::tests::a_chip_with_no_credit_has_a_deadline",
         "no end of the wait for a credit",
@@ -1367,6 +1377,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the table of the store moved",
     ),
     // uart16550
+    (
+        "uart16550/break-uart-no-readback",
+        "tests::what_set_up_wrote_reads_back_and_a_register_that_holds_less_is_told",
+        "the read back saw nothing",
+    ),
     (
         "uart16550/break-uart-line-forgotten",
         "tests::an_error_seen_by_a_send_is_not_forgotten",
