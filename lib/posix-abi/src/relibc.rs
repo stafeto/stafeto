@@ -1389,12 +1389,12 @@ pub fn leaving() {
 /// Thread `own`, the caller, pays the cancel of the opens it still holds: after
 /// a handler ended it inside one.
 fn end_own_opens(own: u64) {
+    crate::close_record::pay_own();
     if OPEN_DETACH.load(Ordering::Acquire) != 0
         && let Some(owner) = owner_token(own)
     {
         crate::open_driver::end_own(owner);
     }
-    crate::close_record::pay_own();
 }
 
 /// The records of opens and changes of thread `own` lose their owner.

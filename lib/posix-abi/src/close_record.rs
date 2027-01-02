@@ -19,6 +19,18 @@ static ORPHANS: AtomicUsize = AtomicUsize::new(0);
 static SENDING: [AtomicU64; crate::relibc::PLACES] =
     [const { AtomicU64::new(0) }; crate::relibc::PLACES];
 
+/// The records of each thread whose send has not returned, by its place: a thread that ended
+/// inside one, or jumped out of it, leaves the count above zero.
+static IN_FLIGHT: [AtomicUsize; crate::relibc::PLACES] =
+    [const { AtomicUsize::new(0) }; crate::relibc::PLACES];
+
+fn place() -> Option<usize> {
+    // SAFETY: a block lives while its thread runs (posix-thread).
+    let block = unsafe { posix_thread::block().as_ref() }?;
+    let place = usize::try_from(block.thread_id).ok()?.checked_sub(1)?;
+    (place < crate::relibc::PLACES).then_some(place)
+}
+
 /// A record that was begun, and the owner that sends it.
 pub(crate) type Begun = Option<(ReleaseToken, OwnerToken)>;
 
@@ -29,9 +41,7 @@ pub(crate) fn owner() -> Option<OwnerToken> {
 }
 
 fn sending() -> Option<&'static AtomicU64> {
-    // SAFETY: a block lives while its thread runs (posix-thread).
-    let block = unsafe { posix_thread::block().as_ref() }?;
-    SENDING.get(usize::try_from(block.thread_id).ok()?.checked_sub(1)?)
+    place().map(|place| &SENDING[place])
 }
 
 /// Whether `release` is a request to a service whose answer the process waits for. A socket's
@@ -57,6 +67,9 @@ pub(crate) fn record(files: &mut PosixFs, release: Option<Target>) -> Begun {
     let token = files
         .releases()
         .begin(target, owner, crate::change::frame())?;
+    if let Some(place) = place() {
+        IN_FLIGHT[place].fetch_add(1, Ordering::Relaxed);
+    }
     Some((token, owner))
 }
 
@@ -98,6 +111,12 @@ pub(crate) fn send(
     }
     if !cfg!(feature = "break-posix-record-first") {
         posix_sync::leave();
+    }
+    if let Some(place) = place() {
+        // A record of another thread, sent for it, was never counted here.
+        let _ = IN_FLIGHT[place].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            count.checked_sub(1)
+        });
     }
     if mine { result } else { Ok(()) }
 }
@@ -217,9 +236,15 @@ pub(crate) fn detach(owner: u64) -> bool {
     .is_ok()
 }
 
-/// The ending thread sends its own records.
+/// The ending thread sends its own records. One with none in flight asks for no lock.
 pub(crate) fn pay_own() {
-    while pay_one(true) {}
+    let Some(place) = place() else {
+        return;
+    };
+    if IN_FLIGHT[place].load(Ordering::Relaxed) != 0 {
+        while pay_one(true) {}
+        IN_FLIGHT[place].store(0, Ordering::Relaxed);
+    }
 }
 
 /// An exec, with the other threads stopped: every record goes before the sessions move. No
