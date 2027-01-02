@@ -318,18 +318,18 @@ impl<P: Platform> Engine<P> {
         Ok(caps)
     }
 
-    /// No interrupt line; the status bits latch.
-    pub(crate) fn enable_status(&self) {
+    /// No interrupt line; the status bits latch. `removal` is off for a chip soldered to the
+    /// board: the controller may latch one when the detection of the card is changed.
+    pub(crate) fn enable_status(&self, removal: bool) {
         self.p.write32(SIGNAL_ENABLE, 0);
-        self.p.write32(
-            STATUS_ENABLE,
-            INT_COMMAND | INT_TRANSFER | INT_REMOVAL | ERRORS,
-        );
+        let removal = if removal { INT_REMOVAL } else { 0 };
+        self.p
+            .write32(STATUS_ENABLE, INT_COMMAND | INT_TRANSFER | removal | ERRORS);
     }
 
     /// No interrupt while the lines are reset; the status bits latch.
     pub(crate) fn reset_lines(&mut self) {
-        self.enable_status();
+        self.enable_status(true);
         self.reset(RESET_CMD | RESET_DAT);
     }
 
@@ -361,6 +361,8 @@ impl<P: Platform> Engine<P> {
     /// of the host are gone after it.
     pub(crate) fn reset_all(&mut self) {
         self.clock &= 0xF << TIMEOUT_SHIFT;
+        // The clocks stop in a write of their own, before the reset starts (stafeto#1747).
+        self.p.write32(CLOCK, self.clock);
         self.reset(RESET_ALL);
     }
 

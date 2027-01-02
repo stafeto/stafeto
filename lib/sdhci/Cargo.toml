@@ -80,6 +80,8 @@ break-clock-at-once = []
 break-sdio-no-limit = []
 # The bus is left without power after the reset of the whole controller of an SDIO slot.
 break-reset-no-restore = []
+# The gate lets any write of an SDIO register through.
+break-sdio-write-open = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

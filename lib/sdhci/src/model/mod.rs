@@ -334,6 +334,11 @@ impl Model {
         self.state.borrow_mut().sdio.as_mut().expect("SDIO").raised = up;
     }
 
+    /// A clock of the card left running by a driver before this one.
+    pub fn leave_clock_running(&self) {
+        self.state.borrow_mut().clock = CLK_INTERNAL | CLK_STABLE | CLK_SD | (1 << 8);
+    }
+
     pub fn sdio_faults(&self, f: impl FnOnce(&mut SdioFaults)) {
         let mut s = self.state.borrow_mut();
         f(&mut s.sdio.as_mut().expect("SDIO").faults);
@@ -927,7 +932,11 @@ impl State {
             self.status = 0;
             self.status_enable = 0;
             self.signal_enable = 0;
-            self.host2 = 0;
+            self.host2 = if self.sdio.as_ref().is_some_and(|c| c.faults.signal_18_stays) {
+                H2_SIGNAL_18
+            } else {
+                0
+            };
             self.command = None;
             self.transfer = None;
             self.dma_alive = false;
@@ -1012,12 +1021,21 @@ impl State {
             }
             HOST => {
                 self.host = value;
+                if self.sdio.as_ref().is_some_and(|c| c.faults.power_stuck) {
+                    self.host &= !HC_POWER;
+                }
                 if !self.present {
                     self.host &= !HC_POWER;
                 }
             }
             CLOCK => {
                 let resets = value & RESETS;
+                assert!(
+                    self.sdio.is_none()
+                        || resets & RESET_ALL == 0
+                        || self.clock & (CLK_SD | CLK_INTERNAL) == 0,
+                    "a reset of the whole controller with a clock running"
+                );
                 let clock = value & !RESETS;
                 let divisor = 0xFFC0;
                 assert!(

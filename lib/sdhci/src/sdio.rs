@@ -89,6 +89,39 @@ pub struct Config {
     pub cfg: bool,
 }
 
+/// What ended a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// No answer, by the controller's clock or by the platform's.
+    Timeout,
+    /// An answer with a wrong CRC.
+    Crc,
+    /// The controller saw the card leave.
+    Removed,
+    /// Other error bits of the interrupt status.
+    Host(u32),
+    /// Error bits of the card status.
+    Card(u32),
+    /// A reset of the lines did not end.
+    ResetStuck,
+    ClockStuck,
+}
+
+impl From<Fault> for Cause {
+    fn from(fault: Fault) -> Cause {
+        match fault {
+            Fault::Timeout => Cause::Timeout,
+            Fault::Host(bits) if bits & ERR_CMD_TIMEOUT != 0 => Cause::Timeout,
+            Fault::Host(bits) if bits & ERR_CMD_CRC != 0 => Cause::Crc,
+            Fault::Host(bits) => Cause::Host(bits),
+            Fault::Removed => Cause::Removed,
+            Fault::Card(bits) => Cause::Card(bits),
+            Fault::ResetStuck => Cause::ResetStuck,
+            Fault::ClockStuck => Cause::ClockStuck,
+        }
+    }
+}
+
 /// Why the card was not recognised.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -97,6 +130,10 @@ pub enum Failure {
     /// A software reset did not end. Nothing is retried.
     ResetStuck,
     ClockStuck,
+    /// The lines still carry 1.8 V after a reset of the whole controller: Host Control 2.
+    Signal18(u32),
+    /// The bus does not show power at 3.3 V: Host Control 1 and the power.
+    Power(u32),
     /// The words of the block of the board did not keep what was written: these they read.
     Cfg {
         present: u32,
@@ -104,14 +141,16 @@ pub enum Failure {
     },
     /// A line of the bus is low with the power on: the present state word.
     Lines(u32),
-    /// CMD5 has no answer.
-    NoAnswer,
+    /// CMD5 has no answer, twice: what ended the second.
+    NoAnswer(Cause),
     /// The card takes no voltage of this host: its OCR.
     Voltage(u32),
     /// The card did not become ready in its time.
     NotReady,
     /// A command failed.
-    Command(u8),
+    Command(u8, Cause),
+    /// The answer of a command says no: the command and the word.
+    Answer(u8, u32),
     /// The flags of an R5 of CMD52.
     Flags(u32),
     /// Function 1 did not become ready in its time.
@@ -133,7 +172,7 @@ pub enum Word {
     /// Other bytes, in the order they were read: an open question.
     Other([u8; 4]),
     /// A command of the reading failed.
-    Failed,
+    Failed(Failure),
 }
 
 /// What `identify` found.
@@ -144,6 +183,20 @@ pub struct Found {
     /// The I/O functions of the card (bits 30:28 of the OCR).
     pub functions: u8,
     pub word: Word,
+}
+
+/// Whether the argument of CMD52 reads, or writes one of the registers the recognition writes:
+/// the enable of function 1 with its bit alone, and the window of the backplane.
+fn may_write(arg: u32) -> bool {
+    if arg >> 31 == 0 {
+        return true;
+    }
+    let (function, address) = ((arg >> 28) & 7, (arg >> 9) & 0x1_FFFF);
+    match function {
+        0 => address == CCCR_ENABLE && arg as u8 == FUNCTION_1,
+        1 => (WINDOW_LOW..WINDOW_LOW + 3).contains(&address),
+        _ => false,
+    }
 }
 
 /// What an SDIO card says about the engine's commands. No command is an application command and
@@ -169,13 +222,22 @@ impl<P: Platform> Protocol<P> for Rules {
     }
 
     fn allows(&self, cmd: &Cmd) -> bool {
-        SDIO_COMMANDS.contains(&cmd.index) && cmd.data.is_none()
+        SDIO_COMMANDS.contains(&cmd.index)
+            && cmd.data.is_none()
+            && (cmd.index != 52 || cfg!(feature = "break-sdio-write-open") || may_write(cmd.arg))
     }
 
     fn issued(&mut self, _p: &P, _cmd: &Cmd) {}
 
     #[cfg(feature = "diagnose")]
     fn fault(&mut self, _p: &P, _after_ns: u64, _index: u8, _fault: Fault) {}
+}
+
+fn failed(index: u8, fault: Fault) -> Failure {
+    match fault {
+        Fault::ResetStuck => Failure::ResetStuck,
+        fault => Failure::Command(index, fault.into()),
+    }
 }
 
 pub struct Sdio<P: Bus> {
@@ -258,8 +320,12 @@ impl<P: Bus> Sdio<P> {
         self.step("reset all");
         self.engine.reset_all();
         self.wait().map_err(|_| Failure::ResetStuck)?;
+        let host2 = self.engine.p.read32(HOST2);
+        if host2 & H2_SIGNAL_18 != 0 {
+            return Err(Failure::Signal18(host2));
+        }
         self.step("status enables and host defaults");
-        self.engine.enable_status();
+        self.engine.enable_status(false);
         self.engine.host_defaults();
         if self.config.cfg {
             self.step("cfg");
@@ -268,6 +334,10 @@ impl<P: Bus> Sdio<P> {
         self.step("power 3.3 V");
         if !cfg!(feature = "break-reset-no-restore") {
             self.engine.power_33();
+        }
+        let host = self.engine.p.read32(HOST);
+        if host & (HC_POWER | HC_VOLTS_33) != HC_POWER | HC_VOLTS_33 {
+            return Err(Failure::Power(host));
         }
         self.step("400 kHz");
         self.engine.set_clock(SLOW_HZ);
@@ -291,7 +361,10 @@ impl<P: Bus> Sdio<P> {
         p.cfg_write32(CFG_PRESENT, present);
         p.cfg_write32(CFG_MODE, mode);
         let read = (p.cfg_read32(CFG_PRESENT), p.cfg_read32(CFG_MODE));
-        if read != (present, mode) {
+        // The other bits of the words are the board's own and may move.
+        if read.0 & (CFG_PRESENT_SET | CFG_PRESENT_CLEAR) != CFG_PRESENT_SET
+            || read.1 & CFG_MODE_SD == 0
+        {
             return Err(Failure::Cfg {
                 present: read.0,
                 mode: read.1,
@@ -314,7 +387,7 @@ impl<P: Bus> Sdio<P> {
             Err(Fault::ResetStuck) => return Err(Failure::ResetStuck),
             Err(_) => self.send_op_cond(0).map_err(|fault| match fault {
                 Fault::ResetStuck => Failure::ResetStuck,
-                _ => Failure::NoAnswer,
+                fault => Failure::NoAnswer(fault.into()),
             })?,
         };
         let window = first & WINDOW_33;
@@ -324,7 +397,9 @@ impl<P: Bus> Sdio<P> {
         self.step("CMD5 until ready");
         let deadline = self.engine.p.now_ns() + READY_NS;
         let ocr = loop {
-            let ocr = self.send_op_cond(window).map_err(|_| Failure::Command(5))?;
+            let ocr = self
+                .send_op_cond(window)
+                .map_err(|fault| failed(5, fault))?;
             if ocr & OCR_READY != 0 {
                 break ocr;
             }
@@ -336,14 +411,14 @@ impl<P: Bus> Sdio<P> {
         self.step("CMD3");
         let response = self
             .command(Cmd::new(3, 0, Response::R6))
-            .map_err(|_| Failure::Command(3))?;
+            .map_err(|fault| failed(3, fault))?;
         if response[0] & R6_ERRORS != 0 || response[0] >> 16 == 0 {
-            return Err(Failure::Command(3));
+            return Err(Failure::Answer(3, response[0]));
         }
         let rca = response[0] >> 16;
         self.step("CMD7");
         self.command(Cmd::new(7, rca << 16, Response::R1b))
-            .map_err(|_| Failure::Command(7))?;
+            .map_err(|fault| failed(7, fault))?;
         Ok(ocr)
     }
 
@@ -354,7 +429,7 @@ impl<P: Bus> Sdio<P> {
             write | (function << 28) | ((address & 0x1_FFFF) << 9) | u32::from(value.unwrap_or(0));
         let response = self
             .command(Cmd::new(52, arg, Response::R5))
-            .map_err(|_| Failure::Command(52))?;
+            .map_err(|fault| failed(52, fault))?;
         let flags = response[0] & R5_ERRORS;
         if flags != 0 {
             return Err(Failure::Flags(flags));
@@ -401,8 +476,8 @@ impl<P: Bus> Sdio<P> {
     }
 
     fn enable_function_1(&mut self) -> Result<(), Failure> {
-        let enabled = self.register(0, CCCR_ENABLE, None)?;
-        self.register(0, CCCR_ENABLE, Some(enabled | FUNCTION_1))?;
+        // Function 1's bit alone: the card was just reset and has no other function on.
+        self.register(0, CCCR_ENABLE, Some(FUNCTION_1))?;
         let deadline = self.engine.p.now_ns() + READY_NS;
         while self.register(0, CCCR_READY, None)? & FUNCTION_1 == 0 {
             if self.engine.expired(deadline) {
@@ -445,7 +520,7 @@ impl<P: Bus> Sdio<P> {
         let word = match self.chip_word() {
             Ok(bytes) if u32::from_le_bytes(bytes) == CHIP_WORD => Word::Expected,
             Ok(bytes) => Word::Other(bytes),
-            Err(_) => Word::Failed,
+            Err(failure) => Word::Failed(failure),
         };
         self.engine
             .p

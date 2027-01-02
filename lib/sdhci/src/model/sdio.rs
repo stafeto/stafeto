@@ -35,6 +35,15 @@ pub struct SdioFaults {
     pub error_flag: bool,
     /// The words of the board block do not keep what is written.
     pub cfg_stuck: bool,
+    /// The write of "present" makes the controller see the card leave its slot, as a change
+    /// of the detection does.
+    pub cfg_removes: bool,
+    /// A bit of the block of the board that nobody names moves by itself.
+    pub cfg_live_bit: bool,
+    /// The bus power does not come on.
+    pub power_stuck: bool,
+    /// A reset of the whole controller leaves the 1.8 V bit.
+    pub signal_18_stays: bool,
     /// The information structure as the card shows it.
     pub cis: Vec<u8>,
     /// The chip word behind the window.
@@ -49,6 +58,10 @@ impl Default for SdioFaults {
             function_stuck: false,
             error_flag: false,
             cfg_stuck: false,
+            cfg_removes: false,
+            cfg_live_bit: false,
+            power_stuck: false,
+            signal_18_stays: false,
             cis: CIS.to_vec(),
             chip: CHIP,
         }
@@ -119,7 +132,7 @@ impl State {
             && frequency != 0
             && frequency <= 400_000
             && now >= self.clock_on_at + 100 * 1_000_000_000 / frequency;
-        let response = if heard {
+        let response = if heard && !take(&mut self.faults.no_answer, index) {
             card.answer(index, argument, now)
         } else {
             None
@@ -129,6 +142,10 @@ impl State {
             self.command = Some((done, ERR_CMD_TIMEOUT));
             return;
         };
+        if take(&mut self.faults.response_crc, index) {
+            self.command = Some((done, ERR_CMD_CRC));
+            return;
+        }
         self.response[0] = response;
         self.command = Some((done, INT_COMMAND));
         if command & 3 == CMD_RESP_48_BUSY {
@@ -189,6 +206,7 @@ impl Sdio {
                 if value & 2 != 0 && self.enabled & 2 == 0 {
                     self.enabled_at = now;
                 }
+                assert_eq!(value, 2, "a write of the function enable");
                 self.enabled = value;
                 value
             }
@@ -234,9 +252,10 @@ impl Bus for &Model {
         let mut s = self.state.borrow_mut();
         s.now += ACCESS_NS;
         let card = s.sdio.as_ref().expect("a board with an SDIO card");
+        let live = u32::from(card.faults.cfg_live_bit && card.cfg[1] != 0) << 8;
         match offset {
-            CFG_PRESENT => card.cfg[0],
-            CFG_MODE => card.cfg[1],
+            CFG_PRESENT => card.cfg[0] ^ live,
+            CFG_MODE => card.cfg[1] ^ live,
             _ => panic!("a read of the word {offset:#x} of the block of the board"),
         }
     }
@@ -255,8 +274,12 @@ impl Bus for &Model {
             0,
             "a bit of the block of the board changed that is not named"
         );
+        let removes = offset == CFG_PRESENT && card.faults.cfg_removes;
         if !card.faults.cfg_stuck {
             card.cfg[word] = value;
+        }
+        if removes {
+            s.status |= s.status_enable & INT_REMOVAL;
         }
     }
 }

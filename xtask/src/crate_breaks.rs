@@ -792,7 +792,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     (
         "sdhci/break-reset-no-restore",
         "sdio::tests::the_bus_is_powered_again_after_a_reset_of_the_controller",
-        "NoAnswer",
+        "Power(",
+    ),
+    (
+        "sdhci/break-sdio-write-open",
+        "sdio::tests::the_gate_lets_no_other_write_of_the_chip_through",
+        "the register 0x7 of function 0",
     ),
     (
         "sdhci/break-read-only-open",
