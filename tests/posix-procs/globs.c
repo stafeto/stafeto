@@ -6,6 +6,7 @@
  * feature glob-probe: its code and that of glob() stay out of the image of the
  * large probe, whose processes run near their quotas. */
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -108,6 +109,27 @@ static void *expect_deep_wildcards(void *unused) {
     return unused;
 }
 
+/* GLOB_NOSORT leaves the order of the walk: the matches below one directory stand together,
+ * and directories and names come in the order of readdir. */
+static void expect_unsorted(void) {
+    char want[256] = "";
+    size_t at = 0;
+    DIR *top = opendir("/tmp/g/two");
+    expect("opendir for an unsorted glob", top != NULL ? 0 : errno, 0);
+    for (struct dirent *d; top != NULL && (d = readdir(top)) != NULL;) {
+        if (d->d_name[0] == '.') continue;
+        char path[300];
+        snprintf(path, sizeof path, "/tmp/g/two/%s", d->d_name);
+        DIR *below = opendir(path);
+        for (struct dirent *e; below != NULL && (e = readdir(below)) != NULL;)
+            if (e->d_name[0] != '.' && at < sizeof want)
+                at += (size_t)snprintf(want + at, sizeof want - at, "%s/%s ", path, e->d_name);
+        if (below != NULL) closedir(below);
+    }
+    if (top != NULL) closedir(top);
+    expect_glob("/tmp/g/two/*/*", GLOB_NOSORT, 0, want);
+}
+
 /* GLOB_DOOFFS and GLOB_APPEND: gl_offs null places, then the paths of both
  * calls; a call that ends early keeps what was found before it. */
 static void expect_appended(void) {
@@ -143,9 +165,11 @@ static const char *const glob_dirs[] = {"/tmp/g", "/tmp/g/search", "/tmp/g/searc
                                         "/tmp/g/shapes", "/tmp/g/shapes/sub", "/tmp/g/part",
                                         "/tmp/g/part/a", "/tmp/g/part/b", "/tmp/g/mid",
                                         "/tmp/g/mid/.h", "/tmp/g/mid/v",
-                                        "/tmp/g/one", "/tmp/g/one/a"};
+                                        "/tmp/g/one", "/tmp/g/one/a",
+                                        "/tmp/g/two", "/tmp/g/two/p", "/tmp/g/two/q"};
 static const mode_t glob_modes[] = {0755, 0711, 0755, 0755, 0700, 0744, 0755,
-                                   0755,     0755,  0755, 0755, 0700, 0755, 0755, 0755, 0755, 0755};
+                                   0755,     0755,  0755, 0755, 0700, 0755, 0755, 0755, 0755, 0755,
+                                   0755, 0755, 0755};
 static const char *const glob_files[] = {"/tmp/g/search/plain",       "/tmp/g/search/open/a.txt",
                                          "/tmp/g/search/open/b.txt", "/tmp/g/search/open/x\\y",
                                          "/tmp/g/closed/f",          "/tmp/g/listed/f",
@@ -153,7 +177,9 @@ static const char *const glob_files[] = {"/tmp/g/search/plain",       "/tmp/g/se
                                          "/tmp/g/shapes/.hidden",    "/tmp/g/shapes/sub/in",
                                          "/tmp/g/part/a/x",          "/tmp/g/part/b/x",
                                          "/tmp/g/mid/.h/x",          "/tmp/g/mid/v/x",
-                                         "/tmp/g/mid/v/n\xff"};
+                                         "/tmp/g/mid/v/n\xff",        "/tmp/g/two/p/1",
+                                         "/tmp/g/two/p/2",           "/tmp/g/two/q/1",
+                                         "/tmp/g/two/q/2"};
 static const char *const glob_links[][2] = {{"/tmp/g/nowhere", "/tmp/g/search/dangling"},
                                             {"/tmp/g/search/loop", "/tmp/g/search/loop"},
                                             {"/tmp/g/nowhere", "/tmp/g/links/dangling"},
@@ -310,11 +336,12 @@ int main(void) {
     /* What was found before a directory that cannot be read is kept. */
     expect_glob("/tmp/g/part/*/?", GLOB_ERR, GLOB_ABORTED, "/tmp/g/part/a/x ");
     expect_appended();
+    expect_unsorted();
 
     expect("chdir for glob", chdir("/tmp/g/search/open"), 0);
     expect_glob("../../*", 0, 0,
                 "../../closed ../../links ../../listed ../../mid ../../one ../../part ../../search "
-                "../../shapes ");
+                "../../shapes ../../two ");
 
     expect("chdir for glob", chdir("/tmp/g/search"), 0);
     expect_glob("open/?.txt", 0, 0, "open/a.txt open/b.txt ");
