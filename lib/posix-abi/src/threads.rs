@@ -83,6 +83,19 @@ pub unsafe fn after_fork(own: Handle<Thread>) -> Result<(), i32> {
     let block = own_block();
     let base = sys::thread_info(&own).map_err(|_| EIO)?.base;
     crate::ceiling_after_fork(base);
+    // A parent in a policy of real time that gave up root: the child has no
+    // such policy, and its words say so.
+    if crate::ceiling().is_ok_and(|ceiling| ceiling <= levels::ORDINARY)
+        && crate::sched::real_time(block.sched.load(Ordering::Relaxed))
+    {
+        block.sched.store(
+            crate::sched::pack(crate::sched::SCHED_OTHER, 0),
+            Ordering::Relaxed,
+        );
+        block
+            .policy
+            .store(Policy::RoundRobin as u64, Ordering::Relaxed);
+    }
     // The loader's thread runs round robin: the parent's thread's policy
     // comes back (FIFO for one that asked for it).
     let policy = rt::abi::Policy::from_raw(block.policy.load(Ordering::Relaxed));
