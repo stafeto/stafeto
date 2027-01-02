@@ -362,6 +362,7 @@ why = "the portion loop of a long call: it polls for a pending interrupt between
 [[loop]]
 function = "kernel::qsbr::laggard"
 key = "1002ee4611d3a33216864fbf0962b0aa"
+review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 kernel/src/qsbr.rs:384 | add:0x1;add:0x40;cmp:0x1f;init:mov:-0x1"
 basis = "MAX_CPUS"
 bound = 32
 why = "the line of a wait that ran out names the first CPU that is late, once, before the panic: at most kcore::bootinfo::MAX_CPUS = 32"
