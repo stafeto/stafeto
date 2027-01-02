@@ -1657,9 +1657,6 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     return fail(proto_fs::ALREADY_EXISTS);
                 }
                 let parts = split(path)?;
-                if class == Class::Create && parts.trailing {
-                    return fail(proto_fs::IS_DIRECTORY);
-                }
                 let leaf = &path[parts.leaf_at..parts.len];
                 if reserved(leaf) {
                     return fail(proto_fs::INVALID_ARGUMENT);
@@ -1682,6 +1679,26 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     return fail(proto_fs::NO_ENTRY);
                 };
                 let attr = p.attr;
+                // A name that ends in a slash is a directory's: no file is made or opened for
+                // writing under it, and the answer says what is there (stafeto#1964). A link of
+                // the lower set goes on to the file service, which follows it.
+                if class == Class::Create && job.a.parts.trailing {
+                    let status = match &leaf {
+                        Leaf::Missing { .. } => Some(proto_fs::NO_ENTRY),
+                        Leaf::Upper {
+                            kind: Kind::Dir, ..
+                        } => Some(proto_fs::IS_DIRECTORY),
+                        Leaf::Upper { .. } => Some(proto_fs::NOT_DIRECTORY),
+                        Leaf::Lower(ls) => match ls.kind {
+                            1 => Some(proto_fs::IS_DIRECTORY),
+                            5 => None,
+                            _ => Some(proto_fs::NOT_DIRECTORY),
+                        },
+                    };
+                    if let Some(status) = status {
+                        return fail(status);
+                    }
+                }
                 let (hidden, lower_dir) = match leaf {
                     Leaf::Missing { hidden, lower_dir } => (hidden, lower_dir),
                     Leaf::Upper { kind, .. } => {

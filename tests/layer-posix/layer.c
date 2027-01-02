@@ -1131,6 +1131,21 @@ static int lower_links(void) {
 
 /* ---- the write phase: the changes of names on the layer (the role "write") ---- */
 
+#define SLASH_PROBE "layer-posix"
+#include "../posix-data/slash.h"
+
+/* The layer of the user, a lower file of the root and the two services it passes on to. */
+static int refused_slashes_change_nothing(void) {
+    int failed = slash_refusals("/etc/w-slash") != 0;
+    slash_failures = 0;
+    slash_of_a_file("/etc/layer-lower", "lower of etc\n");
+    failed |= slash_failures != 0;
+    failed |= slash_refusals("/data/w-slash") != 0;
+    failed |= slash_refusals("/tmp/w-slash") != 0;
+    LP_CHECK(!failed);
+    return 0;
+}
+
 #define WRITE_BYTES "written through the layer\n"
 
 static int put_file(const char *path, const char *bytes, mode_t mode) {
@@ -1914,6 +1929,7 @@ void stafeto_probe_answered_hook(void (*hook)(void));
 void stafeto_probe_closing_hook(void (*hook)(void));
 void stafeto_probe_marking_hook(void (*hook)(void));
 void stafeto_probe_interrupt_data(void);
+uint64_t stafeto_probe_close_records(void);
 /* A `close` that stands between its number and its CLOSE, so that the exec finds the openers
  * there (#1953). */
 static void slow_close(void) {
@@ -2498,13 +2514,27 @@ static int seteuid_during_opens(void) {
     return 0;
 }
 
+/* A program that has closed nothing by a jump or a lost thread has no record of a CLOSE, with
+ * an owner or without one (#1953). */
+static int no_close_record_at_start(void) {
+    uint64_t records = stafeto_probe_close_records();
+    if (records != 0) {
+        printf("layer-posix: %llu records with no owner, %llu places taken\n",
+               (unsigned long long)(records >> 32), (unsigned long long)(records & 0xffffffffULL));
+        return 1;
+    }
+    return 0;
+}
+
 static int write_first(void) {
     if (lp_session() != 0) {
         printf("layer-posix: the program started with a session\n");
         failures++;
     }
+    run_check("a program starts with no record of a CLOSE", no_close_record_at_start);
     run_check("a file is created and written", created_file);
     run_check("a file of the layer is rewritten", rewritten_file);
+    run_check("a refused slash changes nothing", refused_slashes_change_nothing);
     run_check("directories are made and removed", directories);
     run_check("names are deleted from the layer and from the lower set", deletions);
     run_check("directories are removed and made again opaque", removed_directories);

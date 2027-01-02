@@ -2418,6 +2418,14 @@ impl<const N: usize> LongOps<N> {
             }
             addr_of_mut!((*at).free_len).write(N);
         }
+        // Every field is written above, but `generations`, which start at 0 as the memory
+        // does: a new one stops the build here.
+        let _ = |Self {
+                     ops: _,
+                     generations: _,
+                     free: _,
+                     free_len: _,
+                 }: Self| {};
     }
 
     pub const fn new() -> Self {
