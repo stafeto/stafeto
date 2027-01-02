@@ -1217,6 +1217,97 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::repeats_name_the_earlier_line",
         "peer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= 10.8.0.2",
     ),
+    // v3d
+    (
+        "v3d/break-no-empty-table",
+        "model_tests::an_empty_table_stands_between_two_programs",
+        "no empty table stood between two tables",
+    ),
+    (
+        "v3d/break-no-tlb-clear",
+        "model_tests::nothing_of_the_last_table_translates_an_address",
+        "a write went through an entry of the last table",
+    ),
+    (
+        "v3d/break-no-table-cache-flush",
+        "model_tests::nothing_of_the_last_table_translates_an_address",
+        "a write went through an entry of the last table",
+    ),
+    (
+        "v3d/break-no-flush",
+        "model_tests::a_finished_job_has_its_writes_in_its_own_memory",
+        "a job was reported done with its writes still inside the GPU",
+    ),
+    (
+        "v3d/break-no-write-back-wait",
+        "model_tests::the_table_changes_only_after_the_write_back_ended",
+        "the table changed before the write-back ended",
+    ),
+    (
+        "v3d/break-stale-lines",
+        "model_tests::a_program_reads_no_cached_data_of_another",
+        "a program read the cached data of another",
+    ),
+    (
+        "v3d/break-no-slice-invalidate",
+        "model_tests::a_program_reads_no_cached_data_of_another",
+        "a program read the cached data of another",
+    ),
+    (
+        "v3d/break-no-barrier",
+        "model_tests::a_pool_added_to_the_standing_table_is_seen_by_the_next_job",
+        "the write to the new pool was lost",
+    ),
+    (
+        "v3d/break-idle-by-interrupt",
+        "model_tests::a_list_that_runs_past_its_end_ends_in_a_reset_and_writes_nothing_of_the_next_program",
+        "the list of A wrote under the table of B",
+    ),
+    (
+        "v3d/break-faults-kept",
+        "model_tests::a_fault_of_a_program_is_never_charged_to_the_next",
+        "B was reset for the access of A",
+    ),
+    (
+        "v3d/break-oom-unblamed",
+        "model_tests::a_binner_with_no_chunk_left_costs_one_frame_and_counts_against_its_user",
+        "one program used up the resets of all",
+    ),
+    (
+        "v3d/break-no-user-hold",
+        "model_tests::the_jobs_of_a_held_user_wait_and_none_is_told_as_over",
+        "the jobs of the held user started",
+    ),
+    (
+        "v3d/break-held-reports-done",
+        "model_tests::the_jobs_of_a_held_user_wait_and_none_is_told_as_over",
+        "a held job was told as over",
+    ),
+    (
+        "v3d/break-pool-drop-early",
+        "model_tests::a_dropped_pool_is_out_of_reach_before_its_pin_goes",
+        "a job of the session runs",
+    ),
+    (
+        "v3d/break-no-sms-reset",
+        "model_tests::a_write_that_comes_after_the_change_of_program_is_gone_with_the_sms_reset",
+        "a late write of A landed in B",
+    ),
+    (
+        "v3d/break-release-unraised",
+        "model_tests::a_user_released_from_a_hold_takes_turns_with_the_others",
+        "the released user took every turn",
+    ),
+    (
+        "v3d/break-compositor-in-clock",
+        "model_tests::a_hold_that_ends_after_a_long_compositor_leaves_the_turns_shared",
+        "the released user got no turn",
+    ),
+    (
+        "v3d/break-rest-unraised",
+        "model_tests::a_new_session_takes_turns_with_a_long_running_one",
+        "the old program got no turn",
+    ),
 ];
 
 /// The rows of the crates `named`, or every row. A name with no row is an error.
