@@ -279,7 +279,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 28] = [
+pub(crate) const OWN_STEPS: [&[&str]; 30] = [
     // The upstream tests of BusyBox under the guest's shell, in a process of their own: the
     // suite's image and script are settled once in a process (stafeto#1830).
     &["busybox-tests"],
@@ -304,6 +304,8 @@ pub(crate) const OWN_STEPS: [&[&str]; 28] = [
     &["ctl-loop", "hang-break"],
     &["pi5-fb"],
     &["pi5-fb", "break"],
+    &["v3d-probe"],
+    &["v3d-probe", "breaks"],
     &["screen-probe"],
     &["screen-probe", "break"],
     &["screen-probe", "shell"],
@@ -2620,6 +2622,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
         (_, n)
             if n.starts_with("pi5-")
                 || n.starts_with("screen-probe")
+                || n.starts_with("v3d-probe")
                 || n.starts_with("gpio-probe")
                 || n.starts_with("ctl-loop")
                 || n == "busybox-tests"

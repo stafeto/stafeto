@@ -24,8 +24,11 @@
 use super::*;
 
 mod fb;
+mod v3d;
 pub use fb::qemu_double as fb_qemu;
 pub(crate) use fb::{rgb_of, with_framebuffer};
+pub(crate) use v3d::IMAGES as V3D_IMAGES;
+pub use v3d::run as v3d_qemu;
 
 /// The image of the board's shell.
 pub const IMAGE: &str = "boot-pi5.img";
@@ -878,6 +881,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--fb-probe" || a == "--fb-paint") {
         return fb::board(args);
+    }
+    if args.iter().any(|a| a == "--v3d-probe") {
+        return v3d::board(args);
     }
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;

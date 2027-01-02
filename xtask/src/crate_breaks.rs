@@ -1028,6 +1028,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "format_pins_tests::the_bytes_of_each_format_are_the_pinned_ones",
         "the table of the store moved",
     ),
+    // v3d-probe
+    (
+        "v3d-probe/break-read-when-off",
+        "tests::a_block_that_is_off_is_not_read",
+        "assertion `left == right` failed",
+    ),
     // vpn-userdata
     (
         "vpn-userdata/break-duplicate-key",
