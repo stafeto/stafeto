@@ -5353,9 +5353,6 @@ impl Processes {
     }
 }
 impl Processes {
-    /// Method::Budget: in 0.5.0 every operation is refused, so that no
-    /// program binds, unbinds or reports on a budget of its own
-    /// (`posix_process_service::budget`).
     /// A copy of the session of a child of `index`, for a row that keeps it past the child's end
     /// (sched-recipe signal, held-zombie).
     #[cfg(feature = "return-probe")]
@@ -5382,6 +5379,9 @@ impl Processes {
         Answer::Reply(out)
     }
 
+    /// Method::Budget: in 0.5.0 every operation is refused, so that no
+    /// program binds, unbinds or reports on a budget of its own
+    /// (`posix_process_service::budget`).
     fn budget(&mut self, r: &mut Request<'_>) -> Answer {
         use posix_process_service::budget::{Reply, answer};
         let mut body = r.body();

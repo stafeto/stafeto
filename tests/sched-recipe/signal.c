@@ -1416,9 +1416,23 @@ static int held_fork_row(const char *row, int signal, int later) {
  * number goes first, and its sa_mask holds the other back). */
 static volatile int usr2_exits;
 
+static volatile int block_twice, blocked_twice, release_kept;
+static volatile long long first_block_ms, second_block_ms;
+
 static void on_usr2(int signal, siginfo_t *info, void *context) {
     (void)signal;
     (void)info;
+    if (block_twice) {
+        long long start = now();
+        mask(SIG_BLOCK, held_signal);
+        long long middle = now();
+        mask(SIG_BLOCK, held_signal);
+        first_block_ms = (middle - start) / MS;
+        second_block_ms = (now() - middle) / MS;
+        blocked_twice = 1;
+        while (!release_kept) sleep_ms(1);
+        return;
+    }
     if (usr2_exits) pthread_exit(NULL);
     ucontext_t *interrupted = context;
     CHECK(sigaddset(&interrupted->uc_sigmask, held_signal) == 0);
@@ -1658,6 +1672,38 @@ static int held_zombie_row(void) {
     return !(ok && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/* As held-again, and the holder blocks the signal twice: the first call asks for about a
+ * second and keeps it, the second asks once. The kept occurrence is delivered when the holder
+ * lets the signal through again. */
+static int held_kept_row(void) {
+    static const int both[] = {1, 2};
+    block_twice = 1;
+    struct sigaction a = {.sa_sigaction = on_usr2, .sa_flags = SA_SIGINFO};
+    CHECK(sigemptyset(&a.sa_mask) == 0 && sigaddset(&a.sa_mask, SIGRTMIN) == 0);
+    CHECK(sigaction(SIGUSR2, &a, NULL) == 0);
+    block_all();
+    int taken = 0;
+    while (taken < 40 && recipe_raw_return(SIGRTMIN + 1, getpid(), SI_QUEUE, 0, 0) == 0) taken++;
+    if (taken != 33) {
+        printf("signal: held-kept: %d returns were taken\n", taken);
+        return 1;
+    }
+    hold_start(SIGRTMIN);
+    send_value(SIGUSR2, 0);
+    send_value(SIGRTMIN, 1);
+    send_value(SIGRTMIN, 2);
+    hold_end();
+    for (int i = 0; i < 400 && !blocked_twice; i++) sleep_ms(10);
+    int ok = blocked_twice && first_block_ms >= 900 && first_block_ms <= 3000 && second_block_ms < 300;
+    if (!ok)
+        printf("signal: held-kept: blocked %d, the calls took %lld and %lld ms\n", blocked_twice,
+               first_block_ms, second_block_ms);
+    /* The handler's return lets the signal through in the holder again. */
+    release_kept = 1;
+    sleep_ms(100);
+    return !(held_got("held-kept", 2, both) && ok);
+}
+
 /* SIG_IGN set while the signal is held: it goes, and the next one comes once. */
 static int held_ignored_row(void) {
     static const int next[] = {2};
@@ -1757,6 +1803,7 @@ static int run(const char *row) {
     if (strcmp(row, "held-two") == 0) return held_two_row();
     if (strcmp(row, "forged") == 0) return forged_row();
     if (strcmp(row, "held-again") == 0) return held_again_row();
+    if (strcmp(row, "held-kept") == 0) return held_kept_row();
     if (strcmp(row, "held-zombie") == 0) return held_zombie_row();
     if (strcmp(row, "held-exec-image") == 0) return held_exec_image();
     if (strcmp(row, "held-ignored") == 0) return held_ignored_row();
@@ -1811,7 +1858,7 @@ int signal_rows(int argc, char **argv) {
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
         "held-fork", "held-later", "held-later-usr1", "held-end", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
-        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie",
+        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie", "held-kept",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

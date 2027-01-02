@@ -54,6 +54,26 @@ pub(crate) const ZOMBIE_PROGRAMS: [ImageProgram; 10] =
 pub(crate) const HEIR_PROGRAMS: [ImageProgram; 10] =
     service(&["return-probe", "break-record-keeps-queue"]);
 
+pub(crate) const KEPT_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-kept-return-waits"]);
+
+/// Fails when an image other than those of the signal rows would hold the process service with
+/// `return-probe`, which hands a process its child's session.
+pub(crate) fn keep_return_probe_to_the_signal_rows(
+    name: &str,
+    programs: &[ImageProgram],
+) -> Result<(), String> {
+    let probe = programs.iter().any(|(_, package, _, features)| {
+        *package == "posix-process-service" && features.contains(&"return-probe")
+    });
+    if probe && !name.starts_with("boot-sched-signal") {
+        return Err(format!(
+            "the image {name} holds the process service with return-probe, which the signal rows alone may"
+        ));
+    }
+    Ok(())
+}
+
 /// A break with its image and the rows that must fail with it.
 struct Break {
     name: &'static str,
@@ -63,7 +83,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 13] = [
+const BREAKS: [Break; 14] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -166,6 +186,13 @@ const BREAKS: [Break; 13] = [
         caught: &["held-zombie"],
     },
     Break {
+        name: "break-kept-return-waits",
+        image: "boot-sched-signal-kept.img",
+        programs: &KEPT_PROGRAMS,
+        cpus: 1,
+        caught: &["held-kept"],
+    },
+    Break {
         name: "break-record-keeps-queue",
         image: "boot-sched-signal-heir.img",
         programs: &HEIR_PROGRAMS,
@@ -228,4 +255,19 @@ pub(crate) fn breaks() -> Result<(), String> {
         println!("sched-recipe signal: {} is caught", planted.name);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PROGRAMS, keep_return_probe_to_the_signal_rows};
+
+    #[test]
+    fn the_return_probe_stays_in_the_signal_rows() {
+        assert_eq!(
+            keep_return_probe_to_the_signal_rows("boot-sched-signal.img", &PROGRAMS),
+            Ok(())
+        );
+        let refused = keep_return_probe_to_the_signal_rows("boot-base.img", &PROGRAMS);
+        assert!(refused.unwrap_err().contains("return-probe"));
+    }
 }
