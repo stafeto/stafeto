@@ -3065,7 +3065,10 @@ static int lfs_dir_commit(lfs_t *lfs, lfs_mdir_t *dir,
 
 /// Top level directory operations ///
 #ifndef LFS_READONLY
-static int lfs_mkdir_(lfs_t *lfs, const char *path) {
+// stafeto: with attr not NULL the entry takes the user attribute type in the
+// commit that creates it (lfs_mkdir_attr).
+static int lfs_mkdir_(lfs_t *lfs, const char *path,
+        uint8_t type, const void *attr, lfs_size_t size) {
     // deorphan if we haven't yet, needed at most once after poweron
     int err = lfs_fs_forceconsistency(lfs);
     if (err) {
@@ -3084,6 +3087,11 @@ static int lfs_mkdir_(lfs_t *lfs, const char *path) {
     lfs_size_t nlen = lfs_path_namelen(path);
     if (nlen > lfs->name_max) {
         return LFS_ERR_NAMETOOLONG;
+    }
+
+    // stafeto: refused before anything is allocated, as lfs_setattr_ refuses
+    if (attr && size > lfs->attr_max) {
+        return LFS_ERR_NOSPC;
     }
 
     // build up new directory
@@ -3150,6 +3158,11 @@ static int lfs_mkdir_(lfs_t *lfs, const char *path) {
             {LFS_MKTAG(LFS_TYPE_CREATE, id, 0), NULL},
             {LFS_MKTAG(LFS_TYPE_DIR, id, nlen), path},
             {LFS_MKTAG(LFS_TYPE_DIRSTRUCT, id, 8), dir.pair},
+            // stafeto: before the softtail, since a search from the end of
+            // the commit stops at the CREATE and would not find a tag that
+            // stood before it
+            {LFS_MKTAG_IF(attr != NULL,
+                LFS_TYPE_USERATTR + type, id, size), attr},
             {LFS_MKTAG_IF(!cwd.m.split,
                 LFS_TYPE_SOFTTAIL, 0x3ff, 8), dir.pair}));
     lfs_pair_fromle32(dir.pair);
@@ -7884,9 +7897,26 @@ int lfs_mkdir(lfs_t *lfs, const char *path) {
     }
     LFS_TRACE("lfs_mkdir(%p, \"%s\")", (void*)lfs, path);
 
-    err = lfs_mkdir_(lfs, path);
+    err = lfs_mkdir_(lfs, path, 0, NULL, 0);
 
     LFS_TRACE("lfs_mkdir -> %d", err);
+    LFS_UNLOCK(lfs->cfg);
+    return err;
+}
+
+// stafeto: lfs_mkdir and lfs_setattr of the new directory in one commit
+int lfs_mkdir_attr(lfs_t *lfs, const char *path,
+        uint8_t type, const void *buffer, lfs_size_t size) {
+    int err = LFS_LOCK(lfs->cfg);
+    if (err) {
+        return err;
+    }
+    LFS_TRACE("lfs_mkdir_attr(%p, \"%s\", %"PRIu8", %p, %"PRIu32")",
+            (void*)lfs, path, type, buffer, size);
+
+    err = lfs_mkdir_(lfs, path, type, buffer, size);
+
+    LFS_TRACE("lfs_mkdir_attr -> %d", err);
     LFS_UNLOCK(lfs->cfg);
     return err;
 }

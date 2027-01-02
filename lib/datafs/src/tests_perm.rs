@@ -3109,21 +3109,57 @@ fn what_the_move_out_costs_at_the_mount() {
     }
 }
 
+/// A mkdir refused with NO_SPACE by the commit of the name, which has to split a full parent, then
+/// one that succeeds: no name stays and the counts are right (stafeto#1894).
 #[test]
-fn a_mkdir_whose_record_could_not_be_written_leaves_the_directory_count_as_it_was() {
+fn a_mkdir_refused_by_its_last_commit_leaves_no_name_and_the_counts_right() {
     let mut rig = capped(1_000_000, 1_000_000);
-    rig.mkdir(ROOT, b"/a", 0o755).unwrap();
-    let before = rig.server.dirs_known().unwrap();
-    rig.server.fail_record = true;
-    assert!(rig.mkdir(ROOT, b"/b", 0o755).is_err());
-    rig.server.fail_record = false;
-    assert!(rig.stat(ROOT, b"/b").is_err(), "the name went again");
+    rig.mkdir(ROOT, b"/p", 0o755).unwrap();
+    let spare = rig
+        .open(ROOT, b"/spare", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    for _ in 0..9 {
+        rig.write(ROOT, spare, &[7; 900]).unwrap();
+    }
+    rig.close(ROOT, spare);
+    let big = rig
+        .open(ROOT, b"/big", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    while rig.write(ROOT, big, &[1; 900]).is_ok() {}
+    rig.close(ROOT, big);
+    let long = |i: usize| std::format!("/p/{i:03}-{}", "x".repeat(200));
+    let mut files = 0;
+    while let Ok(h) = rig.open(ROOT, long(files).as_bytes(), p::WRITE | p::CREATE, 0o644) {
+        rig.close(ROOT, h);
+        files += 1;
+        assert!(files < 100, "the parent took every file");
+    }
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/spare", w));
+    let dirs = rig.server.dirs_known();
+    let pairs = rig.fs.metadata_pairs().unwrap();
+    let name = long(999);
     assert_eq!(
-        rig.server.dirs_known(),
-        Some(before),
-        "the rollback left a directory in the count"
+        rig.mkdir(ROOT, name.as_bytes(), 0o755),
+        Err(p::code(p::NO_SPACE))
     );
-    assert_eq!(rig.fs.metadata_pairs().unwrap().1, before);
+    assert!(rig.stat(ROOT, name.as_bytes()).is_err(), "no name stays");
+    assert_eq!(rig.server.dirs_known(), dirs);
+    assert_eq!(rig.fs.metadata_pairs().unwrap(), pairs);
+    // The two blocks of a directory were free: one in a parent with room is made and goes.
+    rig.mkdir(ROOT, b"/q", 0o755).unwrap();
+    rig.ok(ROOT, |w| p::path_call(p::Method::Rmdir, b"/q", w));
+    for i in 0..files.min(3) {
+        rig.ok(ROOT, |w| {
+            p::path_call(p::Method::Unlink, long(i).as_bytes(), w)
+        });
+    }
+    rig.mkdir(ROOT, name.as_bytes(), 0o755).unwrap();
+    assert_eq!(
+        rig.stat(ROOT, name.as_bytes()).unwrap().mode & 0o7777,
+        0o755
+    );
+    assert_eq!(rig.server.dirs_known(), dirs.map(|d| d + 1));
+    assert_eq!(rig.fs.metadata_pairs().unwrap().1, pairs.1 + 1);
 }
 
 #[test]
@@ -3609,5 +3645,65 @@ fn every_user_id_pays_for_its_own_opens() {
     assert_eq!(
         rig.open(103, b"/f", p::READ, 0),
         Err(p::code(p::TABLE_FULL))
+    );
+}
+
+/// The same with a parent of several pairs and a name that sorts before its files, so that the new
+/// pair is on the list when the commit of the name is refused: it stays there (stafeto#1958).
+#[test]
+fn a_mkdir_refused_in_a_parent_of_several_pairs_leaves_no_name() {
+    let mut rig = capped(1_000_000, 1_000_000);
+    rig.mkdir(ROOT, b"/p", 0o755).unwrap();
+    let one = rig.fs.metadata_pairs().unwrap().0;
+    let named = |first: char, i: usize| std::format!("/p/{first}{i:03}-{}", "x".repeat(200));
+    let touch = |rig: &mut Rig, name: &str| -> bool {
+        match rig.open(ROOT, name.as_bytes(), p::WRITE | p::CREATE, 0o644) {
+            Ok(h) => {
+                rig.close(ROOT, h);
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    let mut kept = 0;
+    while rig.fs.metadata_pairs().unwrap().0 == one {
+        assert!(touch(&mut rig, &named('m', kept)));
+        kept += 1;
+    }
+    let spare = rig
+        .open(ROOT, b"/spare", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    for _ in 0..9 {
+        rig.write(ROOT, spare, &[7; 900]).unwrap();
+    }
+    rig.close(ROOT, spare);
+    let big = rig
+        .open(ROOT, b"/big", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    while rig.write(ROOT, big, &[1; 900]).is_ok() {}
+    rig.close(ROOT, big);
+    let mut files = 0;
+    while touch(&mut rig, &named('a', files)) {
+        files += 1;
+        assert!(files < 100, "the first pair took every file");
+    }
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/spare", w));
+    let dirs = rig.server.dirs_known();
+    let pairs = rig.fs.metadata_pairs().unwrap();
+    let name = named('0', 999);
+    assert_eq!(
+        rig.mkdir(ROOT, name.as_bytes(), 0o755),
+        Err(p::code(p::NO_SPACE))
+    );
+    assert!(rig.stat(ROOT, name.as_bytes()).is_err(), "no name stays");
+    assert_eq!(rig.server.dirs_known(), dirs);
+    let after = rig.fs.metadata_pairs().unwrap();
+    assert_eq!(after, (pairs.0 + 1, pairs.1 + 1), "the pair stays");
+    // The volume takes a change after it, and a mkdir that succeeds has the name and its record.
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/big", w));
+    rig.mkdir(ROOT, name.as_bytes(), 0o755).unwrap();
+    assert_eq!(
+        rig.stat(ROOT, name.as_bytes()).unwrap().mode & 0o7777,
+        0o755
     );
 }

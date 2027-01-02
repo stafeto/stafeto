@@ -283,6 +283,8 @@ break-datafs-walk-cut-kept = []
 # A job looks for the entry of the parent again, and so through the grandparent.
 break-datafs-parent-looked = []
 break-datafs-chain-stale-mode = []
+# MKDIR writes the record of a new directory in a commit of its own (stafeto#1894).
+break-datafs-mkdir-two-commits = []
 # `break-datafs-hint-any-chain`: a lookup with the table of one walk begins at the deepest directory
 # of any chain.
 break-datafs-hint-any-chain = []

@@ -2,7 +2,7 @@
 
 The sources of littlefs, a small fail-safe file system for microcontrollers, as they stand in the
 release tarball, with the changes that `STAFETO-CHANGES.md` states (three functions that read the
-user attribute of an entry with the entry or along a path, and a fourth that counts the metadata pairs, a table for the repair of orphans after a power loss, wayposts for the blocks of a file read in order, a write that is not read back (`trust_prog`), a flush of the tail of a rewrite in steps, a mark on the reads of file data (`data_read`), the open of a directory by its metadata pair (`lfs_dir_open_pair`), and a map of predecessors of the list of metadata pairs for the removal and the move of a directory (`pred_buffer`), in `lfs.c` and `lfs.h`; the patch is `stafeto-changes.patch`).
+user attribute of an entry with the entry or along a path, and a fourth that counts the metadata pairs, a table for the repair of orphans after a power loss, wayposts for the blocks of a file read in order, a write that is not read back (`trust_prog`), a flush of the tail of a rewrite in steps, a mark on the reads of file data (`data_read`), the open of a directory by its metadata pair (`lfs_dir_open_pair`), and a map of predecessors of the list of metadata pairs for the removal and the move of a directory (`pred_buffer`), and a directory made with its user attribute in one commit (`lfs_mkdir_attr`), in `lfs.c` and `lfs.h`; the patch is `stafeto-changes.patch`).
 `tools/check-littlefs.py` checks the tree against the checksums below. `lib/datafs` compiles `lfs.c` and `lfs_util.c` with
 the settings its `build.rs` names and is the only user.
 
@@ -30,8 +30,8 @@ f2fbde533670560434bd9f5a547174cc7c5a4670a02c47b4bd85180dced8b2ec  lfs_util.c
 With the change (`lfs.c` and `lfs.h` as they stand in this directory):
 
 ```
-3c47ec6061c78e2f1205d92ca76dbe37e12b93d1ab659ea85df742742a60f1d9  lfs.c
-864c9b558b04ed6370d4598f26135c698b86c909af9e7b52098b99a9bc896e5e  lfs.h
+fe91fae5ac4844370b020c5f634271622f258d3ff39ebd908a80cd814fc7c7a7  lfs.c
+5396dde89d606209255432e059f300a329eb84566a63b154d29e40351b04143f  lfs.h
 ```
 
 `SPEC.md` and `DESIGN.md` describe the on-disk format and the design, for the reader of

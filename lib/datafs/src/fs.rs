@@ -95,6 +95,14 @@ unsafe extern "C" {
     fn datafs_truncate(d: *mut c_void, ctx: *mut c_void, slot: c_int, size: u32) -> c_int;
     fn datafs_size(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> i64;
     fn datafs_mkdir(d: *mut c_void, ctx: *mut c_void, path: *const c_char) -> c_int;
+    fn datafs_mkdir_attr(
+        d: *mut c_void,
+        ctx: *mut c_void,
+        path: *const c_char,
+        kind: u8,
+        data: *const u8,
+        size: u32,
+    ) -> c_int;
     fn datafs_remove(d: *mut c_void, ctx: *mut c_void, path: *const c_char) -> c_int;
     fn datafs_rename(
         d: *mut c_void,
@@ -1498,6 +1506,21 @@ impl<'a, D: Device> Fs<'a, D> {
         let path = CPath::new(path)?;
         // SAFETY: as above.
         let r = self.call(|d, ctx| unsafe { datafs_mkdir(d, ctx, path.ptr()) });
+        self.unhint();
+        self.after_change(check(r).map(drop))
+    }
+
+    /// `mkdir` and `setattr` of the new directory in one commit: a power cut leaves the name with
+    /// the attribute or no name.
+    pub fn mkdir_attr(&mut self, path: &[u8], kind: u8, data: &[u8]) -> Res<()> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
+        let path = CPath::new(path)?;
+        let size = u32::try_from(data.len()).map_err(|_| Error::NoSpace)?;
+        // SAFETY: as above; `data` holds `size` bytes.
+        let r = self.call(|d, ctx| unsafe {
+            datafs_mkdir_attr(d, ctx, path.ptr(), kind, data.as_ptr(), size)
+        });
         self.unhint();
         self.after_change(check(r).map(drop))
     }

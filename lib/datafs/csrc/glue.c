@@ -1190,6 +1190,13 @@ int datafs_mkdir(struct datafs *d, void *ctx, const char *path)
     return lfs_mkdir(&d->lfs, path);
 }
 
+int datafs_mkdir_attr(struct datafs *d, void *ctx, const char *path, uint8_t type,
+                      const void *buffer, uint32_t size)
+{
+    d->ctx = ctx;
+    return lfs_mkdir_attr(&d->lfs, path, type, buffer, size);
+}
+
 int datafs_remove(struct datafs *d, void *ctx, const char *path)
 {
     d->ctx = ctx;
