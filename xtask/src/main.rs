@@ -1293,6 +1293,12 @@ const POSIX_LEVELS_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-level-of-target"];
     programs
 };
+/// `posix-procs levels-break`: a probe whose routing thread stands low.
+const POSIX_LEVELS_ROUTER_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_LEVELS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-router-low"];
+    programs
+};
 /// `posix-procs users`: the probe's users case on a pool that holds more bare children of fork
 /// than the process service has records (#719).
 const POSIX_USERS_PROGRAMS: [ImageProgram; 10] = {
@@ -12395,17 +12401,35 @@ fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String
 /// left and spent. `broken`: a process
 /// service that names the level of its target loses them.
 fn posix_procs_levels(machine: &qemu::Machine, broken: bool) -> Result<(), String> {
+    if !broken {
+        return posix_procs_levels_run(machine, LevelsRun::Whole);
+    }
+    posix_procs_levels_run(machine, LevelsRun::NamedTarget)?;
+    posix_procs_levels_run(machine, LevelsRun::LowRouter)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LevelsRun {
+    Whole,
+    NamedTarget,
+    LowRouter,
+}
+
+fn posix_procs_levels_run(machine: &qemu::Machine, which: LevelsRun) -> Result<(), String> {
     const WHOLE: &str =
         "of 5 rounds, lost stop 0, ran when stopped 0, lost continue 0, lost kill 0, no SIGCHLD 0";
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    let (name, programs) = if broken {
-        (
+    let (name, programs) = match which {
+        LevelsRun::Whole => ("boot-posix-procs-levels.img", &POSIX_LEVELS_PROGRAMS),
+        LevelsRun::NamedTarget => (
             "boot-posix-procs-levels-break.img",
             &POSIX_LEVELS_BREAK_PROGRAMS,
-        )
-    } else {
-        ("boot-posix-procs-levels.img", &POSIX_LEVELS_PROGRAMS)
+        ),
+        LevelsRun::LowRouter => (
+            "boot-posix-procs-levels-router.img",
+            &POSIX_LEVELS_ROUTER_PROGRAMS,
+        ),
     };
     let kernel = probe_kernel(programs)?;
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
@@ -12434,7 +12458,7 @@ fn posix_procs_levels(machine: &qemu::Machine, broken: bool) -> Result<(), Strin
         println!("{line}");
     }
     done?;
-    // Four cases, each with the budget left and spent, every thread of them on its CPU.
+    // Five cases, each with the budget left and spent, every thread of them on its CPU.
     let spinners = !outcome
         .lines
         .iter()
@@ -12443,7 +12467,7 @@ fn posix_procs_levels(machine: &qemu::Machine, broken: bool) -> Result<(), Strin
         .lines
         .iter()
         .any(|l| l.contains("levels: wrong CPU"));
-    let whole = said.len() == 8 && said.iter().all(|l| l.ends_with(WHOLE)) && spinners && placed;
+    let whole = said.len() == 10 && said.iter().all(|l| l.ends_with(WHOLE)) && spinners && placed;
     // With the budget spent the break loses a stop, a continue and a kill, in one case or
     // another: which cases lose them depends on when the budget comes back, and a child whose
     // signals were lost may keep a later one from starting. One slow report alone is not a
@@ -12456,13 +12480,22 @@ fn posix_procs_levels(machine: &qemu::Machine, broken: bool) -> Result<(), Strin
             .is_some_and(|count| count > 0)
     };
     let spent: Vec<_> = said.iter().filter(|l| l.contains("budget spent")).collect();
-    let refused = spent.len() == 4
+    let refused = spent.len() == 5
         && ["lost stop ", "lost continue ", "lost kill "]
             .iter()
             .all(|what| spent.iter().any(|l| lost(l, what)));
-    match broken {
-        false if !whole => Err("posix-procs levels: a signal was lost".to_owned()),
-        true if !refused => Err("posix-procs levels: the break was not caught".to_owned()),
+    // The routing thread under the spinner of the case `under0` loses its SIGCHLDs.
+    let unheard = said
+        .iter()
+        .any(|l| l.contains(": under0: ") && !l.ends_with(", no SIGCHLD 0"));
+    match which {
+        LevelsRun::Whole if !whole => Err("posix-procs levels: a signal was lost".to_owned()),
+        LevelsRun::NamedTarget if !refused => {
+            Err("posix-procs levels: the break was not caught".to_owned())
+        }
+        LevelsRun::LowRouter if !unheard => {
+            Err("posix-procs levels: the break of the routing thread was not caught".to_owned())
+        }
         _ => Ok(()),
     }
 }

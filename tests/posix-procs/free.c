@@ -73,7 +73,7 @@ static void free_spawn(const char *who, int lowered) {
  * asked for (the first rounds of each case leave it its budget). */
 #define LEVEL_ROUNDS 5
 #define LEVEL_THREADS 8
-#define LEVEL_CASES 4
+#define LEVEL_CASES 5
 #define LEVEL_SHM "/levels"
 
 static volatile unsigned *levels_count(void) {
@@ -117,9 +117,11 @@ static void *levels_thread(void *count) {
 
 static int levels_spinner_cpu = -1;
 
-/* A SCHED_FIFO 32 thread which counts without a rest. */
+/* A SCHED_FIFO thread which counts without a rest. */
+static int levels_spinner_priority = 32;
+
 static void *levels_spinner(void *count) {
-    struct sched_param top = {.sched_priority = 32};
+    struct sched_param top = {.sched_priority = levels_spinner_priority};
     int e = pthread_setschedparam(pthread_self(), SCHED_FIFO, &top);
     if (e) {
         printf("posix-procs: levels: no spinner, %d\n", e);
@@ -131,7 +133,7 @@ static void *levels_spinner(void *count) {
 
 /* Threads that count while they run; `spin` is the CPU of the spinner and
  * `home` that of the other threads, "-" for none. */
-static int levels_child(const char *spin, const char *home) {
+static int levels_child(const char *spin, const char *home, const char *priority) {
     volatile unsigned *count = levels_count();
     if (!count) return 1;
     levels_here("child", home && home[0] != '-' ? atoi(home) : -1);
@@ -151,6 +153,7 @@ static int levels_child(const char *spin, const char *home) {
         pthread_t spinner;
         if (sched_getaffinity(0, sizeof mine, &mine)) return 2;
         levels_spinner_cpu = atoi(spin);
+        if (priority) levels_spinner_priority = atoi(priority);
         levels_mask(levels_spinner_cpu, &mine);
         if (pthread_create(&spinner, &small, levels_spinner, (void *)count)) return 2;
         levels_mask(-1, &mine);
@@ -240,9 +243,10 @@ static int levels_starts(const volatile unsigned *count, long ms) {
 }
 
 /* The CPUs of a case: of the child's spinner, of the busy thread, and of the
- * thread that signals with the child's other threads; "-" for none. */
+ * thread that signals with the child's other threads; "-" for none. Then the
+ * priority of the spinner. */
 struct levels_case {
-    const char *name, *spin, *busy, *home;
+    const char *name, *spin, *busy, *home, *priority;
 };
 
 struct levels_seen {
@@ -256,11 +260,15 @@ static void levels_rounds(const volatile unsigned *count, const struct levels_ca
     /* The longest stop made with the budget left: in the case with a spent
      * budget it is counted apart. */
     long *left_stop = spend ? &seen->left_stop_us : &seen->stop_us;
-    /* With the spinner on the router's CPU the SIGCHLD of a continue does not
-     * come while the spinner runs: waitpid alone is checked then. */
-    int routed_late = at->spin[0] != '-' && atoi(at->spin) == levels_router_cpu;
+    /* The kernel holds a thread with no budget at the process's `free` level,
+     * the routing thread too. A spinner of priority 32 on its CPU stands at
+     * that level, so the SIGCHLD of a continue waits while it spins: waitpid
+     * alone is checked then. */
+    int routed_late = at->spin[0] != '-' && atoi(at->spin) == levels_router_cpu &&
+                      atoi(at->priority) == 32;
     for (int round = 0; round < LEVEL_ROUNDS; round++) {
-        char *argv[] = {"procs-child", "levels-child", (char *)at->spin, (char *)at->home, NULL};
+        char *argv[] = {"procs-child", "levels-child", (char *)at->spin, (char *)at->home,
+                        (char *)at->priority, NULL};
         char *envp[] = {NULL};
         pid_t child = -1;
         int status = 0;
@@ -341,10 +349,11 @@ static void levels_rounds(const volatile unsigned *count, const struct levels_ca
 }
 
 static const struct levels_case levels_cases[LEVEL_CASES] = {
-    {"plain", "-", "-", "-"},
-    {"spinner0", "0", "-", "1"},
-    {"spinner1", "1", "-", "0"},
-    {"busy31", "-", "0", "1"}};
+    {"plain", "-", "-", "-", "32"},
+    {"spinner0", "0", "-", "1", "32"},
+    {"under0", "0", "-", "1", "30"},
+    {"spinner1", "1", "-", "0", "32"},
+    {"busy31", "-", "0", "1", "32"}};
 
 /* The thread of a case that signals: made once the mask has its CPU. */
 static void *levels_case_run(void *arg) {
