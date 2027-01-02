@@ -81,7 +81,8 @@ pub(crate) fn send(
     begun: Begun,
 ) -> Result<(), FsError> {
     let Some((token, owner)) = begun else {
-        return transport.release(release);
+        // With no record nobody else would send it.
+        return release_to_the_end(transport, release);
     };
     // The deliberate break `break-posix-record-first`: the record goes before the request,
     // and an exec that stops the thread between them sends nothing.
@@ -199,14 +200,6 @@ pub(crate) fn released(
             Ok(Some((files.transport(), release, begun)))
         })?;
         match step {
-            // With no record nobody else would send it: a release that a signal took
-            // back goes again.
-            Some((transport, release, None)) => loop {
-                match transport.release(release) {
-                    Err(FsError::Interrupted) => {}
-                    result => return Ok(result),
-                }
-            },
             Some((transport, release, begun)) => return Ok(send(transport, release, begun)),
             None => wait_for_place(),
         }
@@ -223,35 +216,51 @@ pub(crate) fn wait_for_place() {
     }
 }
 
+/// A record with no owner was taken.
+fn counted_off() {
+    let counted = ORPHANS
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            count.checked_sub(1)
+        })
+        .is_ok();
+    debug_assert!(counted, "a record with no owner that nothing counted");
+}
+
 /// Sends one record with no owner, or with `own` also one of the caller's. Whether it did.
 fn pay_one(own: bool) -> bool {
     let Some(owner) = owner() else {
         return false;
     };
     let found = crate::shared::with_files(|files| {
+        // With the others stopped no owner of a record can send it, and each may hold a
+        // place: the stopper takes any, as an exec does.
+        if crate::signals::stopping_others() {
+            let taken = files.releases().take_any();
+            if let Some((_, true)) = taken {
+                counted_off();
+            }
+            return Ok(taken.map(|(target, _)| (files.transport(), None, target)));
+        }
         let frame = crate::change::frame();
         let mut found = files.releases().claim(owner, frame);
         if found.is_some() {
-            let counted = ORPHANS
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                    count.checked_sub(1)
-                })
-                .is_ok();
-            debug_assert!(counted, "a record with no owner that nothing counted");
-            // The claimed record is now one of this thread's sends, and `send` takes it off
-            // the count: without this a send inside another takes the outer one off.
-            if let Some(place) = place() {
-                IN_FLIGHT[place].fetch_add(1, Ordering::Relaxed);
-            }
+            counted_off();
         } else if own {
             found = files.releases().own(owner, frame);
         }
-        Ok(found.map(|(token, target)| (files.transport(), token, target)))
+        // The record is now one of this thread's sends, and `send` takes it off the count:
+        // without this a send inside another, its own or not, takes the outer one off.
+        if found.is_some()
+            && let Some(place) = place()
+        {
+            IN_FLIGHT[place].fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(found.map(|(token, target)| (files.transport(), Some(token), target)))
     });
     let Ok(Some((transport, token, target))) = found else {
         return false;
     };
-    let _ = send(transport, Some(target), Some((token, owner)));
+    let _ = send(transport, Some(target), token.map(|token| (token, owner)));
     true
 }
 
@@ -304,10 +313,18 @@ pub(crate) fn pay_own() {
     }
 }
 
-/// Sends the release of `target` until the service has taken it: Interrupted says it has not,
-/// and the record is gone, so nobody else would send it.
-pub(crate) fn release_to_the_end(transport: Transport, target: Target) {
-    while let Err(FsError::Interrupted) = transport.release(Some(target)) {}
+/// Sends `release` until the service has taken it: Interrupted says it has not, and no record
+/// is left, so nobody else would send it.
+pub(crate) fn release_to_the_end(
+    transport: Transport,
+    release: Option<Target>,
+) -> Result<(), FsError> {
+    loop {
+        match transport.release(release) {
+            Err(FsError::Interrupted) => {}
+            result => return result,
+        }
+    }
 }
 
 /// The child of a fork starts with no record (posix_fs drops them) and no thread sending one.
@@ -327,10 +344,12 @@ pub(crate) fn send_all() -> bool {
             Ok(files
                 .releases()
                 .take_any()
-                .map(|target| (files.transport(), target)))
+                .map(|(target, _)| (files.transport(), target)))
         });
         match next {
-            Ok(Some((transport, target))) => release_to_the_end(transport, target),
+            Ok(Some((transport, target))) => {
+                let _ = release_to_the_end(transport, Some(target));
+            }
             Ok(None) => {
                 ORPHANS.store(0, Ordering::SeqCst);
                 return true;

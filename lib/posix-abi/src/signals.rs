@@ -2253,6 +2253,11 @@ pub(crate) unsafe fn after_fork() -> Result<(), i32> {
 
 /// The other threads go on: the exec failed before its commit, or the
 /// fork's copy is made.
+/// Whether the calling thread has stopped the other threads (`stop_others`).
+pub(crate) fn stopping_others() -> bool {
+    STOP.owner() == own() as *const Block as usize
+}
+
 pub(crate) fn resume_others() {
     // Only the stopper ends its stop: a caller whose stop never began
     // leaves another's as it is.
