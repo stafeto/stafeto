@@ -9740,6 +9740,7 @@ fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String
         ("fstack-probe", _) => "fstack-probe",
         ("fast-layer", _) => "fast-layer",
         ("openssl", _) => "openssl",
+        ("ccm-check", _) => "ccm-check",
         ("curl", _) => "curl",
         // The break of `cargo xtask net-ssh start-limit-break`.
         ("dropbear", _) if features.contains(&"no-start-limit") => "dropbear-break",

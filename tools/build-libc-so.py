@@ -1129,6 +1129,8 @@ def program_inputs() -> dict:
                        ROOT / "target" / "f-stack" / "libfstack.a", VNET,
                        ROOT / "target" / "f-stack" / "ff_stafeto_glue.o"],
         "openssl": [ROOT / "target" / "openssl" / "openssl.o"],
+        # The check of CCM over the same libcrypto (cargo xtask net-tls).
+        "ccm-check": [ROOT / "target" / "openssl" / "ccm-check.o"],
         "curl": [ROOT / "target" / "curl" / "curl.o"],
         "dropbear": [ROOT / "target" / "dropbear" / "dropbear.o"],
         # The break of cargo xtask net-ssh, linked only when named.
