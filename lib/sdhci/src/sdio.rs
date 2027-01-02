@@ -273,8 +273,8 @@ pub struct Open {
     pub keep_awake: Option<u8>,
     /// The one value with the force HT bit the clock register of function 1 may be given.
     pub force_ht: Option<u8>,
-    /// The base of the core of the bus, whose addresses carry the frames of function 2. The
-    /// enable of function 2 opens them with it.
+    /// The address of the chip's bus whose window carries the frames of function 2, the base
+    /// of the common core. The enable of function 2 opens them with it.
     pub frames: Option<u32>,
     /// The block size of function 2, 512 bytes, may be written.
     pub block_size: bool,

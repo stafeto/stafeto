@@ -990,6 +990,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut radio_board = false;
     let mut with_wlan = false;
     let mut block_512 = false;
+    let mut country = None;
     let mut with_screen = false;
     let mut with_pins = false;
     let mut pins_measured = false;
@@ -1054,6 +1055,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--radio-board" => (with_radio, radio_board) = (true, true),
             "--wlan" => (with_radio, with_wlan) = (true, true),
             "--block-512" => block_512 = true,
+            "--country" => {
+                country = Some(
+                    args.next()
+                        .and_then(|code| cyw::up::Country::new(code.as_bytes()).and(Some(code)))
+                        .ok_or("--country takes the two capital letters of a country")?
+                        .clone(),
+                );
+            }
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
@@ -1092,7 +1101,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan [--block-512], each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan [--block-512] [--country CC], each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
@@ -1166,6 +1175,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if block_512 && !with_wlan {
         return Err("pi5: --block-512 goes with --wlan".into());
+    }
+    if country.is_some() && !with_wlan {
+        return Err("pi5: --country goes with --wlan".into());
     }
     if with_radio && limit.is_none_or(|l| l == 0) {
         return Err("pi5: --radio and --wlan take a time limit: give --limit SECONDS".into());
@@ -1303,9 +1315,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::fs::write(out.join(CMDLINE_NAME), CMDLINE)
         .map_err(|e| format!("{}: {e}", out.join(CMDLINE_NAME).display()))?;
     if with_wlan {
-        let image = std::fs::read(out.join(INITRD_NAME))
-            .map_err(|e| format!("{}: {e}", out.join(INITRD_NAME).display()))?;
+        let path = out.join(INITRD_NAME);
+        let mut image = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         println!("{}", slot_lines(&image)?);
+        match &country {
+            Some(code) => {
+                name_country(&mut image, code)?;
+                std::fs::write(&path, &image).map_err(|e| format!("{}: {e}", path.display()))?;
+                println!(
+                    "pi5: the image names the country {code}: the driver starts the radio and scans passively"
+                );
+            }
+            None => println!("pi5: the image names no country: the radio stays off"),
+        }
     }
     let tryboot = out.join("tryboot.txt");
     std::fs::write(
@@ -1328,6 +1350,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// offsets of the slot's regions in `image`, which holds the slot once.
 pub(crate) fn slot_lines(image: &[u8]) -> Result<String, String> {
     use cyw::slot::*;
+    let at = slot_at(image)?;
+    Ok(format!(
+        "pi5: the firmware slot of {INITRD_NAME}, to be filled on the board with `dd conv=notrunc`: \
+         firmware at byte {}, settings at byte {}, countries at byte {}",
+        at + FIRMWARE_AT,
+        at + SETTINGS_AT,
+        at + COUNTRIES_AT
+    ))
+}
+
+/// Writes the two letters of the owner's country into the slot of `image`.
+pub(crate) fn name_country(image: &mut [u8], code: &str) -> Result<(), String> {
+    let at = slot_at(image)? + cyw::slot::COUNTRY_AT;
+    image[at..at + 2].copy_from_slice(code.as_bytes());
+    Ok(())
+}
+
+/// Where the slot begins in `image`.
+fn slot_at(image: &[u8]) -> Result<usize, String> {
+    use cyw::slot::*;
     let mut found = image
         .windows(MARK.len())
         .enumerate()
@@ -1339,13 +1381,7 @@ pub(crate) fn slot_lines(image: &[u8]) -> Result<String, String> {
     if image.len() < at + BYTES {
         return Err("pi5: the firmware slot is cut".into());
     }
-    Ok(format!(
-        "pi5: the firmware slot of {INITRD_NAME}, to be filled on the board with `dd conv=notrunc`: \
-         firmware at byte {}, settings at byte {}, countries at byte {}",
-        at + FIRMWARE_AT,
-        at + SETTINGS_AT,
-        at + COUNTRIES_AT
-    ))
+    Ok(at)
 }
 
 /// `cargo xtask pi5-rp1 [break | phy]`: the program of the RP1 on QEMU's virt machine, whose
@@ -2174,6 +2210,19 @@ mod tests {
         assert!(slot_lines(&[1; 100]).is_err(), "no slot");
         image.extend(cyw::slot::MARK);
         assert!(slot_lines(&image).is_err(), "two slots");
+    }
+
+    #[test]
+    fn the_country_is_written_into_its_two_bytes_of_the_slot() {
+        let mut image = vec![1; 100];
+        image.extend(cyw::slot::empty());
+        let before = image.clone();
+        name_country(&mut image, "DE").unwrap();
+        let at = 100 + cyw::slot::COUNTRY_AT;
+        assert_eq!(&image[at..at + 2], b"DE");
+        image[at..at + 2].fill(0);
+        assert!(image == before, "another byte of the image changed");
+        assert!(name_country(&mut [1; 100], "DE").is_err(), "no slot");
     }
 
     #[test]

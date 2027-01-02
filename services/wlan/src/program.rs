@@ -6,8 +6,10 @@
 
 use core::fmt;
 use cyw::load::{self, Gate, Report};
+use cyw::scan::Scan;
 use cyw::talk::{self, Frames, Talk};
-use cyw::{nvram, slot};
+use cyw::up::{self, Commands, Country};
+use cyw::{command::Request, nvram, slot};
 use proto_init::{Method, ServiceArgs};
 use proto_radio::{BUSY, NAME, RAISE, VERSION};
 use proto_wire::{Header, Reader, Status, Writer};
@@ -35,6 +37,8 @@ const BEAT_NS: u64 = 1_000_000_000;
 /// The buffers of the frames of the chip, too large for the stack.
 static mut RECEIVE: [u8; talk::RECEIVE] = [0; talk::RECEIVE];
 static mut SEND: [u8; talk::SEND] = [0; talk::SEND];
+/// The networks of a scan.
+static mut SCAN: Scan = Scan::new();
 
 /// The place of the firmware's files in the image (`cargo xtask pi5 --wlan` says where).
 #[used]
@@ -207,24 +211,30 @@ impl Frames for Chip<'_, '_> {
     }
 }
 
-/// Asks the running firmware for its version, the one command of this step. True when the
-/// firmware answered.
-fn ask_version(chip: &mut Chip<'_, '_>, bus: u32) -> bool {
+/// What the running firmware is asked. With no country that is its version and nothing more;
+/// with one the radio is started in it, listens to a passive scan and goes down again. True
+/// when every command was answered and taken.
+fn talk(chip: &mut Chip<'_, '_>, bus: u32, radio: Option<(Country, &[u8])>) -> bool {
     let (rx, tx) = (&raw mut RECEIVE, &raw mut SEND);
     // SAFETY: the program has one thread and comes here once.
     let (rx, tx) = unsafe { (&mut *rx, &mut *tx) };
     let mut talk = Talk::new(chip, bus, rx, tx);
+    let answered = match radio {
+        None => ask_version(&mut talk),
+        Some((country, countries)) => listen(&mut talk, country, countries),
+    };
+    let wrong = talk.wrong_windows();
+    if wrong != 0 {
+        rt::println!("wlan: {wrong} frames told a window out of range");
+    }
+    answered
+}
+
+fn ask_version(talk: &mut Talk<'_, Chip<'_, '_>>) -> bool {
     let mut answer = [0; 256];
-    let answered = match talk::ask_version(&mut talk, &mut answer) {
+    match talk::ask_version(talk, &mut answer) {
         Ok(Ok(word)) => {
-            let word = word.unwrap_or("with no version in it");
-            rt::println!("wlan: the firmware answers, version {word}");
-            if word != talk::BOARD_VERSION {
-                rt::println!(
-                    "wlan: notice: the board's Linux reports version {}",
-                    talk::BOARD_VERSION
-                );
-            }
+            say_version(word);
             true
         }
         Ok(Err(status)) => {
@@ -235,12 +245,56 @@ fn ask_version(chip: &mut Chip<'_, '_>, bus: u32) -> bool {
             rt::println!("wlan: no answer of the firmware: {error:?}");
             false
         }
-    };
-    let wrong = talk.wrong_windows();
-    if wrong != 0 {
-        rt::println!("wlan: {wrong} frames told a window out of range");
     }
-    answered
+}
+
+fn say_version(word: Option<&str>) {
+    let word = word.unwrap_or("with no version in it");
+    rt::println!("wlan: the firmware answers, version {word}");
+    if word != talk::BOARD_VERSION {
+        rt::println!(
+            "wlan: notice: the board's Linux reports version {}",
+            talk::BOARD_VERSION
+        );
+    }
+}
+
+/// The radio is started in the owner's country, listens to one passive scan and goes down.
+/// Of what it hears the count and the channels are told: no name and no address.
+fn listen(talk: &mut Talk<'_, Chip<'_, '_>>, country: Country, countries: &[u8]) -> bool {
+    let up = match up::up(talk, countries, country) {
+        Ok(up) => up,
+        Err(failure) => {
+            rt::println!("wlan: the radio is not started: {failure:?}");
+            return false;
+        }
+    };
+    say_version(talk::version_word(&up.version));
+    rt::println!("wlan: the radio is up in the country that is read back");
+    let scan = &raw mut SCAN;
+    // SAFETY: the program has one thread and comes here once.
+    let scan = unsafe { &mut *scan };
+    let heard = match talk.passive_scan(scan, up.scan_v2) {
+        Ok(Ok(ended)) => {
+            let (count, channels) = (scan.networks().len(), scan.channels());
+            rt::println!(
+                "wlan: the passive scan: {ended:?}, {count} networks heard on the channels {channels}"
+            );
+            ended == talk::Ended::Done
+        }
+        Ok(Err(status)) => {
+            rt::println!("wlan: the firmware refuses the scan with {status}");
+            false
+        }
+        Err(error) => {
+            rt::println!("wlan: the scan failed: {error:?}");
+            false
+        }
+    };
+    let down = matches!(talk.command(Request::Down, &mut []), Ok(Ok(_)));
+    let now = if down { "is" } else { "is not said to be" };
+    rt::println!("wlan: the radio {now} down");
+    heard && down
 }
 
 /// Asks for the line of this half. The answer comes once the half is ready. The session is
@@ -329,6 +383,25 @@ fn main(_: u64) -> u64 {
             return NO_FIRMWARE;
         }
     };
+    // A country comes from the image's owner alone, and with it the radio needs its table.
+    let radio = match slot::country(slot) {
+        Ok(None) => None,
+        Ok(Some(country)) => {
+            match slot::countries(slot, slot::KNOWN_COUNTRIES, pkgfmt::sha::sha256) {
+                Ok(table) => Some((country, table)),
+                Err(bad) => {
+                    rt::println!(
+                        "wlan: a country and no known table of countries: {bad:?}: nothing is touched"
+                    );
+                    return NO_FIRMWARE;
+                }
+            }
+        }
+        Err(bad) => {
+            rt::println!("wlan: the country of the slot: {bad:?}: nothing is touched");
+            return NO_FIRMWARE;
+        }
+    };
     beats.beat();
     let Some(power) = raise(&s.parent, &sleeper) else {
         rt::println!("wlan: no power, nothing is touched");
@@ -377,7 +450,7 @@ fn main(_: u64) -> u64 {
         let loaded = load::load(&mut chip, firmware, settings, &mut report);
         if loaded.is_ok() {
             rt::println!("wlan: the firmware runs and function 2 is ready");
-            answered = report.bus.is_some_and(|bus| ask_version(&mut chip, bus));
+            answered = report.bus.is_some_and(|bus| talk(&mut chip, bus, radio));
         }
         Ok(Some(loaded))
     });

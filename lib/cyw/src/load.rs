@@ -84,7 +84,8 @@ pub struct Gate {
     pub keep_awake: Option<u8>,
     /// The one value with the force HT bit the clock register may be given.
     pub force_ht: Option<u8>,
-    /// The base of the core of the bus, which opens the frames of the second function.
+    /// The address whose window carries the frames of the second function, the base of the
+    /// common core.
     pub frames: Option<u32>,
 }
 

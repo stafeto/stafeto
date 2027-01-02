@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::erom::CHIPCOMMON_BASE;
-use crate::{command, le32};
+use crate::event::SCAN_RESULT;
+use crate::{command, event, le32};
 use std::collections::VecDeque;
 use std::format;
 use std::string::String;
@@ -38,6 +39,9 @@ struct Model {
     /// The words the mailbox shows, one after another, and the word that stands there.
     mail: VecDeque<u32>,
     held: u32,
+    /// The networks a scan finds, and whether its end comes.
+    networks: u8,
+    endless: bool,
     now: u64,
     said: Vec<String>,
 }
@@ -66,6 +70,26 @@ impl Model {
             head[9] = window;
             self.waiting.extend(head);
             self.status |= FRAME_WAITS;
+        }
+        // The start of a scan has results behind its answer, and an end.
+        let buffer = &body[command::HEADER..];
+        if buffer.starts_with(b"escan\0") && u16::from_le_bytes([buffer[10], buffer[11]]) == 1 {
+            let sync = u16::from_le_bytes([buffer[12], buffer[13]]);
+            for last in 0..self.networks {
+                let data = scan::tests::result(sync, last, -50, &[]);
+                event_frame(
+                    &mut frame,
+                    &event::tests::made(SCAN_RESULT, 8, &data),
+                    sent[4],
+                );
+            }
+            if !self.endless {
+                event_frame(
+                    &mut frame,
+                    &event::tests::made(SCAN_RESULT, 0, &[]),
+                    sent[4],
+                );
+            }
         }
         self.due = Some((self.now + ANSWER_TAKES, frame));
     }
@@ -174,6 +198,17 @@ fn buffers() -> (Box<[u8; RECEIVE]>, Box<[u8; SEND]>) {
 }
 
 use std::boxed::Box;
+
+/// Adds a frame of the event channel with `data` to `frames`.
+fn event_frame(frames: &mut Vec<u8>, data: &[u8], sent: u8) {
+    let len = sdpcm::HEADER + data.len();
+    let mut head = [0; sdpcm::HEADER];
+    sdpcm::write(&mut head, len, 0, sdpcm::EVENT);
+    head[9] = sent.wrapping_add(4);
+    frames.extend(head);
+    frames.extend(data);
+    frames.resize(frames.len().next_multiple_of(4), 0);
+}
 
 /// The version asked of `model`, as the driver asks it.
 fn version(model: &mut Model) -> Result<Result<Option<String>, i32>, Error<()>> {
@@ -296,4 +331,37 @@ fn each_new_word_of_the_mailbox_is_told_and_a_halt_ends_at_once() {
             "wlan: the status of the bus's core reads 0x00000100, has shown 0x00000180",
         ]
     );
+}
+
+/// A passive scan on `model`, and the networks it kept.
+fn scanned(model: &mut Model) -> (Result<Result<Ended, i32>, Error<()>>, usize) {
+    let (mut rx, mut tx) = buffers();
+    let mut scan = Box::new(Scan::new());
+    let mut talk = Talk::new(model, BUS, &mut rx, &mut tx);
+    let result = talk.passive_scan(&mut scan, false);
+    (result, scan.networks().len())
+}
+
+#[test]
+fn a_passive_scan_keeps_the_networks_until_its_end() {
+    let mut model = Model {
+        networks: 3,
+        ..Model::default()
+    };
+    assert_eq!(scanned(&mut model), (Ok(Ok(Ended::Done)), 3));
+    assert_eq!(model.sent.len(), 1, "the start alone");
+}
+
+#[test]
+fn a_scan_with_no_end_is_told_to_end() {
+    let mut model = Model {
+        networks: 2,
+        endless: true,
+        ..Model::default()
+    };
+    assert_eq!(scanned(&mut model), (Ok(Ok(Ended::Late)), 2));
+    assert_eq!(model.sent.len(), 2, "a scan with no end was left running");
+    let stop = &model.sent[1][sdpcm::HEADER + command::HEADER..];
+    assert!(stop.starts_with(b"escan\0"));
+    assert!(model.now >= scan::DEADLINE_NS);
 }

@@ -76,6 +76,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a frame with no word of the chip was left",
     ),
     (
+        "cyw/break-cyw-country-default",
+        "slot::tests::a_slot_has_the_country_the_owner_named_and_no_other",
+        "a country was made up for an image that names none",
+    ),
+    (
+        "cyw/break-cyw-scan-left",
+        "talk::tests::a_scan_with_no_end_is_told_to_end",
+        "a scan with no end was left running",
+    ),
+    (
         "cyw/break-cyw-forecast-only",
         "load::tests::an_upload_that_grows_slow_stops_at_the_piece_that_passes_the_limit",
         "the passed time was not looked at",

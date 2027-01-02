@@ -11,6 +11,7 @@ use crate::erom::CHIPCOMMON_BASE;
 use crate::event::Event;
 use crate::link::{self, Link, Next, Received, Why};
 use crate::load::{Gate, REGISTERS, Target};
+use crate::scan::{self, Progress, Scan};
 use crate::sdpcm;
 use crate::up::Commands;
 
@@ -307,6 +308,92 @@ impl<'a, T: Frames> Talk<'a, T> {
             self.t.pause(POLL_NS);
         }
     }
+
+    /// Gives what comes to `events` until it says that it has enough, or `limit` has passed.
+    /// Whether it had enough.
+    pub fn listen(
+        &mut self,
+        limit: u64,
+        events: &mut dyn FnMut(&Event<'_>, u64) -> bool,
+    ) -> Result<bool, Error<T::Error>> {
+        let end = self.t.now_ns().saturating_add(limit);
+        let mut enough = false;
+        while !enough && self.t.now_ns() < end {
+            self.t.beat();
+            let mut note = |event: &Event<'_>, now| enough |= events(event, now);
+            let mut take = Take {
+                answer: &mut [],
+                answered: None,
+                events: &mut note,
+            };
+            if let Err(error) = self.look(&mut take) {
+                self.tell_status();
+                return Err(error);
+            }
+            self.t.pause(POLL_NS);
+        }
+        Ok(enough)
+    }
+
+    /// A passive scan of every channel into `scan`: the radio listens and sends nothing. The
+    /// radio is up before it (`up`). The status with which the firmware refused it, or how the
+    /// scan ended; one that does not end in its time is told to end.
+    pub fn passive_scan(
+        &mut self,
+        scan: &mut Scan,
+        v2: bool,
+    ) -> Result<Result<Ended, i32>, Error<T::Error>> {
+        let now = self.t.now_ns();
+        let Some(sync) = scan.start(None, now) else {
+            return Ok(Ok(Ended::Late));
+        };
+        let mut ended = None;
+        let mut note = |event: &Event<'_>, now| match scan.event(event, now) {
+            Progress::Done => ended = Some(Ended::Done),
+            Progress::Ended(status) => ended = Some(Ended::Early(status)),
+            _ => {}
+        };
+        let start = Request::Scan {
+            v2,
+            abort: false,
+            sync,
+        };
+        if let Err(status) = self.command_with(start, &mut [], &mut note)? {
+            return Ok(Err(status));
+        }
+        let end = self.t.now_ns().saturating_add(scan::DEADLINE_NS);
+        while ended.is_none() && self.t.now_ns() < end {
+            self.listen(POLL_NS, &mut |event, now| {
+                match scan.event(event, now) {
+                    Progress::Done => ended = Some(Ended::Done),
+                    Progress::Ended(status) => ended = Some(Ended::Early(status)),
+                    _ => {}
+                }
+                ended.is_some()
+            })?;
+        }
+        if ended.is_none() && !cfg!(feature = "break-cyw-scan-left") {
+            scan.abort(self.t.now_ns());
+            let stop = Request::Scan {
+                v2,
+                abort: true,
+                sync,
+            };
+            // A refusal changes nothing: the radio goes down next.
+            let _ = self.command(stop, &mut [])?;
+        }
+        Ok(Ok(ended.unwrap_or(Ended::Late)))
+    }
+}
+
+/// How a scan ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Done,
+    /// The firmware ended it with this status.
+    Early(u32),
+    /// No end came in [`scan::DEADLINE_NS`].
+    Late,
 }
 
 impl<T: Frames> Commands for Talk<'_, T> {

@@ -48,3 +48,7 @@ break-no-country = []
 break-cyw-force-ht-late = []
 # A frame of the firmware is read only when the chip says that one waits.
 break-cyw-word-alone = []
+# An image that names no country is given one.
+break-cyw-country-default = []
+# A scan with no end is not told to end.
+break-cyw-scan-left = []

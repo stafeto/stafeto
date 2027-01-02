@@ -55,7 +55,7 @@ The load is tested on the host against a model of the chip.
 
 `cyw::talk` sends a command as one frame of function 2 and waits for its answer. No interrupt is used: it reads the word of the bus's core that says what the chip has for the host, clears it, answers the word of the mailbox, and reads frames until one read finds no header, and also every 50 ms with no word. A frame is read at one address and written from it on, in pieces of 64 bytes by CMD53. From the first command on the gate lets the card write two registers of that core and frames of at most 2 KiB at its addresses.
 
-The one command the driver sends is the read of the variable `ver`, and of the answer it prints the word behind "version " alone, with a notice when it is another than the 7.45.265 the board's own Linux reports. It asks for no country and does not start the radio. This is tested on the host against a model of a firmware; it has not run on the board.
+With no country in the image the one command the driver sends is the read of the variable `ver`, and of the answer it prints the word behind "version " alone, with a notice when it is another than the 7.45.265 the board's own Linux reports. The radio stays off. This is tested on the host against a model of a firmware; it has not run on the board.
 
 The frames are read and written at the window of the chip's common core, and the first of them has the number 255. A window of the chip out of range is cut to two frames and counted. Each new word of the mailbox is printed, and the one with which the firmware says that it stopped ends the talk. After a failure the status of the bus's core is printed. No block size of function 2, no watermark and no `MESBUSYCTRL` is written: this exchange needs none, and `cargo xtask pi5 --wlan --block-512` builds a driver that sets blocks of 512 bytes, the first thing to try should no answer come.
 
@@ -79,4 +79,6 @@ The firmware ran and function 2 was ready. No command went to the firmware and n
 
 ### Country and scan
 
-`cyw::up` is what follows the start of the firmware: the events that are asked for, the table of countries, the country of the owner and its read back, and "up". With no country the radio is never started, and another country read back ends the way. The scan it leads to is passive: the radio listens on every channel and sends nothing. It is tested on the host against a model of the commands; the driver does not call it yet.
+`cyw::up` is what follows the start of the firmware: the events that are asked for, the table of countries, the country of the owner and its read back, and "up". With no country the radio is never started, and another country read back ends the way. The scan it leads to is passive: the radio listens on every channel and sends nothing.
+
+The country is a parameter of the image with no default: `cargo xtask pi5 --wlan --country CC --limit SECONDS` writes its two letters into the slot. With one the driver also takes the table of countries by its sum, brings the radio up, runs one passive scan, prints how it ended, the number of networks heard and their channels, and takes the radio down. No name and no address of a network is printed. A scan with no end in 10 s is told to end. This is tested on the host against models; it has not run on the board.
