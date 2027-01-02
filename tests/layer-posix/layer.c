@@ -1910,6 +1910,155 @@ static void jump_out(int sig) {
 
 /* The library calls the function set here once an open has recorded its empty place. */
 void stafeto_probe_place_hook(void (*hook)(void));
+void stafeto_probe_answered_hook(void (*hook)(void));
+void stafeto_probe_closing_hook(void (*hook)(void));
+void stafeto_probe_marking_hook(void (*hook)(void));
+void stafeto_probe_interrupt_data(void);
+/* A `close` that stands between its number and its CLOSE, so that the exec finds the openers
+ * there (#1953). */
+static void slow_close(void) {
+    struct timespec pause = {0, 20000000};
+    nanosleep(&pause, NULL);
+}
+
+/* The other ways out of a `close` between its number and its CLOSE (#1953): each must still close
+ * the write end of a pipe, which its reader sees as the end. */
+static volatile sig_atomic_t closing_now, closer_pid;
+static sigjmp_buf out_of_close;
+
+static int pipe_ended(int from) {
+    char byte;
+    struct timespec pause = {0, 10000000};
+    if (fcntl(from, F_SETFL, O_NONBLOCK) != 0) return 0;
+    for (int i = 0; i < 200; i++) {
+        ssize_t got = read(from, &byte, 1);
+        if (got == 0) return 1;
+        if (got < 0 && errno != EAGAIN) return 0;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static void stay_in_close(void) {
+    stafeto_probe_closing_hook(NULL);
+    closing_now = 1;
+    sleep(1);
+}
+
+static void *closes(void *fd) {
+    return close(*(int *)fd) == 0 ? NULL : (void *)1;
+}
+
+/* The role "ended": the image an exec starts, which holds the read end alone. */
+static int ended_role(char **argv) {
+    if (pipe_ended(atoi(argv[2]))) return 0;
+    printf("layer-posix: the pipe has a writer after the exec\n");
+    return 1;
+}
+
+/* An exec while another thread is between the number and the CLOSE. */
+static int exec_over_a_close(void) {
+    int ends[2];
+    pthread_t thread;
+    char from[16];
+    struct timespec pause = {0, 1000000};
+    if (pipe(ends) != 0) return 2;
+    snprintf(from, sizeof from, "%d", ends[0]);
+    char *argv[] = {"layer-posix", "ended", from, NULL};
+    stafeto_probe_closing_hook(stay_in_close);
+    if (pthread_create(&thread, NULL, closes, &ends[1]) != 0) return 3;
+    while (!closing_now) nanosleep(&pause, NULL);
+    execve("/bin/layer-posix", argv, environ);
+    return 4;
+}
+
+static void jump_out_of_close(int sig) {
+    (void)sig;
+    siglongjmp(out_of_close, 1);
+}
+
+static void raise_in_close(void) {
+    stafeto_probe_closing_hook(NULL);
+    raise(SIGUSR1);
+}
+
+/* A handler that jumps out of a `close`: the next call on a file sends its CLOSE. */
+static int jump_over_a_close(void) {
+    int ends[2];
+    if (pipe(ends) != 0) return 2;
+    if (signal(SIGUSR1, jump_out_of_close) == SIG_ERR) return 3;
+    if (sigsetjmp(out_of_close, 1) == 0) {
+        stafeto_probe_closing_hook(raise_in_close);
+        (void)close(ends[1]);
+        return 4;
+    }
+    return pipe_ended(ends[0]) ? 0 : 5;
+}
+
+static void fork_in_close(void) {
+    stafeto_probe_closing_hook(NULL);
+    closer_pid = fork();
+}
+
+/* A handler's fork inside a `close`: both processes return from it, the parent alone sends. */
+static int fork_over_a_close(void) {
+    int ends[2];
+    if (pipe(ends) != 0) return 2;
+    stafeto_probe_closing_hook(fork_in_close);
+    int closed = close(ends[1]);
+    if (closer_pid == 0) _exit(closed == 0 ? 0 : 6);
+    if (closer_pid < 0 || closed != 0) return 3;
+    if (wait_ok(closer_pid) != 0) return 4;
+    return pipe_ended(ends[0]) ? 0 : 5;
+}
+
+static void raise_at_mark(void) {
+    stafeto_probe_marking_hook(NULL);
+    raise(SIGUSR1);
+}
+
+/* A jump at the step where a `close` marks what it sends leaves no mark behind: the next request
+ * that a signal takes back is sent again. */
+static int jump_at_the_mark(void) {
+    int ends[2];
+    struct stat st;
+    if (pipe(ends) != 0) return 2;
+    if (signal(SIGUSR1, jump_out_of_close) == SIG_ERR) return 3;
+    if (sigsetjmp(out_of_close, 1) == 0) {
+        stafeto_probe_marking_hook(raise_at_mark);
+        (void)close(ends[1]);
+        return 4;
+    }
+    stafeto_probe_interrupt_data();
+    if (stat("/data", &st) != 0) {
+        printf("layer-posix: a stat after the jump failed, errno %d\n", errno);
+        return 6;
+    }
+    return pipe_ended(ends[0]) ? 0 : 5;
+}
+
+static int a_jump_at_the_mark_leaves_no_mark(void) {
+    pid_t pid = fork();
+    LP_CHECK(pid >= 0);
+    if (pid == 0) _exit(jump_at_the_mark());
+    LP_CHECK(wait_ok(pid) == 0);
+    return 0;
+}
+
+static int closes_left_early_lose_nothing(void) {
+    int (*ways[])(void) = {exec_over_a_close, jump_over_a_close, fork_over_a_close};
+    for (int i = 0; i < 3; i++) {
+        pid_t pid = fork();
+        LP_CHECK(pid >= 0);
+        if (pid == 0) _exit(ways[i]());
+        int code = wait_ok(pid);
+        if (code != 0) {
+            printf("layer-posix: way %d out of a close answered %d\n", i, code);
+            return 1;
+        }
+    }
+    return 0;
+}
 
 /* One fork for each open under way: a handler armed for it. Signals that came during a fork would
  * otherwise fork again at the same place. */
@@ -1988,7 +2137,7 @@ static int fork_cut;
 
 static void fork_at_open(int sig) {
     (void)sig;
-    if (!armed || forks >= 20) return;
+    if (!armed || (forks >= 20 && done_forks > 0)) return;
     armed = 0;
     int saved = errno;
     struct stat st;
@@ -2000,6 +2149,25 @@ static void fork_at_open(int sig) {
     if (pid == 0) in_child = 1;
     else if (pid > 0) forked++;
     errno = saved;
+}
+
+/* A fork at a sure place, after the service did the open's work: the handlers are held there,
+ * so the sleep leaves a signal of the sender waiting and its handler runs once the number is
+ * published. Without this the signals land where they will: on a slow machine each may come
+ * before the service has the request. */
+static void wait_answered(void) {
+    stafeto_probe_answered_hook(NULL);
+    armed = 1;
+    struct timespec pause = {0, 10000000};
+    nanosleep(&pause, NULL);
+}
+
+/* Both halves of what the rows of a create and a cut ask, with the numbers when one fails. */
+static int enough_forks(int rounds) {
+    if (forks >= 20 && done_forks > 0) return 1;
+    printf("layer-posix: %d forks, %d of them after the work, in %d rounds\n", (int)forks,
+           (int)done_forks, rounds);
+    return 0;
 }
 
 /* The exit code of the child that ends next, as `wait_ok` gives it. */
@@ -2018,14 +2186,19 @@ static int fork_inside_creates_in(const char *dir) {
     LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
     pid_t sender = signal_me();
     LP_CHECK(sender > 0);
-    int bad = 0;
-    for (int i = 0; forks < 20 && i < 3000 && bad == 0; i++) {
+    int bad = 0, rounds = 0;
+    for (int i = 0; (forks < 20 || done_forks == 0) && i < 3000 && bad == 0; i++) {
+        rounds = i + 1;
         snprintf(fork_name, sizeof fork_name, "%s/w-forked-%d", dir, i);
         int before = forked;
-        armed = 1;
+        if (forks >= 20)
+            stafeto_probe_answered_hook(wait_answered);
+        else
+            armed = 1;
         int fd = open(fork_name, O_WRONLY | O_CREAT | O_EXCL, 0644);
         int refused = errno;
         armed = 0;
+        stafeto_probe_answered_hook(NULL);
         /* A child forked before the service had the request starts the open itself, and one of
          * the two then finds the file of the other. */
         int second = fd < 0 && refused == EEXIST && !done_at_fork && (in_child || forked != before);
@@ -2041,7 +2214,7 @@ static int fork_inside_creates_in(const char *dir) {
     if (bad != 0) printf("layer-posix: a create beside a fork in %s: %d\n", dir, bad);
     LP_CHECK(bad == 0);
     /* The rows ask about forks after the service had done the work: some must have been. */
-    LP_CHECK(forks >= 20 && done_forks > 0);
+    LP_CHECK(enough_forks(rounds));
     return 0;
 }
 
@@ -2054,13 +2227,18 @@ static int fork_inside_cuts_of(const char *path) {
     LP_CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
     pid_t sender = signal_me();
     LP_CHECK(sender > 0);
-    int bad = 0;
-    for (int i = 0; forks < 20 && i < 3000 && bad == 0; i++) {
+    int bad = 0, rounds = 0;
+    for (int i = 0; (forks < 20 || done_forks == 0) && i < 3000 && bad == 0; i++) {
+        rounds = i + 1;
         if (put_file(path, "old bytes\n", 0644) != 0) bad = 1;
         int before = forked;
-        armed = 1;
+        if (forks >= 20)
+            stafeto_probe_answered_hook(wait_answered);
+        else
+            armed = 1;
         int fd = open(path, O_WRONLY | O_TRUNC);
         armed = 0;
+        stafeto_probe_answered_hook(NULL);
         if (in_child) _exit(fd < 0 ? 1 : done_at_fork ? 0 : 3);
         if (fd < 0 || pwrite(fd, "new", 3, 0) != 3 || close(fd) != 0) bad = 2;
         for (; before < forked; before++) {
@@ -2072,8 +2250,9 @@ static int fork_inside_cuts_of(const char *path) {
     LP_CHECK(stop_signals(sender));
     LP_CHECK(sigaction(SIGUSR1, &off, NULL) == 0);
     if (bad != 0) printf("layer-posix: a cut beside a fork of %s: %d\n", path, bad);
+
     LP_CHECK(bad == 0);
-    LP_CHECK(forks >= 20 && done_forks > 0);
+    LP_CHECK(enough_forks(rounds));
     return 0;
 }
 
@@ -2230,9 +2409,13 @@ static int hold_a_place(void) {
 
 /* The role "places": the image an exec starts holds as many files as the role was told. */
 static int places_role(char **argv) {
-    int all = count_opens();
+    int all = count_opens(), why = errno;
     if (all != atoi(argv[2])) {
         printf("layer-posix: %d opens after the exec, %s before\n", all, argv[2]);
+        /* Whether the place comes back late or is lost. */
+        printf("layer-posix: uid %d, errno %d after the last open\n", (int)getuid(), why);
+        sleep(1);
+        printf("layer-posix: %d opens one second later\n", count_opens());
         return 1;
     }
     return 0;
@@ -2258,6 +2441,7 @@ static int exec_and_spawn_during_opens(void) {
         LP_CHECK(pid >= 0);
         if (pid == 0) {
             struct timespec pause = {0, 1000000 + i * 97000};
+            stafeto_probe_closing_hook(slow_close);
             if (start_openers() != 0) _exit(2);
             nanosleep(&pause, NULL);
             execve("/bin/layer-posix", argv, environ);
@@ -2338,6 +2522,8 @@ static int write_first(void) {
     run_check("a jump out of an open loses no number and no place", jumps_out_of_opens);
     run_check("a fork inside an open opens in both processes", fork_inside_opens);
     run_check("an exec or a spawn during an open takes no place of it", exec_and_spawn_during_opens);
+    run_check("a close left by an exec, a jump or a fork loses no description", closes_left_early_lose_nothing);
+    run_check("a jump at the mark of a close leaves no mark behind", a_jump_at_the_mark_leaves_no_mark);
     run_check("an open goes on through a change of the user", seteuid_during_opens);
     run_check("a fork inside a create makes no second open of it", fork_inside_creates);
     run_check("a fork inside a cut cuts once", fork_inside_cuts);
@@ -6176,6 +6362,7 @@ int main(int argc, char **argv) {
     if (argc > 3 && strcmp(argv[1], "dev-child") == 0) return dev_child(argv);
     if (argc > 2 && strcmp(argv[1], "nopath-child") == 0) return nopath_child(argv);
     if (argc > 2 && strcmp(argv[1], "places") == 0) return places_role(argv);
+    if (argc > 2 && strcmp(argv[1], "ended") == 0) return ended_role(argv);
     if (argc > 1 && strcmp(argv[1], "forged") == 0) return forged_role();
     if (argc > 1 && strcmp(argv[1], "setid") == 0) return setid_role();
     if (argc > 2 && strcmp(argv[1], "genuine") == 0) return genuine_role(argv);

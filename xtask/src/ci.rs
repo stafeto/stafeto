@@ -279,7 +279,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 28] = [
+pub(crate) const OWN_STEPS: [&[&str]; 39] = [
     // The upstream tests of BusyBox under the guest's shell, in a process of their own: the
     // suite's image and script are settled once in a process (stafeto#1830).
     &["busybox-tests"],
@@ -293,6 +293,15 @@ pub(crate) const OWN_STEPS: [&[&str]; 28] = [
     &["pi5-rp1", "beat", "fifo", "break"],
     &["pi5-dialog"],
     &["pi5-dialog-break"],
+    &["pi5-call-cost"],
+    &["radio-power"],
+    &["radio-power", "break"],
+    &["radio-power", "board"],
+    &["radio-power", "board", "break"],
+    &["bthci"],
+    &["bthci", "break"],
+    &["wlan-probe"],
+    &["wlan-breaks"],
     &["gpio-probe"],
     &["gpio-probe", "break"],
     &["gpio-probe", "measure"],
@@ -304,6 +313,8 @@ pub(crate) const OWN_STEPS: [&[&str]; 28] = [
     &["ctl-loop", "hang-break"],
     &["pi5-fb"],
     &["pi5-fb", "break"],
+    &["v3d-probe"],
+    &["v3d-probe", "breaks"],
     &["screen-probe"],
     &["screen-probe", "break"],
     &["screen-probe", "shell"],
@@ -583,6 +594,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-lock-pages", 62),
     ("posix-lock-queue-core", 34),
     ("posix-jobs", 56),
+    ("posix-jobs breaks", 190),
     ("loader-channels", 56),
     ("image-gates", 36),
     ("ramfs-cleanup", 40),
@@ -729,6 +741,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-crash", 115),
     ("sd-probe", 60),
     ("sd-breaks", 45),
+    ("sd-read-probe", 90),
+    ("sd-read-breaks", 30),
     ("init-wait", 51),
     ("late-connect", 15),
     ("late-connect breaks", 51),
@@ -841,6 +855,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy breaks", 226),
     ("layer-posix copy race", 49),
     ("data-posix atomic-break", 80),
+    ("data-posix atomic-ended-break", 80),
     ("data-posix crash", 300),
     ("data-posix walk", 60),
     ("data-posix walk breaks", 60),
@@ -982,6 +997,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("watchdog probe", 30),
     ("watchdog breaks", 90),
     ("watchdog breaks kernel", 90),
+    ("cpu held", 150),
+    ("cpu held breaks", 110),
     ("console strip break", 9),
     ("net-ec2-key", 19),
     ("net-cwrelay off", 180),
@@ -1148,7 +1165,12 @@ const HEAVY: [&str; 15] = [
 ///
 /// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
 /// sound one after it.
-const SOLO: [&str; 10] = [
+///
+/// `smp-speedup` compares the work of two threads with that of one, so it needs two processors of
+/// the host for its guest alone: 1.06 and 1.12 in a share beside another probe, 1.88 to 1.90 alone
+/// on the same commit. A probe that waits for the lock of cargo can start its build on every
+/// processor at the moment this guest boots.
+const SOLO: [&str; 11] = [
     // The shares of CPU 0 and the times of the guest: no guest beside them.
     "user-flood",
     "user-flood timer",
@@ -1156,6 +1178,7 @@ const SOLO: [&str; 10] = [
     "user-flood ends",
     "user-flood ends breaks",
     "nvme-persist steps",
+    "smp-speedup",
     "layer-cli",
     "layer-cli breaks",
     "script-exec breaks",
@@ -2264,6 +2287,27 @@ fn all_steps(njobs: usize) -> Vec<Step> {
             "layered-root",
         ]))
     }));
+    // The tables of the Raspberry Pi 5 with the radio (the features `pi5-radio` and `pi5-wlan`),
+    // of the board and of the probes on QEMU.
+    steps.push(step("host", "init tests of the radio tables", &[], || {
+        for features in [
+            "table-pi5,pi5-call-cost",
+            "table-pi5,pi5-radio",
+            "table-pi5,pi5-radio-probe,pi5-qemu",
+            "table-pi5,pi5-wlan",
+            "table-pi5,pi5-wlan,pi5-qemu",
+        ] {
+            super::run_cmd(super::cargo().args([
+                "test",
+                "--package",
+                "init",
+                "--lib",
+                "--features",
+                features,
+            ]))?;
+        }
+        Ok(())
+    }));
     for (name, variants) in super::image_variants::UNITS {
         steps.push(step(
             "host",
@@ -2343,7 +2387,8 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         let a = super::build(Variant::Normal)?;
         let objdump = super::llvm_tool("llvm-objdump")?;
         super::disasm::shipping(&a.elf, &objdump)?;
-        super::disasm::smp_order(&a.elf, &objdump)
+        super::disasm::smp_order(&a.elf, &objdump)?;
+        super::disasm::cleaning(&a.elf, &objdump)
     }));
 
     // Boots.
@@ -2629,7 +2674,11 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
         (_, n)
             if n.starts_with("pi5-")
                 || n.starts_with("screen-probe")
+                || n.starts_with("v3d-probe")
                 || n.starts_with("gpio-probe")
+                || n.starts_with("radio-power")
+                || n.starts_with("bthci")
+                || n.starts_with("wlan-")
                 || n.starts_with("ctl-loop")
                 || n == "busybox-tests"
                 || n.starts_with("posix-so tls-") =>

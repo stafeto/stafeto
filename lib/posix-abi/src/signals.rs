@@ -788,22 +788,8 @@ static RETURNING: AtomicU64 = AtomicU64::new(0);
 
 /// Return held process signals and route again, preserving ownership on failure.
 fn give_back(block: &Block, bits: u64, ends: bool) -> Result<(), i32> {
-    use proto_process::job::{class, live};
-    let p = crate::process::page();
-    let origins = proto_process::job::bits(
-        live(
-            &block.stop_origin,
-            &p.stop_word,
-            class(proto_process::SIGTSTP).unwrap(),
-        ),
-        live(
-            &block.cont_origin,
-            &p.cont_word,
-            class(proto_process::SIGCONT).unwrap(),
-        ),
-    );
     let mut failure = None;
-    let mut back = (block.process.load(Ordering::SeqCst) | origins) & bits;
+    let mut back = held_of_process(block) & bits;
     // Returning process assignments uses an acknowledged RPC through the
     // service's sole publisher, outside every table or action lock.
     let returning = block
@@ -902,10 +888,82 @@ fn back_off(pause: &mut i64) {
     *pause = (*pause * 2).min(100_000_000);
 }
 
-/// A thread that parks or ends returns what it holds. `give_back` has waited for what can
-/// change: the thread goes on whatever it answers.
+/// A thread that parks or ends returns what it holds: it goes on whatever the service answers.
+/// `give_back` has waited for a limit of the moment (EAGAIN). A send that failed (EIO) is asked
+/// again here, for as long: an exec that follows the park would discard what the thread keeps. A
+/// thread that ends drops the signal inside `give_back`, which says so.
 fn return_before_leaving(block: &Block, bits: u64, ends: bool) {
-    let _ = give_back(block, bits, ends);
+    let mut patience = posix_signals::Patience::new(RETURN_WAIT_NS);
+    let mut pause = FIRST_PAUSE_NS;
+    while give_back(block, bits, ends) == Err(EIO)
+        && !cfg!(feature = "break-park-return-once")
+        && patience.lasts(crate::threads::sleep::now_ns())
+    {
+        back_off(&mut pause);
+    }
+}
+
+/// The signals of the process that `block` holds, by bit.
+fn held_of_process(block: &Block) -> u64 {
+    use proto_process::job::{class, live};
+    let p = crate::process::page();
+    let origins = proto_process::job::bits(
+        live(
+            &block.stop_origin,
+            &p.stop_word,
+            class(proto_process::SIGTSTP).unwrap(),
+        ),
+        live(
+            &block.cont_origin,
+            &p.cont_word,
+            class(proto_process::SIGCONT).unwrap(),
+        ),
+    );
+    block.process.load(Ordering::SeqCst) | origins
+}
+
+/// With the others stopped for an exec: a thread whose return did not pass still holds its
+/// signal, and the exec would discard it with the thread. The exec fails while the old image can
+/// still go on, and the thread keeps the signal.
+pub(crate) fn stopped_threads_returned() -> Result<(), i32> {
+    let me = own() as *const Block;
+    // A thread made and not started counts as stopped and returns nothing itself: the stopper
+    // returns what was routed to it, and asks as long as a thread would. Parked threads wait out
+    // their second side by side, and the stopper serves these one after another: a service that
+    // is stuck can cost the exec up to a second for each that holds a signal.
+    let mut unstarted = [core::ptr::null::<Block>(); crate::relibc::PLACES];
+    let mut count = 0;
+    crate::relibc::each_live(|_, _, block| {
+        if !core::ptr::eq(block, me)
+            && block.flags.load(Ordering::SeqCst) & flag::SIGNALS_READY == 0
+            && held_of_process(block) != 0
+        {
+            unstarted[count] = block;
+            count += 1;
+        }
+    });
+    let skip = cfg!(feature = "break-exec-skips-unstarted");
+    for &block in unstarted[..count].iter().filter(|_| !skip) {
+        // SAFETY: a block of the table, whose place stays while the others are stopped.
+        return_before_leaving(unsafe { &*block }, u64::MAX, false);
+    }
+    let mut held = 0;
+    crate::relibc::each_live(|_, native, block| {
+        let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(native));
+        let ended =
+            sys::thread_info(&thread).is_ok_and(|info| info.state == rt::abi::ThreadState::Ended);
+        if !core::ptr::eq(block, me) && !ended {
+            held |= held_of_process(block);
+        }
+    });
+    if held == 0 || cfg!(feature = "break-exec-drops-held") {
+        return Ok(());
+    }
+    rt::println!(
+        "posix-abi: exec refused: a stopped thread could not return signal {}",
+        held.trailing_zeros() + 1
+    );
+    Err(EAGAIN)
 }
 
 /// Takes the signals that wait on the process's page to threads (spec 2,
@@ -1903,6 +1961,9 @@ pub fn carry_pending(bits: u64) {
 /// of the table of threads, the channel of each parked thread, its own
 /// (0 for a thread that is not parked).
 static STOP: stop_barrier::StopControl = stop_barrier::StopControl::new();
+/// The attempts to begin a stop, counted before each: a parked thread tells by it a stop that
+/// began since it returned what it held.
+static STOPS: AtomicU64 = AtomicU64::new(0);
 static PARKING: [AtomicU64; crate::relibc::PLACES] =
     [const { AtomicU64::new(0) }; crate::relibc::PLACES];
 
@@ -1930,7 +1991,10 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     let me = own() as *const Block as usize;
     let channel = sys::channel_create_wait(level.max(1)).map_err(|_| EAGAIN)?;
     let timer = sys::timer_create(&channel, level.max(1)).map_err(|_| EAGAIN)?;
-    while !STOP.try_begin(me, channel.raw().0) {
+    while {
+        STOPS.fetch_add(1, Ordering::SeqCst);
+        !STOP.try_begin(me, channel.raw().0)
+    } {
         STOP.wait_for_claim(
             || {
                 park();
@@ -2340,12 +2404,21 @@ fn park_entry(native: *const upcall::Context) {
         unsafe { crate::coredump::stand(native) };
     }
     let block = own();
+    // Entries are masked from here: under a deferral a request that is pending ends each pause
+    // of a return at once, and the thread would spin the whole second above the service it
+    // waits for.
+    let was_masked = upcall::mask().unwrap_or(true);
+    let mut returned = STOPS.load(Ordering::SeqCst);
     return_before_leaving(block, u64::MAX, false);
     let raw = block.channel.load(Ordering::Relaxed);
     let place = (block.thread_id as usize)
         .checked_sub(1)
         .and_then(|i| PARKING.get(i));
     let (Some(place), false) = (place, raw == 0) else {
+        if !was_masked {
+            // SAFETY: as at the end of this function.
+            let _ = unsafe { upcall::enable() };
+        }
         return;
     };
     let channel = Handle::<Channel>::borrowed(rt::abi::Handle(raw));
@@ -2355,14 +2428,28 @@ fn park_entry(native: *const upcall::Context) {
     // blocks, and the stopper, which counts only a receiving thread as
     // parked, never goes on. With entries masked the receive blocks, and
     // the request waits for the deferral's end.
-    let was_masked = upcall::mask().unwrap_or(true);
     crate::coredump::parked(block, native, || {
+        let again = !cfg!(feature = "break-park-again-kept");
         loop {
+            // A stop that began before this thread ran again: it returns what it kept before
+            // it counts as parked, as it did for the first.
+            let stops = STOPS.load(Ordering::SeqCst);
+            if stops != returned && STOP.owner() != 0 {
+                returned = stops;
+                if again {
+                    return_before_leaving(block, u64::MAX, false);
+                }
+            }
             place.store(raw, Ordering::SeqCst);
             #[cfg(feature = "thread-probe")]
             native_stop_probe::park(block, raw);
             if STOP.owner() == 0 {
                 break;
+            }
+            // A stop that began after the look above, before the place was written.
+            if again && STOPS.load(Ordering::SeqCst) != returned {
+                let _ = place.compare_exchange(raw, 0, Ordering::AcqRel, Ordering::Acquire);
+                continue;
             }
             let stopper = STOP.channel();
             if stopper != 0 {
@@ -3789,6 +3876,11 @@ pub fn probe_return_job(signal: i32, ticket: u64) -> i32 {
 
 pub fn probe_return_failure() {
     crate::process::probe_return_failure();
+}
+
+/// Every return of the process fails while `on`.
+pub fn probe_return_stuck(on: bool) {
+    crate::process::probe_return_stuck(on);
 }
 
 /// A pre-attachment block has no table place and no return bitmap bit.

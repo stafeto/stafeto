@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The driver against the model of `model.rs`.
+//! The driver against the model of `model`.
 
 use crate::card::{self, Scr, Switch};
-use crate::device::{CELL, Config, Event, Failure, Kind, Outcome, Reject, Sd};
+use crate::card::{CELL, Config, Event, Failure, Kind, Outcome, Reject, Sd};
 use crate::model::{CAPS_BOARD, Faults, Model, Setup};
 use crate::regs::CAP_64BIT_V3;
 use gpt::{DeviceError, SECTOR, TYPE_DATA};
@@ -438,6 +438,20 @@ fn memory_past_4_gib_takes_64_bit_descriptors() {
     let data = pattern(3, CELL);
     assert_eq!(write(&mut sd, &m, &e, 3, 64, &data), Outcome::Ok);
     assert_eq!(read(&mut sd, &m, &e, 2, 64, 32), (Outcome::Ok, data));
+}
+
+#[test]
+fn a_request_of_several_blocks_asks_the_controller_to_stop_it() {
+    let m = Model::new(Setup::default());
+    let (mut sd, e) = ready(&m);
+    let started = m.auto_stopped().len();
+    for blocks in [1usize, 4] {
+        let data = pattern(3, blocks * SECTOR);
+        assert_eq!(write(&mut sd, &m, &e, 0, 16, &data), Outcome::Ok);
+        let (out, back) = read(&mut sd, &m, &e, 1, 16, blocks as u32);
+        assert_eq!((out, back), (Outcome::Ok, data));
+    }
+    assert_eq!(m.auto_stopped()[started..], [25, 18]);
 }
 
 #[test]

@@ -20,7 +20,7 @@ use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use cpu::{CpuBlock, MAX_CPUS, UP};
 use kboot::bootinfo::MPIDR_AFFINITY;
 use kcore::cpus::Progress;
-use kcore::gic::{Ack, SGI_CMD, SGI_GO, SGI_LOCK, SGI_LOG, SGI_PING, SGI_PONG};
+use kcore::gic::{Ack, SGI_ALIVE, SGI_CMD, SGI_GO, SGI_LOCK, SGI_LOG, SGI_PING, SGI_PONG};
 use kcore::layout::image_pa;
 
 /// What a CPU reads with its MMU and caches off, at the physical address
@@ -342,7 +342,16 @@ pub fn handle(ack: Ack) {
             ping_all(me, cpus)
         }
         // The commands are in the queues to this CPU: any sender's.
-        SGI_CMD => crate::cmd::drain(),
+        SGI_CMD => {
+            crate::watchdog::stamp();
+            crate::cmd::drain()
+        }
+        // The watchdog asks for a sign of life (watchdog.rs).
+        SGI_ALIVE => {
+            #[cfg(feature = "hold-cpu-probe")]
+            crate::syscall::held_if_asked();
+            crate::watchdog::stamp();
+        }
         // A record claimed the arming of the log's wake on this CPU: the post, one take
         // of `OBJ` in a turn of its own (`irq::deliver_log`, like `irq::deliver`).
         SGI_LOG => {

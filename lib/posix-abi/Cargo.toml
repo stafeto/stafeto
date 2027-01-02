@@ -95,7 +95,13 @@ break-posix-open-forked = ["layer"]
 break-posix-lapsed-final = ["layer"]
 # `break-posix-open-unheld`: handlers enter while the answer of an open is out.
 break-posix-open-unheld = ["layer"]
-# `probe-place-hook`: the probe's function runs once an open has recorded its empty place.
+# `break-posix-record-first`: the record of a CLOSE goes before the request, with no section
+# (`close_record`), and an exec between the two loses the description.
+break-posix-record-first = ["layer"]
+# The deliberate break of the row of a jump at the mark of a close: the mark before the section.
+break-posix-mark-first = ["layer"]
+# `probe-place-hook`: the probe's functions run once an open has recorded its empty place, and
+# once the service answered it.
 probe-place-hook = ["layer"]
 # Deliberate breakage (cargo xtask data-posix cache-breaks), each for a row of `restart`: the
 # O_SYNC that fcntl takes away stays; a truncation, or a part of a large write, of an O_SYNC file
@@ -329,12 +335,25 @@ break-kept-return-waits = []
 # Deliberate breakage (the same command): a new assignment keeps the mark of a kept signal (the
 # row held-kept-anew).
 break-kept-mark-stays = []
+# A thread that parks asks a return that failed once: the exec is refused (posix-jobs).
+break-park-return-once = []
+# An exec discards the signal a stopped thread still holds (posix-jobs).
+break-exec-drops-held = []
+# A thread still parked joins the next stop with what it could not return (posix-jobs).
+break-park-again-kept = []
+# The stopper returns nothing for a thread made and not started (posix-jobs).
+break-exec-skips-unstarted = []
 # Deliberate breaks (`cargo xtask sched-recipe signal breaks`): a thread that ends leaves its opens
 # to the collector; an open that finds every place of a job taken pays nothing; `dup2` waits for the
 # open of the calling thread itself.
 break-end-leaves-opens = []
 break-full-place-unpaid = []
 break-own-open-waited = []
+# Deliberate breakage (cargo xtask sched-recipe signal breaks): a long jump out of an open leaves its
+# record with the thread.
+break-jump-keeps-opens = []
+# The same command: the end of a thread leaves the records that a jump took from it.
+break-end-skips-jumped = []
 # fork by a handler inside a read (inflight): the child gets no copy of the memory the read uses,
 # the child resets the cache under it, a jump out leaves the record.
 # The probe's hook in the reads and its failing copy in fork (data-posix cache-fork).

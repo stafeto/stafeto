@@ -103,6 +103,7 @@ pub unsafe fn init(
         unsafe { (*STATE.0.get()).files.assume_init_mut() }.set_nofile_limit(limit.soft);
     }
     crate::relibc::configure_open_lifetime(detach_open_owner, help_open_recovery);
+    posix_fs::set_send_again(crate::close_record::again);
     READY.store(true, Ordering::Release);
     Ok(())
 }
@@ -259,23 +260,20 @@ pub fn held<R>(fd: u32, run: impl FnOnce(Transport, Target) -> Result<R, i32>) -
     if let Some((token, owner)) = loan {
         crate::fifo_io::finish(token, owner);
     } else {
-        give_back(transport, target, record)?;
+        give_back(target, record)?;
     }
     result
 }
 
 /// Gives back the hold of `target` and its record in one step of the lock: a handler that jumps
-/// finds both or neither.
-fn give_back(
-    transport: Transport,
-    target: Target,
-    record: Option<crate::inflight::Record<'_>>,
-) -> Result<(), i32> {
-    let release = process_state(|files| {
-        drop(record);
-        Ok(files.unhold(target))
+/// finds both or neither. The step waits for a place of the records of closing
+/// (`close_record::released`), so a close this makes goes out.
+fn give_back(target: Target, record: Option<crate::inflight::Record<'_>>) -> Result<(), i32> {
+    let mut record = record;
+    let _ = crate::close_record::released(|files| {
+        drop(record.take());
+        files.unhold(target)
     })?;
-    let _ = transport.release(release);
     Ok(())
 }
 
@@ -297,10 +295,16 @@ pub fn pin_for_map(fd: u32, key: u64, writes: bool) -> Result<(PinRef, bool), i3
 /// Gives back a reference of a pin; the service closes the description
 /// when nothing else keeps it. A reference to a pin that went does nothing.
 pub fn release_pin(pin: PinRef) -> Result<(), i32> {
-    let release = process_state(|files| Ok(files.release_pin(pin)))?;
-    match release {
-        Some(target) => release_target(target),
-        None => Ok(()),
+    let mut data = false;
+    let released = crate::close_record::released(|files| {
+        let release = files.release_pin(pin);
+        data = matches!(release, Some(Target::Data(_)));
+        release
+    })?;
+    match released {
+        // No `close` of the program waits for it (`release_target`).
+        Err(_) if data => Ok(()),
+        other => other.map_err(crate::error),
     }
 }
 
@@ -316,7 +320,7 @@ pub fn held_pin<R>(
     })?;
     window();
     let result = run(transport, target);
-    give_back(transport, target, record)?;
+    give_back(target, record)?;
     result
 }
 
@@ -381,7 +385,7 @@ pub fn abandon_holds() -> bool {
     while let Ok(Some((transport, target))) =
         process_state(|files| Ok(files.abandon_hold().map(|t| (files.transport(), t))))
     {
-        let _ = transport.release(Some(target));
+        crate::close_record::release_to_the_end(transport, target);
     }
     crate::fifo_io::drain_for_exec()
 }
@@ -426,7 +430,9 @@ pub fn jump_mark(target_sp: u64) {
         crate::relibc::jump_owner().and_then(|owner| posix_fs::change::OwnerToken::new(owner).ok())
     {
         let _ = process_state(|files| {
-            files.mark_jump(owner, crate::change::frame_at(target_sp));
+            files.mark_jump(owner, target);
+            crate::open_driver::abandon_jumped(files, owner, target);
+            crate::close_record::jump(files, owner, target);
             Ok(())
         });
     }
@@ -1005,6 +1011,7 @@ pub fn with_descriptors<R>(
     fds: &[u32],
     f: impl FnOnce(&mut PosixFs) -> Result<R, i32>,
 ) -> Result<R, i32> {
+    crate::close_record::pay_orphans();
     enum Step<R> {
         Close(posix_fs::closing::CloseToken),
         Done(Result<R, i32>),
@@ -1207,7 +1214,7 @@ pub fn detach_open_owner(owner: u64) -> bool {
     let opens = crate::open_driver::detach(owner);
     // Resident Control and WAIT custody lose this exact native lifetime.
     let changes = crate::change::detach(owner);
-    let closes = crate::close_driver::detach(owner);
+    let closes = crate::close_driver::detach(owner) & crate::close_record::detach(owner);
     let drains = crate::drain_hooks::detach(owner);
     let fifo_io = crate::fifo_io::detach(owner);
     opens && changes && closes && drains && fifo_io

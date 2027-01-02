@@ -235,9 +235,7 @@ impl Loan {
         // long as another entry is pending: the release of a description closed meanwhile
         // would go round for ever, or be lost.
         let _masked = crate::open_driver::Masked::enter();
-        if let Ok(Some(release)) = crate::shared::with_files(|files| Ok(files.unhold(target))) {
-            let _ = crate::shared::release_target(release);
-        }
+        let _ = crate::close_record::released(|files| files.unhold(target));
     }
 }
 

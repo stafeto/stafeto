@@ -833,7 +833,15 @@ fn call_held(
             release_held(&mut held);
             return Err(Failed::local(EIO));
         }
-        let reply = match rt::sys::send(&channel, request) {
+        #[cfg(feature = "probe-place-hook")]
+        let sent = if probe_interrupts() {
+            Err(Error::Interrupted)
+        } else {
+            rt::sys::send(&channel, request)
+        };
+        #[cfg(not(feature = "probe-place-hook"))]
+        let sent = rt::sys::send(&channel, request);
+        let reply = match sent {
             Ok(reply) => reply,
             Err(Error::Interrupted) => {
                 // The kernel took the request back: no lease came of it.
@@ -847,6 +855,10 @@ fn call_held(
                         errno: EIO,
                         status: FORKED_MARK,
                     });
+                }
+                // A close lets the handler in here, or parks for a stop.
+                if !crate::close_record::again() {
+                    return Err(Failed::local(EINTR));
                 }
                 continue;
             }
@@ -1267,6 +1279,9 @@ pub fn open(vol: &Vol, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
             }
             Err(errno) => return Err(errno),
         };
+        // The service has done the open's work and the handlers are held still.
+        #[cfg(feature = "probe-place-hook")]
+        probe_open_answered();
         match &number {
             None => return insert_description(target, flags),
             Some(number) => {
@@ -1541,6 +1556,84 @@ pub extern "C" fn stafeto_probe_place_hook(hook: Option<extern "C" fn()>) {
     PLACE_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
 }
 
+/// The same for an `open` of `/data` or of the root that the service answered, before the
+/// number is published.
+#[cfg(feature = "probe-place-hook")]
+static ANSWERED_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Sets or takes away the function `ANSWERED_HOOK` calls.
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_answered_hook(hook: Option<extern "C" fn()>) {
+    ANSWERED_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+#[cfg(feature = "probe-place-hook")]
+pub(crate) fn probe_open_answered() {
+    let hook = ANSWERED_HOOK.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: a value other than 0 was stored from a function of this type.
+        let hook = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
+}
+
+/// The same between the number a `close` takes and the CLOSE it sends.
+#[cfg(feature = "probe-place-hook")]
+static CLOSING_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_closing_hook(hook: Option<extern "C" fn()>) {
+    CLOSING_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+#[cfg(feature = "probe-place-hook")]
+pub(crate) fn probe_closing() {
+    let hook = CLOSING_HOOK.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: a value other than 0 was stored from a function of this type.
+        let hook = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
+}
+
+/// The same at the step where a `close` marks the record it sends.
+#[cfg(feature = "probe-place-hook")]
+static MARKING_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_marking_hook(hook: Option<extern "C" fn()>) {
+    MARKING_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+#[cfg(feature = "probe-place-hook")]
+pub(crate) fn probe_marking() {
+    let hook = MARKING_HOOK.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: a value other than 0 was stored from a function of this type.
+        let hook = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
+}
+
+/// Requests of the data service still to be answered as a signal that takes one back answers
+/// them: not sent, Interrupted.
+#[cfg(feature = "probe-place-hook")]
+static INTERRUPTS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_interrupt_data() {
+    INTERRUPTS.store(1, Ordering::Release);
+}
+
+#[cfg(feature = "probe-place-hook")]
+fn probe_interrupts() -> bool {
+    INTERRUPTS.swap(0, Ordering::AcqRel) != 0
+}
+
 #[cfg(feature = "probe-place-hook")]
 fn probe_place_recorded() {
     let hook = PLACE_HOOK.load(Ordering::Acquire);
@@ -1642,6 +1735,8 @@ pub fn close_description(handle: u32) -> Result<(), FsError> {
     } else {
         match call_status(w.as_bytes(), false) {
             Ok(_) => CloseReply::Done,
+            // Someone else sent it (`close_record`): nothing of it stays here.
+            Err(_) if crate::close_record::sent_elsewhere() => CloseReply::Done,
             Err(failed) => {
                 // The description may stay in the session: an exec must not hand the session to
                 // an image that could read it by guessing the handle (`session_for_exec`).
@@ -2204,6 +2299,8 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
     let mut scratch = [0u8; p::INLINE_WRITE];
     let mut retried = false;
     let mut local_fault = false;
+    // Where the error that ends the call came from.
+    let mut from = pure::ErrorFrom::Layer;
     let outcome = loop {
         // A child of a fork inside a handler that returns into this call: the cell and the record
         // are the parent's. Nothing of them is touched, and the rest goes by messages.
@@ -2273,7 +2370,11 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
                 parts.forget_lease();
                 continue;
             }
-            Err(failed) => break Err(failed.errno),
+            Err(failed) => {
+                // A queue that stayed full is the layer's own failure: no part ran.
+                from = pure::ErrorFrom::of(failed.status, busy_code());
+                break Err(failed.errno);
+            }
         };
         let inline_read = !S::WRITE && cell.is_none();
         let Ok(reply) = p::read_part_reply(answer.reader(), inline_read) else {
@@ -2358,7 +2459,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
                 drop(live.take());
                 sync_written(handle)
             };
-            parts.failed(errno, sync).map(|n| (n, false))
+            parts.failed(errno, from, sync).map(|n| (n, false))
         }
     }
 }

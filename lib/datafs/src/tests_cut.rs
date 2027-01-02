@@ -7,6 +7,7 @@
 //! the volume mounts, `recover_orphans` runs, and each name is the old or the new, with no orphan
 //! left and nothing to recover the second time.
 
+use crate::attr::{ATTR_LEN, ATTR_TYPE, Attr};
 use crate::fs::{Fs, Storage};
 use crate::mem::{MemDevice, Survive};
 use crate::server::{self, ORPHANS, Recovered, Server};
@@ -1229,6 +1230,282 @@ mod attributes {
             rig.call(ROOT, |w| p::path_call(p::Method::Rmdir, b"/b", w))
                 .unwrap();
             ends_unmarked_and_the_next_mount_finishes(rig, &[b"/a", b"/c"]);
+        }
+    }
+}
+
+/* The name of a new directory or file and its record, with the power cut at every sector of the
+ * call that makes it. */
+
+const MAKER: u64 = p::SERVICE | 1;
+
+/// A mkdir, or the creation of a `file`, on a volume that `fill` files in `/p` shaped, with wear
+/// levelling every `cycles` compactions (-1 is off).
+#[derive(Clone, Copy)]
+struct Mkdir {
+    fill: usize,
+    cycles: i32,
+    /// The name of the new directory in `/p`: "0" sorts before the files, so that it lands in the
+    /// first pair of the parent.
+    name: &'static str,
+    file: bool,
+}
+
+/// What the mkdir did when no cut stopped it.
+struct Made {
+    written: u64,
+    pairs_before: u64,
+    pairs_added: u64,
+    relocations: u32,
+    /// The pairs on the list after the recovery and the mkdir of `/after`.
+    pairs_after: u64,
+}
+
+impl Mkdir {
+    fn path(&self) -> String {
+        std::format!("/p/{}", self.name)
+    }
+
+    /// The run with a cut after `cut` sectors: None for the name when it is gone, Some of the mode
+    /// of its record when it is there, None within when it has no record.
+    fn run(&self, cut: Option<u64>, survive: Survive) -> (Option<Option<u32>>, Made) {
+        let mut state = Storage::boxed();
+        let mut fs = Fs::new(MemDevice::new(SECTORS), &mut state).unwrap();
+        fs.set_block_cycles(self.cycles);
+        let mut rig = Rig {
+            server: Server::with_epoch(1),
+            fs,
+        };
+        rig.fs.format().unwrap();
+        rig.fs.mount().unwrap();
+        server::ensure_orphans(&mut rig.fs).unwrap();
+        rig.call(MAKER, |w| p::mkdir(b"/p", 0o755, w)).unwrap();
+        for i in 0..self.fill {
+            let name = std::format!("/p/{i:04}-{}", "x".repeat(120));
+            let h = rig.open(MAKER, name.as_bytes(), p::WRITE | p::CREATE);
+            rig.call(MAKER, |w| p::handle_call(p::Method::Close, h, w))
+                .unwrap();
+        }
+        rig.fs.device().flush().unwrap();
+        let pairs_before = rig.fs.metadata_pairs().unwrap().0;
+        let relocations = rig.fs.relocations();
+        let before = rig.fs.device().written;
+        rig.fs.device().cut_after(cut);
+        let path = self.path();
+        let _ = if self.file {
+            rig.call(MAKER, |w| {
+                p::open(path.as_bytes(), p::WRITE | p::CREATE, 0o751, w)
+            })
+        } else {
+            rig.call(MAKER, |w| p::mkdir(path.as_bytes(), 0o751, w))
+        };
+        let written = rig.fs.device().written - before;
+        let mut made = Made {
+            written,
+            pairs_before,
+            pairs_added: rig
+                .fs
+                .metadata_pairs()
+                .map_or(0, |(pairs, _)| pairs - pairs_before),
+            relocations: rig.fs.relocations() - relocations,
+            pairs_after: 0,
+        };
+        let mut device = rig.fs.into_device();
+        device.power_cycle(survive);
+        let mut state = Storage::boxed();
+        let mut fs = Fs::new(device, &mut state).unwrap();
+        fs.mount().expect("the volume mounts after the cut");
+        server::recover_orphans(&mut fs).expect("the recovery runs");
+        let found = fs.stat(path.as_bytes()).ok().map(|_| {
+            let mut raw = [0; ATTR_LEN];
+            let size = fs.getattr(path.as_bytes(), ATTR_TYPE, &mut raw).ok()?;
+            Attr::from_bytes(&raw[..size]).map(|a| a.mode & 0o7777)
+        });
+        // The next change repairs what the cut left, and the volume takes it.
+        fs.mkdir(b"/after").expect("a mkdir after the cut");
+        made.pairs_after = fs.metadata_pairs().expect("the pairs count").0;
+        let entries = read_tree(&mut fs).expect("the tree reads").len();
+        assert!(
+            entries >= self.fill,
+            "{entries} entries, {} files",
+            self.fill
+        );
+        (found, made)
+    }
+
+    /// Every cut of the run: the name is gone, or it is there with its record.
+    fn cut_everywhere(&self) {
+        let (whole, made) = self.run(None, Survive::All);
+        assert_eq!(whole, Some(Some(0o751)), "the run without a cut");
+        assert!(made.written >= 1, "{} sectors", made.written);
+        let mut gone = 0;
+        for cut in 0..made.written {
+            for survive in [
+                Survive::None,
+                Survive::All,
+                Survive::Random(cut * 2 + 1),
+                Survive::Prefix(cut as usize % 5),
+            ] {
+                let (found, after) = self.run(Some(cut), survive);
+                // No pair of the directory of a name that is gone stays on the list.
+                let named = if found.is_some() { made.pairs_added } else { 0 };
+                assert_eq!(
+                    after.pairs_after,
+                    made.pairs_before + named + 1,
+                    "cut {cut} {survive:?}, found {found:?}"
+                );
+                assert!(
+                    matches!(found, None | Some(Some(0o751))),
+                    "fill {}: cut {cut} {survive:?}: a name without its record",
+                    self.fill
+                );
+                gone += usize::from(found.is_none());
+            }
+        }
+        assert!(gone > 0, "no cut came before the name");
+    }
+
+    /// The first fill for which the run without a cut is `wanted`.
+    fn first(cycles: i32, name: &'static str, file: bool, wanted: impl Fn(&Made) -> bool) -> Mkdir {
+        (0..400)
+            .map(|fill| Mkdir {
+                fill,
+                cycles,
+                name,
+                file,
+            })
+            .find(|m| wanted(&m.run(None, Survive::All).1))
+            .expect("no fill gives this shape")
+    }
+}
+
+#[test]
+fn a_cut_of_a_mkdir_leaves_no_name_without_its_record() {
+    Mkdir {
+        fill: 0,
+        cycles: -1,
+        name: "n",
+        file: false,
+    }
+    .cut_everywhere();
+}
+
+/// The commit of the name splits the parent: its pair and the pair of the new directory are added.
+#[test]
+fn a_cut_of_a_mkdir_that_splits_its_parent_leaves_no_name_without_its_record() {
+    let m = Mkdir::first(-1, "z", false, |made| made.pairs_added >= 2);
+    m.cut_everywhere();
+}
+
+/// The parent has several pairs and the name goes to the first: the commit that puts the new pair
+/// on the list is apart from the commit of the name.
+#[test]
+fn a_cut_of_a_mkdir_in_a_parent_of_several_pairs_leaves_no_name_without_its_record() {
+    let plain = Mkdir {
+        fill: 0,
+        cycles: -1,
+        name: "0",
+        file: false,
+    };
+    let base = plain.run(None, Survive::All).1.pairs_before;
+    let m = Mkdir::first(-1, "0", false, |made| made.pairs_before > base);
+    m.cut_everywhere();
+}
+
+#[test]
+fn a_cut_of_a_mkdir_that_moves_a_pair_leaves_no_name_without_its_record() {
+    let m = Mkdir::first(1, "z", false, |made| made.relocations > 0);
+    m.cut_everywhere();
+}
+
+#[test]
+fn a_cut_of_a_creation_leaves_no_file_without_its_record() {
+    Mkdir {
+        fill: 0,
+        cycles: -1,
+        name: "n",
+        file: true,
+    }
+    .cut_everywhere();
+}
+
+/// The commit of the name splits the parent.
+#[test]
+fn a_cut_of_a_creation_that_splits_its_parent_leaves_no_file_without_its_record() {
+    Mkdir::first(-1, "z", true, |made| made.pairs_added >= 1).cut_everywhere();
+}
+
+#[test]
+fn a_cut_of_a_creation_that_moves_a_pair_leaves_no_file_without_its_record() {
+    Mkdir::first(1, "z", true, |made| made.relocations > 0).cut_everywhere();
+}
+
+/// The name sorts before the files, so that it lands in the first pair of a parent of several.
+#[test]
+fn a_cut_of_a_creation_in_a_parent_of_several_pairs_leaves_no_file_without_its_record() {
+    let shape = Mkdir {
+        fill: 0,
+        cycles: -1,
+        name: "0",
+        file: true,
+    };
+    let base = (1..400)
+        .map(|fill| Mkdir { fill, ..shape })
+        .find(|m| m.run(None, Survive::All).1.pairs_before > 3)
+        .expect("a parent of several pairs");
+    base.cut_everywhere();
+}
+
+/// The sync of a new file after a CHMOD: a cut at every sector of the write and the close leaves
+/// the mode the CHMOD gave, never the record of the creation.
+#[test]
+fn a_cut_of_the_sync_of_a_new_file_leaves_the_mode_a_chmod_gave_it() {
+    let run = |cut: Option<u64>, survive: Survive| -> (Option<u32>, u64) {
+        let mut state = Storage::boxed();
+        let fs = Fs::new(MemDevice::new(SECTORS), &mut state).unwrap();
+        let mut rig = Rig {
+            server: Server::with_epoch(1),
+            fs,
+        };
+        rig.fs.format().unwrap();
+        rig.fs.mount().unwrap();
+        server::ensure_orphans(&mut rig.fs).unwrap();
+        let h = rig.open(MAKER, b"/f", p::WRITE | p::CREATE);
+        rig.call(MAKER, |w| p::chmod(b"/f", 0o600, w)).unwrap();
+        rig.fs.device().flush().unwrap();
+        let before = rig.fs.device().written;
+        rig.fs.device().cut_after(cut);
+        let _ = rig.call(MAKER, |w| p::write(h, &[7; 900], w));
+        let _ = rig.call(MAKER, |w| p::handle_call(p::Method::Close, h, w));
+        let written = rig.fs.device().written - before;
+        let mut device = rig.fs.into_device();
+        device.power_cycle(survive);
+        let mut state = Storage::boxed();
+        let mut fs = Fs::new(device, &mut state).unwrap();
+        fs.mount().expect("the volume mounts after the cut");
+        server::recover_orphans(&mut fs).expect("the recovery runs");
+        let mut raw = [0; ATTR_LEN];
+        let mode = fs
+            .getattr(b"/f", ATTR_TYPE, &mut raw)
+            .ok()
+            .and_then(|size| Attr::from_bytes(&raw[..size]))
+            .map(|a| a.mode & 0o7777);
+        (mode, written)
+    };
+    let (mode, written) = run(None, Survive::All);
+    assert_eq!(mode, Some(0o600), "the run without a cut");
+    assert!(written >= 2, "{written} sectors");
+    for cut in 0..written {
+        for survive in [
+            Survive::None,
+            Survive::All,
+            Survive::Prefix(cut as usize % 5),
+        ] {
+            assert_eq!(
+                run(Some(cut), survive).0,
+                Some(0o600),
+                "cut {cut} {survive:?}"
+            );
         }
     }
 }

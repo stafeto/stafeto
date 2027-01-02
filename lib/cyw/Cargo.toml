@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "cyw"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The protocol of the Wi-Fi chip of a Raspberry Pi 5 over SDIO: the list of the cores, the frames, the commands and the events"
+
+[lib]
+bench = false
+
+[features]
+# The deliberate breaks of the host tests (`cargo xtask crate-breaks`).
+break-glom-sum = []
+break-event-len = []
+break-event-data = []
+break-credit = []
+break-long-frame = []
+break-deadline = []
+break-sticky = []
+break-stale-answer = []
+break-var-length = []
+break-erom-bounds = []
+break-scan-extends = []
+break-scan-evicts = []
+break-scan-address = []
+break-scan-drain = []
+break-data-faults = []
+break-auth-any = []
+# The load of the firmware does not compare what it reads back.
+break-cyw-no-verify = []
+# The settings may lie over the end of the firmware.
+break-cyw-settings-overlap = []
+# The second function is enabled before the mailbox holds the protocol version.
+break-cyw-function2-early = []
+# A fault of the load tells bytes of what was read.
+break-cyw-fault-shows-data = []
+# A file of the slot is taken with no look at its sum.
+break-cyw-slot-unchecked = []
+# The passed time of the upload is never looked at: the forecast of the first pieces alone.
+break-cyw-forecast-only = []
+# The fast clock is forced after function 2 is enabled.
+break-cyw-force-ht-late = []

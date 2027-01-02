@@ -41,12 +41,15 @@ use std::time::{Duration, Instant};
 
 use crate::net_wget::{step, steps_verdict};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
-    nano_build, net, net_curl, packages, probe_ca, probe_kernel, qemu, relibc, rootfs, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image,
+    busybox_build, nano_build, net, net_curl, packages, probe_ca, probe_kernel, qemu, relibc,
+    rootfs, symbolize,
 };
 
 /// The image of the probe and that of its run with the counted steps.
 pub const IMAGE: &str = "boot-net-tls.img";
+/// The check of CCM (tools/openssl/ccm-check.c) in that image.
+pub const CCM_CHECK: &str = "/bin/ccm-check";
 pub const STEPS_IMAGE: &str = "boot-net-tls-steps.img";
 /// The CA file of the images with the network (package ca-bundle), which
 /// curl names at its build.
@@ -65,6 +68,16 @@ const FETCH_WITHIN: Duration = Duration::from_secs(30);
 const SPEED_WITHIN: Duration = Duration::from_secs(30);
 /// curl's limit for the port without a listener, and the time it may take.
 const REFUSED_LIMIT_S: u64 = 5;
+
+/// The programs of the image of the probe: those of the network shell and the check of CCM.
+pub fn programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        programs.push(("ccm-check", "ccm-check", 0, &["dynamic"]));
+        programs
+    })
+}
 
 /// The names of the licence notes of the image.
 const OPENSSL_LICENSE: &str = "OPENSSL-LICENSE";
@@ -161,6 +174,11 @@ pub fn terms_files(
     bundle: bool,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     let openssl = !programs.is_empty();
+    let changes = packages::load()?
+        .into_iter()
+        .find(|p| p.name == "openssl")
+        .map(|p| p.changes.join(", "))
+        .unwrap_or_default();
     let relibc = crate::script_value("tools/build-relibc.py", "COMMIT")?;
     let commit = crate::rtbench2::commit();
     let mut files = Vec::new();
@@ -178,8 +196,10 @@ pub fn terms_files(
                  Licensed under the Apache License 2.0 (OPENSSL-LICENSE).\n\
                  Linked statically into {} of this image.\n\n\
                  Its source: {url}\n\
-                 (SHA-256 {sha256}), built unchanged by tools/build-openssl.py\n\
-                 of https://github.com/stafeto/stafeto at commit {commit} with\n\
+                 (SHA-256 {sha256}), built by tools/build-openssl.py\n\
+                 of https://github.com/stafeto/stafeto at commit {commit}\n\
+                 with these changes of that repository: {changes}\n\
+                 and with\n\
                  {}\
                  linked with relibc https://github.com/stafeto/relibc at commit {relibc}\n\
                  (THIRD-PARTY-NOTICES).\n",
@@ -416,6 +436,16 @@ fn speed_line(lines: &[String]) -> Option<String> {
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// A nonce set after a CCM key is whole or refused (CVE-2026-72896).
+fn ccm(run: &mut qemu::Run) -> Result<(), String> {
+    let lines = capture(run, CCM_CHECK, "ccm", FETCH_WITHIN)?;
+    if !lines.iter().any(|l| l.trim() == "ccm-check: ok") {
+        return Err(format!("ccm-check: {lines:?}"));
+    }
+    println!("net-tls: ccm-check: a nonce set after the key is used whole");
+    Ok(())
+}
+
 /// Step 0: the clock, and the versions of the programs.
 fn versions(run: &mut qemu::Run) -> Result<(), String> {
     let date = capture(run, "date +%s", "clock", DIALOG_STEP)?;
@@ -536,7 +566,7 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
     relibc()?;
     let ca = probe_ca::ensure(false)?;
     let (name, programs) = match mode {
-        Mode::Normal | Mode::Chains => (IMAGE, net::programs()),
+        Mode::Normal | Mode::Chains => (IMAGE, programs()),
         Mode::Steps => (STEPS_IMAGE, net_curl::steps_programs()),
         Mode::Internet => (net::IMAGE, net::programs()),
     };
@@ -586,6 +616,9 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
         run.send("S=ok")?;
         run.expect("# ", DIALOG_STEP)?;
         versions(&mut run)?;
+        if mode == Mode::Normal {
+            ccm(&mut run)?;
+        }
         if mode == Mode::Chains {
             return chains(&mut run, &ca);
         }

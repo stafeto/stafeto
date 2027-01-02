@@ -509,6 +509,7 @@ pub unsafe fn after_fork(id: u64, native: u64) {
     for pins in &PINS {
         pins.store(0, Ordering::Relaxed);
     }
+    crate::close_record::after_fork();
     PIN_WAIT.store(0, Ordering::Relaxed);
     // A thread of the parent that was made and not yet started has no
     // child of its own.
@@ -1394,10 +1395,45 @@ pub fn leaving() {
 /// Thread `own`, the caller, pays the cancel of the opens it still holds: after
 /// a handler ended it inside one.
 fn end_own_opens(own: u64) {
-    if OPEN_DETACH.load(Ordering::Acquire) != 0
+    crate::close_record::pay_own();
+    // A thread with no open in flight has nothing to pay and asks for no lock.
+    if let Some(opens) = opens_of(own)
+        && opens.load(Ordering::Relaxed) != 0
+        && OPEN_DETACH.load(Ordering::Acquire) != 0
         && let Some(owner) = owner_token(own)
     {
         crate::open_driver::end_own(owner);
+        opens.store(0, Ordering::Relaxed);
+    }
+}
+
+/// The opens of each thread that have not returned, by its place. A thread ended
+/// inside an open, or one that jumped out of it, leaves the count above zero. A
+/// count too high costs the thread a look at the table at its end.
+static OPENS_IN_FLIGHT: [AtomicUsize; PLACES] = [const { AtomicUsize::new(0) }; PLACES];
+
+fn opens_of(id: u64) -> Option<&'static AtomicUsize> {
+    OPENS_IN_FLIGHT.get(usize::try_from(id).ok()?.checked_sub(1)?)
+}
+
+/// One open of the calling thread, from before its record to its return.
+pub(crate) struct OpenInFlight(Option<&'static AtomicUsize>);
+
+impl OpenInFlight {
+    pub(crate) fn enter() -> Self {
+        let opens = opens_of(current());
+        if let Some(opens) = opens {
+            opens.fetch_add(1, Ordering::Relaxed);
+        }
+        Self(opens)
+    }
+}
+
+impl Drop for OpenInFlight {
+    fn drop(&mut self) {
+        if let Some(opens) = self.0 {
+            opens.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 

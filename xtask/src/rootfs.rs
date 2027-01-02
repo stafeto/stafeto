@@ -432,7 +432,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 124] = [
+const SYSTEM_PATHS: [&str; 125] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -537,8 +537,9 @@ const SYSTEM_PATHS: [&str; 124] = [
     // probe of the sockets.
     "/www",
     "/www/index.html",
-    // The large file of the probe of TLS (net_tls.rs).
+    // The large file of the probe of TLS (net_tls.rs), and its check of CCM.
     "/www/256k.bin",
+    "/bin/ccm-check",
     "/bin/net-sock",
     "/bin/net-dns",
     "/bin/posix-net",
@@ -1062,7 +1063,13 @@ pub fn twin(name: &str) -> &str {
     }
     if name == crate::pi5::QEMU_IMAGE
         || name == crate::pi5::WAKE_IMAGE
+        || name == crate::pi5::CALL_COST_IMAGE
+        || name == crate::pi5::CALL_COST_QEMU_IMAGE
         || name == crate::pi5::RP1_IMAGE
+        || name == crate::pi5::SD_IMAGE
+        || name == crate::pi5::SD_QEMU_IMAGE
+        || name == crate::pi5::SD_BREAK_IMAGE
+        || name == crate::pi5::SD_PART_IMAGE
         || name == crate::pi5::RP1_QEMU_IMAGE
         || name == crate::pi5::RP1_PHY_IMAGE
         || name == crate::pi5::RP1_PHY_RO_IMAGE
@@ -1071,10 +1078,22 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::RP1_BEAT_BREAK_IMAGE
         || name == crate::pi5::RP1_FIFO_IMAGE
         || name == crate::pi5::RP1_FIFO_BREAK_IMAGE
+        || crate::pi5::V3D_IMAGES.contains(&name)
         || name == crate::pi5::GEM_PROBE_IMAGE
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
         || name == crate::pi5::SCREEN_IMAGE
+        || name == crate::pi5::RADIO_IMAGE
+        || name == crate::pi5::RADIO_BOARD_IMAGE
+        || name == crate::radio_power::BOARD_QEMU_IMAGE
+        || name == crate::radio_power::BOARD_BREAK_IMAGE
+        || name == crate::radio_power::BOARD_FAIL_IMAGE
+        || name == crate::radio_power::BOARD_AGENT_IMAGE
+        || name == crate::bthci::ANSWERS_IMAGE
+        || name == crate::bthci::SILENT_IMAGE
+        || name == crate::bthci::RUBBISH_IMAGE
+        || name == crate::bthci::BREAK_IMAGE
+        || name == crate::pi5::WLAN_IMAGE
         || crate::gpio_probe::has_pins(name)
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE
@@ -1083,6 +1102,7 @@ pub fn twin(name: &str) -> &str {
         || crate::pi5::FEED_IMAGES.contains(&name)
         || crate::user_flood::IMAGES.contains(&name)
         || crate::pi5::STOP_IMAGES.contains(&name)
+        || crate::cpu_held::IMAGES.contains(&name)
     {
         return crate::pi5::IMAGE;
     }
@@ -2662,6 +2682,8 @@ pub const IMAGES: &[&str] = &[
     "boot-sched-signal-end-leaves.img",
     "boot-sched-signal-unpaid.img",
     "boot-sched-signal-own.img",
+    "boot-sched-signal-jump-keeps.img",
+    "boot-sched-signal-end-skips.img",
     "boot-posix-procs.img",
     "boot-posix-procs-cwd.img",
     "boot-posix-procs-kept.img",
@@ -3346,6 +3368,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         // and a large file for full TLS records.
         "boot-net-tls.img" | "boot-net-tls-steps.img" => {
             let mut files = net_files(name);
+            if name == crate::net_tls::IMAGE {
+                files.push(file(crate::net_tls::CCM_CHECK, 0o755, ROOT, "ccm-check"));
+            }
             for f in files
                 .iter_mut()
                 .filter(|f| f.path == crate::net_tls::CA_BUNDLE)
@@ -3650,6 +3675,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-sched-signal-end-leaves.img"
         | "boot-sched-signal-unpaid.img"
         | "boot-sched-signal-own.img"
+        | "boot-sched-signal-jump-keeps.img"
+        | "boot-sched-signal-end-skips.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
         | "boot-posix-lock-rules.img"
@@ -5127,7 +5154,7 @@ mod tests {
                 "boot-net-curl-steps.img" | "boot-net-tls-steps.img" => {
                     crate::net_curl::steps_programs()
                 }
-                "boot-net-tls.img" => crate::net::programs(),
+                "boot-net-tls.img" => crate::net_tls::programs(),
                 "boot-fast-nginx.img" => {
                     crate::fast_nginx::programs(crate::fast_nginx::Kind::Plain)
                 }
@@ -5238,6 +5265,8 @@ mod tests {
                 "boot-sched-signal-end-leaves.img" => &crate::sched_signal::END_LEAVES_PROGRAMS,
                 "boot-sched-signal-unpaid.img" => &crate::sched_signal::FULL_UNPAID_PROGRAMS,
                 "boot-sched-signal-own.img" => &crate::sched_signal::OWN_WAITED_PROGRAMS,
+                "boot-sched-signal-jump-keeps.img" => &crate::sched_signal::JUMP_KEEPS_PROGRAMS,
+                "boot-sched-signal-end-skips.img" => &crate::sched_signal::END_SKIPS_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-glob.img" => &crate::POSIX_GLOB_PROGRAMS,

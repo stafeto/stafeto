@@ -1092,6 +1092,8 @@ impl Drop for Watch {
 /// newline among them, and `send` types a line; each line that ends is
 /// echoed with no CR; `stop` is the one way to end it (spec 14).
 pub struct Run {
+    /// The probe holds a CPU: a wake that CPU was to post is lost with it.
+    wakes_lost: bool,
     child: Child,
     stdin: Option<ChildStdin>,
     reader: Option<JoinHandle<()>>,
@@ -1453,6 +1455,7 @@ impl Run {
             Arc::clone(&ended),
         );
         Ok(Run {
+            wakes_lost: false,
             stdin: child.stdin.take(),
             child,
             reader: Some(reader),
@@ -1794,6 +1797,12 @@ impl Run {
         }
     }
 
+    /// A probe that holds a CPU for ever says so: the missed wakes of the console's driver
+    /// fail no run then.
+    pub fn expect_lost_wakes(&mut self) {
+        self.wakes_lost = true;
+    }
+
     /// Stops the run: its child is killed unless it exited, and the reader
     /// ends with the output and is joined; gives the lines.
     pub fn stop(self) -> Outcome {
@@ -1846,7 +1855,9 @@ impl Run {
         }
         // Every run of every image: the console's driver found records its safety tick
         // should not have, so the kernel's notification of a record was missed (spec 9).
-        if let Some(missed) = missed_log_wake(&lines) {
+        if !self.wakes_lost
+            && let Some(missed) = missed_log_wake(&lines)
+        {
             panic!("{missed}");
         }
         // The console volume of the step tables, as a number the log shows.

@@ -243,10 +243,18 @@ pub extern "C" fn files_pending_end() -> ! {
 pub extern "C" fn files_pending_owner_status() -> i32 {
     let result = (|| {
         let pending = state()?;
-        let resident = posix_abi::shared::with_files(|files| {
-            files.open_snapshot(pending.token).map_err(posix_abi::error)
+        // The end of a thread gives its record up (#1891): the record stays with no owner
+        // until somebody pays its cancel, and then it is gone.
+        let owner = posix_abi::shared::with_files(|files| {
+            Ok(files
+                .open_snapshot(pending.token)
+                .ok()
+                .and_then(|record| record.owner))
         })?;
-        if resident.owner != Some(pending.owner) {
+        if owner == Some(pending.owner) {
+            return Ok(0);
+        }
+        if owner.is_some() {
             return Err(5);
         }
         // The supervisor never joins this owner, so its native handle and
@@ -379,14 +387,8 @@ pub extern "C" fn files_pending_claimant_status() -> i32 {
         if helper == pending.owner {
             return Err(5);
         }
-        let (_, native) = posix_abi::relibc::target((helper.value() & 63) + 1)?;
-        Ok(
-            if rt::sys::thread_info(&native).map_err(|_| 5)?.state == rt::abi::ThreadState::Ended {
-                2
-            } else {
-                0
-            },
-        )
+        // The claimant still holds its claim.
+        Ok(0)
     })();
     result.unwrap_or(-1)
 }

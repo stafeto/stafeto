@@ -38,6 +38,14 @@ break-posix-short-unsynced = []
 # `break-posix-unsynced-unconfirmed`: a write with O_SYNC that a signal cuts between parts answers
 # the error, with its first parts in the file (the host tests).
 break-posix-unsynced-unconfirmed = []
+# `break-posix-served-error-synced`: the layer sends its FSYNC after an error the service answered,
+# and counts the parts before it.
+break-posix-served-error-synced = []
+# `break-posix-stranded-counted`: a part the service says is in the file and not on the disk is
+# left out of the count of its call.
+break-posix-stranded-counted = []
+# `break-posix-stranded-space-counted`: the same for the status of a full volume.
+break-posix-stranded-space-counted = []
 # Deliberate breakage (cargo xtask posix-procs cwd-break): a ".." of a relative path goes to the
 # file service from a current directory below /proc.
 break-proc-dot-dot = []

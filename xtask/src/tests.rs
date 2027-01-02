@@ -606,6 +606,44 @@ fn release_refuses_private_capture_programs() {
 
 /// The command `logburst` is for the probes: no release image list has
 /// a program built with the feature `log-burst`.
+/// The radio's power service is in the image of its probe and of `pi5 --radio` alone.
+#[test]
+fn no_release_image_has_the_radio() {
+    for programs in [
+        crate::pi5::programs(),
+        crate::pi5::shell_net_programs(),
+        crate::pi5::gpio_programs(),
+    ] {
+        assert!(programs.iter().all(|p| p.1 != "radio-power"
+            && p.1 != "bthci-service"
+            && p.1 != "wlan"
+            && !p.3.contains(&"pi5-radio")
+            && !p.3.contains(&"pi5-wlan")));
+    }
+    assert!(
+        crate::radio_power::board_programs()
+            .iter()
+            .any(|p| p.1 == "radio-power" && p.3 == ["probe"])
+    );
+    assert!(
+        crate::pi5::radio_programs()
+            .iter()
+            .any(|p| p.1 == "radio-power" && p.3.is_empty())
+    );
+    assert!(
+        crate::pi5::radio_programs()
+            .iter()
+            .any(|p| p.1 == "bthci-service" && p.3.is_empty())
+    );
+    // Both images of the board arm the kernel's watchdog over init.
+    for programs in [
+        crate::pi5::radio_programs(),
+        crate::radio_power::board_programs(),
+    ] {
+        assert!(crate::armed::is_armed(programs), "an unarmed radio image");
+    }
+}
+
 #[test]
 fn no_release_image_has_the_log_burst_shell() {
     let lists: [(&str, &[super::ImageProgram]); 4] = [
@@ -635,6 +673,26 @@ fn no_release_image_has_the_log_burst_shell() {
             .iter()
             .any(|p| p.3.contains(&"log-burst"))
     );
+}
+
+/// The feature `whole-card` of the SD card service gives its clients every partition of the
+/// card: the images of `pi5 --sd-read` have it, and no release image does.
+#[test]
+fn no_release_image_serves_the_whole_sd_card() {
+    let lists: [&[super::ImageProgram]; 5] = [
+        super::base_image::programs(super::base_image::BASE_IMAGE),
+        super::base_image::programs(super::base_image::FULL_IMAGE),
+        super::aws_programs(),
+        super::pi5::shell_net_programs(),
+        &super::SHELL_SERVICES,
+    ];
+    for list in lists {
+        release_programs_check(list).unwrap();
+        for program in list {
+            assert!(!program.3.contains(&"whole-card"), "{}", program.0);
+        }
+    }
+    assert!(release_programs_check(super::pi5::sd_read_programs()).is_err());
 }
 
 /// The check of the burst of the console probes: whole and in order

@@ -121,6 +121,7 @@ const RAM_BASE: Record = Record {
     connects: &[],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -185,6 +186,7 @@ pub const TABLE: &[Record] = &[
         connects: &["ramfs"],
         args: &[],
         dma: &[],
+        pin_holders: 0,
         quiesce: &[],
         start: &[],
         release: &[],
@@ -1766,8 +1768,10 @@ pub const POSIX_IPC_TABLE: &[Record] = &[
         // pages more in the parent and in each of the five children. With
         // 352 + 256 = 608 the probe passes; it fails with 576 and with 560
         // (the parent makes its 21 threads, the children make fewer than the
-        // wait needs).
-        quota: LOADER_CHANNELS_TABLE[6].quota + 608 * PAGE,
+        // wait needs). The C library of 0.12 took the last of those pages in
+        // the parent and its children: 608 fails, 624 passes, and 640 keeps
+        // one step of 16 pages.
+        quota: LOADER_CHANNELS_TABLE[6].quota + 640 * PAGE,
         ..LOADER_CHANNELS_TABLE[6]
     },
     LOADER_CHANNELS_TABLE[7],

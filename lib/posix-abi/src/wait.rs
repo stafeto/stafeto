@@ -136,17 +136,17 @@ impl Pins {
     /// Gives the holds back: the descriptions may close. Taking the targets out, a second call
     /// finds none.
     fn release(&mut self) {
-        let Some(transport) = self.transport else {
+        if self.transport.is_none() {
             return;
-        };
+        }
         for (index, target) in self.targets.iter_mut().enumerate() {
             let Some(target) = target.take() else {
                 continue;
             };
             if let Some((token, owner)) = self.loans[index].take() {
                 crate::fifo_io::finish(token, owner);
-            } else if let Ok(Some(release)) = shared::with_files(|files| Ok(files.unhold(target))) {
-                while transport.release(Some(release)).map_err(crate::error) == Err(EINTR) {}
+            } else {
+                let _ = crate::close_record::released(|files| files.unhold(target));
             }
         }
     }

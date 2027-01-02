@@ -3,14 +3,15 @@
 # Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 """Build OpenSSL for the images with the network service from its release
-archive, unchanged, against relibc's headers and the Linux AArch64 C ABI
+archive, with the patches that packages/openssl.toml names, against relibc's headers and the Linux AArch64 C ABI
 they describe.
 
 The result is twofold. target/openssl/install holds the headers and the
 static archives libcrypto.a and libssl.a, which curl links (`-I`, `-L`);
 target/openssl/openssl.o is the program `openssl` as one relocatable object
 that exports `main` alone, which tools/build-libc-so.py programs links
-against libc.so. The loader of the system opens one library, libc.so, so
+against libc.so. target/openssl/ccm-check.o is the same for the check of
+tools/openssl/ccm-check.c (cargo xtask net-tls). The loader of the system opens one library, libc.so, so
 OpenSSL has no shared library of its own: each program links what it uses.
 
 The compiler is a small wrapper script, target/openssl/target-cc, that holds the
@@ -51,6 +52,10 @@ RELIBC = ROOT / "target" / "relibc" / "sysroot"
 # relibc's own (-idirafter). None is needed today.
 COMPAT = ROOT / "tools" / "openssl" / "compat"
 OUTPUT = WORK / "openssl.o"
+# The patches over the release archive, as the package names them.
+PATCHES = [ROOT / name for name in PACKAGE.get("changes", [])]
+CHECK_SOURCE = ROOT / "tools" / "openssl" / "ccm-check.c"
+CHECK_OUTPUT = WORK / "ccm-check.o"
 NO_ASM = os.environ.get("OPENSSL_NO_ASM") == "1"
 # Cortex-A53 erratum 835769 (the PinePhone's A64), as BusyBox's objects.
 A53_ERRATA = "-mfix-cortex-a53-835769"
@@ -133,7 +138,8 @@ def compiler(clang: Path) -> str:
 
 
 def main() -> None:
-    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
+    script = sha256(b"".join(Path(p).read_bytes() for p in (
+        __file__, build_paths.__file__, CHECK_SOURCE, *PATCHES))).hexdigest()
     libc = RELIBC / "lib" / "libc.a"
     if not (RELIBC / "include" / "stdio.h").exists() or not libc.exists():
         raise SystemExit("build relibc with cargo xtask relibc first")
@@ -145,7 +151,7 @@ def main() -> None:
     text = (f"{VERSION} {SHA256} {script} {sha256(wrapper.encode()).hexdigest()} "
             f"{sha256(libc.read_bytes()).hexdigest()} asm={not NO_ASM}\n")
     archives = [INSTALL / "lib" / "libcrypto.a", INSTALL / "lib" / "libssl.a"]
-    if (stamp.exists() and stamp.read_text() == text and OUTPUT.exists()
+    if (stamp.exists() and stamp.read_text() == text and OUTPUT.exists() and CHECK_OUTPUT.exists()
             and all(a.exists() for a in archives)):
         print(f"openssl ready: {OUTPUT}")
         return
@@ -158,6 +164,8 @@ def main() -> None:
     with tarfile.open(archive) as members:
         members.extractall(WORK, filter="data")
     source = WORK / f"openssl-{VERSION}"
+    for patch in PATCHES:
+        run(log, "patch", "-p1", "--forward", "-F0", "-i", patch, cwd=source)
     cc = WORK / "target-cc"
     cc.write_text(wrapper)
     cc.chmod(0o755)
@@ -190,6 +198,12 @@ def main() -> None:
                              capture_output=True, text=True, check=True).stdout.split()
     if listing[-2:] != ["T", "main"] or len(listing) != 3:
         raise SystemExit(f"openssl.o exports more than main: {listing[:12]}")
+    # The check of CCM: its object and the archive in one, which exports main.
+    unit = WORK / "ccm-check-unit.o"
+    run(log, cc, "-c", "-Os", "-I", INSTALL / "include", CHECK_SOURCE, "-o", unit)
+    CHECK_OUTPUT.unlink(missing_ok=True)
+    run(log, lld, "-r", "-o", CHECK_OUTPUT, unit, INSTALL / "lib" / "libcrypto.a")
+    run(log, objcopy, "--keep-global-symbol=main", CHECK_OUTPUT)
     seconds = time.monotonic() - began
     stamp.write_text(text)
     (WORK / "configure-line.txt").write_text(configure_line() + "\n")

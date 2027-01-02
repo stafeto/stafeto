@@ -16,6 +16,8 @@ bench = false
 # One count of each kernel call the process makes (sys::calls), for the
 # images of measurements and tests only (rtbench 2).
 [features]
+# The call of the planted hang (`sys::probe_hold_cpu`, kernel feature `hold-cpu-probe`).
+hold-cpu-probe = []
 # Host harnesses use std; bare-metal programs always retain their panic handler.
 host-tests = []
 # The planted fault of the guard of a static stack (xtask smp-test-breaks): `GuardedStack::guard`
