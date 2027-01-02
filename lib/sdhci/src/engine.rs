@@ -88,6 +88,10 @@ pub(crate) enum Response {
     R1b,
     R2,
     R3,
+    /// The conditions of an SDIO card (CMD5): no CRC and no index.
+    R4,
+    /// The byte and the flags of an SDIO register (CMD52).
+    R5,
     R6,
     R7,
 }
@@ -314,13 +318,18 @@ impl<P: Platform> Engine<P> {
         Ok(caps)
     }
 
-    /// No interrupt while the lines are reset; the status bits latch.
-    pub(crate) fn reset_lines(&mut self) {
+    /// No interrupt line; the status bits latch.
+    pub(crate) fn enable_status(&self) {
         self.p.write32(SIGNAL_ENABLE, 0);
         self.p.write32(
             STATUS_ENABLE,
             INT_COMMAND | INT_TRANSFER | INT_REMOVAL | ERRORS,
         );
+    }
+
+    /// No interrupt while the lines are reset; the status bits latch.
+    pub(crate) fn reset_lines(&mut self) {
+        self.enable_status();
         self.reset(RESET_CMD | RESET_DAT);
     }
 
@@ -346,6 +355,25 @@ impl<P: Platform> Engine<P> {
                 INT_COMMAND | INT_TRANSFER | INT_REMOVAL | ERRORS,
             );
         }
+    }
+
+    /// Resets the whole controller (3.2.2), with both clocks off: power, lines and the choices
+    /// of the host are gone after it.
+    pub(crate) fn reset_all(&mut self) {
+        self.clock &= 0xF << TIMEOUT_SHIFT;
+        self.reset(RESET_ALL);
+    }
+
+    /// Turns the bus power on at 3.3 V.
+    pub(crate) fn power_33(&self) {
+        let host = self.p.read32(HOST) & !0xF00;
+        self.p.write32(HOST, host | HC_VOLTS_33 | HC_POWER);
+    }
+
+    /// Stops the clock of the card.
+    pub(crate) fn stop_card_clock(&mut self) {
+        self.clock &= !CLK_SD;
+        self.p.write32(CLOCK, self.clock);
     }
 
     /// Writes the clock register again: a slot without power stops the clock.
@@ -496,8 +524,10 @@ impl<P: Platform> Engine<P> {
         command |= match cmd.response {
             Response::None => 0,
             Response::R2 => CMD_RESP_136 | CMD_CRC,
-            Response::R3 => CMD_RESP_48,
-            Response::R1 | Response::R6 | Response::R7 => CMD_RESP_48 | CMD_CRC | CMD_INDEX,
+            Response::R3 | Response::R4 => CMD_RESP_48,
+            Response::R1 | Response::R5 | Response::R6 | Response::R7 => {
+                CMD_RESP_48 | CMD_CRC | CMD_INDEX
+            }
             Response::R1b => CMD_RESP_48_BUSY | CMD_CRC | CMD_INDEX,
         };
         if cmd.abort {

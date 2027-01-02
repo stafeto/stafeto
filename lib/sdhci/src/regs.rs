@@ -60,6 +60,8 @@ pub const PS_DAT_ACTIVE: u32 = 1 << 2;
 pub const PS_INSERTED: u32 = 1 << 16;
 pub const PS_DAT0: u32 = 1 << 20;
 pub const PS_DAT: u32 = 0xF << 20;
+/// The level of the command line.
+pub const PS_CMD_LEVEL: u32 = 1 << 24;
 
 pub const HC_WIDTH4: u32 = 1 << 1;
 pub const HC_HIGH_SPEED: u32 = 1 << 2;
