@@ -926,6 +926,14 @@ lfs_soff_t lfs_file_size(lfs_t *lfs, lfs_file_t *file);
 //
 // Returns a negative error code on failure.
 int lfs_mkdir(lfs_t *lfs, const char *path);
+
+// stafeto: Create a directory with a user attribute, in one commit
+//
+// A power cut leaves the name with the attribute or no name.
+//
+// Returns a negative error code on failure.
+int lfs_mkdir_attr(lfs_t *lfs, const char *path,
+        uint8_t type, const void *buffer, lfs_size_t size);
 #endif
 
 // Open a directory

@@ -520,9 +520,6 @@ pub struct Server {
     pub(crate) fail_reopen: bool,
     #[cfg(test)]
     pub(crate) fail_second: bool,
-    /// Tests: the write of the record of a new directory fails.
-    #[cfg(test)]
-    pub(crate) fail_record: bool,
     /// Tests: the conversion job fails at the entry of this path.
     #[cfg(test)]
     pub(crate) fail_convert: Option<&'static [u8]>,
@@ -864,7 +861,6 @@ impl Server {
             #[cfg(test)]
             fail_second: false,
             #[cfg(test)]
-            fail_record: false,
             #[cfg(test)]
             fail_convert: None,
             #[cfg(test)]

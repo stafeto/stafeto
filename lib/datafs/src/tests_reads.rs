@@ -1197,3 +1197,24 @@ fn a_job_begins_at_the_parent_its_walk_found() {
 
 /// The reads of a stat in a small directory whose record the walk kept, and room.
 const PARENT_JOB_READS: u64 = 64;
+
+/// MKDIR in a directory of 1,023 names of 255 bytes: the record goes with the name, so the job
+/// looks through the parent once less than a MKDIR of two commits (stafeto#1894).
+#[test]
+fn a_mkdir_in_a_wide_directory_writes_the_record_with_the_name() {
+    let mut rig = Rig::on(crate::mem::MemDevice::new(SECTORS_1023_MIB));
+    rig.server.set_dirs_max(1_000_000);
+    rig.server.set_pairs_max(1_000_000);
+    rig.mkdir(ROOT, b"/w", 0o755).unwrap();
+    widen(&mut rig, "/w", 1_023, 255);
+    let mkdir = request(|w| p::mkdir(b"/w/m", 0o755, w));
+    let reads = job_reads(&mut rig, &mkdir);
+    std::println!("P | mkdir in a wide directory: {reads}");
+    assert!(
+        reads <= WIDE_MKDIR_READS,
+        "the mkdir looked through its parent again: {reads} reads"
+    );
+}
+
+/// Two looks through the parent read 1,274 blocks; a MKDIR of two commits reads 1,810.
+const WIDE_MKDIR_READS: u64 = 1_400;

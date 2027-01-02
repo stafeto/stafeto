@@ -359,6 +359,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the rename wrote the old access time",
     ),
     (
+        "datafs/break-datafs-mkdir-two-commits",
+        "tests_cut::a_cut_of_a_mkdir_leaves_no_name_without_its_record",
+        "a name without its record",
+    ),
+    (
         "datafs/break-datafs-walk-waiter-unlent",
         "admit::tests::the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for",
         "assertion `left == right` failed",
