@@ -45,7 +45,11 @@ mod loader_abort;
 /// kernel refuses both to a process of the ordinary ceiling, and the thread spins round robin.
 /// Bit 0 says that a FIFO thread was made, bit 1 that a thread was changed to FIFO; -1 says that
 /// a call failed in another way.
-#[cfg(not(any(feature = "glob-probe", feature = "math-probe")))]
+#[cfg(not(any(
+    feature = "glob-probe",
+    feature = "math-probe",
+    feature = "change-steps"
+)))]
 #[unsafe(no_mangle)]
 extern "C" fn level_spin() -> i32 {
     use rt::abi::{Error, Policy};
@@ -99,7 +103,11 @@ extern "C" fn level_spin() -> i32 {
     said
 }
 
-#[cfg(not(any(feature = "glob-probe", feature = "math-probe")))]
+#[cfg(not(any(
+    feature = "glob-probe",
+    feature = "math-probe",
+    feature = "change-steps"
+)))]
 #[unsafe(no_mangle)]
 extern "C" fn level_by_syscall() -> i32 {
     use rt::abi::{Error, Policy};

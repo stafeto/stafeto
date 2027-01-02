@@ -16,11 +16,13 @@ int level_by_syscall(void);
  * kernel gives it: the bits of `level_by_syscall` (#1937). */
 
 static void free_say(const char *who) {
+#if !CHANGE_STEPS
     if (getuid() != 0) {
         printf("posix-procs: free: %s may %d\n", who, level_by_syscall());
         fflush(stdout);
         return;
     }
+#endif
     int levels = stafeto_level();
     printf("posix-procs: free: %s base %d priority %d\n", who, levels >> 8, levels & 0xff);
     fflush(stdout);

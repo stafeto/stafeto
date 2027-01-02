@@ -4925,6 +4925,7 @@ static int role(const char *name) {
     if (strcmp(name, "shares") == 0) return shares_role();
     if (strcmp(name, "shares-main") == 0) return shares_main();
     if (strcmp(name, "faults") == 0) return faults_role();
+#if !CHANGE_STEPS
     if (strcmp(name, "levelcall") == 0) return levelcall_role();
     if (strcmp(name, "levelask") == 0) return levelask_role();
     if (strcmp(name, "levelspin") == 0) return levelspin_role();
@@ -4933,6 +4934,7 @@ static int role(const char *name) {
     if (strcmp(name, "levellocks") == 0) return level_locks_role();
     if (strcmp(name, "levelcost") == 0) return level_cost_role();
     if (strcmp(name, "levelwaits") == 0) return level_waits_role();
+#endif
 #if !CHANGE_STEPS
     if (strcmp(name, "timers") == 0) return timers_role();
     if (strcmp(name, "timers-exec") == 0) return timers_exec_role();
@@ -7375,7 +7377,9 @@ static void two_crowds(void) {
 #endif
 
 #include "free.c"
+#if !CHANGE_STEPS
 #include "levellocks.c"
+#endif
 
 int main(int argc, char **argv) {
 #if NATIVE_SCOPES_LAUNCHER
@@ -7395,7 +7399,9 @@ int main(int argc, char **argv) {
         return failures != 0;
     }
     if (argc > 1 && strcmp(argv[1], "free") == 0) return free_record();
+#if !CHANGE_STEPS
     if (argc > 1 && strcmp(argv[1], "locks") == 0) return level_locks_record();
+#endif
 #if !CHANGE_STEPS
     if (argc > 1 && strcmp(argv[1], "levels") == 0) return levels_record();
     if (argc > 1 && strcmp(argv[1], "levels-child") == 0) return levels_child(argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL,
