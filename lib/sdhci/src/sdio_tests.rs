@@ -50,8 +50,8 @@ fn the_chip_of_the_board_is_recognised() {
         result,
         Ok(Found {
             maker: 0x02D0,
-            device: 0xA9BF,
-            functions: 2,
+            device: 0x4345,
+            functions: 3,
             word: Word::Expected,
         }),
         "{:?}",
@@ -150,7 +150,7 @@ fn another_maker_gets_no_write() {
         failure,
         Failure::Other {
             maker: 0x0211,
-            device: 0xA9BF
+            device: 0x4345
         }
     );
 }
@@ -230,10 +230,12 @@ fn the_registers_of_the_board_are_those_the_start_expects() {
     let result = Sdio::new(&m, BOARD).identify();
     assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
     for wanted in [
-        "sdio: capabilities 0x55eec832 0x8000a527 version 0x00020000",
+        "sdio: capabilities 0x55eec832 0x8000a527 version 0x10020000",
         "sdio: cfg 0x40003c03 0x00000000, written and read back 0x80003c03 0x00000002",
-        "sdio: before CMD5: HOST 0x00000f10 CLOCK 0x0003fa07 PRESENT 0x01ff0000",
-        "sdio: OCR 0x20ff8000",
+        "sdio: before CMD5: HOST 0x00800f10 CLOCK 0x0003fa07 PRESENT 0x01f70000",
+        "sdio: OCR 0x30ffff00",
+        "sdio: OCR 0xb0ffff00",
+        "sdio: maker 0x02d0 device 0x4345",
         "sdio: CMD3 answer 0x00010000",
         "sdio: CLOCK after the stop 0x0003fa03",
     ] {
@@ -243,6 +245,20 @@ fn the_registers_of_the_board_are_those_the_start_expects() {
             m.log_lines()
         );
     }
+}
+
+#[test]
+fn a_controller_without_the_bit_of_the_block_gap_byte_gets_no_command() {
+    let m = raised();
+    m.sdio_faults(|f| f.boot_ack_clear = true);
+    assert_eq!(
+        Sdio::new(&m, BOARD).identify(),
+        Err(Failure::Unexpected {
+            what: "HOST",
+            found: 0x0000_0F10,
+        })
+    );
+    assert!(m.commands().is_empty(), "{:?}", m.commands());
 }
 
 #[test]
@@ -324,25 +340,226 @@ fn the_gate_lets_no_other_write_of_the_chip_through() {
         write(0, 0x07, 2),
         write(0, 0x06, 8),
         write(0, 0x02, 6),
-        write(1, 0x1000E, 1),
-        write(1, 0x1000F, 0),
+        write(1, 0x10010, 0),
         write(1, 0x10009, 0),
         write(1, 0x8000, 1),
         write(2, 0x1000A, 0),
     ];
     for arg in refused {
-        d.engine.issue(&Rules, &Cmd::new(52, arg, Response::R5));
+        d.engine
+            .issue(&Rules::default(), &Cmd::new(52, arg, Response::R5));
         assert_eq!(
             m.commands().len(),
             sent,
             "a write the gate must stop reached the card: {arg:#010x}"
         );
     }
-    d.engine.issue(&Rules, &Cmd::new(53, 0, Response::R5));
+    d.engine
+        .issue(&Rules::default(), &Cmd::new(53, 0, Response::R5));
     assert_eq!(m.commands().len(), sent, "CMD53 reached the card");
     d.engine
-        .issue(&Rules, &Cmd::new(52, 0x03 << 9, Response::R5));
+        .issue(&Rules::default(), &Cmd::new(52, 0x03 << 9, Response::R5));
     assert_eq!(m.commands().len(), sent + 1);
+}
+
+/// The argument of a CMD53 as the driver makes it.
+fn extended(write: bool, function: u32, block: u32, rising: u32, address: u32, count: u32) -> u32 {
+    (u32::from(write) << 31)
+        | (function << 28)
+        | (block << 27)
+        | (rising << 26)
+        | (address << 9)
+        | count
+}
+
+#[test]
+fn the_sleep_register_takes_the_opened_value_alone() {
+    let write = |value: u32| (1 << 31) | (1 << 28) | (0x1001F << 9) | value;
+    let open = Open {
+        keep_awake: Some(3),
+        ..Open::default()
+    };
+    assert!(may_write(write(3), &open));
+    assert!(
+        !may_write(write(1), &open),
+        "another value of the sleep register"
+    );
+    assert!(
+        !may_write(write(3), &Open::default()),
+        "an unopened write of the sleep register"
+    );
+    assert!(may_write(write(3) & !(1 << 31), &open));
+}
+
+#[test]
+fn the_clock_register_is_forced_with_the_opened_value_alone() {
+    let write = |value: u32| (1 << 31) | (1 << 28) | (0x1000E << 9) | value;
+    let open = Open {
+        force_ht: Some(0x52),
+        ..Open::default()
+    };
+    assert!(may_write(write(0x52), &open));
+    assert!(
+        !may_write(write(0x12), &open),
+        "another value of the forced clock"
+    );
+    assert!(
+        !may_write(write(0x52), &Open::default()),
+        "an unopened force"
+    );
+    // The requests that force nothing stay free.
+    assert!(may_write(write(0x28), &Open::default()));
+    assert!(may_write(write(0x21), &Open::default()));
+    assert!(may_write(write(0x10), &Open::default()));
+}
+
+#[test]
+fn the_gate_lets_no_other_transfer_through() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    d.start().expect("recognised");
+    let mut rules = Rules {
+        window: [0, 0x19, 0],
+        ..Rules::default()
+    };
+    rules.open = Open {
+        memory: (0x19_8000, 0x1000),
+        registers: [0; REGISTERS],
+        vector: true,
+        function2: false,
+        keep_awake: None,
+        force_ht: None,
+        frames: None,
+        block_size: false,
+    };
+    rules.open.registers[0] = 0x18_1408;
+    let sent = m.commands().len();
+    // Across the window, outside the memory, past its end, longer than 4 bytes at a register
+    // and at 0, blocks, a fixed address, too long, no whole words, and another function.
+    let refused = [
+        extended(false, 1, 0, 1, 0xFFFC, 8),
+        extended(true, 1, 0, 1, 0x8000, 4),
+        extended(true, 1, 0, 1, 0x9000 - 4 + 0x1000, 8),
+        extended(true, 1, 0, 1, 0x8000 | 0x1408, 8),
+        extended(false, 1, 1, 1, 0x8000, 4),
+        extended(false, 1, 0, 0, 0x8000, 4),
+        extended(false, 1, 0, 1, 0x8000, 68),
+        extended(false, 1, 0, 1, 0x8000, 6),
+        extended(false, 2, 0, 1, 0x8000, 4),
+        extended(false, 1, 0, 1, 0x7FFC, 4),
+    ];
+    for arg in refused {
+        let mut cmd = Cmd::new(53, arg, Response::R5);
+        cmd.pio = Some(Pio {
+            len: (arg & 0x1FF) as u16,
+            read: arg >> 31 == 0,
+        });
+        d.engine.issue(&rules, &cmd);
+        assert_eq!(
+            m.commands().len(),
+            sent,
+            "a transfer the gate must stop reached the card: {arg:#010x}"
+        );
+    }
+    // The direction and the length of the port must be the argument's.
+    let read = extended(false, 1, 0, 1, 0x8000, 8);
+    for pio in [
+        Pio {
+            len: 8,
+            read: false,
+        },
+        Pio { len: 4, read: true },
+    ] {
+        let mut cmd = Cmd::new(53, read, Response::R5);
+        cmd.pio = Some(pio);
+        d.engine.issue(&rules, &cmd);
+        assert_eq!(m.commands().len(), sent, "the port differs: {pio:?}");
+    }
+}
+
+#[test]
+fn the_reset_vector_and_function_2_pass_as_opened() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    d.start().expect("recognised");
+    let mut rules = Rules::default();
+    rules.open.vector = true;
+    let sent = m.commands().len();
+    // Eight bytes at address 0.
+    let mut long = Cmd::new(53, extended(true, 1, 0, 1, 0x8000, 8), Response::R5);
+    long.pio = Some(Pio {
+        len: 8,
+        read: false,
+    });
+    d.engine.issue(&rules, &long);
+    assert_eq!(
+        m.commands().len(),
+        sent,
+        "a long write at 0 reached the card"
+    );
+    let enable = Cmd::new(52, (1 << 31) | (0x02 << 9) | 6, Response::R5);
+    d.engine.issue(&rules, &enable);
+    assert_eq!(m.commands().len(), sent, "function 2 was enabled early");
+    rules.open.function2 = true;
+    d.engine.issue(&rules, &enable);
+    assert_eq!(m.commands().len(), sent + 1);
+}
+
+#[test]
+fn a_write_outside_what_is_open_is_refused() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        d.open(Open {
+            memory: (0x19_8000, 0x100),
+            ..Open::default()
+        });
+        d.write_bus(0x19_8100, &[1; 4])
+    });
+    assert_eq!(
+        result.map(|_| ()),
+        Err(Failure::Refused { address: 0x19_8100 }),
+        "a write outside the memory"
+    );
+    assert!(!m.commands().contains(&53));
+}
+
+#[test]
+fn bytes_written_to_the_bus_are_read_back_in_pieces() {
+    let m = raised();
+    let mut d = Sdio::new(&m, BOARD);
+    // Across the edge of a window, and a single register.
+    let start = 0x1_FFC0;
+    let data: std::vec::Vec<u8> = (0..200u32).map(|i| (i * 7) as u8).collect();
+    let mut back = std::vec![0; data.len()];
+    let mut chip = [0; 4];
+    let result = d.session(|d, _| {
+        let mut open = Open {
+            memory: (start, 0x1000),
+            ..Open::default()
+        };
+        open.registers[0] = 0x1800_2000;
+        d.open(open);
+        d.fast_clock()?;
+        d.write_bus(start, &data)?;
+        d.read_bus(start, &mut back)?;
+        d.write_bus(0x1800_2000, &[1, 2, 3, 4])?;
+        d.read_bus(0x1800_0000, &mut chip)
+    });
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
+    assert_eq!(back, data);
+    assert_eq!(u32::from_le_bytes(chip), 0x1526_4345);
+    assert_eq!(m.bus_bytes(0x1800_2000, 4), [1, 2, 3, 4]);
+    assert_eq!(m.bus_bytes(start, 200), data);
+    assert!(!m.clock_and_power().0);
+    // The clock of 25 MHz, stopped, as the board printed it after a load.
+    assert!(
+        m.log_lines()
+            .iter()
+            .any(|l| l == "sdio: CLOCK after the stop 0x00030403"),
+        "{:?}",
+        m.log_lines()
+    );
 }
 
 #[test]
@@ -370,4 +587,85 @@ fn a_bit_of_the_block_that_moves_by_itself_is_no_failure() {
     m.sdio_faults(|f| f.cfg_live_bit = true);
     let (result, _) = identify(&m);
     assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn frames_go_through_function_2_once_it_is_open() {
+    let m = raised();
+    let out: Vec<u8> = (0..200u32).map(|i| i as u8).collect();
+    m.frames_wait(&out);
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        let mut open = Open {
+            function2: true,
+            ..Open::default()
+        };
+        d.open(open);
+        d.register_byte(0, 0x02, Some(6))?;
+        let mut none = [0; 12];
+        assert!(d.read_frame(&mut none).is_err(), "frames of no core");
+        assert!(d.write_frame(&none).is_err(), "frames of no core");
+        open.frames = Some(0x1800_2000);
+        d.open(open);
+        let mut head = [0; 12];
+        let mut rest = [0; 188];
+        d.read_frame(&mut head)?;
+        d.read_frame(&mut rest)?;
+        assert_eq!([&head[..], &rest[..]].concat(), out);
+        d.write_frame(&out)
+    });
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
+    assert_eq!(m.frames_sent(), out);
+}
+
+#[test]
+fn a_frame_past_its_span_is_refused() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        let mut open = Open {
+            function2: true,
+            frames: Some(0x1800_2000),
+            ..Open::default()
+        };
+        d.open(open);
+        d.register_byte(0, 0x02, Some(6))?;
+        open.function2 = false;
+        d.open(open);
+        let closed = d.write_frame(&[0; 16]);
+        open.function2 = true;
+        d.open(open);
+        d.write_frame(&[0; FRAME_SPAN as usize + 4])
+            .map(|()| closed)
+    });
+    let refused = Failure::Refused {
+        address: 0x1800_2000 + FRAME_SPAN,
+    };
+    assert_eq!(
+        result.map(|(_, closed)| closed),
+        Err(refused),
+        "a frame outside what was opened went"
+    );
+    assert_eq!(m.frames_sent().len(), FRAME_SPAN as usize);
+}
+
+#[test]
+fn the_block_size_of_function_2_takes_512_alone_once_opened() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        let shut = d.register_byte(0, 0x211, Some(2));
+        assert!(shut.is_err(), "the block size before it was opened");
+        d.open(Open {
+            block_size: true,
+            ..Open::default()
+        });
+        assert!(
+            d.register_byte(0, 0x211, Some(1)).is_err(),
+            "another block size went"
+        );
+        d.register_byte(0, 0x210, Some(0))?;
+        d.register_byte(0, 0x211, Some(2))
+    });
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
 }

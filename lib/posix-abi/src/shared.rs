@@ -241,20 +241,18 @@ pub fn held<R>(fd: u32, run: impl FnOnce(Transport, Target) -> Result<R, i32>) -
         .ok()
         .and_then(|owner| posix_fd::OwnerToken::new(owner).ok());
     let frame = crate::change::frame();
-    let (transport, target, loan) = with_fd(fd, |files| {
+    let held = crate::inflight::Loan::new();
+    let (transport, target, loan, record) = with_fd(fd, |files| {
         let target = files.target(fd).map_err(crate::error)?;
         if matches!(target, Target::Fifo(_)) {
             let owner = owner.ok_or(EIO)?;
             let (token, target) = files
                 .begin_fifo_io(owner, fd, frame)
                 .map_err(crate::error)?;
-            Ok((files.transport(), target, Some((token, owner))))
+            Ok((files.transport(), target, Some((token, owner)), None))
         } else {
-            Ok((
-                files.transport(),
-                files.hold(fd).map_err(crate::error)?,
-                None,
-            ))
+            let target = files.hold(fd).map_err(crate::error)?;
+            Ok((files.transport(), target, None, held.enter(target)))
         }
     })?;
     window();
@@ -262,9 +260,21 @@ pub fn held<R>(fd: u32, run: impl FnOnce(Transport, Target) -> Result<R, i32>) -
     if let Some((token, owner)) = loan {
         crate::fifo_io::finish(token, owner);
     } else {
-        let _ = crate::close_record::released(|files| files.unhold(target))?;
+        give_back(target, record)?;
     }
     result
+}
+
+/// Gives back the hold of `target` and its record in one step of the lock: a handler that jumps
+/// finds both or neither. The step waits for a place of the records of closing
+/// (`close_record::released`), so a close this makes goes out.
+fn give_back(target: Target, record: Option<crate::inflight::Record<'_>>) -> Result<(), i32> {
+    let mut record = record;
+    let _ = crate::close_record::released(|files| {
+        drop(record.take());
+        files.unhold(target)
+    })?;
+    Ok(())
 }
 
 /// A reference to the pin of the shared mapping of the file `key`, kept
@@ -303,13 +313,14 @@ pub fn held_pin<R>(
     pin: PinRef,
     run: impl FnOnce(Transport, Target) -> Result<R, i32>,
 ) -> Result<R, i32> {
-    let (transport, target) = process_state(|files| {
+    let held = crate::inflight::Loan::new();
+    let (transport, target, record) = process_state(|files| {
         let target = files.hold_pin(pin).map_err(crate::error)?;
-        Ok((files.transport(), target))
+        Ok((files.transport(), target, held.enter(target)))
     })?;
     window();
     let result = run(transport, target);
-    let _ = crate::close_record::released(|files| files.unhold(target))?;
+    give_back(target, record)?;
     result
 }
 
@@ -374,7 +385,7 @@ pub fn abandon_holds() -> bool {
     while let Ok(Some((transport, target))) =
         process_state(|files| Ok(files.abandon_hold().map(|t| (files.transport(), t))))
     {
-        crate::close_record::release_to_the_end(transport, target);
+        let _ = crate::close_record::release_to_the_end(transport, Some(target));
     }
     crate::fifo_io::drain_for_exec()
 }

@@ -168,13 +168,13 @@ impl Releases {
         self.take_where(Some(owner), owner, frame)
     }
 
-    /// Takes any record out, whatever its owner: for an exec, whose other threads are stopped
-    /// outside every send.
-    pub fn take_any(&mut self) -> Option<Target> {
+    /// Takes any record out, whatever its owner: for an exec or a fork, whose other threads
+    /// are stopped outside every send. The flag says that it had no owner.
+    pub fn take_any(&mut self) -> Option<(Target, bool)> {
         self.records
             .iter_mut()
             .find_map(Option::take)
-            .map(|record| record.target)
+            .map(|record| (record.target, record.owner.is_none()))
     }
 
     /// The child of a fork: the parent sends its records.
@@ -198,7 +198,7 @@ mod tests {
         let mut releases = Releases::new();
         let token = releases.begin(Target::Pipe(7), owner(1), DEEP).unwrap();
         assert!(releases.live(token, owner(1)));
-        assert_eq!(releases.take_any(), Some(Target::Pipe(7)));
+        assert_eq!(releases.take_any(), Some((Target::Pipe(7), false)));
         assert!(!releases.live(token, owner(1)));
         // The place is used again: the old token names nothing.
         let next = releases.begin(Target::Pipe(8), owner(1), DEEP).unwrap();
@@ -237,5 +237,22 @@ mod tests {
         assert!(releases.live(other, owner(2)));
         assert_eq!(releases.orphan(owner(2)), 1);
         assert_eq!(releases.own(owner(3), DEEP), Some((deep, Target::Pipe(1))));
+    }
+
+    #[test]
+    fn a_stopper_finds_a_place_among_the_records_of_stopped_threads() {
+        let mut releases = Releases::new();
+        for place in 0..RELEASES {
+            releases
+                .begin(Target::Pipe(place as u32), owner(place as u64 + 1), DEEP)
+                .unwrap();
+        }
+        // Each record has an owner that cannot run: none to claim, none of its own.
+        assert_eq!(releases.claim(owner(99), OUTER), None);
+        assert_eq!(releases.own(owner(99), OUTER), None);
+        assert_eq!(releases.take_any(), Some((Target::Pipe(0), false)));
+        assert!(releases.free());
+        assert_eq!(releases.orphan(owner(2)), 1);
+        assert_eq!(releases.take_any(), Some((Target::Pipe(1), true)));
     }
 }

@@ -2598,7 +2598,10 @@ impl UpcallControl {
 }
 
 /// Scheduling policies (spec 8), as `thread_create` and
-/// `thread_set_priority` take them.
+/// `thread_set_priority` take them. Both calls answer ACCESS_DENIED for
+/// `Fifo` when the ceiling of the thread's process or of the caller is 2,
+/// the level of the ordinary programs, or below: a thread with no quantum
+/// there would keep its CPU from them.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {

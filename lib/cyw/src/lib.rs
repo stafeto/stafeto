@@ -10,8 +10,13 @@
 //! - [`erom`] reads the list of the cores of the chip and the size of its memory.
 //! - [`sdpcm`] holds the header of a frame and the layout of a frame of several.
 //! - [`command`] holds the commands of the driver, each with its name and length.
+//! - [`up`] gives the firmware its table of countries and the country, and only then starts the
+//!   radio.
 //! - [`event`] reads the events of the firmware.
+//! - [`load`] puts the firmware into the chip and starts it; [`nvram`] gives the board's settings
+//!   the form it reads, and [`slot`] holds the place of both files in the image.
 //! - [`scan`] keeps the networks a scan found.
+//! - [`talk`] sends the commands to the running firmware and takes what it answers.
 //! - [`link`] holds the sequence, the credit, the deadlines and the fault of one run of the chip.
 //!
 //! What a station in the air can choose (the bytes and the size of a data frame, of a scan
@@ -26,8 +31,13 @@ pub mod command;
 pub mod erom;
 pub mod event;
 pub mod link;
+pub mod load;
+pub mod nvram;
 pub mod scan;
 pub mod sdpcm;
+pub mod slot;
+pub mod talk;
+pub mod up;
 
 /// The little-endian word at `at`, or zero past the end. The caller has checked the length.
 fn le16(bytes: &[u8], at: usize) -> u16 {

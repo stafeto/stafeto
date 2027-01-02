@@ -30,3 +30,29 @@ break-scan-address = []
 break-scan-drain = []
 break-data-faults = []
 break-auth-any = []
+# The load of the firmware does not compare what it reads back.
+break-cyw-no-verify = []
+# The settings may lie over the end of the firmware.
+break-cyw-settings-overlap = []
+# The second function is enabled before the mailbox holds the protocol version.
+break-cyw-function2-early = []
+# A fault of the load tells bytes of what was read.
+break-cyw-fault-shows-data = []
+# A file of the slot is taken with no look at its sum.
+break-cyw-slot-unchecked = []
+# The passed time of the upload is never looked at: the forecast of the first pieces alone.
+break-cyw-forecast-only = []
+# The radio is started with no country set.
+break-no-country = []
+# An answered read of the form of the scan does not stop the way up.
+break-cyw-scan-form = []
+# A scan starts with the firmware not told to stay passive.
+break-cyw-scan-awake = []
+# The fast clock is forced after function 2 is enabled.
+break-cyw-force-ht-late = []
+# A frame of the firmware is read only when the chip says that one waits.
+break-cyw-word-alone = []
+# An image that names no country is given one.
+break-cyw-country-default = []
+# A scan with no end is not told to end.
+break-cyw-scan-left = []

@@ -12,11 +12,15 @@
 //! service. A request of cancellation (bit CANCEL or an entry) cancels too,
 //! and the caller's point takes it. A result that was ready when the cancel
 //! came is returned: nothing is lost.
+//!
+//! A call that never comes back to its wait (a jump out of a handler, the end of the thread in
+//! one) leaves the operation in the service, which holds a place for it. The thread's record of
+//! the operation (`inflight::Long`) sends the cancel then, and takes no answer.
 use crate::constants::*;
 use core::cell::RefCell;
 use core::sync::atomic::Ordering;
 use posix_thread::flag;
-use proto_wire::{Status, Writer, long};
+use proto_wire::{Header, Status, Writer, long};
 use rt::abi::{Error, MESSAGE_MAX, Rights, Source};
 use rt::handle::{Channel, Handle, Incoming, Memory, Outgoing, Timer};
 use rt::sys;
@@ -71,7 +75,22 @@ struct Mode<'a> {
     /// nothing. If the start then answers WAIT, the ended operation takes its way out with
     /// EINTR as before, so only a start that the service can answer at once gains.
     start_again: bool,
+    left: Left,
 }
+
+/// What a call that will not come back does with its operation (`inflight::Long`).
+#[derive(Clone, Copy)]
+enum Left {
+    /// Its cancel: one that takes nothing of a result that is ready.
+    Cancel,
+    /// A request of its own, for a service whose cancel takes a ready result: its header, and
+    /// the key follows it. A header is data, so `run_in` calls nothing indirect for it (the
+    /// bound of the start path's stack, `cargo xtask start-stack`).
+    Abandon(Header),
+    /// Nothing: the service holds one operation, which the next start replaces.
+    Stays,
+}
+
 impl Mode<'_> {
     fn plain(point: bool, authenticated: bool) -> Self {
         Self {
@@ -85,6 +104,7 @@ impl Mode<'_> {
             carried: None,
             page: None,
             start_again: false,
+            left: Left::Cancel,
         }
     }
 }
@@ -166,21 +186,7 @@ fn call(
 ) -> Result<(u32, usize, u64), i32> {
     let _scope = ShortScope::enter(custody.is_some())?;
     let identity = authenticated
-        .then(|| {
-            crate::process::identity()
-                .and_then(|identity| {
-                    sys::handle_duplicate(
-                        identity,
-                        if duplicable {
-                            Rights::NOTIFY | Rights::TRANSFER | Rights::DUPLICATE
-                        } else {
-                            Rights::NOTIFY | Rights::TRANSFER
-                        },
-                    )
-                    .ok()
-                })
-                .ok_or(EIO)
-        })
+        .then(|| identity_copy(duplicable).ok_or(EIO))
         .transpose()?;
     // The handles of the start go with the request that has none of its own.
     let carrying = match carried {
@@ -306,9 +312,8 @@ pub(crate) fn ending(flags: &core::sync::atomic::AtomicU32, point: bool) -> bool
 /// "take" that the kernel took back from the queue (EINTR), or a labelled
 /// copy that could not be made, ends as an entry in the wait does. The
 /// service keeps the operation until then, or until the client's session
-/// goes: a thread that leaves between the two steps past this function
-/// (siglongjmp, asynchronous cancellation, thread_exit) leaves it there
-/// until the session goes.
+/// goes; a thread that leaves this function by a jump or by its end cancels
+/// it on the way (`inflight::Long`).
 pub fn run(
     service: &Handle<Channel>,
     start: &[u8],
@@ -316,6 +321,85 @@ pub fn run(
     out: &mut [u8],
 ) -> Result<usize, i32> {
     run_with(service, start, keyed, out, &|_| None)
+}
+
+/// `run` for a service whose cancel answers with the result when one is ready and takes it (the
+/// wait of the process service reaps the child): `abandon` heads the request that ends the
+/// operation and takes nothing, sent with the key for a call that will not come back.
+pub fn run_abandonable(
+    service: &Handle<Channel>,
+    start: &[u8],
+    keyed: impl Fn(bool, u64, &mut Writer) -> Result<(), Status>,
+    abandon: Header,
+    out: &mut [u8],
+) -> Result<usize, i32> {
+    run_in(
+        service,
+        Start::Once(start),
+        keyed,
+        out,
+        &|_| None,
+        Mode {
+            left: Left::Abandon(abandon),
+            ..Mode::plain(true, false)
+        },
+    )
+}
+
+/// `run` for the read of the UART: its driver keeps one waiting read, which the next start
+/// replaces, and its cancel takes the bytes that came.
+pub(crate) fn run_single(
+    service: &Handle<Channel>,
+    start: &[u8],
+    keyed: impl Fn(bool, u64, &mut Writer) -> Result<(), Status>,
+    out: &mut [u8],
+) -> Result<usize, i32> {
+    run_in(
+        service,
+        Start::Once(start),
+        keyed,
+        out,
+        &|_| None,
+        Mode {
+            left: Left::Stays,
+            ..Mode::plain(true, false)
+        },
+    )
+}
+
+/// Sends the cancel of an operation a call left (`inflight::Long`), with no answer taken. The
+/// caller masks the entries. It goes again while the kernel takes it back from the queue, and
+/// needs little stack: a jump may run it on a small alternate stack.
+pub(crate) fn send_left(session: u64, request: &[u8], authenticated: bool, duplicable: bool) {
+    let service = Handle::<Channel>::borrowed(rt::abi::Handle(session));
+    loop {
+        let sent = if authenticated {
+            let Some(identity) = identity_copy(duplicable) else {
+                return;
+            };
+            sys::send_handles(&service, request, [identity.erase()]).map_err(|r| r.error)
+        } else {
+            sys::send(&service, request)
+        };
+        if !matches!(sent, Err(Error::Interrupted)) {
+            return;
+        }
+    }
+}
+
+/// A copy of the identity session for one request.
+fn identity_copy(duplicable: bool) -> Option<Handle<Channel>> {
+    crate::process::identity().and_then(|identity| {
+        sys::handle_duplicate(
+            identity,
+            if duplicable {
+                Rights::NOTIFY | Rights::TRANSFER | Rights::DUPLICATE
+            } else {
+                Rights::NOTIFY | Rights::TRANSFER
+            },
+        )
+        .ok()
+    })
 }
 
 /// `run` with the errnos of the service's own refusals, `refusal`: those
@@ -582,6 +666,13 @@ pub(crate) fn run_drain(
             carried: None,
             page: None,
             start_again: false,
+            // A drain with a record of recovery (tcdrain) is taken up by it; one without
+            // (tcsetattr) would keep its place in the service.
+            left: if custody.is_some() {
+                Left::Stays
+            } else {
+                Left::Cancel
+            },
         },
     )
     .map(drop)
@@ -643,6 +734,7 @@ fn run_in(
         carried,
         page,
         start_again,
+        left,
     } = mode;
     // From before the first request: a handler that ran on the way back
     // from a reply, outside `receive`, leaves its mark for the wait.
@@ -666,6 +758,14 @@ fn run_in(
         if admission && stop() {
             return Err(EINTR);
         }
+        let built = match &start {
+            Start::Once(_) => None,
+            Start::Admission(build) => Some(build().map_err(|_| EIO)?),
+        };
+        // An entry that comes from the start to the record of a waiting operation stays
+        // deferred: a handler that jumps finds the record (`inflight::Long`). It still ends a
+        // start the service has not taken, and runs at the `leave` below.
+        posix_sync::enter();
         let reply = match &start {
             Start::Once(bytes) => call(
                 service,
@@ -679,22 +779,22 @@ fn run_in(
                 carried,
                 page,
             ),
-            Start::Admission(build) => {
-                let request = build().map_err(|_| EIO)?;
-                call(
-                    service,
-                    request.as_bytes(),
-                    None,
-                    out,
-                    &start_refusal,
-                    authenticated,
-                    duplicable,
-                    custody,
-                    carried,
-                    page,
-                )
-            }
+            Start::Admission(_) => call(
+                service,
+                built.as_ref().ok_or(EIO)?.as_bytes(),
+                None,
+                out,
+                &start_refusal,
+                authenticated,
+                duplicable,
+                custody,
+                carried,
+                page,
+            ),
         };
+        if !matches!(reply, Ok((long::WAIT, _, _))) {
+            posix_sync::leave();
+        }
         match reply {
             Ok((long::READY, n, _)) => return Ok(n),
             Ok((long::WAIT, _, key)) => break key,
@@ -725,6 +825,25 @@ fn run_in(
         let mut w = Writer::new();
         keyed(cancel, key, &mut w).map(|()| w)
     };
+    let behind = match left {
+        Left::Cancel => request(true).ok(),
+        Left::Abandon(header) => {
+            let mut w = Writer::new();
+            header
+                .write(&mut w)
+                .and_then(|()| w.u64(key))
+                .ok()
+                .map(|()| w)
+        }
+        Left::Stays => None,
+    };
+    let behind = behind.and_then(|w| {
+        crate::inflight::Long::new(service.raw().0, authenticated, duplicable, w.as_bytes())
+    });
+    // Unlinked at every way out of this function; a cancel sent for an operation that is over
+    // already names a key of another generation and is refused.
+    let _record = behind.as_ref().and_then(crate::inflight::Long::enter);
+    posix_sync::leave();
     let channel =
         Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
     let level = block.base_level.load(Ordering::Relaxed) as u8;

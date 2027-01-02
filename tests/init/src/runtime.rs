@@ -1106,6 +1106,8 @@ const SERVER_QUOTA: u64 = LEAF_QUOTA + PAGE as u64;
 /// a thread 1 to 3 ms after its deadline on a quiet host, which a quarter
 /// of a period of 20 ms leaves room for.
 const PERIOD_NS: u64 = 20_000_000;
+/// How often init looks whether the handler of BUSY spins.
+const HANDLER_POLL_NS: u64 = 1_000_000;
 /// The status of a refusal past a limit.
 const LIMIT: Status = Status::Kernel(Error::LimitReached);
 
@@ -1667,8 +1669,10 @@ fn missed_heartbeats_are_not_made_up() -> Outcome {
 
 /// Spec 13.4: the heartbeat goes from the thread that serves requests, so
 /// a handler that hangs stops it. A thread of init below the child sends
-/// BUSY once init waits: while the handler spins, no HEARTBEAT comes for
-/// three periods; once a notification lets the handler end, the
+/// BUSY once init waits. A HEARTBEAT that falls due before the request
+/// reaches the handler is answered: the serving thread waits for that
+/// reply, so none is under way once the handler spins. From then on none
+/// comes for three periods; once a notification lets the handler end, the
 /// heartbeat comes back. Init waits on a timer at its own level, which
 /// wakes it above the handler that spins.
 fn busy_handler_stops_the_heartbeat() -> Outcome {
@@ -1684,16 +1688,29 @@ fn busy_handler_stops_the_heartbeat() -> Outcome {
         let pause = channel(QUIET)?;
         let w = waiter(&pause)?;
         let t = spawn(0, service_client, 0, LOW, Policy::Fifo)?;
+        let until = clock_now()? + HEARTBEAT_WAIT_NS;
+        while kid_mark(child::SPINS) == 0 && clock_now()? < until {
+            if let Some(token) = heartbeat_waiting(kid)? {
+                beat_back(token)?;
+            }
+            // `let_run` would leave init below the handler once it spins.
+            let _ = w.receive_until(&pause, clock_now()? + HANDLER_POLL_NS);
+        }
+        let spinning = kid_mark(child::SPINS);
         let paused = w.receive_until(&pause, clock_now()? + 3 * PERIOD_NS);
         let silent = kid.ear.now() == Err(Error::WouldBlock);
-        let spinning = kid_mark(child::SPINS);
         let notified = sys::notify(&spin, 1);
         let back = heartbeat(kid).and_then(|(_, token)| beat_back(token));
         close(t)?;
         check(
-            paused == Ok(Waited::Expired) && silent && spinning == 1,
-            "a heartbeat came while the handler was busy",
+            spinning == 1,
+            "the request did not reach the handler that spins",
         )?;
+        check(
+            paused == Ok(Waited::Expired),
+            "the pause of three periods did not end at its deadline",
+        )?;
+        check(silent, "a heartbeat came while the handler was busy")?;
         check(
             notified.is_ok() && back.is_ok(),
             "the heartbeat did not come back after the handler",

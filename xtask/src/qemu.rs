@@ -1140,6 +1140,59 @@ struct Clock {
     pid: u32,
     /// What the host said of QEMU's threads in the last `HOST_WINDOW`, the oldest first.
     host: Arc<std::sync::Mutex<std::collections::VecDeque<Host>>>,
+    /// What the host said of the whole run.
+    totals: Arc<std::sync::Mutex<Totals>>,
+}
+
+/// What every thread of a QEMU has run and has waited for a CPU up to the last look (ns), and
+/// the steal of the first look and of the last (hundredths of a second).
+#[derive(Default)]
+struct Totals {
+    threads: std::collections::BTreeMap<u32, (u64, u64)>,
+    steal: Option<(u64, u64)>,
+}
+
+impl Totals {
+    fn add(&mut self, look: &Host) {
+        for t in &look.threads {
+            self.threads.insert(t.tid, (t.ran_ns, t.waited_ns));
+        }
+        let first = self.steal.map_or(look.steal, |(first, _)| first);
+        self.steal = Some((first, look.steal));
+    }
+
+    fn used(&self) -> Option<HostUse> {
+        let (first, last) = self.steal?;
+        let (ran, waited) = self
+            .threads
+            .values()
+            .fold((0, 0), |(ran, waited), t| (ran + t.0, waited + t.1));
+        Some(HostUse {
+            ran_ms: ran / 1_000_000,
+            waited_ms: waited / 1_000_000,
+            steal_ms: last.saturating_sub(first) * 10,
+        })
+    }
+}
+
+/// What the host gave a run of QEMU: the time its threads ran, the time they were ready and
+/// waited for a CPU of the host, and the time the host's hypervisor took from all CPUs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostUse {
+    pub ran_ms: u64,
+    pub waited_ms: u64,
+    pub steal_ms: u64,
+}
+
+impl HostUse {
+    /// Whether the host held QEMU back: its waits and the steal are over a twentieth of what it
+    /// ran. The figures cover every thread of QEMU over the whole run, boot and all, so a wait
+    /// that fell on the timed rounds alone shows as a smaller share; quiet runs stay under 3 %.
+    /// A guest that leaves a CPU of its own idle waits for nothing on the host, so a loss of
+    /// speed inside the guest does not look like this.
+    pub fn starved(&self) -> bool {
+        (self.waited_ms + self.steal_ms) * 20 > self.ran_ms
+    }
 }
 
 /// How far back the line of the host looks: the guest's line of a silent service comes at most
@@ -1267,6 +1320,8 @@ impl Clock {
         let (seen, stop) = (Arc::clone(&ticks), Arc::clone(&over));
         let host = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
         let looks = Arc::clone(&host);
+        let totals = Arc::new(std::sync::Mutex::new(Totals::default()));
+        let sums = Arc::clone(&totals);
         let sampler = std::thread::spawn(move || {
             let path = format!("/proc/{pid}/stat");
             loop {
@@ -1277,7 +1332,11 @@ impl Clock {
                 {
                     seen.fetch_max(now, Ordering::Relaxed);
                 }
-                if let (Some(new), Ok(mut looks)) = (look(pid), looks.lock()) {
+                let new = look(pid);
+                if let (Some(new), Ok(mut sums)) = (&new, sums.lock()) {
+                    sums.add(new);
+                }
+                if let (Some(new), Ok(mut looks)) = (new, looks.lock()) {
                     // The oldest one kept is the last that is a whole window old.
                     while looks
                         .get(1)
@@ -1300,6 +1359,7 @@ impl Clock {
             sampler: Some(sampler),
             pid,
             host,
+            totals,
         }
     }
 
@@ -1332,6 +1392,40 @@ const SILENT_LINE: &str = " silent service at ";
 #[cfg(test)]
 mod host_tests {
     use super::*;
+
+    #[test]
+    fn a_host_that_keeps_the_threads_waiting_is_seen() {
+        let thread = |tid, ran_ms: u64, waited_ms: u64| HostThread {
+            tid,
+            name: String::new(),
+            ran_ns: ran_ms * 1_000_000,
+            waited_ns: waited_ms * 1_000_000,
+        };
+        let look = |steal, threads| Host {
+            at: Instant::now(),
+            steal,
+            threads,
+        };
+        let mut totals = Totals::default();
+        assert_eq!(totals.used(), None);
+        totals.add(&look(4, vec![thread(1, 100, 0), thread(2, 100, 0)]));
+        // A thread that ended keeps its last figures.
+        totals.add(&look(4, vec![thread(1, 2_000, 40)]));
+        let quiet = totals.used().unwrap();
+        assert_eq!(
+            (quiet.ran_ms, quiet.waited_ms, quiet.steal_ms),
+            (2_100, 40, 0)
+        );
+        assert!(!quiet.starved());
+        totals.add(&look(4, vec![thread(2, 1_000, 900)]));
+        assert!(totals.used().unwrap().starved());
+        let taken = HostUse {
+            ran_ms: 1_000,
+            waited_ms: 0,
+            steal_ms: 200,
+        };
+        assert!(taken.starved());
+    }
 
     #[test]
     fn the_line_of_the_host_tells_what_each_busy_thread_ran_and_waited() {
@@ -1801,6 +1895,16 @@ impl Run {
     /// fail no run then.
     pub fn expect_lost_wakes(&mut self) {
         self.wakes_lost = true;
+    }
+
+    /// What the host gave this run up to now; `None` on a host without /proc.
+    pub fn host_use(&self) -> Option<HostUse> {
+        let clock = self._clock.as_ref()?;
+        let mut totals = clock.totals.lock().ok()?;
+        if let Some(now) = look(clock.pid) {
+            totals.add(&now);
+        }
+        totals.used()
     }
 
     /// Stops the run: its child is killed unless it exited, and the reader

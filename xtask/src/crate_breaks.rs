@@ -10,6 +10,16 @@ use super::caught;
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     // bthci
     (
+        "bthci/break-bt-no-cts-wait",
+        "bringup::tests::a_chip_that_raises_cts_after_our_rts_is_waited_for",
+        "a command was sent with no CTS",
+    ),
+    (
+        "bthci/break-bt-unmask-error",
+        "bringup::tests::a_cause_that_never_clears_ends_the_start_and_stays_masked",
+        "the interrupt was opened after an error",
+    ),
+    (
         "bthci/break-bt-credit-wait",
         "command::tests::a_chip_with_no_credit_has_a_deadline",
         "no end of the wait for a credit",
@@ -56,6 +66,71 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // cyw
     (
+        "cyw/break-cyw-slot-unchecked",
+        "slot::tests::a_slot_gives_the_files_of_the_known_sums_alone",
+        "a changed file was taken",
+    ),
+    (
+        "cyw/break-no-country",
+        "up::tests::the_radio_starts_after_the_table_the_country_and_its_read_back",
+        "the radio was started without a country",
+    ),
+    (
+        "cyw/break-cyw-force-ht-late",
+        "load::tests::the_firmware_and_the_settings_are_written_and_the_chip_is_started",
+        "before the fast clock is forced",
+    ),
+    (
+        "cyw/break-cyw-word-alone",
+        "talk::tests::a_frame_is_found_with_no_word_of_the_chip",
+        "a frame with no word of the chip was left",
+    ),
+    (
+        "cyw/break-cyw-country-default",
+        "slot::tests::a_slot_has_the_country_the_owner_named_and_no_other",
+        "a country was made up for an image that names none",
+    ),
+    (
+        "cyw/break-cyw-scan-form",
+        "up::tests::an_answered_read_of_the_form_of_the_scan_stops_before_up",
+        "the radio was started past an answered form",
+    ),
+    (
+        "cyw/break-cyw-scan-awake",
+        "talk::tests::a_passive_scan_keeps_the_networks_until_its_end",
+        "a scan with no word to stay passive",
+    ),
+    (
+        "cyw/break-cyw-scan-left",
+        "talk::tests::a_scan_with_no_end_is_told_to_end",
+        "a scan with no end was left running",
+    ),
+    (
+        "cyw/break-cyw-forecast-only",
+        "load::tests::an_upload_that_grows_slow_stops_at_the_piece_that_passes_the_limit",
+        "the passed time was not looked at",
+    ),
+    (
+        "cyw/break-cyw-no-verify",
+        "load::tests::a_byte_the_memory_did_not_keep_stops_the_load_before_the_start",
+        "a load that had to fail",
+    ),
+    (
+        "cyw/break-cyw-settings-overlap",
+        "load::tests::settings_that_would_lie_over_the_firmware_are_refused",
+        "the settings lie over the firmware",
+    ),
+    (
+        "cyw/break-cyw-function2-early",
+        "load::tests::the_firmware_and_the_settings_are_written_and_the_chip_is_started",
+        "function 2 before the mailbox holds the version",
+    ),
+    (
+        "cyw/break-cyw-fault-shows-data",
+        "load::tests::a_byte_the_memory_did_not_keep_stops_the_load_before_the_start",
+        "a line shows data",
+    ),
+    (
         "cyw/break-auth-any",
         "link::tests::authentication_frames_of_the_chosen_access_point_alone_have_a_rate",
         "a frame outside SAE was taken",
@@ -82,7 +157,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "cyw/break-credit",
-        "link::tests::a_window_too_far_ahead_is_refused",
+        "link::tests::a_window_too_far_ahead_is_cut_to_two_frames",
         "a window 200 ahead was taken",
     ),
     (
@@ -410,11 +485,6 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the job ran in the turn of its walk",
     ),
     (
-        "datafs/break-datafs-gone-ahead",
-        "tests_deep::a_client_gone_between_the_steps_of_a_walk_leaves_no_session",
-        "[1, 3, 0, 2]",
-    ),
-    (
         "datafs/break-datafs-walk-cut-kept",
         "tests_reads::a_short_path_through_wide_directories_is_walked_in_steps",
         "reads after a change",
@@ -443,6 +513,26 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "datafs/break-datafs-chain-stale-mode",
         "tests_deep::an_access_time_set_between_the_turns_of_a_rename_stays",
         "the rename wrote the old access time",
+    ),
+    (
+        "datafs/break-datafs-mkdir-two-commits",
+        "tests_cut::a_cut_of_a_mkdir_leaves_no_name_without_its_record",
+        "a name without its record",
+    ),
+    (
+        "datafs/break-datafs-slash-change",
+        "tests_perm::a_change_of_a_file_named_with_a_slash_is_refused",
+        "the slash was not looked at",
+    ),
+    (
+        "datafs/break-datafs-create-two-commits",
+        "tests_cut::a_cut_of_a_creation_leaves_no_file_without_its_record",
+        "a name without its record",
+    ),
+    (
+        "datafs/break-datafs-create-record-kept",
+        "tests_perm::a_sync_of_a_new_file_leaves_the_mode_a_chmod_gave_it",
+        "the sync wrote the record of the creation again",
     ),
     (
         "datafs/break-datafs-walk-waiter-unlent",
@@ -1053,6 +1143,46 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "capabilities: Ok(",
     ),
     (
+        "sdhci/break-sdio-vector-long",
+        "sdio::tests::the_reset_vector_and_function_2_pass_as_opened",
+        "a long write at 0 reached the card",
+    ),
+    (
+        "sdhci/break-sdio-function2-open",
+        "sdio::tests::the_reset_vector_and_function_2_pass_as_opened",
+        "function 2 was enabled early",
+    ),
+    (
+        "sdhci/break-sdio-awake-open",
+        "sdio::tests::the_sleep_register_takes_the_opened_value_alone",
+        "another value of the sleep register",
+    ),
+    (
+        "sdhci/break-sdio-force-ht-open",
+        "sdio::tests::the_clock_register_is_forced_with_the_opened_value_alone",
+        "another value of the forced clock",
+    ),
+    (
+        "sdhci/break-sdio-frames-open",
+        "sdio::tests::a_frame_past_its_span_is_refused",
+        "a frame outside what was opened went",
+    ),
+    (
+        "sdhci/break-sdio-block-open",
+        "sdio::tests::the_block_size_of_function_2_takes_512_alone_once_opened",
+        "another block size went",
+    ),
+    (
+        "sdhci/break-sdio-window-open",
+        "sdio::tests::the_gate_lets_no_other_transfer_through",
+        "CMD53 across the window",
+    ),
+    (
+        "sdhci/break-sdio-memory-open",
+        "sdio::tests::the_gate_lets_no_other_transfer_through",
+        "a transfer the gate must stop reached the card",
+    ),
+    (
         "sdhci/break-read-only-open",
         "card::driver::read_only_tests::a_command_that_writes_does_not_reach_the_card",
         "CMD32 must never be sent",
@@ -1303,6 +1433,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // uart16550
     (
+        "uart16550/break-uart-no-readback",
+        "tests::what_set_up_wrote_reads_back_and_a_register_that_holds_less_is_told",
+        "the read back saw nothing",
+    ),
+    (
         "uart16550/break-uart-line-forgotten",
         "tests::an_error_seen_by_a_send_is_not_forgotten",
         "the overrun was forgotten",
@@ -1316,6 +1451,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "uart16550/break-uart-no-afe",
         "tests::a_late_service_loses_no_byte",
         "left: Err(Line)",
+    ),
+    // v3d-probe
+    (
+        "v3d-probe/break-read-when-off",
+        "tests::a_block_that_is_off_is_not_read",
+        "assertion `left == right` failed",
     ),
     // vpn-userdata
     (

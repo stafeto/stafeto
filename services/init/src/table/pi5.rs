@@ -124,19 +124,17 @@ pub const POWER: Record = Record {
 
 /// The page of the pin multiplexer of the SoC with the block `pinctrl@7d504100`, and that of
 /// `gio` with its block at 0x10_7d50_8500.
-#[cfg(all(feature = "pi5-radio", not(feature = "pi5-qemu")))]
+#[cfg(not(feature = "pi5-qemu"))]
 const RADIO_PINS_PA: u64 = 0x10_7d50_4000;
-#[cfg(all(feature = "pi5-radio", not(feature = "pi5-qemu")))]
+#[cfg(not(feature = "pi5-qemu"))]
 const RADIO_GIO_PA: u64 = 0x10_7d50_8000;
 /// The exit code of `radio-power` that says a new start would find the same.
-#[cfg(feature = "pi5-radio")]
 const RADIO_REFUSED: u64 = 5;
 
 /// The power service of the radio chip (services/radio-power, `cargo xtask pi5 --radio`,
 /// stafeto#1928): the one owner of the two power lines and of the pins of the chip's ports. Its
 /// pages hold pins of other devices, interrupt controllers and I2C, so it is in the trusted
 /// base. It runs on CPU 2. On QEMU it has no window and serves a model of the words.
-#[cfg(feature = "pi5-radio")]
 pub const RADIO_POWER: Record = Record {
     name: super::RADIO_SERVICE,
     program: "radio-power",
@@ -166,6 +164,50 @@ pub const RADIO_POWER: Record = Record {
     args: &[],
     budgets: &[],
     free: 0,
+    ..super::aws::CONSOLE
+};
+
+/// The UART of the radio chip (`serial@7d50c000` of the tree), and its line: SPI 276, level
+/// high.
+#[cfg_attr(feature = "pi5-qemu", allow(dead_code))]
+const RADIO_UART_PA: u64 = 0x10_7d50_c000;
+#[cfg_attr(feature = "pi5-qemu", allow(dead_code))]
+const RADIO_UART_LINE: u32 = 32 + 276;
+
+/// The Bluetooth driver (services/bthci): it starts the chip, prints its version and ends.
+pub const BTHCI: Record = Record {
+    name: "bthci",
+    program: "bthci",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 5_000_000_000,
+        deadline_ns: 15_000_000_000,
+    }),
+    priority: levels::BTHCI.level,
+    ceiling: levels::BTHCI.ceiling,
+    quota: 64 * crate::PAGE,
+    handle_limit: 32,
+    cpus: 0b001,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: false,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[Window::fixed("uart", RADIO_UART_PA, crate::PAGE, false)],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[],
+    #[cfg(not(feature = "pi5-qemu"))]
+    bindings: &[Binding {
+        name: "irq",
+        line: RADIO_UART_LINE,
+        edge: false,
+        of: None,
+    }],
+    #[cfg(feature = "pi5-qemu")]
+    bindings: &[],
+    connects: &[super::RADIO_SERVICE],
+    args: &[],
+    budgets: &[super::Budget::of("serve", levels::BTHCI.budget())],
+    free: levels::BTHCI.level - 1,
     ..super::aws::CONSOLE
 };
 
@@ -316,6 +358,21 @@ pub const TABLE: &[Record] = &{
     out
 };
 
+/// The image of the power service of the radio chip with its Bluetooth driver (`pi5
+/// --radio`). The checks of the tables and the response analysis read it in every build.
+pub const RADIO_TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RADIO_POWER;
+    out[N + 1] = BTHCI;
+    out
+};
+
 #[cfg(all(
     feature = "pi5-radio",
     not(any(
@@ -324,17 +381,7 @@ pub const TABLE: &[Record] = &{
         feature = "pi5-wlan"
     ))
 ))]
-pub const TABLE: &[Record] = &{
-    const N: usize = BASE_TABLE.len();
-    let mut out = [BASE_TABLE[0]; N + 1];
-    let mut at = 0;
-    while at < N {
-        out[at] = BASE_TABLE[at];
-        at += 1;
-    }
-    out[N] = RADIO_POWER;
-    out
-};
+pub const TABLE: &[Record] = RADIO_TABLE;
 
 /// The shell with the power service and the Wi-Fi driver.
 #[cfg(all(feature = "pi5-wlan", not(feature = "pi5-qemu")))]
@@ -417,10 +464,12 @@ const BASE_TABLE: &[Record] = &[
 /// measurement when init is built with the feature `pi5-wake`.
 #[cfg(not(any(
     feature = "pi5-wake",
+    feature = "pi5-call-cost",
     feature = "pi5-rp1",
     feature = "pi5-rp1-phy",
     feature = "pi5-fb-probe",
     feature = "pi5-uc-probe",
+    feature = "pi5-v3d-probe",
     feature = "pi5-screen",
     feature = "pi5-gpio",
     feature = "pi5-user-flood",
@@ -840,6 +889,34 @@ pub const TABLE: &[Record] = &{
     out
 };
 
+/// The probe of the cost of a call (tests/call-cost, `cargo xtask pi5 --call-cost`): a client of
+/// init with the console, whose threads stand at 30 and 5 on CPUs 2 and 3.
+#[cfg(feature = "pi5-call-cost")]
+pub const CALL_COST: Record = Record {
+    name: "call-cost",
+    program: "call-cost",
+    quota: 4096 * crate::PAGE,
+    handle_limit: 64,
+    cpus: super::ALL_CPUS,
+    log: false,
+    priority: 30,
+    ceiling: 30,
+    ..super::pc_probe::PROBE
+};
+
+#[cfg(feature = "pi5-call-cost")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = CALL_COST;
+    out
+};
+
 /// The probe of the frame buffer (tests/fb-probe, `cargo xtask pi5 --fb-probe`, stafeto#1620
 /// step 1): a client of init with the console and the window over the buffer the device tree
 /// names (`super::At::Framebuffer`). It ends by itself and is never restarted.
@@ -1057,6 +1134,82 @@ pub const TABLE: &[Record] = &[
         ..uc_probe("uc-time", &[255])
     },
 ];
+
+/// The windows of the probe of the V3D (tests/v3d-probe), in the order of its pages: the power
+/// manager, the SMS block, the hub and core 0, with their lengths. On QEMU they are pages of the
+/// second flash bank of the virt machine, which `cargo xtask v3d-probe` backs with a file.
+#[cfg(feature = "pi5-v3d-probe")]
+pub const V3D_PAGES: [(&str, u64, u64); 4] = if cfg!(feature = "pi5-qemu") {
+    [
+        ("pm", 0x0400_0000, 0x1000),
+        ("sms", 0x0400_1000, 0x1000),
+        ("hub", 0x0400_2000, 0x2000),
+        ("core", 0x0400_4000, 0x1000),
+    ]
+} else {
+    [
+        ("pm", 0x10_7d20_0000, 0x1000),
+        ("sms", 0x10_0203_0000, 0x1000),
+        ("hub", 0x10_0200_0000, 0x2000),
+        ("core", 0x10_0200_8000, 0x1000),
+    ]
+};
+
+/// A window of the probe: `duplicate` gives the handle the right to be copied, so that the
+/// program can drop the right to write before it maps the page.
+#[cfg(feature = "pi5-v3d-probe")]
+const fn v3d_window(n: usize) -> super::Window {
+    super::Window {
+        name: V3D_PAGES[n].0,
+        base: V3D_PAGES[n].1,
+        len: V3D_PAGES[n].2,
+        duplicate: true,
+        write_combine: false,
+        at: super::At::Fixed,
+    }
+}
+
+/// The probe of the V3D (`cargo xtask pi5 --v3d-probe`, stafeto#1902 step 2): a client of init
+/// with the console and four windows, which reads 36 registers and writes none. It ends by itself
+/// and is never restarted. It runs on CPU 2, away from the power service: a read that does not
+/// end holds a CPU, which the kernel's watchdog names (stafeto#1905).
+#[cfg(feature = "pi5-v3d-probe")]
+pub const V3D_PROBE: Record = Record {
+    name: "v3d-probe",
+    program: "v3d-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 15_000_000_000,
+    }),
+    priority: levels::ORDINARY,
+    ceiling: levels::ORDINARY,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    windows: &[v3d_window(0), v3d_window(1), v3d_window(2), v3d_window(3)],
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    cpus: 1 << 2,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(feature = "pi5-v3d-probe")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = V3D_PROBE;
+    out
+};
 
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
 #[cfg(feature = "pi5-rp1")]
@@ -2031,7 +2184,12 @@ mod tests {
     }
 
     /// The tables of the board pass init's checks: init refuses a bad table at boot.
-    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1", feature = "pi5-sd-read"))]
+    #[cfg(any(
+        feature = "pi5-rp1-phy",
+        feature = "pi5-rp1",
+        feature = "pi5-sd-read",
+        feature = "pi5-v3d-probe"
+    ))]
     #[test]
     fn the_table_of_the_board_passes_the_checks() {
         crate::table::check(TABLE).unwrap();

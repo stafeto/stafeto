@@ -57,6 +57,15 @@ impl CacheStats {
 }
 
 unsafe extern "C" {
+    fn datafs_create(
+        d: *mut c_void,
+        ctx: *mut c_void,
+        path: *const c_char,
+        flags: c_int,
+        kind: u8,
+        buffer: *const u8,
+        size: u32,
+    ) -> c_int;
     fn datafs_state_size() -> usize;
     fn datafs_state_align() -> usize;
     fn datafs_files() -> c_int;
@@ -95,6 +104,14 @@ unsafe extern "C" {
     fn datafs_truncate(d: *mut c_void, ctx: *mut c_void, slot: c_int, size: u32) -> c_int;
     fn datafs_size(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> i64;
     fn datafs_mkdir(d: *mut c_void, ctx: *mut c_void, path: *const c_char) -> c_int;
+    fn datafs_mkdir_attr(
+        d: *mut c_void,
+        ctx: *mut c_void,
+        path: *const c_char,
+        kind: u8,
+        data: *const u8,
+        size: u32,
+    ) -> c_int;
     fn datafs_remove(d: *mut c_void, ctx: *mut c_void, path: *const c_char) -> c_int;
     fn datafs_rename(
         d: *mut c_void,
@@ -158,6 +175,19 @@ unsafe extern "C" {
 
 // The host measurements (`tests_scale`): the window of the allocator at another size, the erase
 // count and a file opened with an attribute in its configuration.
+#[cfg(any(test, feature = "break-datafs-create-record-kept"))]
+unsafe extern "C" {
+    fn datafs_open_attr(
+        d: *mut c_void,
+        ctx: *mut c_void,
+        path: *const c_char,
+        flags: c_int,
+        kind: u8,
+        buffer: *const u8,
+        size: u32,
+    ) -> c_int;
+}
+
 #[cfg(test)]
 unsafe extern "C" {
     fn datafs_set_lookahead(d: *mut c_void, buffer: *mut u8, size: u32);
@@ -174,15 +204,6 @@ unsafe extern "C" {
     fn datafs_set_cache(d: *mut c_void, on: u32);
     fn datafs_set_data_cache(d: *mut c_void, on: u32);
     fn datafs_erases(d: *const c_void) -> u32;
-    fn datafs_open_attr(
-        d: *mut c_void,
-        ctx: *mut c_void,
-        path: *const c_char,
-        flags: c_int,
-        kind: u8,
-        buffer: *const u8,
-        size: u32,
-    ) -> c_int;
 }
 
 /// The device of the volume as the C side calls back: `ctx` is a pointer to a `&mut dyn Device`
@@ -1414,6 +1435,30 @@ impl<'a, D: Device> Fs<'a, D> {
         self.after_change(r)
     }
 
+    /// `open`, and when it makes the file, the attribute `kind` goes in the commit of the name,
+    /// once: the open file does not keep it.
+    pub fn create(&mut self, path: &[u8], flags: Open, kind: u8, data: &[u8]) -> Res<File> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
+        let path = CPath::new(path)?;
+        let size = data.len() as u32;
+        // SAFETY: as `open`; `data` holds `size` bytes, which littlefs reads during the call only.
+        let slot = self.call(|d, ctx| unsafe {
+            datafs_create(
+                d,
+                ctx,
+                path.ptr(),
+                flags.0 as c_int,
+                kind,
+                data.as_ptr(),
+                size,
+            )
+        });
+        self.unhint();
+        let r = check(slot).map(|slot| File(slot as u8));
+        self.after_change(r)
+    }
+
     pub fn close(&mut self, file: File) -> Res<()> {
         // SAFETY: as above.
         check(self.call(|d, ctx| unsafe { datafs_close(d, ctx, c_int::from(file.0)) })).map(drop)
@@ -1498,6 +1543,21 @@ impl<'a, D: Device> Fs<'a, D> {
         let path = CPath::new(path)?;
         // SAFETY: as above.
         let r = self.call(|d, ctx| unsafe { datafs_mkdir(d, ctx, path.ptr()) });
+        self.unhint();
+        self.after_change(check(r).map(drop))
+    }
+
+    /// `mkdir` and `setattr` of the new directory in one commit: a power cut leaves the name with
+    /// the attribute or no name.
+    pub fn mkdir_attr(&mut self, path: &[u8], kind: u8, data: &[u8]) -> Res<()> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
+        let path = CPath::new(path)?;
+        let size = u32::try_from(data.len()).map_err(|_| Error::NoSpace)?;
+        // SAFETY: as above; `data` holds `size` bytes.
+        let r = self.call(|d, ctx| unsafe {
+            datafs_mkdir_attr(d, ctx, path.ptr(), kind, data.as_ptr(), size)
+        });
         self.unhint();
         self.after_change(check(r).map(drop))
     }
@@ -1732,6 +1792,35 @@ pub const fn blocks_of(bytes: u64) -> u64 {
     bytes.div_ceil(BLOCK as u64)
 }
 
+/// An open file that keeps an attribute: the host measurements, and the break of the record of a
+/// new file.
+#[cfg(any(test, feature = "break-datafs-create-record-kept"))]
+impl<D: Device> Fs<'_, D> {
+    /// Opens a file with the attribute `kind` in its configuration: littlefs writes it at the
+    /// sync of the file.
+    pub fn open_with_attr(&mut self, path: &[u8], flags: Open, kind: u8, data: &[u8]) -> Res<File> {
+        self.ensure_dirty();
+        self.hints(&[path], |c| c - 1);
+        let path = CPath::new(path)?;
+        let size = data.len() as u32;
+        // SAFETY: as `open`; the C side copies the attribute (at most 64 bytes) into its state.
+        let slot = self.call(|d, ctx| unsafe {
+            datafs_open_attr(
+                d,
+                ctx,
+                path.ptr(),
+                flags.0 as c_int,
+                kind,
+                data.as_ptr(),
+                size,
+            )
+        });
+        self.unhint();
+        let r = check(slot).map(|slot| File(slot as u8));
+        self.after_change(r)
+    }
+}
+
 /// Calls only the host measurements make: a test-only switch for the allocator's window (the
 /// service's window is the size of its volume) and the counters.
 #[cfg(test)]
@@ -1841,30 +1930,6 @@ impl<D: Device> Fs<'_, D> {
     pub fn erases(&self) -> u64 {
         // SAFETY: reads a counter of the state.
         u64::from(unsafe { datafs_erases(self.state.0.as_ptr().cast()) })
-    }
-
-    /// Opens a file with the attribute `kind` in its configuration: littlefs writes it at the
-    /// sync of the file.
-    pub fn open_with_attr(&mut self, path: &[u8], flags: Open, kind: u8, data: &[u8]) -> Res<File> {
-        self.ensure_dirty();
-        self.hints(&[path], |c| c - 1);
-        let path = CPath::new(path)?;
-        let size = data.len() as u32;
-        // SAFETY: as `open`; the C side copies the attribute (at most 64 bytes) into its state.
-        let slot = self.call(|d, ctx| unsafe {
-            datafs_open_attr(
-                d,
-                ctx,
-                path.ptr(),
-                flags.0 as c_int,
-                kind,
-                data.as_ptr(),
-                size,
-            )
-        });
-        self.unhint();
-        let r = check(slot).map(|slot| File(slot as u8));
-        self.after_change(r)
     }
 }
 

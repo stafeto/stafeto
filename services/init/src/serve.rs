@@ -289,6 +289,26 @@ impl Held {
     }
 }
 
+/// An instance whose kill was asked.
+struct Ending {
+    /// Its label, which its exit notification carries.
+    label: u64,
+    /// The exit notification came.
+    ended: bool,
+    /// The worker asked for the end and gave the instance back: its teardown may be given.
+    returned: bool,
+    asked_at: u64,
+    /// When the record may start again, for one that does.
+    restart_at: Option<u64>,
+    /// The stop of the whole system ended without waiting for this instance.
+    abandoned: bool,
+    /// Init said that it has not ended.
+    told: bool,
+}
+
+/// How long a killed instance has to end before init says that it has not.
+const END_LINE_NS: u64 = S;
+
 /// What the main thread keeps for a record of the table: its state, its
 /// instance, what is left of the instance that ended until the worker
 /// takes it for its teardown, the CONNECT requests that wait for it to
@@ -297,6 +317,9 @@ impl Held {
 struct Entry {
     state: State,
     held: Held,
+    /// Set from the kill of an instance until its device stopped: the end is awaited
+    /// (stafeto#1939).
+    ending: Option<Ending>,
     /// The watchdog of the current instance of a service: its deadline and
     /// its mark of suspicion (init::watch). None for a client, and between
     /// instances.
@@ -356,6 +379,7 @@ impl Entry {
     const NEW: Entry = Entry {
         state: State::Loading,
         held: Held::Empty,
+        ending: None,
         watch: None,
         waiting: [const { None }; WAITING_MAX],
         timer: None,
@@ -540,6 +564,11 @@ pub struct Init {
     stopping: Option<Stop>,
     /// The timer of the whole stop (`arm_overall`), which moves with `Stop::ends`.
     stop_timer: Option<Handle<Timer>>,
+    /// The timer of the killed instances (`arm_ending`), with its label; made at the first kill.
+    ending_timer: Option<(u64, Handle<Timer>)>,
+    /// When init blocks for good, once the planted hang of a stop is told (`holds_stop`).
+    #[cfg(feature = "pi5-hang-stop")]
+    hang_at: Option<u64>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
     /// (feature `vpn-stop-probe`).
     #[cfg(feature = "vpn-stop-probe")]
@@ -687,6 +716,9 @@ impl Init {
             },
             stopping: None,
             stop_timer: None,
+            ending_timer: None,
+            #[cfg(feature = "pi5-hang-stop")]
+            hang_at: None,
             #[cfg(feature = "vpn-stop-probe")]
             tunnel_ends: 0,
             pool: None,
@@ -1377,6 +1409,60 @@ impl Init {
         }
     }
 
+    /// Arms the timer of the killed instances for the first that has neither ended nor been
+    /// told of. It is on init's channel at init's own level, above the worker's: a kill of a
+    /// process whose thread holds a CPU may keep the worker for ever.
+    fn arm_ending(&mut self) {
+        let due = |e: &Entry| {
+            e.ending
+                .as_ref()
+                .filter(|i| !i.ended && !i.told)
+                .map(|i| i.asked_at.saturating_add(END_LINE_NS))
+        };
+        let Some(at) = self.entries.iter().filter_map(due).min() else {
+            return;
+        };
+        if self.ending_timer.is_none() {
+            let Some(label) = self.labels.next() else {
+                return;
+            };
+            let made = sys::handle_label(&self.channel, Rights::RECEIVE, label, MAIN)
+                .and_then(|view| sys::timer_create(&view, MAIN).map(|timer| (view, timer)));
+            match made {
+                Ok((view, timer)) => {
+                    mem::forget(view);
+                    self.ending_timer = Some((label, timer));
+                }
+                Err(e) => {
+                    println!("init: no timer for the ends of killed services: {e:?}");
+                    return;
+                }
+            }
+        }
+        if let Some((_, timer)) = self.ending_timer.as_ref() {
+            // Init's own timer: timer_set has no error to give.
+            let _ = sys::timer_set(timer, at);
+        }
+    }
+
+    /// Says of each killed instance whose time is over that it has not ended.
+    fn say_not_ended(&mut self) {
+        for (place, entry) in self.entries.iter_mut().enumerate() {
+            if let Some(ending) = entry.ending.as_mut()
+                && !ending.ended
+                && !ending.told
+                && time::reached(ending.asked_at.saturating_add(END_LINE_NS))
+            {
+                ending.told = true;
+                println!(
+                    "init: {} has not ended, not restarted until it does",
+                    table::table()[place].name
+                );
+            }
+        }
+        self.arm_ending();
+    }
+
     /// The records that still have to stop: those with an instance or a job
     /// of the worker, as a mask by place.
     fn unfinished(&self) -> Mask {
@@ -1384,7 +1470,8 @@ impl Init {
             let entry = &self.entries[place];
             let done = matches!(entry.state, State::Ended | State::Broken)
                 && matches!(entry.held, Held::Empty)
-                && !self.jobs.holds(place);
+                && !self.jobs.holds(place)
+                || entry.ending.as_ref().is_some_and(|e| e.abandoned);
             if done { mask } else { mask | 1 << place }
         })
     }
@@ -1398,9 +1485,33 @@ impl Init {
                 return;
             };
             if stopping.over(now()) {
+                // A held CPU keeps the worker in a kill that never comes back: nothing more
+                // can be stopped. The deliberate break `break-stop-awaits-held`: the stop
+                // waits for it.
+                if !cfg!(feature = "break-stop-awaits-held")
+                    && let Some(job) = self.jobs.current()
+                    && job.work == Work::Kill
+                    && self.entries[job.record].ending.as_ref().is_some_and(|e| {
+                        !e.ended
+                            && !e.returned
+                            && time::reached(e.asked_at.saturating_add(END_LINE_NS))
+                    })
+                {
+                    self.stop_without_worker(stopping);
+                }
                 for place in 0..table::table().len() {
                     let what = format_args!("did not stop within the whole stop, killed");
                     self.kill_stopping(place, what);
+                }
+                // An instance that has not ended keeps its device and its memory: the stop
+                // goes on without it.
+                for entry in &mut self.entries {
+                    if let Some(ending) = entry.ending.as_mut()
+                        && !ending.ended
+                        && ending.returned
+                    {
+                        ending.abandoned = true;
+                    }
                 }
             }
             if stopping.wave & self.unfinished() != 0 {
@@ -1425,7 +1536,10 @@ impl Init {
 
     /// The planted long stop of the probe of the feed (`pi5-hold-stop`, `cargo xtask pi5-feed`):
     /// the wave of the RAM file service waits until 20 s of the stop, as it would behind a data
-    /// file service that writes out. With `pi5-hang-stop` init blocks for good 5 s into it.
+    /// file service that writes out. With `pi5-hang-stop` init tells the hang 5 s into it and blocks
+    /// for good `TOLD_BEFORE_HANG` later. The console driver sends its heartbeat to init and waits
+    /// for the answer, so a driver that beats a hung init puts out no more: init serves on while
+    /// the line goes out, and the line gives the moment of the block.
     #[cfg(feature = "pi5-hold-stop")]
     fn holds_stop(&mut self, wave: Mask, stopping: Stop) -> bool {
         let held = (0..table::table().len())
@@ -1436,14 +1550,26 @@ impl Init {
         let at = now();
         let over = stopping.began + 20 * S;
         let hang = stopping.began + 5 * S;
-        if cfg!(feature = "pi5-hang-stop") && at >= hang {
-            println!("init: the planted hang in the stop at {} ms", at / MS);
-            let hole = sys::channel_create(1);
-            loop {
-                if let Ok(hole) = &hole {
-                    let _ = sys::receive(hole);
+        #[cfg(feature = "pi5-hang-stop")]
+        if at >= hang {
+            const TOLD_BEFORE_HANG: u64 = S / 2;
+            let told = self.hang_at.is_some();
+            let blocks = *self.hang_at.get_or_insert(at + TOLD_BEFORE_HANG);
+            if !told {
+                println!("init: the planted hang in the stop at {} ms", blocks / MS);
+            }
+            if at >= blocks {
+                let hole = sys::channel_create(1);
+                loop {
+                    if let Ok(hole) = &hole {
+                        let _ = sys::receive(hole);
+                    }
                 }
             }
+            if let Some(timer) = self.stop_timer.as_ref() {
+                let _ = sys::timer_set(timer, blocks);
+            }
+            return true;
         }
         let wake = if at >= over {
             println!("init: the planted stop is over at {} ms", at / MS);
@@ -2040,7 +2166,7 @@ impl Init {
     /// The outcome of the worker's job: an instance it loaded starts, one
     /// it tore down may start again, and the worker gets the next job.
     fn accept(&mut self) {
-        let Some(loaded) = self.worker.take() else {
+        let Some((loaded, killed)) = self.worker.take() else {
             return;
         };
         let Some(job) = self.jobs.done() else {
@@ -2052,10 +2178,26 @@ impl Init {
             None if job.work == Work::ShowLog => {}
             #[cfg(feature = "vpn-boot-data")]
             None if job.work == Work::BootData => self.boot_done(),
-            None => self.torn_down(job.record),
+            None => match killed {
+                Some(instance) => self.kill_asked(job.record, instance),
+                None => self.torn_down(job.record),
+            },
         }
         self.next();
         self.advance();
+    }
+
+    /// The worker asked for the end of the instance of `place`: it waits in the record for
+    /// its exit notification, which may have come meanwhile.
+    fn kill_asked(&mut self, place: usize, instance: Instance) {
+        self.entries[place].held = Held::Gone(instance);
+        let ended = self.entries[place].ending.as_mut().is_some_and(|e| {
+            e.returned = true;
+            e.ended
+        });
+        if ended {
+            self.push(Job::new(Work::Teardown, place, &table::table()[place]));
+        }
     }
 
     /// An instance of the record at `place` loaded, or why not, which is a
@@ -2398,8 +2540,15 @@ impl Init {
     /// notification): a failure of its record, with the reason of
     /// PROCESS_STATE.
     fn ended(&mut self, label: u64) {
-        // An instance the watchdog took to kill is no current one: its later
-        // exit notification stops at `caller`.
+        let killed = |e: &Entry| {
+            e.ending
+                .as_ref()
+                .is_some_and(|i| i.label == label && !i.ended)
+        };
+        if let Some(place) = self.entries[..table::table().len()].iter().position(killed) {
+            self.killed_ended(place, label);
+            return;
+        }
         let Some(place) = self.caller(label) else {
             return;
         };
@@ -2433,6 +2582,27 @@ impl Init {
                 println!("init: probe: the tunnel service ended twice, stopping the system");
                 self.begin_stop(proto_init::SHUTDOWN_OFF);
             }
+        }
+    }
+
+    /// The exit notification of the instance of `place` whose kill was asked: no thread of it
+    /// runs, so its device may stop. The teardown follows, or waits for the worker to give
+    /// the instance back.
+    fn killed_ended(&mut self, place: usize, label: u64) {
+        self.forget_held(label);
+        let entry = &mut self.entries[place];
+        let Some(ending) = entry.ending.as_mut() else {
+            return;
+        };
+        ending.ended = true;
+        let returned = ending.returned;
+        println!(
+            "init: {} ended {} ms after its kill",
+            table::table()[place].name,
+            now().saturating_sub(ending.asked_at) / MS
+        );
+        if returned {
+            self.push(Job::new(Work::Teardown, place, &table::table()[place]));
         }
     }
 
@@ -2488,8 +2658,11 @@ impl Init {
             return;
         };
         let lived = now().saturating_sub(instance.started);
-        let what = format_args!("went silent, killed from level {level}");
+        let what = format_args!("went silent, kill asked from level {level}");
         self.failed(place, Some(instance), lived, what, Work::Kill);
+        if cfg!(feature = "probe-stop-at-kill") && record.name == "rp1" && self.stopping.is_none() {
+            self.begin_stop(proto_init::SHUTDOWN_OFF);
+        }
     }
 
     /// Before the kill of a silent service: a line of init's clock, the late expiry and what the
@@ -2797,6 +2970,21 @@ impl Init {
         let had_ready = mem::replace(&mut entry.ready, false);
         entry.passed = false;
         let teardown = gone.is_some();
+        if let Some(instance) = gone.as_ref()
+            && work == Work::Kill
+            // The deliberate break `break-end-not-awaited`: nothing waits for the end.
+            && !cfg!(feature = "break-end-not-awaited")
+        {
+            entry.ending = Some(Ending {
+                label: instance.label,
+                ended: false,
+                returned: false,
+                asked_at: now,
+                restart_at: None,
+                abandoned: false,
+                told: false,
+            });
+        }
         if let Some(instance) = gone {
             entry.held = Held::Gone(instance);
         }
@@ -2837,7 +3025,15 @@ impl Init {
             }
         };
         self.release_waiting(dropped);
-        if let Some(at) = deadline {
+        if let Some(ending) = self.entries[place].ending.as_mut()
+            && teardown
+        {
+            // The pause waits for the end, and the record's timer has nothing to say until
+            // then: its level is below the worker's, which may stay in the kill.
+            ending.restart_at = deadline;
+            self.entries[place].deadline = None;
+            self.arm_ending();
+        } else if let Some(at) = deadline {
             self.set_deadline(place, at);
         }
         if teardown {
@@ -2868,6 +3064,16 @@ impl Init {
     /// broken or ended gets what is left of the kernel log shown by the
     /// worker at WORKER_IDLE (spec 13.4, 16.3).
     fn torn_down(&mut self, place: usize) {
+        // While the system stops nothing starts again: a record that was killed before the
+        // stop began is done once torn down.
+        // The deliberate break `break-stop-keeps-pause`: its pause goes on.
+        let stops = self.stopping.is_some() && !cfg!(feature = "break-stop-keeps-pause");
+        if let Some(ending) = self.entries[place].ending.take() {
+            match ending.restart_at {
+                Some(at) if !stops => self.set_deadline(place, at),
+                _ => self.entries[place].deadline = None,
+            }
+        }
         if crate::worker::take_stuck(place) {
             let entry = &mut self.entries[place];
             entry.state = State::Broken;
@@ -2891,6 +3097,11 @@ impl Init {
             return;
         }
         if entry.state != State::Stopping {
+            return;
+        }
+        if stops {
+            entry.state = State::Ended;
+            entry.deadline = None;
             return;
         }
         // The device of the function before is stopped and confirmed here (a stuck one left the
@@ -4191,6 +4402,11 @@ impl Service<1> for Init {
             }
             Source::Timer if self.limit.timer.as_ref().is_some_and(|t| t.0 == n.label) => {
                 self.period();
+            }
+            Source::Timer if self.ending_timer.as_ref().is_some_and(|t| t.0 == n.label) => {
+                self.say_not_ended();
+                // A kill that the limit of the stop found young is old enough now.
+                self.advance();
             }
             Source::Timer => {
                 if let Some(place) = self.timed(n.label) {

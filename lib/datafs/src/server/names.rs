@@ -450,28 +450,16 @@ impl Server {
         self.room_for_pair(fs)?;
         self.reserve_allows(fs, caller)?;
         let record = self.new_record(fs, caller, &parent_attr, Kind::Directory, mode, number)?;
-        volume(fs.mkdir(path))?;
+        // The record goes in the commit of the name (stafeto#1894): a power cut leaves the
+        // directory with its record or no name.
+        if cfg!(feature = "break-datafs-mkdir-two-commits") {
+            volume(fs.mkdir(path))?;
+            volume(fs.setattr(path, ATTR_TYPE, &record.to_bytes()))?;
+        } else {
+            volume(fs.mkdir_attr(path, ATTR_TYPE, &record.to_bytes()))?;
+        }
         self.pairs_added(2);
         self.dirs_changed(1);
-        // The record is written in the same job as the name; a cut between the two commits leaves
-        // an entry with no record, which reads as the closed default. When the record cannot be
-        // written the name goes again, and so does the directory from the count (a removal that
-        // failed leaves it in the count until the next recount, which tells the difference).
-        #[cfg(test)]
-        let written = if self.fail_record {
-            Err(Error::Io)
-        } else {
-            fs.setattr(path, ATTR_TYPE, &record.to_bytes())
-        };
-        #[cfg(not(test))]
-        let written = fs.setattr(path, ATTR_TYPE, &record.to_bytes());
-        if let Err(e) = written {
-            if fs.remove(path).is_ok() {
-                fs.note_freed_blocks(2);
-                self.dirs_changed(-1);
-            }
-            return Err(status_of(e));
-        }
         self.count_add(parent, 1);
         self.touch(fs, parent, parent_record);
         Ok(())
@@ -680,6 +668,28 @@ impl Server {
         self.touch(fs, from_parent, from_record);
         if to_parent != from_parent {
             self.touch(fs, to_parent, to_record);
+        }
+        Ok(())
+    }
+
+    /// A path that came with a slash at its end names a directory: ENOTDIR for anything else,
+    /// before the call looks at what it would change (stafeto#1964). `raw` is the path as it came,
+    /// `path` its canonical form, which has no slash.
+    pub(super) fn slash_names_a_directory<D: Device>(
+        &mut self,
+        fs: &mut Fs<'_, D>,
+        caller: &Caller,
+        real: bool,
+        path: &[u8],
+        raw: &[u8],
+    ) -> Res<()> {
+        if !raw.ends_with(b"/") || path == b"/" || cfg!(feature = "break-datafs-slash-change") {
+            return Ok(());
+        }
+        let found = self.lookup(fs, caller, real, path)?;
+        let (info, _) = found.last.ok_or_else(|| p::code(p::NO_ENTRY))?;
+        if info.kind != Kind::Directory {
+            return Err(p::code(p::NOT_DIRECTORY));
         }
         Ok(())
     }

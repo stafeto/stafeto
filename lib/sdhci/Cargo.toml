@@ -84,6 +84,22 @@ break-reset-no-restore = []
 break-sdio-write-open = []
 # The start goes on to CMD5 with registers that differ from the board's.
 break-sdio-no-expect = []
+# The gate lets CMD53 run across the edge of the window of the chip's bus.
+break-sdio-window-open = []
+# The gate lets CMD53 write anywhere on the chip's bus.
+break-sdio-memory-open = []
+# The gate lets a write at address 0 be longer than the reset vector.
+break-sdio-vector-long = []
+# The gate lets function 2 be enabled before the owner opened it.
+break-sdio-function2-open = []
+# The gate lets any value into the sleep register of function 1.
+break-sdio-awake-open = []
+# The gate lets any value force the fast clock of the chip.
+break-sdio-force-ht-open = []
+# The gate lets frames of function 2 through before the owner opened them, and of any length.
+break-sdio-frames-open = []
+# The gate lets any value into the opened block size of function 2.
+break-sdio-block-open = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

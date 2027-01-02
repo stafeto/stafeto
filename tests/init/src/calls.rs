@@ -1255,7 +1255,11 @@ fn loops_split_the_time() -> Result<(bool, bool), &'static str> {
     // kernel time per tick counts, for its share of the kernel time and for
     // the bound on it: the interrupts of the timer are all that it gets in
     // the kernel, and a host that is busy makes them slow in some rounds.
+    // The user time is judged by the round that grew the most of it: a stall
+    // of the host takes it from one round, and a kernel that counts none
+    // leaves every round without.
     let (mut spin_user, mut spin_kernel, mut spin_elapsed) = (0, 0, 0);
+    let mut most_user = 0;
     let mut kernel1 = 0;
     for round in 0..3 {
         let (user0, kernel0) = user_and_kernel()?;
@@ -1263,11 +1267,12 @@ fn loops_split_the_time() -> Result<(bool, bool), &'static str> {
         let (user1, kernel_end) = user_and_kernel()?;
         kernel1 = kernel_end;
         let (user, kernel) = (user1.saturating_sub(user0), kernel1.saturating_sub(kernel0));
-        check(user > four_ms / 2, "a loop at EL0 grew no user time")?;
+        most_user = most_user.max(user);
         if round == 0 || kernel * spin_elapsed < spin_kernel * elapsed {
             (spin_user, spin_kernel, spin_elapsed) = (user, kernel, elapsed);
         }
     }
+    check(most_user > four_ms / 2, "a loop at EL0 grew no user time")?;
     // The round with the least kernel time per tick is the one the host
     // disturbed least; a single slow interrupt of the host in the other two
     // says nothing of the kernel.

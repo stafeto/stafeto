@@ -139,6 +139,20 @@ pub fn shares_arg(x6: u64, x7: u64, threads: u32, timers: u32) -> Result<(u32, u
     }
 }
 
+/// The ceiling of a process of the ordinary programs (levels::ORDINARY):
+/// at it or below no thread is FIFO.
+pub const ORDINARY_CEILING: u8 = 2;
+
+/// ACCESS_DENIED for FIFO under a ceiling of `ceilings` that is the level of
+/// the ordinary programs or below: a thread with no quantum at that level
+/// would keep its CPU from every ordinary program (spec 8).
+pub fn policy_under_ceilings(policy: Policy, ceilings: &[u8]) -> Result<(), Error> {
+    if policy == Policy::Fifo && ceilings.iter().any(|&c| c <= ORDINARY_CEILING) {
+        return Err(Error::AccessDenied);
+    }
+    Ok(())
+}
+
 /// ACCESS_DENIED when `priority` is above any of `ceilings` (spec 8):
 /// for `thread_create` and `thread_set_priority` the ceilings of the
 /// thread's process and of the caller's, for the ceiling of a child and a
@@ -502,6 +516,19 @@ mod tests {
         for raw in [2, 0x102, 0x200, 0x300, 1 << 32, u64::MAX] {
             assert_eq!(policy_tail_arg(raw), Err(Error::InvalidArgs), "{raw:#x}");
         }
+    }
+
+    #[test]
+    fn no_fifo_at_the_ordinary_ceiling() {
+        assert_eq!(ORDINARY_CEILING, levels::ORDINARY);
+        for ceilings in [[2, 63], [63, 2], [1, 1]] {
+            assert_eq!(
+                policy_under_ceilings(Policy::Fifo, &ceilings),
+                Err(Error::AccessDenied)
+            );
+            assert_eq!(policy_under_ceilings(Policy::RoundRobin, &ceilings), Ok(()));
+        }
+        assert_eq!(policy_under_ceilings(Policy::Fifo, &[3, 63]), Ok(()));
     }
 
     #[test]

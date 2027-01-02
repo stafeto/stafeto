@@ -1082,7 +1082,7 @@ pub fn stat(vol: &Vol) -> Result<proto_fs::NodeInfo, i32> {
 /// file is never executable here (a program is not run from the volume): X_OK on one is EACCES.
 pub fn access(vol: &Vol, bits: c_int, effective: bool) -> Result<(), i32> {
     let flags = if effective { 0 } else { p::ACCESS_REAL };
-    ask(|w| p::access(vol.bytes(), bits as u32 & 7, flags, w))?;
+    ask(|w| p::access(vol.change_path(), bits as u32 & 7, flags, w))?;
     if bits & 1 != 0 && stat(vol)?.kind != 1 {
         return Err(EACCES);
     }
@@ -1323,8 +1323,12 @@ fn open_description(
         });
     }
     let plan = pure::open_plan(flags, mode, umask)?;
-    // A name that ends in a slash is a directory: no file is made or opened for it.
-    if vol.trailing_slash && flags & O_CREAT != 0 {
+    // A name that ends in a slash is a directory's: no file is made, cut or opened for writing
+    // under it. The service gets the name without the slash and cuts what it finds, so nothing
+    // that could change a file is asked of it (stafeto#1964). `stat` answers ENOTDIR for a file
+    // and ENOENT for no name.
+    if vol.trailing_slash && (flags & (O_CREAT | O_TRUNC) != 0 || flags & O_ACCMODE != 0) {
+        stat(vol)?;
         return Err(EISDIR);
     }
     let (handle, directory) = open_raw(vol, plan.flags, plan.mode, entry, number)?;
@@ -2597,7 +2601,14 @@ pub fn rename(from: &Vol, to: &Vol) -> Result<(), i32> {
     if is_root(from) || is_root(to) {
         return Err(EBUSY);
     }
-    ask(|w| p::rename(from.change_path(), to.change_path(), w)).map(drop)
+    let (first, second) = (from.change_path(), to.change_path());
+    let slashes = (from.trailing_slash, to.trailing_slash);
+    let second = match pure::rename_slashes(first.len(), second.len(), slashes, 2 * p::MAX_PATH) {
+        Some(true) => second,
+        Some(false) => to.bytes(),
+        None => return Err(ENAMETOOLONG),
+    };
+    ask(|w| p::rename(first, second, w)).map(drop)
 }
 
 /// What a `rename` or `link` of two paths needs: the routes of both (None for a path elsewhere).
@@ -2660,7 +2671,8 @@ pub fn change(
     let Some(vol) = route(dirfd, path)? else {
         return Ok(false);
     };
-    let at = vol.bytes();
+    // With its slash, if it came with one: the service answers for what is there.
+    let at = vol.change_path();
     match op {
         C::Chmod => ask(|w| p::chmod(at, args[0] as u32, w))?,
         C::Chown => ask(|w| p::chown(at, args[0] as u32, args[1] as u32, w))?,

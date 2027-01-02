@@ -52,6 +52,8 @@ pub mod regs {
     pub const IER_LINE: u32 = 1 << 2;
     /// FIFOs on, both cleared, the receive trigger at 16 of 32.
     pub const FCR_SETUP: u32 = 0x87;
+    /// Both FIFOs cleared.
+    pub const FCR_CLEAR: u32 = 0x07;
     pub const IIR_MASK: u32 = 0x0f;
     pub const IIR_NONE: u32 = 0x01;
     pub const IIR_MODEM: u32 = 0x00;
@@ -115,6 +117,17 @@ pub enum Fault {
     Speed,
     /// Bytes are still on their way out.
     Busy,
+    /// The interrupt named a cause the port does not have.
+    Cause(u32),
+}
+
+/// A register that does not hold what [`Port::set_up`] wrote: its name, what it should hold
+/// and what it holds, over the bits the port defines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mismatch {
+    pub register: &'static str,
+    pub wanted: u32,
+    pub held: u32,
 }
 
 /// What an interrupt brought.
@@ -124,6 +137,8 @@ pub struct Serviced {
     pub received: usize,
     /// The transmit FIFO is empty.
     pub room: bool,
+    /// The port named no cause, though the caller saw its line up.
+    pub none: bool,
     /// A timeout with nothing received: RTS is down, the caller keeps the interrupt masked
     /// and calls [`Port::end_empty_timeout`] after this many ns.
     pub empty_timeout: Option<u64>,
@@ -193,6 +208,68 @@ impl<B: Bus> Port<B> {
         self.ier = IER_RECEIVE | IER_LINE;
         self.bus.write(IER, self.ier);
         Ok(())
+    }
+
+    /// Reads back what [`Port::set_up`] wrote: the divisor, the format, RTS with the flow
+    /// control, and the interrupts of reception, of transmission and of the line.
+    /// Gives what each register held: DLL, DLM, LCR, MCR and IER.
+    pub fn read_back(&mut self) -> Result<[u32; 5], Mismatch> {
+        let divisor = u32::from(divisor(self.baud).unwrap_or(0));
+        let lcr = self.bus.read(LCR);
+        // The divisor shares its place with DATA and IER; no interrupt reads DATA between.
+        self.bus.write(IER, 0);
+        self.bus.write(LCR, LCR_DLAB | LCR_8N1);
+        let dll = self.bus.read(DATA);
+        let dlm = self.bus.read(IER);
+        self.bus.write(LCR, LCR_8N1);
+        self.bus.write(IER, self.ier);
+        let mcr = self.bus.read(MCR);
+        let ier = self.bus.read(IER);
+        for (register, mask, wanted, held) in [
+            ("DLL", 0xff, divisor & 0xff, dll),
+            ("DLM", 0xff, divisor >> 8, dlm),
+            ("LCR", 0x03, LCR_8N1, lcr),
+            ("MCR", MCR_AFE | MCR_RTS, self.mcr, mcr),
+            ("IER", IER_RECEIVE | IER_LINE, self.ier, ier),
+        ] {
+            if held & mask != wanted & mask && !cfg!(feature = "break-uart-no-readback") {
+                return Err(Mismatch {
+                    register,
+                    wanted: wanted & mask,
+                    held: held & mask,
+                });
+            }
+        }
+        Ok([dll, dlm, lcr, mcr, ier])
+    }
+
+    /// Takes the port out of use: no interrupt, RTS down, the FIFOs clear.
+    pub fn off(&mut self) {
+        self.bus.write(IER, 0);
+        self.bus.write(MCR, 0);
+        self.bus.write(IIR_FCR, FCR_CLEAR);
+        self.ier = 0;
+        self.mcr = 0;
+        self.waiting = false;
+    }
+
+    /// The registers of the line, the interrupt identity first, for a report of a fault.
+    pub fn state(&mut self) -> [u32; 3] {
+        [
+            self.bus.read(IIR_FCR),
+            self.line_status(),
+            self.bus.read(MSR),
+        ]
+    }
+
+    /// Whether an error of the line was seen since the port was set up.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// The modem status.
+    pub fn msr(&mut self) -> u32 {
+        self.bus.read(MSR)
     }
 
     /// Changes the speed of a port that is set up, with RTS down for the change. The chip
@@ -296,8 +373,15 @@ impl<B: Bus> Port<B> {
             return Err(Fault::Line);
         }
         let cause = self.bus.read(IIR_FCR) & IIR_MASK;
-        if cause == IIR_NONE {
-            return Ok(Serviced::default());
+        match cause {
+            IIR_NONE => {
+                return Ok(Serviced {
+                    none: true,
+                    ..Serviced::default()
+                });
+            }
+            IIR_MODEM | IIR_TRANSMIT | IIR_RECEIVE | IIR_LINE | IIR_TIMEOUT => {}
+            other => return Err(Fault::Cause(other)),
         }
         if cause == IIR_MODEM {
             self.bus.read(MSR);
@@ -314,6 +398,7 @@ impl<B: Bus> Port<B> {
                 self.receive(buf)?
             },
             room: cause == IIR_TRANSMIT,
+            none: false,
             empty_timeout,
         })
     }

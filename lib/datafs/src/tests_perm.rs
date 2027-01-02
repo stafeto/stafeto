@@ -3109,21 +3109,57 @@ fn what_the_move_out_costs_at_the_mount() {
     }
 }
 
+/// A mkdir refused with NO_SPACE by the commit of the name, which has to split a full parent, then
+/// one that succeeds: no name stays and the counts are right (stafeto#1894).
 #[test]
-fn a_mkdir_whose_record_could_not_be_written_leaves_the_directory_count_as_it_was() {
+fn a_mkdir_refused_by_its_last_commit_leaves_no_name_and_the_counts_right() {
     let mut rig = capped(1_000_000, 1_000_000);
-    rig.mkdir(ROOT, b"/a", 0o755).unwrap();
-    let before = rig.server.dirs_known().unwrap();
-    rig.server.fail_record = true;
-    assert!(rig.mkdir(ROOT, b"/b", 0o755).is_err());
-    rig.server.fail_record = false;
-    assert!(rig.stat(ROOT, b"/b").is_err(), "the name went again");
+    rig.mkdir(ROOT, b"/p", 0o755).unwrap();
+    let spare = rig
+        .open(ROOT, b"/spare", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    for _ in 0..9 {
+        rig.write(ROOT, spare, &[7; 900]).unwrap();
+    }
+    rig.close(ROOT, spare);
+    let big = rig
+        .open(ROOT, b"/big", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    while rig.write(ROOT, big, &[1; 900]).is_ok() {}
+    rig.close(ROOT, big);
+    let long = |i: usize| std::format!("/p/{i:03}-{}", "x".repeat(200));
+    let mut files = 0;
+    while let Ok(h) = rig.open(ROOT, long(files).as_bytes(), p::WRITE | p::CREATE, 0o644) {
+        rig.close(ROOT, h);
+        files += 1;
+        assert!(files < 100, "the parent took every file");
+    }
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/spare", w));
+    let dirs = rig.server.dirs_known();
+    let pairs = rig.fs.metadata_pairs().unwrap();
+    let name = long(999);
     assert_eq!(
-        rig.server.dirs_known(),
-        Some(before),
-        "the rollback left a directory in the count"
+        rig.mkdir(ROOT, name.as_bytes(), 0o755),
+        Err(p::code(p::NO_SPACE))
     );
-    assert_eq!(rig.fs.metadata_pairs().unwrap().1, before);
+    assert!(rig.stat(ROOT, name.as_bytes()).is_err(), "no name stays");
+    assert_eq!(rig.server.dirs_known(), dirs);
+    assert_eq!(rig.fs.metadata_pairs().unwrap(), pairs);
+    // The two blocks of a directory were free: one in a parent with room is made and goes.
+    rig.mkdir(ROOT, b"/q", 0o755).unwrap();
+    rig.ok(ROOT, |w| p::path_call(p::Method::Rmdir, b"/q", w));
+    for i in 0..files.min(3) {
+        rig.ok(ROOT, |w| {
+            p::path_call(p::Method::Unlink, long(i).as_bytes(), w)
+        });
+    }
+    rig.mkdir(ROOT, name.as_bytes(), 0o755).unwrap();
+    assert_eq!(
+        rig.stat(ROOT, name.as_bytes()).unwrap().mode & 0o7777,
+        0o755
+    );
+    assert_eq!(rig.server.dirs_known(), dirs.map(|d| d + 1));
+    assert_eq!(rig.fs.metadata_pairs().unwrap().1, pairs.1 + 1);
 }
 
 #[test]
@@ -3610,4 +3646,220 @@ fn every_user_id_pays_for_its_own_opens() {
         rig.open(103, b"/f", p::READ, 0),
         Err(p::code(p::TABLE_FULL))
     );
+}
+
+/// The same with a parent of several pairs and a name that sorts before its files, so that the new
+/// pair is on the list when the commit of the name is refused: it stays there (stafeto#1958).
+#[test]
+fn a_mkdir_refused_in_a_parent_of_several_pairs_leaves_no_name() {
+    let mut rig = capped(1_000_000, 1_000_000);
+    rig.mkdir(ROOT, b"/p", 0o755).unwrap();
+    let one = rig.fs.metadata_pairs().unwrap().0;
+    let named = |first: char, i: usize| std::format!("/p/{first}{i:03}-{}", "x".repeat(200));
+    let touch = |rig: &mut Rig, name: &str| -> bool {
+        match rig.open(ROOT, name.as_bytes(), p::WRITE | p::CREATE, 0o644) {
+            Ok(h) => {
+                rig.close(ROOT, h);
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    let mut kept = 0;
+    while rig.fs.metadata_pairs().unwrap().0 == one {
+        assert!(touch(&mut rig, &named('m', kept)));
+        kept += 1;
+    }
+    let spare = rig
+        .open(ROOT, b"/spare", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    for _ in 0..9 {
+        rig.write(ROOT, spare, &[7; 900]).unwrap();
+    }
+    rig.close(ROOT, spare);
+    let big = rig
+        .open(ROOT, b"/big", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    while rig.write(ROOT, big, &[1; 900]).is_ok() {}
+    rig.close(ROOT, big);
+    let mut files = 0;
+    while touch(&mut rig, &named('a', files)) {
+        files += 1;
+        assert!(files < 100, "the first pair took every file");
+    }
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/spare", w));
+    let dirs = rig.server.dirs_known();
+    let pairs = rig.fs.metadata_pairs().unwrap();
+    let name = named('0', 999);
+    assert_eq!(
+        rig.mkdir(ROOT, name.as_bytes(), 0o755),
+        Err(p::code(p::NO_SPACE))
+    );
+    assert!(rig.stat(ROOT, name.as_bytes()).is_err(), "no name stays");
+    assert_eq!(rig.server.dirs_known(), dirs);
+    let after = rig.fs.metadata_pairs().unwrap();
+    assert_eq!(after, (pairs.0 + 1, pairs.1 + 1), "the pair stays");
+    // The volume takes a change after it, and a mkdir that succeeds has the name and its record.
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/big", w));
+    rig.mkdir(ROOT, name.as_bytes(), 0o755).unwrap();
+    assert_eq!(
+        rig.stat(ROOT, name.as_bytes()).unwrap().mode & 0o7777,
+        0o755
+    );
+}
+
+/// The record a file is made with is written once: a later sync of the open file leaves a newer
+/// mode (stafeto#1894).
+#[test]
+fn a_sync_of_a_new_file_leaves_the_mode_a_chmod_gave_it() {
+    let mut rig = Rig::new();
+    let h = rig.open(ROOT, b"/f", p::WRITE | p::CREATE, 0o644).unwrap();
+    rig.chmod(ROOT, b"/f", 0o600).unwrap();
+    rig.write(ROOT, h, b"bytes").unwrap();
+    rig.close(ROOT, h);
+    let mode = rig.stat(ROOT, b"/f").unwrap().mode & 0o7777;
+    assert_eq!(
+        mode, 0o600,
+        "the sync wrote the record of the creation again"
+    );
+}
+
+/// A creation refused because its parent has to split and no block is free: NO_SPACE, no name and
+/// the counts as before; with room made it succeeds (stafeto#1894).
+#[test]
+fn a_creation_refused_in_a_full_parent_that_has_to_split_leaves_no_name() {
+    let mut rig = capped(1_000_000, 1_000_000);
+    rig.mkdir(ROOT, b"/p", 0o755).unwrap();
+    let spare = rig
+        .open(ROOT, b"/spare", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    for _ in 0..9 {
+        rig.write(ROOT, spare, &[7; 900]).unwrap();
+    }
+    rig.close(ROOT, spare);
+    let big = rig
+        .open(ROOT, b"/big", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    while rig.write(ROOT, big, &[1; 900]).is_ok() {}
+    rig.close(ROOT, big);
+    let named = |i: usize| std::format!("/p/{i:03}-{}", "x".repeat(200));
+    let mut files = 0;
+    let (status, pairs, dirs) = loop {
+        let pairs = rig.fs.metadata_pairs().unwrap();
+        let dirs = rig.server.dirs_known();
+        match rig.open(ROOT, named(files).as_bytes(), p::WRITE | p::CREATE, 0o644) {
+            Ok(h) => rig.close(ROOT, h),
+            Err(e) => break (e, pairs, dirs),
+        }
+        files += 1;
+        assert!(files < 100, "the parent never had to split");
+    };
+    assert_eq!(status, p::code(p::NO_SPACE));
+    assert!(
+        rig.stat(ROOT, named(files).as_bytes()).is_err(),
+        "no name stays"
+    );
+    assert_eq!(rig.fs.metadata_pairs().unwrap(), pairs);
+    assert_eq!(rig.server.dirs_known(), dirs);
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/big", w));
+    let h = rig
+        .open(ROOT, named(files).as_bytes(), p::WRITE | p::CREATE, 0o640)
+        .unwrap();
+    rig.close(ROOT, h);
+    assert_eq!(
+        rig.stat(ROOT, named(files).as_bytes()).unwrap().mode & 0o7777,
+        0o640
+    );
+    files += 1;
+    assert!(
+        rig.fs.metadata_pairs().unwrap().0 > pairs.0,
+        "{files} files and no split: the refusal was not the split's"
+    );
+}
+
+/// CHMOD, CHOWN, UTIMENS and ACCESS of a file by its name with a slash: NOT_DIRECTORY and the
+/// file as it was (stafeto#1964). A directory takes them.
+#[test]
+fn a_change_of_a_file_named_with_a_slash_is_refused() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o644, b"kept");
+    rig.mkdir(ROOT, b"/d", 0o755).unwrap();
+    let before = rig.stat(ROOT, b"/f").unwrap();
+    let not_a_directory = Err(p::code(p::NOT_DIRECTORY));
+    let refused = [
+        rig.chmod(ROOT, b"/f/", 0o600),
+        rig.call(ROOT, |w| p::chown(b"/f/", 1000, 1000, w))
+            .map(drop),
+        rig.call(ROOT, |w| {
+            p::utimens(b"/f/", p::TimeSpec::At(1), p::TimeSpec::At(1), w)
+        })
+        .map(drop),
+        rig.call(ROOT, |w| p::access(b"/f/", 0, 0, w)).map(drop),
+    ];
+    for (i, answer) in refused.into_iter().enumerate() {
+        assert_eq!(
+            answer, not_a_directory,
+            "call {i}: the slash was not looked at"
+        );
+    }
+    let after = rig.stat(ROOT, b"/f").unwrap();
+    assert_eq!(
+        (after.mode, after.uid, after.mtime),
+        (before.mode, before.uid, before.mtime)
+    );
+    rig.chmod(ROOT, b"/d/", 0o700).unwrap();
+    assert_eq!(rig.stat(ROOT, b"/d").unwrap().mode & 0o7777, 0o700);
+    assert_eq!(rig.chmod(ROOT, b"/none/", 0o600), Err(p::code(p::NO_ENTRY)));
+}
+
+/// The longest path of the volume named with its slash, one byte more than a path holds: CHMOD,
+/// CHOWN, UTIMENS, ACCESS and RMDIR take it (stafeto#1964).
+#[test]
+fn the_longest_path_takes_its_slash() {
+    let mut rig = Rig::new();
+    let above = format!("/{}", "a".repeat(255));
+    let path = format!("{above}/{}", "b".repeat(p::MAX_PATH - above.len() - 1));
+    assert_eq!(path.len(), p::MAX_PATH);
+    rig.mkdir(ROOT, above.as_bytes(), 0o755).unwrap();
+    rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
+    let slashed = format!("{path}/");
+    let at = slashed.as_bytes();
+    rig.chmod(ROOT, at, 0o700).unwrap();
+    rig.call(ROOT, |w| p::chown(at, 1000, 1000, w)).unwrap();
+    rig.call(ROOT, |w| {
+        p::utimens(at, p::TimeSpec::At(1), p::TimeSpec::At(1), w)
+    })
+    .unwrap();
+    rig.call(ROOT, |w| p::access(at, 0, 0, w)).unwrap();
+    let longer = format!("{path}b");
+    assert_eq!(
+        rig.chmod(ROOT, longer.as_bytes(), 0o700),
+        Err(p::code(p::NAME_TOO_LONG))
+    );
+    rig.call(ROOT, |w| p::path_call(p::Method::Rmdir, at, w))
+        .unwrap();
+}
+
+/// RENAME of the longest names as the client sends them: 507 and 505 bytes with both slashes, and
+/// 507 and 505 where the second slash was left out to fit (stafeto#1964).
+#[test]
+fn the_longest_names_are_renamed() {
+    let mut rig = Rig::new();
+    let above = format!("/{}", "a".repeat(255));
+    let long = format!("{above}/{}", "b".repeat(p::MAX_PATH - above.len() - 1));
+    let shorter = [
+        long[..p::MAX_PATH - 2].to_string(),
+        long[..p::MAX_PATH - 1].to_string(),
+    ];
+    rig.mkdir(ROOT, above.as_bytes(), 0o755).unwrap();
+    rig.mkdir(ROOT, long.as_bytes(), 0o755).unwrap();
+    let from = format!("{long}/");
+    for (to, slash) in [(&shorter[0], "/"), (&shorter[1], "")] {
+        let to = format!("{to}{slash}");
+        assert_eq!(from.len() + to.len(), 2 * p::MAX_PATH);
+        rig.call(ROOT, |w| p::rename(from.as_bytes(), to.as_bytes(), w))
+            .unwrap();
+        rig.call(ROOT, |w| p::rename(to.as_bytes(), from.as_bytes(), w))
+            .unwrap();
+    }
 }

@@ -361,6 +361,10 @@ read-probe = []
 break-posix-fork-pieces = []
 break-posix-fork-cache-reset = []
 break-posix-fork-record-kept = []
+# A call a jump or the end of its thread leaves sends no cancel: the service keeps the operation.
+break-jump-keeps-waits = []
+# A jump out of waitpid cancels the wait as a signal does, which reaps a child that ended.
+break-jump-cancels-wait = []
 break-posix-fork-lock-kept = []
 break-posix-fork-cell-kept = []
 break-posix-fork-fill-kept = []
@@ -446,6 +450,7 @@ proto-wire = { path = "../../proto/wire" }
 proto-uart = { path = "../../proto/uart" }
 posix-clock = { path = "../posix-clock" }
 posix-sync = { path = "../posix-sync" }
+levels = { path = "../levels" }
 posix-thread = { path = "../posix-thread" }
 posix-time = { path = "../posix-time" }
 posix-timerfd = { path = "../posix-timerfd" }

@@ -43,6 +43,11 @@ pub struct Model {
     empty_timeout: bool,
     /// A divisor was written while RTS was up.
     pub divided_with_rts: bool,
+    /// The interrupt identity reads this and nothing ends it: a cause that never clears, or
+    /// one the port does not have.
+    pub stuck_cause: Option<u32>,
+    /// Bits of MCR that read back clear.
+    pub stuck_mcr: u32,
 }
 
 impl Model {
@@ -69,6 +74,8 @@ impl Model {
             peer_ready: true,
             empty_timeout: false,
             divided_with_rts: false,
+            stuck_cause: None,
+            stuck_mcr: 0,
         }
     }
 
@@ -105,7 +112,7 @@ impl Model {
 
     /// Whether the interrupt line is up.
     pub fn irq(&self) -> bool {
-        self.cause() != IIR_NONE
+        self.stuck_cause.is_some() || self.cause() != IIR_NONE
     }
 
     fn char_ns(&self) -> u64 {
@@ -202,14 +209,19 @@ impl Model {
 
 impl Bus for Model {
     fn read(&mut self, reg: usize) -> u32 {
+        let latch = self.lcr & LCR_DLAB != 0;
         match reg {
+            DATA if latch => u32::from(self.divisor & 0xff),
+            IER if latch => u32::from(self.divisor >> 8),
+            IER => self.ier,
+            LCR => self.lcr,
             DATA => {
                 self.empty_timeout = false;
                 self.rx_moved = self.now;
                 self.rx.pop_front().map_or(0, u32::from)
             }
-            IIR_FCR => 0xc0 | self.cause(),
-            MCR => self.mcr,
+            IIR_FCR => 0xc0 | self.stuck_cause.unwrap_or_else(|| self.cause()),
+            MCR => self.mcr & !self.stuck_mcr,
             LSR => {
                 let mut lsr = core::mem::take(&mut self.status);
                 if !self.rx.is_empty() {

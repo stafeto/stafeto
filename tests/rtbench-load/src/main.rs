@@ -61,7 +61,8 @@ fn round(level: u8) -> Result<(), abi::Error> {
                 STACK,
                 0,
                 level,
-                Policy::Fifo,
+                // A process with a ceiling of 2 or below is refused FIFO.
+                Policy::RoundRobin,
                 BUFFERS + index * PAGE as usize,
             )
         }?;

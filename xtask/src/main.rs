@@ -4,6 +4,7 @@
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
 mod aio_close;
+mod bthci;
 mod build_paths;
 mod lint_lists;
 mod loader_watch;
@@ -919,6 +920,18 @@ const POSIX_TTY_PROGRAMS: [ImageProgram; 12] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// `posix-tty break-jump-keeps-waits` and `break-jump-cancels-wait`: the program's layer built
+/// with the break.
+const POSIX_TTY_JUMP_KEEPS_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = POSIX_TTY_PROGRAMS;
+    programs[8].3 = &["break-jump-keeps-waits"];
+    programs
+};
+const POSIX_TTY_JUMP_CANCELS_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = POSIX_TTY_PROGRAMS;
+    programs[8].3 = &["break-jump-cancels-wait"];
+    programs
+};
 /// `posix-tty clones-break-clock`: each clone of the clock takes one of 320 places.
 const POSIX_TTY_CLONES_CLOCK_PROGRAMS: [ImageProgram; 12] = {
     let mut programs = POSIX_TTY_PROGRAMS;
@@ -1342,6 +1355,24 @@ const POSIX_USER_WAIT_BREAK_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_USER_POOL_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[3].3 = &["break-user-pool"];
+    programs
+};
+/// `posix-procs ceiling-break`: a process service that gives every user the limit of its line.
+const POSIX_CEILING_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[3].3 = &["break-user-ceiling"];
+    programs
+};
+/// `posix-procs locks`: the locks of the C library in a process of a user.
+const POSIX_LOCKS_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-locks"];
+    programs
+};
+/// `posix-procs free`: the same record for a user other than root.
+const POSIX_FREE_USER_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FREE_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-free-user"];
     programs
 };
 const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
@@ -2109,6 +2140,7 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || *pkg == "obj-watch"
             || features.contains(&"obj-watch")
             || *pkg == "wake-latency"
+            || *pkg == "call-cost"
             || features.contains(&"wake-latency")
             || features.contains(&"whole-card")
             || features.contains(&"timeline")
@@ -2461,7 +2493,7 @@ const TEST_TABLE_NAMES: [&str; 11] = [
     "oneshot",
 ];
 /// Names of TEST_TABLE_NAMES that are words of init's own lines too: a
-/// service that goes silent (`<name> went silent, killed from level ...`),
+/// service that goes silent (`<name> went silent, kill asked from level ...`),
 /// which the init that ships carries since its table has a service, and
 /// `Ethernet address from the device tree`.
 const INIT_WORDS: [&str; 2] = ["silent", "device"];
@@ -2482,16 +2514,16 @@ const CRASH_DECISIONS: [&str; 5] = [
     "broken: 5 failures in 60 s",
 ];
 /// The lines init prints when its watchdog finds a service silent (spec
-/// 13.4, 16.2), in their order: `mute`, which never registers, killed from
+/// 13.4, 16.2), in their order: `mute`, which never registers, with a kill from
 /// one above its ceiling of 30 four times and then broken, and `silent`,
-/// killed from one above its ceiling of 32 and restarted.
+/// with a kill from one above its ceiling of 32 and restarted.
 const SILENT_KILLED: [&str; 6] = [
-    "init: mute went silent, killed from level 31; restarts in 100 ms",
-    "init: mute went silent, killed from level 31; restarts in 200 ms",
-    "init: mute went silent, killed from level 31; restarts in 400 ms",
-    "init: mute went silent, killed from level 31; restarts in 800 ms",
-    "init: mute went silent, killed from level 31; broken: 5 failures in 60 s",
-    "init: silent went silent, killed from level 33; restarts in 100 ms",
+    "init: mute went silent, kill asked from level 31; restarts in 100 ms",
+    "init: mute went silent, kill asked from level 31; restarts in 200 ms",
+    "init: mute went silent, kill asked from level 31; restarts in 400 ms",
+    "init: mute went silent, kill asked from level 31; restarts in 800 ms",
+    "init: mute went silent, kill asked from level 31; broken: 5 failures in 60 s",
+    "init: silent went silent, kill asked from level 33; restarts in 100 ms",
 ];
 /// Where RAM starts on QEMU's `virt`.
 const VIRT_RAM: u64 = 0x4000_0000;
@@ -4158,6 +4190,7 @@ commands:
             `teardown-trace` runs that scene on the kernel with the lines of the teardown of a
             large process, so that a pool that stays short after a killed client shows the holder
   relibc-hello run the first C program on relibc over the Rust POSIX layer
+  smp-speedup break    its program with threads that stay on one CPU falls below the gate
   smp-speedup [--gate] time one compute work on one thread and on one per CPU, on 1 and 2 CPUs (stafeto#1289)
   smp-speedup-efi CPUS the same on CPUS CPUs from the disk of the EFI loader, as EC2 boots it
   smp-speedup-efi read FILE CPUS
@@ -4202,6 +4235,11 @@ commands:
   posix-procs levels       signals to a process above the level of the services (levels-break)
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
+  posix-procs locks        the locks of the C library, cancel, fork and abort in a program
+                           of root and in one of user 1000 beside busy programs; STAFETO_SMP
+                           gives the machine CPUs
+  posix-procs ceiling-break  a process service that gives every user the limit 31: the
+                           program of user 1000 gets level 31
   posix-procs clock-break  the probe whose process clock stands still: the check of the
                            work fails by its name
   posix-procs fork-stop-break
@@ -4362,6 +4400,8 @@ commands:
   posix-tty run the C probe of the terminal: termios, isatty, ttyname and the
             names of terminals through the terminal service, with typed input
   posix-tty break-malloc-plain-lock   a plain allocator lock (a local relibc clone)
+  posix-tty break-jump-keeps-waits | break-jump-cancels-wait   a jump out of a waiting call sends
+                  no cancel, or out of waitpid the signal's cancel
   posix-tty clones-break-clock | clones-break-identity | clones-break-pipe |
   clones-break-terminal  the probe on a clock, pipe or terminal service without its share
                   of the clones of a user (#1835; must be caught)
@@ -4528,6 +4568,8 @@ commands:
   debug-run [--key FILE] [--ssh PORT] [--serial PORT]
             boot the debug image in QEMU: SSH on PORT (2222), the console here
             or on a TCP port as a serial line
+  pi5 --call-cost [--limit SECONDS] [--out DIR]
+             the board image with the probe of the cost of a call to a service on the same CPU and on another (docs/pi5-boot.md)
   pi5 --debug [--key FILE] [--limit SECONDS] [--out DIR]
             the files of the boot partition of a Raspberry Pi 5 with the debugger
   debug HOST PID | -- COMMAND... | --serial DEVICE  gdb or lldb on a program of a running guest (docs/debugging.md)
@@ -4573,6 +4615,7 @@ commands:
             the shared buffer, a reload by SIGHUP under requests, SIGQUIT, the
             variant with EPOLLEXCLUSIVE; no [alert], [emerg] or [crit] line; with
             `steps` the network service counts its steps (TCG only)
+  nginx-probe spread            on four CPUs the four workers stand on four different CPUs
   nginx-probe cache [break] [MACHINE] nginx serves a page of 4,188 bytes from the data volume
             (boot-nginx-cache.img, 600 us a read of the disk): fewer than 0.01 reads of the
             disk for a request once the cache of file data blocks of the data file service is
@@ -4722,6 +4765,7 @@ commands:
   ctl-loop [break | kept | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
             a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times;
             hang stops the service inside a call, and init has to end it
+  bthci [break]  the Bluetooth driver of the radio chip in QEMU, on models of the chip
   radio-power [break | board [break]] the power service of the radio chip of the Raspberry Pi 5 in QEMU, on a model
   wlan-probe          the Wi-Fi driver of the Raspberry Pi 5 in QEMU, over an empty SD slot
   wlan-breaks         the break of that probe, which must be caught
@@ -4752,6 +4796,7 @@ commands:
   cmd-queue-break  run the kernel tests with a reader of the queue of commands
             that steps over a position not yet filled: the test of the order must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
+  pi5-call-cost  the probe of the cost of a call (pi5 --call-cost) on QEMU with a few calls a row: every row prints; no time limit on a number
   pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
   device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
   its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught, and LPIs taken 200 ms late must leave MSI on
@@ -4879,14 +4924,17 @@ fn main() {
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("pi5-call-cost") => pi5::call_cost_qemu(),
         Some("gpio-probe") => gpio_probe::command(&args[1..]),
         Some("radio-power") => radio_power::command(&args[1..]),
+        Some("bthci") => bthci::command(&args[1..]),
         Some("wlan-probe") => wlan::probe(),
         Some("wlan-breaks") => wlan::breaks(),
         Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
         Some("uc-probe") => pi5::uc_qemu(&args[1..]),
+        Some("v3d-probe") => pi5::v3d_qemu(&args[1..]),
         Some("screen-probe") => screen_probe::run(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
@@ -5262,6 +5310,12 @@ fn main() {
                 if args[1..] == ["clock-break"] {
                     return posix_procs_clock_break(machine);
                 }
+                if args[1..] == ["locks"] {
+                    return posix_procs_locks(machine);
+                }
+                if args[1..] == ["ceiling-break"] {
+                    return posix_procs_ceiling_break(machine);
+                }
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
                 }
@@ -5330,6 +5384,7 @@ fn main() {
                 }),
             _ => Err("process-steps [grid | branches [machine]]".to_owned()),
         },
+        Some("smp-speedup") if args.get(1).is_some_and(|a| a == "break") => smp_speedup::caught(),
         Some("smp-speedup") => smp_speedup::command(args.iter().any(|a| a == "--gate")),
         Some("smp-speedup-efi") => smp_speedup::on_efi(&args[1..]),
         Some("smp-speedup-hvf") => smp_speedup::on_hvf(args.iter().any(|a| a == "--gate")),
@@ -5448,6 +5503,8 @@ fn main() {
         Some("posix-tty") => match args.get(1).map(String::as_str) {
             None => posix_tty_probe(false, false, None),
             Some("break-malloc-plain-lock") => posix_tty_malloc_break(),
+            Some("break-jump-keeps-waits") => posix_tty_jump_keeps_break(),
+            Some("break-jump-cancels-wait") => posix_tty_jump_cancels_break(),
             Some(name) => posix_tty_clones_break(name),
         },
         Some("posix-tty-vz") => posix_tty_probe(true, false, None),
@@ -9242,12 +9299,21 @@ fn posix_tty_control_steps() -> Result<(), String> {
     Ok(())
 }
 
+/// A break of the jump rows: the line the run ends at, and the programs built with the break
+/// when the break is not in relibc.
+type JumpBreak = (
+    &'static str,
+    Option<(&'static str, &'static [ImageProgram])>,
+);
+
 /// With `caught`, the run ends at that line of the jump rows (a break's).
-fn posix_tty_probe(vz: bool, measure: bool, caught: Option<&str>) -> Result<(), String> {
+fn posix_tty_probe(vz: bool, measure: bool, caught: Option<JumpBreak>) -> Result<(), String> {
     // The jump rows take thousands of rounds, each with a timer of its own.
     const JUMP_ROWS: std::time::Duration = std::time::Duration::from_secs(300);
     relibc()?;
-    let image = if measure {
+    let image = if let Some((_, Some((name, programs)))) = caught {
+        build_boot_image(name, programs, BOOT_PROFILE)?
+    } else if measure {
         build_boot_image(
             "boot-posix-tty-steps.img",
             &POSIX_TTY_STEPS_PROGRAMS,
@@ -9323,7 +9389,7 @@ fn posix_tty_probe(vz: bool, measure: bool, caught: Option<&str>) -> Result<(), 
             DIALOG_STEP,
         )?;
         // A siglongjmp out of the C library leaves it usable, and a handler may allocate (#1951).
-        if let Some(line) = caught {
+        if let Some((line, _)) = caught {
             return run.expect(line, JUMP_ROWS).map(drop);
         }
         run.expect("posix-tty: jump rows ok", JUMP_ROWS)?;
@@ -12483,6 +12549,72 @@ fn posix_procs_clock_break(machine: &qemu::Machine) -> Result<(), String> {
     failed.map(|_| println!("posix-procs clock-break: clock-stands is caught"))
 }
 
+/// `cargo xtask posix-procs ceiling-break`: a process service that leaves user 1000 at the
+/// limit of 31 gives its program the levels it asks the kernel for (`break-user-ceiling`,
+/// stafeto#1937).
+fn posix_procs_ceiling_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_CEILING_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-ceiling.img",
+        &POSIX_CEILING_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "a program of user 1000 to get level 31",
+        |line| {
+            line == "posix-procs: user 1000 after exec ended with status 0x4f00, expected exit 64"
+        },
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs ceiling-break: break-user-ceiling is caught"))
+}
+
+/// `cargo xtask posix-procs locks`: a program of root and one of user 1000, whose ceiling is
+/// the level of the ordinary programs, run threads on the locks of the C library, cancel, fork
+/// and abort beside busy programs of root (stafeto#1937); STAFETO_SMP gives the machine CPUs.
+fn posix_procs_locks(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_LOCKS_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-locks.img",
+        &POSIX_LOCKS_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let done = run.expect_line(
+        "the end of the locks",
+        |line| line == "posix-procs: levellocks: done" || line == "posix-procs: levellocks: failed",
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    for line in &outcome.lines {
+        if line.starts_with("posix-procs: ") {
+            println!("{line}");
+        }
+    }
+    done?;
+    if outcome
+        .lines
+        .iter()
+        .any(|l| l == "posix-procs: levellocks: failed")
+    {
+        return Err("posix-procs locks: a check failed".into());
+    }
+    println!("posix-procs locks: ok");
+    Ok(())
+}
+
 /// `cargo xtask posix-procs fork-stop-break`: on two CPUs, a stop that reads a waiter before it
 /// asks for the waiter's entry leaves the child of the fork on a held lock of the layer; the role
 /// forkstop finds it (`break-fork-late-ask`, #1289).
@@ -12679,13 +12811,34 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
         "lowered base 21 priority 21",
         "exec base 32 priority 30",
     ];
+    // A record of a user keeps its own level and ceiling across its exec;
+    // what it starts has the ceiling of the ordinary programs (#1937).
+    const USER: [&str; 5] = [
+        "record may 15",
+        "spawn may 0",
+        "fork may 0",
+        "fork-exec may 0",
+        "exec may 15",
+    ];
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    for (name, programs, broken) in [
-        ("boot-posix-procs-free.img", &POSIX_FREE_PROGRAMS, false),
+    for (name, programs, want, broken) in [
+        (
+            "boot-posix-procs-free.img",
+            &POSIX_FREE_PROGRAMS,
+            &WANT[..],
+            false,
+        ),
+        (
+            "boot-posix-procs-free-user.img",
+            &POSIX_FREE_USER_PROGRAMS,
+            &USER[..],
+            false,
+        ),
         (
             "boot-posix-procs-free-break.img",
             &POSIX_FREE_BREAK_PROGRAMS,
+            &WANT[..],
             true,
         ),
     ] {
@@ -12709,8 +12862,8 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
             .filter(|l| *l != "done")
             .collect();
         if !broken {
-            if got != WANT {
-                return Err(format!("posix-procs free: {got:?}, expected {WANT:?}"));
+            if got != want {
+                return Err(format!("posix-procs free: {got:?}, expected {want:?}"));
             }
             println!("posix-procs free: {got:?}: ok");
         } else {
@@ -15400,7 +15553,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 24] = [
+const CORE_MARKERS: [&str; 25] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core replaces a file of its name ok",
@@ -15410,6 +15563,7 @@ const CORE_MARKERS: [&str; 24] = [
     "core-probe: a limit inherited through fork and posix_spawn ok",
     "core-probe: no core after setuid ok",
     "core-probe: core of a user's own program ok",
+    "core-probe: core of a user's program with threads ok",
     "core-probe: no core of a program its caller cannot read ok",
     "core-probe: no core of a set-ID program ok",
     "core-probe: core from a handler on the least stack ok",
@@ -15652,12 +15806,48 @@ fn posix_tty_malloc_break() -> Result<(), String> {
     }
     // SAFETY: xtask is single-threaded here; the child builds read the variable.
     unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-malloc-plain-lock") };
-    let caught = posix_tty_probe(false, false, Some("posix-tty: jump: malloc: exit 40"));
+    let caught = posix_tty_probe(
+        false,
+        false,
+        Some(("posix-tty: jump: malloc: exit 40", None)),
+    );
     // SAFETY: as above.
     unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
     caught?;
     println!("posix-tty break-malloc-plain-lock: caught: the call after the jump waits for ever");
     Ok(())
+}
+
+/// `cargo xtask posix-tty break-jump-keeps-waits`: a call a jump leaves sends no cancel, and
+/// the write after eight jumps out of writes is refused. `break-jump-cancels-wait`: a jump out of
+/// waitpid cancels as a signal does, and the child is reaped with nobody told (#1952).
+fn posix_tty_jump_break(
+    command: &str,
+    line: &'static str,
+    image: &'static str,
+    programs: &'static [ImageProgram],
+) -> Result<(), String> {
+    posix_tty_probe(false, false, Some((line, Some((image, programs)))))?;
+    println!("posix-tty {command}: the break is caught");
+    Ok(())
+}
+
+fn posix_tty_jump_keeps_break() -> Result<(), String> {
+    posix_tty_jump_break(
+        "break-jump-keeps-waits",
+        "posix-tty: jump: tty-write: exit 20",
+        "boot-posix-tty-jump-keeps.img",
+        &POSIX_TTY_JUMP_KEEPS_PROGRAMS,
+    )
+}
+
+fn posix_tty_jump_cancels_break() -> Result<(), String> {
+    posix_tty_jump_break(
+        "break-jump-cancels-wait",
+        "posix-tty: jump: waitpid: exit 20",
+        "boot-posix-tty-jump-cancels.img",
+        &POSIX_TTY_JUMP_CANCELS_PROGRAMS,
+    )
 }
 
 const TIMER_FIRING_BREAK: (&str, &str) = (
@@ -16714,6 +16904,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-input", || posix_input_probe(false)),
         job("posix-interrupt", || posix_interrupt_probe(false)),
         job("posix-tty", || posix_tty_probe(false, false, None)),
+        job(
+            "posix-tty break-jump-keeps-waits",
+            posix_tty_jump_keeps_break,
+        ),
+        job(
+            "posix-tty break-jump-cancels-wait",
+            posix_tty_jump_cancels_break,
+        ),
         job("posix-tty clones-break-clock", || {
             posix_tty_clones_break("clones-break-clock")
         }),
@@ -16784,7 +16982,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs clock-break", || {
             posix_procs_clock_break(&qemu::VIRT)
         }),
+        job("posix-procs ceiling-break", || {
+            posix_procs_ceiling_break(&qemu::VIRT)
+        }),
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
+        job("posix-procs locks", || posix_procs_locks(&qemu::VIRT)),
         job("posix-procs levels", || {
             posix_procs_levels(&qemu::VIRT, false)
         }),
@@ -16897,6 +17099,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("cpus-dialog smp 1", || cpus_dialog::cpus_dialog(1)),
         job("cpus-dialog smp 4", || cpus_dialog::cpus_dialog(SMP_CPUS)),
         job("smp-speedup", || smp_speedup::command(false)),
+        job("smp-speedup break", smp_speedup::caught),
         job("script-exec", || script_exec::script_exec(false)),
         job("script-exec breaks", || script_exec::script_exec(true)),
         job("ncdu-dialog", ncdu_dialog::ncdu_dialog),
@@ -18020,6 +18223,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the warm-up fewer than 0.01 reads of the disk for a request (the cache of file data blocks
         // of the data file service), the same page from the RAM files as the row of reference. With
         // the service built to leave the cache unused the probe must see 2 or more reads a request.
+        // The four workers of nginx stand on four CPUs of four.
+        job("nginx-probe spread", || {
+            nginx_probe::command(&["spread".to_owned()])
+        }),
         job("nginx-probe cache", || nginx_cache::command(&[])),
         job("nginx-probe cache files", || {
             nginx_cache::command(&["files".to_owned()])
@@ -18225,6 +18432,8 @@ fn host_tests() -> Result<(), String> {
         "radio-lines",
         "--package",
         "proto-radio",
+        "--package",
+        "v3d-probe",
         "--package",
         "proto-gpio",
         "--package",

@@ -23,6 +23,10 @@ POSIX asks for at least 32 distinct priorities for SCHED_FIFO and SCHED_RR. An o
 
 - A fixed priority such as 80 or 90 gives EINVAL: `sched_get_priority_min` is 1 and `sched_get_priority_max` is 32.
 - Without root, a change to SCHED_FIFO or SCHED_RR gives EPERM, and a `PTHREAD_PRIO_PROTECT` mutex leaves a SCHED_OTHER thread at its level.
+- A user other than root has no real-time levels, and the kernel holds that: a process whose real, effective and saved user IDs are all other than 0 has the ceiling of the ordinary programs. There is no way yet for the administrator to allow a user real-time levels ([levels.md](levels.md), "The ceiling of a user's processes").
+- The kernel's rule does not hold after `setuid` without `exec`: such a process keeps its ceiling, so the calls of the kernel still give it its levels until its next `exec`.
+- `exec` after giving up root turns SCHED_FIFO and SCHED_RR into SCHED_OTHER. Linux keeps the policy.
+- Root that runs a set-user-ID file of another user keeps the real user ID 0, so the ceiling of 31 lasts past the next `exec`.
 - A busy real-time thread stops the ordinary programs of its CPU, SSH among them. There is no share held back for them. A library that works through ordinary helper threads stops with them: name resolution in libcurl is one, so a new connection waits until the CPU is free.
 - A real-time loop above the level of a client of the data service can be late by one step or job of that service every 5 s: with a job waiting and no progress for that long the service raises its worker to 33 until its next unit of work is made. A request of the layer service's own work (the end of a copy, the removal of a file) raises it once as well.
 - A stream of wakes, starts and ends of ordinary threads that programs on another CPU cause on the loop's CPU delays a loop below level 32 with no bound ([smp.md](smp.md)).

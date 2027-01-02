@@ -20,6 +20,9 @@ loom = "=0.7.3"
 abi = { path = "../lib/abi" }
 kboot = { path = "../kboot" }
 
+[dev-dependencies]
+levels = { path = "../lib/levels" }
+
 [features]
 stamps-detail = []
 # Deliberate breaks of the gate of a debug session (xtask debug-breaks).

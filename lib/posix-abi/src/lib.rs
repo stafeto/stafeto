@@ -197,7 +197,35 @@ pub(crate) fn raise_ceiling(top: u8) {
     };
     if let Some(level) = (known.saturating_add(1)..=highest).rev().find(usable) {
         CEILING.store(level, Ordering::Relaxed);
-        posix_sync::configure(level, crate::signals::deliver_deferred);
+        configure_locks(level);
+    }
+}
+
+/// Tells the locks of the layer where their holders run. At the level of the
+/// ordinary programs, the ceiling of a user other than 0, every thread stands
+/// there already, so a section makes no call of the kernel to rise and fall.
+pub(crate) fn configure_locks(ceiling: u8) {
+    let raise_to = if ceiling == levels::ORDINARY {
+        0
+    } else {
+        ceiling
+    };
+    posix_sync::configure(raise_to, crate::signals::deliver_deferred);
+}
+
+/// The ceiling of the process of a child of fork: the parent's word came with
+/// the memory, and the child's process may have a lower ceiling, as that of a
+/// program that gave up root does. A ceiling the kernel refuses is set anew.
+pub(crate) fn ceiling_after_fork(main_level: u8) {
+    let Ok(known) = ceiling() else {
+        return;
+    };
+    if matches!(
+        rt::sys::channel_create(known),
+        Err(rt::abi::Error::AccessDenied)
+    ) {
+        configure_locks(set_ceiling(main_level));
+        crate::sched::cut_top();
     }
 }
 
@@ -722,7 +750,7 @@ fn console_read(uart: Option<u64>, buffer: &mut [u8]) -> Result<usize, i32> {
         .write_start(&mut start)
         .map_err(|_| EINVAL)?;
     let mut raw = [0; posix_request::MAX_READ];
-    let got = long::run(
+    let got = long::run_single(
         &uart,
         start.as_bytes(),
         |cancel, key, w| {

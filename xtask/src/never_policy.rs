@@ -74,10 +74,10 @@ const ORDER: [&str; 10] = [
     "init: napper silent service at",
     "init: napper is silent and not restarted: kept",
     "init: stuck is silent and not restarted: kept",
-    "init: mortal went silent, killed",
+    "init: mortal went silent, kill asked",
     "init: spare is silent and not restarted: kept",
     "init: napper recovered after ",
-    "init: spare went silent, killed",
+    "init: spare went silent, kill asked",
     "init: stuck silent for ",
     "init: stopping the system (reset)",
     qemu::SYSTEM_RESET_LINE,
@@ -171,10 +171,10 @@ mod tests {
             "init: napper silent service at 1287.0 ms, expiry 0.0 ms late",
             "init: napper is silent and not restarted: kept, its heartbeat is awaited",
             "init: stuck is silent and not restarted: kept, its heartbeat is awaited",
-            "init: mortal went silent, killed from level 41; restarts in 100 ms",
+            "init: mortal went silent, kill asked from level 41; restarts in 100 ms",
             "init: spare is silent and not restarted: kept, its heartbeat is awaited",
             "init: napper recovered after 450 ms",
-            "init: spare went silent, killed from level 41, not restarted",
+            "init: spare went silent, kill asked from level 41, not restarted",
             "init: stuck silent for 3000 ms and never restarted: resetting the system",
             "init: stopping the system (reset)",
             qemu::SYSTEM_RESET_LINE,
@@ -193,7 +193,7 @@ mod tests {
         let mut lines = good();
         lines.insert(
             2,
-            "init: stuck went silent, killed from level 41, not restarted".to_owned(),
+            "init: stuck went silent, kill asked from level 41, not restarted".to_owned(),
         );
         assert!(verdict(&lines).is_err());
     }

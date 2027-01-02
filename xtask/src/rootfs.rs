@@ -1063,6 +1063,8 @@ pub fn twin(name: &str) -> &str {
     }
     if name == crate::pi5::QEMU_IMAGE
         || name == crate::pi5::WAKE_IMAGE
+        || name == crate::pi5::CALL_COST_IMAGE
+        || name == crate::pi5::CALL_COST_QEMU_IMAGE
         || name == crate::pi5::RP1_IMAGE
         || name == crate::pi5::SD_IMAGE
         || name == crate::pi5::SD_QEMU_IMAGE
@@ -1076,6 +1078,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::RP1_BEAT_BREAK_IMAGE
         || name == crate::pi5::RP1_FIFO_IMAGE
         || name == crate::pi5::RP1_FIFO_BREAK_IMAGE
+        || crate::pi5::V3D_IMAGES.contains(&name)
         || name == crate::pi5::GEM_PROBE_IMAGE
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
@@ -1086,6 +1089,10 @@ pub fn twin(name: &str) -> &str {
         || name == crate::radio_power::BOARD_BREAK_IMAGE
         || name == crate::radio_power::BOARD_FAIL_IMAGE
         || name == crate::radio_power::BOARD_AGENT_IMAGE
+        || name == crate::bthci::ANSWERS_IMAGE
+        || name == crate::bthci::SILENT_IMAGE
+        || name == crate::bthci::RUBBISH_IMAGE
+        || name == crate::bthci::BREAK_IMAGE
         || name == crate::pi5::WLAN_IMAGE
         || crate::gpio_probe::has_pins(name)
         || name == crate::pi5::BREAK_INIT_IMAGE
@@ -2690,6 +2697,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-user-pool.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
+    "boot-posix-procs-free-user.img",
     "boot-posix-procs-levels.img",
     "boot-posix-procs-levels-break.img",
     "boot-posix-procs-levels-router.img",
@@ -2697,6 +2705,8 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-deferred-stop.img",
     "boot-posix-procs-fork-lock.img",
     "boot-posix-procs-clock.img",
+    "boot-posix-procs-ceiling.img",
+    "boot-posix-procs-locks.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -2729,6 +2739,8 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-tty-clones-identity.img",
     "boot-posix-tty-clones-pipe.img",
     "boot-posix-tty-clones-terminal.img",
+    "boot-posix-tty-jump-keeps.img",
+    "boot-posix-tty-jump-cancels.img",
     "rtbench-posix.img",
     "rtbench-posix-vz.img",
     "rtbench-posix-short.img",
@@ -3633,6 +3645,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-user-pool.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
+        | "boot-posix-procs-free-user.img"
         | "boot-posix-procs-levels.img"
         | "boot-posix-procs-levels-break.img"
         | "boot-posix-procs-levels-router.img"
@@ -3640,6 +3653,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-deferred-stop.img"
         | "boot-posix-procs-fork-lock.img"
         | "boot-posix-procs-clock.img"
+        | "boot-posix-procs-ceiling.img"
+        | "boot-posix-procs-locks.img"
         | "boot-sporadic.img"
         | "boot-sched-recipe.img"
         | "boot-sched-recipe-break.img"
@@ -4158,7 +4173,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-tty-clones-clock.img"
         | "boot-posix-tty-clones-identity.img"
         | "boot-posix-tty-clones-pipe.img"
-        | "boot-posix-tty-clones-terminal.img" => posix_tty(),
+        | "boot-posix-tty-clones-terminal.img"
+        | "boot-posix-tty-jump-keeps.img"
+        | "boot-posix-tty-jump-cancels.img" => posix_tty(),
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
@@ -5207,6 +5224,7 @@ mod tests {
                 "boot-net-steps-two.img" => &crate::net_probe::TWO_STEPS_PROGRAMS,
                 "boot-posix-procs-free.img" => &crate::POSIX_FREE_PROGRAMS,
                 "boot-posix-procs-free-break.img" => &crate::POSIX_FREE_BREAK_PROGRAMS,
+                "boot-posix-procs-free-user.img" => &crate::POSIX_FREE_USER_PROGRAMS,
                 "boot-posix-procs-levels.img" => &crate::POSIX_LEVELS_PROGRAMS,
                 "boot-posix-procs-levels-break.img" => &crate::POSIX_LEVELS_BREAK_PROGRAMS,
                 "boot-posix-procs-levels-router.img" => &crate::POSIX_LEVELS_ROUTER_PROGRAMS,
@@ -5214,6 +5232,8 @@ mod tests {
                 "boot-posix-procs-deferred-stop.img" => &crate::POSIX_DEFERRED_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs-fork-lock.img" => &crate::POSIX_FORK_LOCK_BREAK_PROGRAMS,
                 "boot-posix-procs-clock.img" => &crate::POSIX_CLOCK_BREAK_PROGRAMS,
+                "boot-posix-procs-ceiling.img" => &crate::POSIX_CEILING_BREAK_PROGRAMS,
+                "boot-posix-procs-locks.img" => &crate::POSIX_LOCKS_PROGRAMS,
                 "boot-posix-procs.img"
                 | "boot-posix-procs-cwd.img"
                 | "boot-posix-procs-kept.img"
@@ -5287,6 +5307,8 @@ mod tests {
                 | "boot-posix-tty-clones-identity.img"
                 | "boot-posix-tty-clones-pipe.img"
                 | "boot-posix-tty-clones-terminal.img" => &crate::POSIX_TTY_PROGRAMS,
+                "boot-posix-tty-jump-keeps.img" => &crate::POSIX_TTY_JUMP_KEEPS_PROGRAMS,
+                "boot-posix-tty-jump-cancels.img" => &crate::POSIX_TTY_JUMP_CANCELS_PROGRAMS,
                 "rtbench-posix.img" | "rtbench-posix-short.img" => &crate::RTBENCH_POSIX_PROGRAMS,
                 "rtbench-posix-vz.img" => &crate::RTBENCH_POSIX_VZ_PROGRAMS,
                 other => panic!("no programs known for {other}"),

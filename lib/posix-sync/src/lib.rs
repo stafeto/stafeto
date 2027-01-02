@@ -84,7 +84,8 @@ pub fn solo() -> bool {
 /// Whether the thread of `block` runs at the ceiling of the process for a section of the layer,
 /// so that the change of its level waits for the section's end (`posix_abi::sched`).
 pub fn at_ceiling(block: &Block) -> bool {
-    raising::at_ceiling(in_section(block), solo())
+    // With no ceiling to rise to, a section holds no level back.
+    CEILING.load(Ordering::Relaxed) != 0 && raising::at_ceiling(in_section(block), solo())
 }
 
 /// The changes of a thread's level from outside, counted for all threads

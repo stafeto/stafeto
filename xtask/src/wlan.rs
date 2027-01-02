@@ -42,7 +42,7 @@ fn programs(driver: &'static [&'static str]) -> Vec<ImageProgram> {
         ),
     );
     programs.push(("radio-power", "radio-power", SVC_STACK_SIZE, &["model"]));
-    programs.push(("wlan", "wlan", SVC_STACK_SIZE, driver));
+    programs.push(("wlan", "wlan", pi5::WLAN_STACK_SIZE, driver));
     programs
 }
 

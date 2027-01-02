@@ -274,8 +274,6 @@ break-datafs-walk-deep-only = []
 # A job runs in the turn of the step of the walk that read much, so one turn makes both
 # (stafeto#1894).
 break-datafs-walk-turn-kept = []
-# The end of a session runs ahead of a job of it that took a step of a walk (stafeto#1894).
-break-datafs-gone-ahead = []
 # A job of a label of the service's own that has no session makes one (stafeto#1894).
 break-datafs-gone-session = []
 # A walk whose chain was cut between two turns is not made again (stafeto#1894).
@@ -283,6 +281,14 @@ break-datafs-walk-cut-kept = []
 # A job looks for the entry of the parent again, and so through the grandparent.
 break-datafs-parent-looked = []
 break-datafs-chain-stale-mode = []
+# MKDIR writes the record of a new directory in a commit of its own (stafeto#1894).
+break-datafs-mkdir-two-commits = []
+# CHMOD, CHOWN, UTIMENS and ACCESS take a name with a slash for a file (stafeto#1964).
+break-datafs-slash-change = []
+# OPEN with CREATE writes the record of a new file in a commit of its own (stafeto#1894).
+break-datafs-create-two-commits = []
+# The handle of a new file keeps the record of the creation, and its sync writes it again.
+break-datafs-create-record-kept = []
 # `break-datafs-hint-any-chain`: a lookup with the table of one walk begins at the deepest directory
 # of any chain.
 break-datafs-hint-any-chain = []

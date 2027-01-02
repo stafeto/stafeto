@@ -451,14 +451,16 @@ impl Worker {
 
     /// Once the worker did its job: the outcome of a load, None after a
     /// teardown.
-    pub fn take(&self) -> Option<Option<Loaded>> {
+    pub fn take(&self) -> Option<(Option<Loaded>, Option<Instance>)> {
         if CELL.state.load(Ordering::Acquire) != DONE {
             return None;
         }
         // SAFETY: DONE: the cell is the main thread's.
         let loaded = unsafe { (*CELL.loaded.get()).take() };
+        // SAFETY: as above.
+        let killed = unsafe { (*CELL.gone.get()).take() };
         CELL.state.store(FREE, Ordering::Release);
-        Some(loaded)
+        Some((loaded, killed))
     }
 }
 
@@ -516,16 +518,24 @@ extern "C" fn work(_: u64) -> ! {
             }
             Order::Kill { place } => {
                 if let Some(gone) = gone {
-                    // The process goes, its device stops, then its handles
-                    // (spec 7.7).
+                    // The kill only asks: the processor that runs a thread of the process may
+                    // be held by a device access, and then the end comes late or never. The
+                    // device stops and the handles go once the exit notification came, so the
+                    // instance goes back to the main thread (stafeto#1939).
                     let killed = sys::process_kill(gone.process());
                     #[cfg(feature = "live-ring")]
                     if killed.is_err() && table::table()[place].name == "net" {
                         // Never give a second writer access after an uncertain kill.
                         STUCK.fetch_or(1 << place, Ordering::AcqRel);
                     }
-                    let _ = killed;
-                    stop(place, gone);
+                    // A kill init may not make (a POSIX process) tears down at once, and the
+                    // deliberate break `break-end-not-awaited` does so always.
+                    if killed.is_ok() && !cfg!(feature = "break-end-not-awaited") {
+                        // SAFETY: still GIVEN: the cell is the worker's until the store.
+                        unsafe { *CELL.gone.get() = Some(gone) };
+                    } else {
+                        stop(place, gone);
+                    }
                 }
                 None
             }
@@ -863,7 +873,13 @@ fn load(
         handle_limit: record.handle_limit,
         ceiling: record.ceiling,
         priority: record.priority,
-        policy: Policy::Fifo,
+        // The kernel gives no FIFO thread to a process of the ordinary
+        // ceiling (#1937).
+        policy: if record.ceiling <= levels::ORDINARY {
+            Policy::RoundRobin
+        } else {
+            Policy::Fifo
+        },
         // The driver of the console and its log (the record that has `log`)
         // runs on CPU 1 when the machine has one and its mask allows it: its
         // requests come from the shell on CPU 0 across CPUs (SMP stage 4);

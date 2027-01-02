@@ -210,6 +210,16 @@ wdog-starve-worker = ["wdog-worker-job"]
 probe-hold-worker = ["wdog-worker-job", "rt/hold-cpu-probe"]
 # The `rp1` service and its budget on CPU 1, away from init (`cargo xtask cpu-held`).
 probe-rp1-cpu1 = []
+# A planted fault (`cargo xtask cpu-held breaks`): init does not wait for the end of a service it
+# killed, and stops its device at once.
+break-end-not-awaited = []
+# The probe of `cargo xtask cpu-held` (#1939): the stop of the whole system begins when the
+# kill of `rp1` is asked, before its teardown.
+probe-stop-at-kill = []
+# Planted faults of the same rows: the pause of a killed record goes on while the system stops;
+# the stop waits for a kill that a held CPU never ends.
+break-stop-keeps-pause = []
+break-stop-awaits-held = []
 # init stays alive and feeds for the last time at four periods of uptime (xtask watchdog, and a
 # run on a board with the shipped period).
 wdog-no-feed = ["watchdog"]
@@ -297,8 +307,14 @@ table-pi5 = []
 pi5-qemu = ["table-pi5"]
 # The Raspberry Pi 5 image with the wake-up latency program (`cargo xtask pi5 --wake`).
 pi5-wake = ["table-pi5"]
+# The Raspberry Pi 5 image with the probe of the cost of a call (tests/call-cost, `cargo xtask
+# pi5 --call-cost`).
+pi5-call-cost = ["table-pi5"]
 # The Raspberry Pi 5 image with the probe of the RP1 (tests/rp1-probe, `cargo xtask pi5 --rp1`).
 pi5-rp1 = ["table-pi5"]
+# The Raspberry Pi 5 image with the probe of the V3D (tests/v3d-probe, `cargo xtask pi5
+# --v3d-probe`, stafeto#1902): the windows are read only.
+pi5-v3d-probe = ["table-pi5"]
 # The probe of the frame buffer (tests/fb-probe, `cargo xtask pi5 --fb-probe`, stafeto#1620
 # step 1): init prints what the device tree says of it and gives the program a window over it.
 pi5-fb-probe = ["table-pi5"]
@@ -392,6 +408,10 @@ table-posix-procs = []
 procs-free = []
 # The table of `posix-procs levels`: with `procs-free`, the record at level 33 and ceiling 34.
 procs-levels = ["procs-free"]
+# `posix-procs free`: the same record run for a user other than root, as `cwrelay` is (#1937).
+procs-free-user = ["procs-free"]
+# `posix-procs locks`: the locks of the C library at the ceiling of a user (#1937).
+procs-locks = []
 # `cargo xtask posix-procs users`: the table of the probe with a pool past the 256 records of the
 # process service and the argument `users` (#719).
 procs-users = []

@@ -15,6 +15,12 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, feature = "model"))]
+extern crate alloc;
+
+pub mod bringup;
+#[cfg(any(test, feature = "model"))]
+pub mod chip;
 pub mod command;
 pub mod event;
 pub mod filter;

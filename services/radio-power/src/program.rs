@@ -294,6 +294,8 @@ impl Service<0> for Server {
             if self.lines().is_some_and(|l| l.holds(line, label)) {
                 rt::println!("radio-power: {} is still up", name(line));
             } else if held[line as usize] {
+                // The write is read back, so the line is low.
+                rt::println!("radio-power: {} down", name(line));
                 self.note(line, 1);
             }
         }

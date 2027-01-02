@@ -749,11 +749,13 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
             b"posix-procs\0free\0"
         } else if cfg!(feature = "procs-users") {
             b"posix-procs\0users\0"
+        } else if cfg!(feature = "procs-locks") {
+            b"posix-procs\0locks\0"
         } else {
             b"posix-procs\0"
         },
         connects: &["ramfs", "pipe", "clock", "posix", "entropy"],
-        root: true,
+        root: !cfg!(feature = "procs-free-user"),
         // A child from a file gets its parent's quota: room for BusyBox.
         quota: FORKTHREADS_QUOTA,
         // `procs-free`: level 32, ceiling 33, `free` 30, and a budget no

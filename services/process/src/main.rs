@@ -457,6 +457,8 @@ struct Processes {
     window_prev_at: u64,
     window_marks: [(u64, u64); MAX_CPUS],
     window_load: [u32; MAX_CPUS],
+    /// The full windows in a row of each CPU (placing::full_windows).
+    window_full: [u8; MAX_CPUS],
     window_issued: [[u32; MAX_CPUS]; 2],
     /// The ticket init gave each record of its table, 0 for the others.
     tickets: [u64; RECORDS],
@@ -1099,6 +1101,9 @@ impl Processes {
             }
             record.quota = create.quota;
             record.free = create.free;
+            if !create.root {
+                record.grant = create.ceiling;
+            }
             record.level = create.priority.clamp(1, create.ceiling.max(1));
             record.process_quota = create.quota;
             record.limits = proto_process::ResourceLimits::initial(create.quota);
@@ -1469,6 +1474,19 @@ impl Processes {
             self.ops.untell(r.label(), key);
         }
         long_reply(r, long::Reply::Armed)
+    }
+
+    /// WaitAbandon of key k: the wait is over; nothing of a child is taken.
+    fn wait_abandon(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let Ok(key) = body.u64() else {
+            return Answer::Status(Status::BadSize);
+        };
+        if body.finish().is_err() {
+            return Answer::Status(Status::BadSize);
+        }
+        self.ops.finish(&mut s.data, r.label(), key);
+        long_reply(r, long::Reply::Cancelled)
     }
 
     /// WaitCancel of key k: READY with what the wait finds now, else
@@ -4153,14 +4171,18 @@ impl Processes {
             })
         };
         // A child of a spawn with a scheduling below its parent's top has its
-        // level and one above it as its ceiling: all of its work, the load
+        // level and one above it as its limit: all of its work, the load
         // and the teardown among it, stays below the parent's own. A fork
-        // and a spawn with no such scheduling keep the parent's ceiling.
-        let ceiling = if birth.lowered {
-            parent.ceiling.min(birth.level.saturating_add(1))
+        // and a spawn with no such scheduling keep the parent's limit. The
+        // ceiling follows from the limit and the child's user.
+        let limit = if birth.lowered {
+            parent.limit.min(birth.level.saturating_add(1))
         } else {
-            parent.ceiling
+            parent.limit
         };
+        let ceiling = records::ceiling_for(birth.credentials, limit, 0);
+        // What the line of descent may have; the child's own is cut at its ceiling.
+        let free = inherited_free(parent.free, limit);
         let create = Create {
             quota: parent.quota,
             handle_limit: parent.handle_limit,
@@ -4173,7 +4195,7 @@ impl Processes {
             // The level of the parent for its threads with no budget; a
             // child with a lower ceiling has that at most (the kernel refuses
             // more).
-            free: inherited_free(parent.free, ceiling),
+            free: inherited_free(free, ceiling),
         };
         // A child of fork shares the code and the read-only data of its
         // parent and pays for none of them: its process needs the quota of
@@ -4264,7 +4286,8 @@ impl Processes {
             {
                 record.serial = sys::process_serial(&record.process).unwrap_or(0);
             }
-            record.free = create.free;
+            record.free = free;
+            record.limit = limit;
             record.quota = create.quota;
             record.level = create.priority;
             record.process_quota = process_quota;
@@ -4396,7 +4419,8 @@ impl Processes {
     /// window of LOAD_WINDOW_NS (the time it slept, from object_info CPU,
     /// which one call per CPU reads at the close of a window), and each image
     /// put on it in this window and the one before counts as one more, since
-    /// it may not have run enough to show in that time yet. Before that
+    /// it may not have run enough to show in that time yet. A CPU that was
+    /// full in the last three windows weighs two more (`placing`). Before that
     /// comes the count of the image's siblings on the CPU (`Records::kin`).
     fn place(&mut self, child: usize, parent: usize) -> u8 {
         let Ok(info) = sys::cpu_info(0) else {
@@ -4422,6 +4446,7 @@ impl Processes {
         let parent = placing::discounted_parent(&self.records, allowed, parent);
         let crowd = Crowd {
             load: &self.window_load,
+            full: &self.window_full,
             issued: [&self.window_issued[0], &self.window_issued[1]],
             parent,
             // The siblings of the image, by the parent of its record: for
@@ -4459,6 +4484,7 @@ impl Processes {
             } else {
                 (1000 - u128::from(slept) * 1000 / u128::from(span)) as u32
             };
+            self.window_full[c] = placing::full_windows(self.window_full[c], self.window_load[c]);
             self.window_marks[c] = (info.since, info.idle);
         }
         self.window_issued[1] = self.window_issued[0];
@@ -4747,7 +4773,14 @@ impl Processes {
             return kernel(abi::Error::NoMemory);
         }
         let record = self.records.get(index).expect("the caller");
-        let (label, image, ceiling) = (record.label, record.tried + 1, record.ceiling);
+        let (label, image) = (record.label, record.tried + 1);
+        // The user of the new image before the file is read: a set-user-ID file
+        // runs at the caller's ceiling until its own next exec.
+        let ceiling = records::ceiling_for(
+            loaders::child_credentials(record.credentials, 0),
+            record.limit,
+            record.grant,
+        );
         let free = inherited_free(record.free, ceiling);
         let (quota, handle_limit, cpus) = (record.quota, record.handle_limit, record.cpus);
         // The number goes to this attempt whatever comes of it.
@@ -4755,6 +4788,7 @@ impl Processes {
             let record = self.records.get_mut(index).expect("the caller");
             record.tried = image;
             record.next_name = start.name;
+            record.next_ceiling = ceiling;
         }
         let priority = start.level.clamp(1, ceiling);
         let rights = Rights::SEND | Rights::TRANSFER;
@@ -4843,6 +4877,13 @@ impl Processes {
         if !exec {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         }
+        // Another thread may have given up root during the load: the new
+        // process has its ceiling already, which no call lowers.
+        let record = self.records.get(index).expect("the caller");
+        let now = loaders::child_credentials(record.credentials, 0);
+        if records::ceiling_for(now, record.limit, record.grant) < record.next_ceiling {
+            return refuse(proto_process::AGAIN);
+        }
         let Ok(set_id) = self.loaders.commit(index) else {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         };
@@ -4884,6 +4925,8 @@ impl Processes {
             .saturating_sub(record.base_kernel);
         record.base_ticks = 0;
         record.base_kernel = 0;
+        record.ceiling = record.next_ceiling;
+        record.level = record.level.min(record.ceiling);
         let level = record.level;
         let replaced = record.label.raw_at(record.image);
         record.image = image;
@@ -4899,6 +4942,16 @@ impl Processes {
             credentials = loaders::set_ids(credentials, ids);
         }
         record.credentials = credentials;
+        // The scheduling in the page is the word of the caller, which chose it
+        // without the rights of the file's user.
+        if set_id.is_some_and(|(uid, _)| uid != proto_process::NO_ID)
+            && let Some(page) = self.pages.page(index)
+        {
+            page.start_sched.store(
+                proto_process::start_word_set_id(record.limit),
+                core::sync::atomic::Ordering::Release,
+            );
+        }
         self.timers.classify(index as u8, credentials.uid);
         self.generations.raise(index);
         // The timers of timer_create go with the old image; the alarm goes on.
@@ -5417,6 +5470,15 @@ impl Processes {
             record.credentials = loaders::set_ids(record.credentials, ids);
             self.timers.classify(index as u8, record.credentials.uid);
         }
+        // As for exec: the caller's scheduling word goes with its rights.
+        if set_id.is_some_and(|(uid, _)| uid != proto_process::NO_ID)
+            && let Some(page) = self.pages.page(child)
+        {
+            page.start_sched.store(
+                proto_process::start_word_set_id(record.limit),
+                core::sync::atomic::Ordering::Release,
+            );
+        }
         // The services that remember credentials see the new ones before
         // the child runs a request.
         self.generations.raise(child);
@@ -5909,6 +5971,7 @@ impl Service<0> for Processes {
             n if n == Method::ExecAbort as u16 => self.exec_abort(index, r),
             n if n == Method::WaitStart as u16 => self.wait_start(index, s, r),
             n if n == Method::WaitCancel as u16 => self.wait_cancel(s, r),
+            n if n == Method::WaitAbandon as u16 => self.wait_abandon(s, r),
             n if n == Method::Account as u16 => self.account(index, r),
             n if n == Method::Kill as u16 => self.kill(index, r),
             n if n == Method::Queue as u16 => self.queue(index, r),

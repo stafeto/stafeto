@@ -622,7 +622,7 @@ mod tests {
         net-ec2-key-host net-ec2-key-hostile net-ssh net-ssh-start-limit net-tls net-trace net-try net-try-beside-sound net-try-beside-broken net-try-rt-lend-sound net-try-rt-lend-broken net-try-layered \
         net-try-walk nginx-bench nginx-cache nginx-probe open-posix os-test os-test-full \
         os-test-headers otel-live-build.lock panic-log-init.img pc-capture.log pc-profile.log \
-        pi5-debug pi5-fb screen-probe pi5-release pi5-rp1-flash.img pi5-ssh pi5-uc-probe pkg pkg-again-1 pkg-again-2 pkg-probe posix-fdx \
+        pi5-debug pi5-fb screen-probe pi5-release pi5-rp1-flash.img pi5-ssh pi5-uc-probe pi5-v3d pi5-v3d-probe pkg pkg-again-1 pkg-again-2 pkg-probe posix-fdx \
         private-images release repo repo-identity repo-remote sched-load-loop sched-load-repository stafeto-release stafeto.elf \
         tail.pftrace tail.tl timeline.tl trace-tail.log trace.pftrace users vpn-image vz-run wcet-keys \
         wake-latency.log watchdog-efi wcet wcet-stack wgd-burst.console wgd-burst.verdict \

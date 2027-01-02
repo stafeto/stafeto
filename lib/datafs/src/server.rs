@@ -520,9 +520,6 @@ pub struct Server {
     pub(crate) fail_reopen: bool,
     #[cfg(test)]
     pub(crate) fail_second: bool,
-    /// Tests: the write of the record of a new directory fails.
-    #[cfg(test)]
-    pub(crate) fail_record: bool,
     /// Tests: the conversion job fails at the entry of this path.
     #[cfg(test)]
     pub(crate) fail_convert: Option<&'static [u8]>,
@@ -542,7 +539,8 @@ impl Default for Server {
 
 /// `path` in its canonical form: absolute, no empty component, no `.`, no `..`; the root is `/`.
 pub fn canonical(path: &[u8], out: &mut [u8; MAX_PATH]) -> Result<usize, Status> {
-    if path.len() > MAX_PATH {
+    // The slash that says the name is a directory's is no part of the path: one byte more.
+    if path.len() - usize::from(path.ends_with(b"/")) > MAX_PATH {
         return Err(p::code(p::NAME_TOO_LONG));
     }
     if path.first() != Some(&b'/') {
@@ -866,8 +864,6 @@ impl Server {
             fail_reopen: false,
             #[cfg(test)]
             fail_second: false,
-            #[cfg(test)]
-            fail_record: false,
             #[cfg(test)]
             fail_convert: None,
             #[cfg(test)]
@@ -2213,18 +2209,21 @@ impl Server {
                 let (mode, raw) = p::read_mode_path(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
+                self.slash_names_a_directory(fs, &caller, false, &path[..n], raw)?;
                 self.change_mode(fs, &caller, true, &path[..n], mode)
             }
             Method::Chown => {
                 let (uid, gid, raw) = p::read_chown(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
+                self.slash_names_a_directory(fs, &caller, false, &path[..n], raw)?;
                 self.change_owner(fs, &caller, true, &path[..n], uid, gid)
             }
             Method::Utimens => {
                 let (atime, mtime, raw) = p::read_utimens(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
+                self.slash_names_a_directory(fs, &caller, false, &path[..n], raw)?;
                 self.change_times(fs, &caller, true, &path[..n], atime, mtime)
             }
             Method::Fchmod => {
@@ -2252,6 +2251,13 @@ impl Server {
                 let (bits, flags, raw) = p::read_access(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
+                self.slash_names_a_directory(
+                    fs,
+                    &caller,
+                    flags & p::ACCESS_REAL != 0,
+                    &path[..n],
+                    raw,
+                )?;
                 let real = flags & p::ACCESS_REAL != 0;
                 let found = self.lookup(fs, &caller, real, &path[..n])?;
                 let (info, entry) = found.last.ok_or_else(|| p::code(p::NO_ENTRY))?;
@@ -3457,16 +3463,28 @@ impl Server {
                         if created.is_some() {
                             open = open.with(Open::CREATE).with(Open::EXCLUSIVE);
                         }
-                        let file = volume(fs.open(path, open))?;
-                        if let Some((_, record)) = &created
-                            && let Err(e) = fs.setattr(path, ATTR_TYPE, &record.to_bytes())
-                        {
-                            // The record goes in the same job as the name: without it the entry
-                            // would be the closed default, so the name goes again.
-                            let _ = fs.close(file);
-                            let _ = fs.remove(path);
-                            return Err(status_of(e));
-                        }
+                        // The record of a new file goes in the commit of its name: without it the
+                        // entry would be the closed default.
+                        let file = match &created {
+                            Some((_, record))
+                                if cfg!(feature = "break-datafs-create-two-commits") =>
+                            {
+                                let file = volume(fs.open(path, open))?;
+                                volume(fs.setattr(path, ATTR_TYPE, &record.to_bytes()))?;
+                                file
+                            }
+                            #[cfg(any(test, feature = "break-datafs-create-record-kept"))]
+                            Some((_, record))
+                                if cfg!(feature = "break-datafs-create-record-kept") =>
+                            {
+                                let record = record.to_bytes();
+                                volume(fs.open_with_attr(path, open, ATTR_TYPE, &record))?
+                            }
+                            Some((_, record)) => {
+                                volume(fs.create(path, open, ATTR_TYPE, &record.to_bytes()))?
+                            }
+                            None => volume(fs.open(path, open))?,
+                        };
                         // The name exists: the count and the directory's time follow now, whatever
                         // comes after.
                         if let Some((parent_record, _)) = &created {

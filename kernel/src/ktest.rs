@@ -451,6 +451,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::stopped_thread_takes_its_new_priority,
     ),
     (
+        "fifo_is_refused_at_the_ordinary_ceiling",
+        calls::fifo_is_refused_at_the_ordinary_ceiling,
+    ),
+    (
         "process_create_checks_the_callers_limits",
         calls::process_create_checks_the_callers_limits,
     ),

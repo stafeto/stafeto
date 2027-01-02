@@ -40,6 +40,12 @@ const ACCESS_NS: u64 = 100;
 pub const CAPS_BOARD: u32 = 0x55EE_C832;
 /// The upper word of the same.
 pub const CAPS_1_BOARD: u32 = 0x8000_A527;
+/// What the controller of the radio chip on the board read beside what a driver sets: the card
+/// detect bits of Present State, bit 23 of the Host Control word (bit 7 of the block gap byte),
+/// which stays through Reset All, and the vendor's byte of the version register.
+const PRESENT_BOARD_CARD: u32 = 0x0007_0000;
+const HOST_BOARD_FIXED: u32 = 0x0080_0000;
+const VERSION_BOARD_VENDOR: u32 = 0x1000_0000;
 
 /// The machine and the card of one test.
 #[derive(Clone, Copy, Debug)]
@@ -349,6 +355,27 @@ impl Model {
     /// The words at 0x00 and 0x44 of the block of the board.
     pub fn cfg(&self) -> [u32; 2] {
         self.state.borrow().sdio.as_ref().expect("SDIO").cfg
+    }
+
+    /// What the SDIO card holds of the chip's bus.
+    pub fn bus_bytes(&self, address: u32, len: u32) -> std::vec::Vec<u8> {
+        let s = self.state.borrow();
+        let sdio = s.sdio.as_ref().expect("an SDIO card");
+        (address..address + len)
+            .map(|a| sdio.bus.get(&a).copied().unwrap_or(0))
+            .collect()
+    }
+
+    /// Gives the SDIO card bytes of frames of function 2 to hand out.
+    pub fn frames_wait(&self, bytes: &[u8]) {
+        let mut s = self.state.borrow_mut();
+        s.sdio.as_mut().expect("an SDIO card").waiting.extend(bytes);
+    }
+
+    /// The bytes of frames of function 2 that the SDIO card was given.
+    pub fn frames_sent(&self) -> std::vec::Vec<u8> {
+        let s = self.state.borrow();
+        s.sdio.as_ref().expect("an SDIO card").sent.clone()
     }
 
     /// Whether the clock of the card runs, and whether the bus has power.
@@ -804,7 +831,7 @@ impl State {
         assert!(self.resetting.0 == 0, "CMD{index} while a reset is in work");
         if self.sdio.is_some() {
             self.point();
-            return self.sdio_command(command);
+            return self.sdio_command(command, mode);
         }
         assert!(
             abort || !(data || busy_kind) || self.transfer.is_none(),
@@ -958,9 +985,29 @@ impl State {
         self.resetting = (bits, self.now + 1_000);
     }
 
+    /// The block of CMD53 is through the buffer: the transfer completes.
+    fn end_of_block(&mut self) {
+        self.transfer = Some(Transfer {
+            at: self.now + 1_000,
+            payload: None,
+            mode: 0,
+            command: 53,
+            target: None,
+            bytes: Vec::new(),
+        });
+    }
+
     fn read(&mut self, offset: u32) -> u32 {
         match offset {
             BLOCK => self.block,
+            BUFFER => {
+                let sdio = self.sdio.as_mut().expect("the buffer of an SDIO card");
+                let (word, whole) = sdio.buffer_read();
+                if whole {
+                    self.end_of_block();
+                }
+                word
+            }
             ARGUMENT => self.argument,
             COMMAND => self.last_command,
             0x10..=0x1C => self.response[((offset - RESPONSE) / 4) as usize],
@@ -978,7 +1025,7 @@ impl State {
                 // The lines of a chip without power are low (its pins are pulled down).
                 if let Some(sdio) = &self.sdio {
                     return v
-                        | 0x000E_0000
+                        | PRESENT_BOARD_CARD
                         | if sdio.raised {
                             PS_DAT | PS_CMD_LEVEL
                         } else {
@@ -991,7 +1038,16 @@ impl State {
                 }
                 v
             }
-            HOST => self.host,
+            HOST => {
+                let fixed = self.sdio.as_ref().map_or(0, |c| {
+                    if c.faults.boot_ack_clear {
+                        0
+                    } else {
+                        HOST_BOARD_FIXED
+                    }
+                });
+                self.host & !HOST_BOARD_FIXED | fixed
+            }
             CLOCK => {
                 let mut v = self.clock & !CLK_STABLE;
                 if v & CLK_INTERNAL != 0 && !self.faults.clock_stuck {
@@ -1012,7 +1068,10 @@ impl State {
             HOST2 => self.host2,
             CAPS => self.setup.caps,
             CAPS_1 => CAPS_1_BOARD,
-            VERSION => self.setup.version << 16,
+            VERSION => {
+                let vendor = self.sdio.as_ref().map_or(0, |_| VERSION_BOARD_VENDOR);
+                vendor | self.setup.version << 16
+            }
             _ => panic!("a read of the register {offset:#x}"),
         }
     }
@@ -1063,6 +1122,12 @@ impl State {
                 }
             }
             STATUS => self.status &= !value,
+            BUFFER => {
+                let sdio = self.sdio.as_mut().expect("the buffer of an SDIO card");
+                if sdio.buffer_write(value) {
+                    self.end_of_block();
+                }
+            }
             STATUS_ENABLE => {
                 self.status_enable = value;
                 self.status &= value | ERRORS;

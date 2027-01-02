@@ -26,6 +26,7 @@
 //! WaitTake: body k u64 and a copy of the caller's channel with NOTIFY,
 //! labelled k: READY or ARMED, then bit 0 through the copy once a child of
 //! the selector ended. WaitCancel: body k u64: READY or CANCELLED.
+//! WaitAbandon: body k u64: CANCELLED; the wait is over and takes no child's state.
 //!
 //! Kill, through a session: body pid i32 as a u32 and signal u32 (0 to
 //! 64); pid > 0 names a process, 0 the sender's group, -1 every process
@@ -249,8 +250,9 @@ pub mod sporadic;
 /// ARMED_REALTIME is calendar time, and CLOCK_STEP (timer operation 8) is
 /// gone. Version 22: the CPU set of Create is a last word of 64 bits. Version 23:
 /// SystemBudgets (128) reads the time budgets of the services. The mark GPIO and the root
-/// `ROOT_GPIO` of the pin service came with no step: `ROOTS` is 8, and no body changed.
-pub const VERSION: u16 = 23;
+/// `ROOT_GPIO` of the pin service came with no step: `ROOTS` is 8, and no body changed. Version 24:
+/// WaitAbandon (129) ends a wait and takes no child.
+pub const VERSION: u16 = 24;
 
 /// The bytes of the name a record keeps for `ps` (the last component of
 /// the path of its program, cut to fit, with a terminating zero).
@@ -304,6 +306,23 @@ pub const SPAWN_FLAGS: u32 =
 /// scheduling): the spawn asked for a scheduling below the caller's top, so
 /// the child gets the ceiling of its level plus one.
 pub const START_LOWERED: u64 = 1 << 62;
+
+/// Where a scheduling word carries the top of the levels of the priorities, in
+/// bits 16 to 23 (0 for none).
+pub const START_TOP_SHIFT: u32 = 16;
+
+/// Bit 24 of a scheduling word: the top it carries is the child's own
+/// (`posix_thread::levels::Child`).
+pub const START_OWN_TOP: u64 = 1 << 24;
+
+/// The scheduling word the process service writes for the program of a
+/// set-user-ID file, whose caller's word goes with the caller's rights:
+/// SCHED_OTHER, with its own top one below `limit`, the limit of the record.
+/// The top keeps SCHED_FIFO and SCHED_RR of that program, and of the programs
+/// it starts, on the levels they have from any other start.
+pub const fn start_word_set_id(limit: u8) -> u64 {
+    1 << 63 | (limit.saturating_sub(1) as u64) << START_TOP_SHIFT | START_OWN_TOP
+}
 
 /// Records of the service at most: PID = index + RECORDS * generation.
 pub const RECORDS: usize = 256;
@@ -670,6 +689,10 @@ pub enum Method {
     /// no more), and `1` u32 and a `SystemBudget` when the cursor names one, `0` u32 otherwise.
     /// Any process may ask. INVALID: init made no page of the budgets.
     SystemBudgets = 128,
+    /// WaitCancel that takes no result, through a session, for a wait whose call will not come
+    /// back (a jump out of a handler, the end of the thread): body k u64, reply CANCELLED. A
+    /// child whose state was ready stays for the next wait.
+    WaitAbandon = 129,
 }
 
 /// One time budget as `Method::SystemBudgets` tells it.
@@ -914,7 +937,7 @@ const _: () = {
 /// takes the first of them and moves the start. The service refuses a number of the block with
 /// UNKNOWN_METHOD, as every number that `METHODS` does not hold. The step log of the service
 /// counts them together (rt::service, `NOTICE`).
-pub const FREE_METHODS: core::ops::Range<u16> = 129..192;
+pub const FREE_METHODS: core::ops::Range<u16> = 130..192;
 const _: () = assert!(FREE_METHODS.end <= PROBE_BASE);
 const _: () = {
     let mut i = 0;
@@ -927,7 +950,7 @@ const _: () = {
 pub const METHODS: &[u16] = &[
     1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 128,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 128, 129,
 ];
 
 /// The mark of a notary session's label: bit 62 with bit 63 clear, which
@@ -2330,6 +2353,7 @@ mod tests {
             Method::List,
             Method::Account,
             Method::SystemBudgets,
+            Method::WaitAbandon,
         ];
         assert_eq!(methods.len(), METHODS.len());
         for (i, m) in methods.iter().enumerate() {
@@ -2373,7 +2397,7 @@ mod tests {
 
     #[test]
     fn the_free_block_holds_no_method_and_is_as_long_as_it_says() {
-        assert_eq!(FREE_METHODS, 129..192);
+        assert_eq!(FREE_METHODS, 130..192);
         for number in FREE_METHODS {
             assert!(!METHODS.contains(&number) && number != SERIALS);
         }
@@ -2389,7 +2413,7 @@ mod tests {
         assert!(
             METHODS
                 .iter()
-                .all(|&m| m < 64 || m == Method::SystemBudgets as u16)
+                .all(|&m| m < 64 || m >= Method::SystemBudgets as u16)
         );
         // The request is a header and no body.
         let header = Method::EntropyRejoin.header();
@@ -2689,9 +2713,9 @@ mod tests {
         assert!(
             METHODS
                 .iter()
-                .all(|&m| m < 64 || m == Method::SystemBudgets as u16)
+                .all(|&m| m < 64 || m >= Method::SystemBudgets as u16)
         );
-        assert_eq!(VERSION, 23);
+        assert_eq!(VERSION, 24);
         let mut w = Writer::new();
         LoaderRoot { root: ROOT_DATA }.write(&mut w).unwrap();
         assert_eq!(
@@ -2761,7 +2785,7 @@ mod tests {
         long.push(0);
         assert_eq!(Held::read(&long), Err(Status::BadSize));
         assert_eq!(Held::Write.word(), HELD_WRITE);
-        assert_eq!(VERSION, 23);
+        assert_eq!(VERSION, 24);
     }
 
     #[test]

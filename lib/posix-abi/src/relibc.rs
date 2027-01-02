@@ -1019,7 +1019,12 @@ pub unsafe fn create(
         Some(_) => (
             crate::sched::pack(crate::sched::SCHED_FIFO, 32),
             router_level,
-            rt::abi::Policy::Fifo,
+            // The kernel gives no FIFO thread at the ceiling of a user.
+            if router_level <= levels::ORDINARY {
+                rt::abi::Policy::RoundRobin
+            } else {
+                rt::abi::Policy::Fifo
+            },
         ),
         None => (sched_word, base, policy),
     };
@@ -1380,6 +1385,8 @@ pub fn leaving() {
     leave_task_list(own);
     detach_if_the_break_says(own);
     crate::signals::leaving();
+    // The records of the calls a handler's `pthread_exit` left, before the opens are paid.
+    crate::inflight::abandon_thread();
     end_own_opens(own);
     if !leave_table(own) {
         // No other thread lives: the process ends as exit(0) ends it

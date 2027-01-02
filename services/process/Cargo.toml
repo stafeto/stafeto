@@ -126,6 +126,9 @@ break-child-kept = []
 # Deliberate breakage: a child of fork or spawn and the image after exec get no
 # `free` level (`cargo xtask posix-procs free`).
 break-child-free = []
+# The process service gives the processes of every user the limit of their line (xtask
+# posix-procs ceiling-break, stafeto#1937).
+break-user-ceiling = []
 # Exact SetId reply corruption and readonly Image handoff diagnostics.
 image-probe = []
 # Only the dedicated PID-lifetime image can query the shared page.

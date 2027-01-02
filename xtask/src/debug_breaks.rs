@@ -7,7 +7,7 @@ use crate::{Variant, cargo, kernel_tests, qemu};
 
 /// The breaks of the debug session: the features of the build, the name of
 /// the build, the kernel test that fails and the CPUs it needs.
-pub(crate) const DEBUG_BREAKS: [(&str, &str, &str, usize); 33] = [
+pub(crate) const DEBUG_BREAKS: [(&str, &str, &str, usize); 34] = [
     (
         "ktest,break-debug-no-right",
         "stafeto-ktest-debug-no-right",
@@ -192,6 +192,12 @@ pub(crate) const DEBUG_BREAKS: [(&str, &str, &str, usize); 33] = [
         "ktest,break-debug-place-trusted",
         "stafeto-ktest-debug-place-trusted",
         "debug_memory_refuses_a_lazy_write_that_changed_in_between",
+        1,
+    ),
+    (
+        "ktest,break-fifo-ordinary",
+        "stafeto-ktest-fifo-ordinary",
+        "fifo_is_refused_at_the_ordinary_ceiling",
         1,
     ),
     // The rings a section owes go out after it: the waits of STOP and the

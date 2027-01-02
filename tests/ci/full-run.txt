@@ -78,10 +78,13 @@ tail step: pi5-rp1 beat fifo
 tail step: pi5-rp1 beat fifo break
 tail step: pi5-dialog
 tail step: pi5-dialog-break
+tail step: pi5-call-cost
 tail step: radio-power
 tail step: radio-power break
 tail step: radio-power board
 tail step: radio-power board break
+tail step: bthci
+tail step: bthci break
 tail step: wlan-probe
 tail step: wlan-breaks
 tail step: gpio-probe
@@ -95,6 +98,8 @@ tail step: ctl-loop hang
 tail step: ctl-loop hang-break
 tail step: pi5-fb
 tail step: pi5-fb break
+tail step: v3d-probe
+tail step: v3d-probe breaks
 tail step: screen-probe
 tail step: screen-probe break
 tail step: screen-probe shell
@@ -123,6 +128,8 @@ lane 0: posix-shared
 lane 0: posix-input
 lane 0: posix-interrupt
 lane 0: posix-tty
+lane 0: posix-tty break-jump-keeps-waits
+lane 0: posix-tty break-jump-cancels-wait
 lane 0: posix-tty clones-break-clock
 lane 0: posix-tty clones-break-identity
 lane 0: posix-tty clones-break-pipe
@@ -159,7 +166,9 @@ lane 0: posix-procs places-break
 lane 0: posix-procs places-bind-break
 lane 0: posix-procs kept-break
 lane 0: posix-procs clock-break
+lane 0: posix-procs ceiling-break
 lane 0: posix-procs free
+lane 0: posix-procs locks
 lane 0: posix-procs levels
 lane 0: posix-procs levels-break
 lane 0: posix-procs fork-stop-break
@@ -234,6 +243,7 @@ lane 2: htop-dialog
 lane 2: cpus-dialog smp 1
 lane 2: cpus-dialog smp 4
 lane 3: smp-speedup
+lane 3: smp-speedup break
 lane 2: script-exec
 lane 3: script-exec breaks
 lane 2: ncdu-dialog
@@ -639,6 +649,7 @@ lane 0: fast-layer
 lane 0: fast-nginx
 lane 0: fast-nginx-crash
 lane 0: fast-nginx-steps
+lane 0: nginx-probe spread
 lane 0: nginx-probe cache
 lane 0: nginx-probe cache files
 lane 0: nginx-probe cache break
