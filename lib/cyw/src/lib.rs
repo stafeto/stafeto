@@ -12,7 +12,7 @@
 //! - [`command`] holds the commands of the driver, each with its name and length.
 //! - [`event`] reads the events of the firmware.
 //! - [`load`] puts the firmware into the chip and starts it; [`nvram`] gives the board's settings
-//!   the form it reads.
+//!   the form it reads, and [`slot`] holds the place of both files in the image.
 //! - [`scan`] keeps the networks a scan found.
 //! - [`link`] holds the sequence, the credit, the deadlines and the fault of one run of the chip.
 //!
@@ -32,6 +32,7 @@ pub mod load;
 pub mod nvram;
 pub mod scan;
 pub mod sdpcm;
+pub mod slot;
 
 /// The little-endian word at `at`, or zero past the end. The caller has checked the length.
 fn le16(bytes: &[u8], at: usize) -> u16 {

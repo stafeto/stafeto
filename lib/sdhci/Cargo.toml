@@ -88,6 +88,10 @@ break-sdio-no-expect = []
 break-sdio-window-open = []
 # The gate lets CMD53 write anywhere on the chip's bus.
 break-sdio-memory-open = []
+# The gate lets a write at address 0 be longer than the reset vector.
+break-sdio-vector-long = []
+# The gate lets function 2 be enabled before the owner opened it.
+break-sdio-function2-open = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

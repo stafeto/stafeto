@@ -38,3 +38,5 @@ break-cyw-settings-overlap = []
 break-cyw-function2-early = []
 # A fault of the load tells bytes of what was read.
 break-cyw-fault-shows-data = []
+# A file of the slot is taken with no look at its sum.
+break-cyw-slot-unchecked = []

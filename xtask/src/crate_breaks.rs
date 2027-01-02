@@ -10,6 +10,11 @@ use super::caught;
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     // cyw
     (
+        "cyw/break-cyw-slot-unchecked",
+        "slot::tests::a_slot_gives_the_files_of_the_known_sums_alone",
+        "a changed file was taken",
+    ),
+    (
         "cyw/break-cyw-no-verify",
         "load::tests::a_byte_the_memory_did_not_keep_stops_the_load_before_the_start",
         "a load that had to fail",
@@ -925,6 +930,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-sdio-no-expect",
         "sdio::tests::a_register_that_differs_from_the_board_ends_the_start_before_cmd5",
         "capabilities: Ok(",
+    ),
+    (
+        "sdhci/break-sdio-vector-long",
+        "sdio::tests::the_reset_vector_and_function_2_pass_as_opened",
+        "a long write at 0 reached the card",
+    ),
+    (
+        "sdhci/break-sdio-function2-open",
+        "sdio::tests::the_reset_vector_and_function_2_pass_as_opened",
+        "function 2 was enabled early",
     ),
     (
         "sdhci/break-sdio-window-open",

@@ -369,6 +369,7 @@ fn the_gate_lets_no_other_transfer_through() {
         memory: (0x19_8000, 0x1000),
         registers: [0; REGISTERS],
         vector: true,
+        function2: false,
     };
     rules.open.registers[0] = 0x18_1408;
     let sent = m.commands().len();
@@ -413,6 +414,34 @@ fn the_gate_lets_no_other_transfer_through() {
         d.engine.issue(&rules, &cmd);
         assert_eq!(m.commands().len(), sent, "the port differs: {pio:?}");
     }
+}
+
+#[test]
+fn the_reset_vector_and_function_2_pass_as_opened() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    d.start().expect("recognised");
+    let mut rules = Rules::default();
+    rules.open.vector = true;
+    let sent = m.commands().len();
+    // Eight bytes at address 0.
+    let mut long = Cmd::new(53, extended(true, 1, 0, 1, 0x8000, 8), Response::R5);
+    long.pio = Some(Pio {
+        len: 8,
+        read: false,
+    });
+    d.engine.issue(&rules, &long);
+    assert_eq!(
+        m.commands().len(),
+        sent,
+        "a long write at 0 reached the card"
+    );
+    let enable = Cmd::new(52, (1 << 31) | (0x02 << 9) | 6, Response::R5);
+    d.engine.issue(&rules, &enable);
+    assert_eq!(m.commands().len(), sent, "function 2 was enabled early");
+    rules.open.function2 = true;
+    d.engine.issue(&rules, &enable);
+    assert_eq!(m.commands().len(), sent + 1);
 }
 
 #[test]

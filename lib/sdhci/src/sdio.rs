@@ -61,6 +61,7 @@ const CCCR_ENABLE: u32 = 0x02;
 const CCCR_READY: u32 = 0x03;
 const CCCR_CIS: u32 = 0x09;
 const FUNCTION_1: u8 = 1 << 1;
+const FUNCTION_2: u8 = 1 << 2;
 /// Where an information structure may lie, and the most tuples and bytes that are read of it.
 const CIS_AREA: core::ops::Range<u32> = 0x1000..0x18000;
 const CIS_TUPLES: usize = 32;
@@ -251,6 +252,8 @@ pub struct Open {
     pub registers: [u32; REGISTERS],
     /// Address 0, where the reset vector of the firmware goes, with 4 bytes alone.
     pub vector: bool,
+    /// The enable of function 2 beside function 1.
+    pub function2: bool,
 }
 
 impl Open {
@@ -260,7 +263,8 @@ impl Open {
         let in_memory = address >= base
             && u64::from(address) + u64::from(len) <= u64::from(base) + u64::from(size);
         let register = len == 4 && address != 0 && self.registers.contains(&address);
-        let vector = self.vector && address == 0 && len == 4;
+        let vector =
+            self.vector && address == 0 && (len == 4 || cfg!(feature = "break-sdio-vector-long"));
         in_memory || register || vector || cfg!(feature = "break-sdio-memory-open")
     }
 }
@@ -284,15 +288,20 @@ fn may_extend(arg: u32, base: u32, open: &Open) -> bool {
     shaped && (!write || open.allows(base + (address - ACCESS_4), count))
 }
 
-/// Whether the argument of CMD52 reads, or writes one of the registers the recognition writes:
-/// the enable of function 1 with its bit alone, and the window of the backplane.
-fn may_write(arg: u32) -> bool {
+/// Whether the argument of CMD52 reads, or writes one of the registers the driver writes: the
+/// enable of function 1 with its bit alone, or with function 2 once that is `open`, and the
+/// registers of function 1 from the window of the backplane on.
+fn may_write(arg: u32, open: &Open) -> bool {
     if arg >> 31 == 0 {
         return true;
     }
     let (function, address) = ((arg >> 28) & 7, (arg >> 9) & 0x1_FFFF);
     match function {
-        0 => address == CCCR_ENABLE && arg as u8 == FUNCTION_1,
+        0 => {
+            let second = open.function2 || cfg!(feature = "break-sdio-function2-open");
+            address == CCCR_ENABLE
+                && (arg as u8 == FUNCTION_1 || second && arg as u8 == FUNCTION_1 | FUNCTION_2)
+        }
         1 => (WINDOW_LOW..WINDOW_LOW + 6).contains(&address),
         _ => false,
     }
@@ -318,7 +327,8 @@ impl Rules {
     fn permits(&self, cmd: &Cmd) -> bool {
         let shape = match cmd.index {
             52 => {
-                cmd.pio.is_none() && (cfg!(feature = "break-sdio-write-open") || may_write(cmd.arg))
+                cmd.pio.is_none()
+                    && (cfg!(feature = "break-sdio-write-open") || may_write(cmd.arg, &self.open))
             }
             53 => cmd.pio.is_some_and(|pio| {
                 let read = cmd.arg >> 31 == 0;

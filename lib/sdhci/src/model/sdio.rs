@@ -328,7 +328,7 @@ impl Sdio {
                 if value & 2 != 0 && self.enabled & 2 == 0 {
                     self.enabled_at = now;
                 }
-                assert_eq!(value, 2, "a write of the function enable");
+                assert!(value == 2 || value == 6, "a write of the function enable");
                 self.enabled = value;
                 value
             }
