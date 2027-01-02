@@ -722,6 +722,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("users", 37),
     ("reboot", 58),
     ("reboot break", 40),
+    ("timer-storm", 40),
+    ("timer-storm breaks", 100),
     ("nvme-persist key nodisk", 23),
     ("nvme-persist key wrongdisk", 14),
     ("nvme-persist key wrongdisk breaks", 25),

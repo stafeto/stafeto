@@ -1212,11 +1212,13 @@ pub extern "C" fn files_bounds_stale() -> i32 {
 }
 
 /// The rounds of `files_bounds_publish`, as FILES_BOUNDS_ROUNDS of names-volley.c.
-const BOUNDS_ROUNDS: usize = 3;
+const BOUNDS_ROUNDS: usize = 20;
 
 /// A creation commits after 500 other names were published in its directory. The clock also counts
 /// what other services run inside a sample, so the smallest of BOUNDS_ROUNDS samples is the
-/// result: a cost of the names is in every one.
+/// result: a cost of the names is in every one. Single rounds of 20 read up to 87,347 ticks, before
+/// the names as well as after them, on a tree without the paced timers too (83,168): another
+/// service preempted them.
 #[unsafe(no_mangle)]
 pub extern "C" fn files_bounds_publish() -> i32 {
     unsafe extern "C" {

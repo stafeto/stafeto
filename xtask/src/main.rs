@@ -263,6 +263,7 @@ mod switch_gate;
 mod switch_response;
 mod switch_stamps;
 mod symbolize;
+mod timer_storm;
 mod tree_lock;
 mod untag;
 mod usb_input_probe;
@@ -4423,6 +4424,7 @@ commands:
   detail-breaks  check the seven deliberate detail failures
   pc-identity [BASE] compare normal, ktest, stamps, stamps-pc, init and process service executable sections with BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
+  timer-storm [breaks] 160 timers of six ordinary programs due at once and with periods of 1 ms beside a call of the RAM file service and a timer of root: the loop of the process service, the ordinary programs, the call and root's timer stay within their bounds; the breaks run it without the pace and with the places of the service's repeating work at its own level
   console-flood the watchdog of the console driver under a spinner at level 31 on its CPU and a 60 s flood: init never marks the driver suspect or silent, every line that came is whole and in order
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
@@ -5510,6 +5512,11 @@ fn main() {
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
         Some("console-flood") => console_flood::probe(),
+        Some("timer-storm") => match args.get(1).map(String::as_str) {
+            None => timer_storm::probe(),
+            Some("breaks") => timer_storm::breaks(),
+            Some(other) => Err(format!("timer-storm: unknown argument {other:?}")),
+        },
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("wake-latency") => wake_latency::check(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
@@ -13656,6 +13663,75 @@ const RAM_STEP_MAX: u64 = TERM_B;
 /// 11,853, ExecStart 9,875, ForkStart 10,850, the longest portion 13,580.
 const PORTION_MAX: u64 = TERM_B * 8 / 10;
 
+/// The steps of the expired timers beside a filled table (stafeto#1944): the
+/// case (`Timers::fill_table`), the signals a step of it sends and what it is.
+const FILLED_STEPS: [(u32, u64, &str); 6] = [
+    (0x1021, 4, "three due records of 33 places beside idle ones"),
+    (0x3021, 4, "four due records of 33 places beside idle ones"),
+    (0x1221, 4, "root's records and others due together"),
+    (0x9021, 4, "calendar timers"),
+    (0x5021, 1, "job-control signals"),
+    (0x1001, 4, "four due records with none left"),
+];
+
+/// The longest step of each case of FILLED_STEPS is no longer than the pace
+/// allows, and one of its steps did what the case is for. The case of calendar
+/// timers measured 14,089 ticks, the nearest to the limit; should it ever pass
+/// 15,000, a walk needs a key of one word for calendar places as well.
+fn check_filled_steps(lines: &[String]) -> Result<(), String> {
+    const MOST: u64 = 15_625;
+    // The lines of one run of the probe follow each other: the first step of a
+    // run is longer than none, so a new run starts where the ticks fall.
+    let mut runs: Vec<(u32, u64, u64)> = Vec::new();
+    let mut last = (0, 0);
+    for rest in lines
+        .iter()
+        .filter_map(|l| l.split_once("posix: filled step: case "))
+        .map(|(_, rest)| rest)
+    {
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let number = |at: usize| words.get(at).and_then(|w| w.parse::<u64>().ok());
+        let case = words
+            .first()
+            .and_then(|w| u32::from_str_radix(w.trim_end_matches(','), 16).ok());
+        let (Some(case), Some(signals), Some(ticks)) = (case, number(1), number(5)) else {
+            return Err(format!("process-steps: a filled step reads {rest:?}"));
+        };
+        match runs.last_mut() {
+            Some(run) if last.0 == case && ticks > last.1 => {
+                run.1 = run.1.max(signals);
+                run.2 = run.2.max(ticks);
+            }
+            _ => runs.push((case, signals, ticks)),
+        }
+        last = (case, ticks);
+    }
+    if runs.len() != FILLED_STEPS.len() {
+        return Err(format!(
+            "process-steps: {} runs with a filled table, {} expected",
+            runs.len(),
+            FILLED_STEPS.len()
+        ));
+    }
+    let mut over = Vec::new();
+    for ((case, signals, ticks), (want, sent, what)) in runs.into_iter().zip(FILLED_STEPS) {
+        println!("posix: the longest step with {what} took {ticks} ticks");
+        if case != want || signals != sent {
+            over.push(format!(
+                "{what}: case {case:x} with {signals} signals a step"
+            ));
+        }
+        if ticks > MOST {
+            over.push(format!("{what}: {ticks} ticks, {MOST} at most"));
+        }
+    }
+    if over.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("process-steps: {}", over.join("; ")))
+    }
+}
+
 /// The room the process-steps number of a step keeps over the largest
 /// measured step, in ticks: 1,200 is the noise the experts saw between
 /// builds, rounded up.
@@ -14629,7 +14705,10 @@ const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// the table of the handlers that wait for an open (`posix_abi::handlers::ROWS`, 8,840 bytes,
 /// #1864) and the table of the aio requests of relibc (4,096 bytes, #1882) are data of every
 /// program.
-const SNAPSHOT_SHARED_CODE_PAGES: u64 = 284;
+/// It is 285, measured with `process-steps 4` against 284 before f49e99f00: the heads of the lists
+/// of records of reads (`posix_abi::inflight::HEADS`, one for each of the 64 places of threads, 512
+/// bytes), which a fork inside a read walks, are data of every program and took the next page.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 285;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -14856,6 +14935,7 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
         "posix-procs: resource and descriptor exec steps ok",
     )?;
     qemu::expect_marker(&outcome, "posix-procs: timer steps ok")?;
+    check_filled_steps(&outcome.lines)?;
     qemu::expect_marker(&outcome, "posix-procs: shared memory steps ok")?;
     qemu::expect_marker(&outcome, "posix-procs: shared waiters steps ok")?;
     check_share_waiters(&outcome.lines)?;
@@ -17258,6 +17338,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("tty", || tty_probe(false)),
         job("console-lines", console_lines::probe),
         job("console-flood", console_flood::probe),
+        // The timers of ordinary programs beside a call of a service and a timer of root, and the
+        // pace they are served at (stafeto#1944).
+        job("timer-storm", timer_storm::probe),
+        job("timer-storm breaks", timer_storm::breaks),
         // The sampler of the program counter (stafeto#953): the probe on QEMU, the breaks it
         // must catch, the kernel tests under -icount with it in, and the kernel without it
         // with the code it had.

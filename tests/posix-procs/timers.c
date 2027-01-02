@@ -82,10 +82,12 @@ static int steptimer_role(void) {
     /* After a comma, the signal the timer sends: SIGSTOP or SIGKILL end
      * (or stop) the process itself, the dearest steps of the expiry. */
     int sig = *end == ',' ? atoi(end + 1) : SIGUSR1;
+    /* After a second comma, the instant is one of CLOCK_REALTIME. */
+    clockid_t clock = *end == ',' && strchr(end + 1, ',') ? CLOCK_REALTIME : CLOCK_MONOTONIC;
     t_block(SIGUSR1);
     struct sigevent e = t_event(sig, 1);
     timer_t t;
-    if (timer_create(CLOCK_MONOTONIC, &e, &t)) return 1;
+    if (timer_create(clock, &e, &t)) return 1;
     struct itimerspec its = t_its(at, 0);
     if (timer_settime(t, TIMER_ABSTIME, &its, NULL)) return 2;
     if (sig != SIGUSR1) {
@@ -95,6 +97,73 @@ static int steptimer_role(void) {
     siginfo_t info;
     if (t_take(SIGUSR1, &info, 120000) != SIGUSR1) return 3;
     return info.si_code == SI_TIMER ? 0 : 4;
+}
+
+/* A step of the expired timers beside a filled table: `kids` processes take
+ * `sig` at one instant of `clock`, and the process service of the steps probe
+ * fills the table for a timer whose value is 0x57E90000 and `fill`
+ * (Timers::fill_table), set 100 s after that instant. The timer `cleaner`, of the
+ * value 0x57E90000, takes the added places away. */
+static int filled_round(int kids, int fill, int sig, clockid_t clock, timer_t cleaner) {
+    pid_t four[4];
+    char arg[64];
+    long long at = t_now(clock) + 6000 * T_MS;
+    snprintf(arg, sizeof arg, "%lld,%d%s", at, sig, clock == CLOCK_REALTIME ? ",r" : "");
+    for (int i = 0; i < kids; i++)
+        if (steps_spawn(&four[i], "steptimer", arg) != 0) return 1;
+    /* Their timers first. */
+    pause_ms(3000);
+    struct sigevent e = t_event(SIGUSR1, 0x57E90000 | fill);
+    timer_t filler;
+    struct itimerspec its = t_its(at + 100000 * T_MS, 0);
+    if (timer_create(clock, &e, &filler)) return 2;
+    /* Each call adds a portion of the places: 96 portions hold them all. */
+    for (int i = 0; i < 96; i++)
+        if (timer_settime(filler, TIMER_ABSTIME, &its, NULL)) return 3;
+    for (int i = 0; i < kids; i++) {
+        int status = -1;
+        if (waitpid(four[i], &status, sig == SIGSTOP ? WUNTRACED : 0) != four[i]) return 4;
+        if (sig == SIGSTOP) {
+            if (!WIFSTOPPED(status)) return 5;
+            kill(four[i], SIGKILL);
+            if (waitpid(four[i], &status, 0) != four[i]) return 6;
+        } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            return 7;
+        }
+    }
+    /* The added places expire a step at a time. */
+    pause_ms(400);
+    struct itimerspec far = t_its(100000 * T_MS, 0);
+    for (int i = 0; i < 96; i++)
+        if (timer_settime(cleaner, 0, &far, NULL)) return 8;
+    if (timer_delete(filler)) return 9;
+    return 0;
+}
+
+static int filled_rounds(void) {
+    /* Bit 12: 208 ordinary records armed. Bits 8 to 11: due records of root.
+     * Low byte: the places of each due record of another user. The bits from
+     * 13 on only name the case. */
+    static const struct {
+        int kids, fill, sig, calendar;
+    } cases[] = {
+        {3, 0x1000 | 33, SIGUSR1, 0}, /* three due beside idle ones */
+        {4, 0x3000 | 33, SIGUSR1, 0}, /* four due beside idle ones */
+        {4, 0x1200 | 33, SIGUSR1, 0}, /* root and others together */
+        {4, 0x9000 | 33, SIGUSR1, 1}, /* calendar timers */
+        {4, 0x5000 | 33, SIGSTOP, 0}, /* job-control signals */
+        {4, 0x1000 | 1, SIGUSR1, 0},  /* four due, none left */
+    };
+    struct sigevent e = t_event(SIGUSR1, 0x57E90000);
+    timer_t cleaner;
+    if (timer_create(CLOCK_MONOTONIC, &e, &cleaner)) return 70;
+    for (int a = 0; a < 6; a++) {
+        int failed = filled_round(cases[a].kids, cases[a].fill, cases[a].sig,
+                                  cases[a].calendar ? CLOCK_REALTIME : CLOCK_MONOTONIC, cleaner);
+        if (failed) return 10 * a + failed;
+    }
+    if (timer_delete(cleaner)) return 71;
+    return 0;
 }
 
 /* The timer steps of the process service among the crowd (xtask
@@ -134,6 +203,8 @@ static int steps_timers(void) {
     }
     t_block(SIGUSR1);
     t_block(SIGUSR2);
+    int filled = filled_rounds();
+    if (filled) return 100 + filled;
     struct sigevent e = t_event(SIGUSR1, 1);
     timer_t own[32];
     struct itimerspec far = t_its(100000 * T_MS, 50000 * T_MS);
@@ -582,29 +653,36 @@ static int t_c_alarm(void) {
     return 0;
 }
 
+/* The places of the timers of users other than root, 32 in each process. */
+#define ORDINARY_HOLDERS 5
+
 static int t_c_alarm_full_table(void) {
     int fds[2];
     if (pipe(fds)) return 1;
-    pid_t kids[6];
+    pid_t kids[ORDINARY_HOLDERS];
     struct sigevent e = t_event(SIGUSR1, 1);
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < ORDINARY_HOLDERS; i++) {
         kids[i] = fork();
         if (kids[i] < 0) return 2;
         if (kids[i] == 0) {
             timer_t t;
             for (int n = 0; n < 32; n++)
-                if (timer_create(CLOCK_MONOTONIC, &e, &t)) _exit(10);
+                if (timer_create(CLOCK_MONOTONIC, &e, &t)) {
+                    /* The parent is told, so that it does not wait forever. */
+                    (void)!write(fds[1], "e", 1);
+                    _exit(10);
+                }
             if (write(fds[1], "f", 1) != 1) _exit(11);
             sleep(60);
             _exit(0);
         }
     }
     char c;
-    for (int i = 0; i < 6; i++)
-        if (read(fds[0], &c, 1) != 1) return 3;
+    for (int i = 0; i < ORDINARY_HOLDERS; i++)
+        if (read(fds[0], &c, 1) != 1 || c != 'f') return 3;
     int result = 0;
     timer_t extra;
-    /* The table of 192 places is full ... */
+    /* The 160 places of these users are full ... */
     if (timer_create(CLOCK_MONOTONIC, &e, &extra) != -1 || errno != EAGAIN) result = 4;
     /* ... and the alarm of this process has a place of its own. */
     struct sigaction sa;
@@ -616,7 +694,7 @@ static int t_c_alarm_full_table(void) {
     if (!result) alarm(1);
     for (int i = 0; !result && !t_got && i < 5; i++) sleep(1);
     if (!result && t_got != 1) result = 6;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < ORDINARY_HOLDERS; i++) {
         kill(kids[i], SIGKILL);
         waitpid(kids[i], NULL, 0);
     }

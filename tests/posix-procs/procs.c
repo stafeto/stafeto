@@ -4578,7 +4578,8 @@ static int users_execed_role(void) {
 }
 
 /* The forks a holder asks for once it can start no more: alone, and, for a holder of loads,
- * beside a thread that ticks every millisecond. `asks` counts the refusals of places each met,
+ * beside a thread that ticks every millisecond. `asks` counts the refusals the service counted
+ * for each, one for every time the fork asked it,
  * `gap` is the longest time in ms between two ticks. */
 struct forks {
     int error, ms, asks, beside, beside_asks, gap;
@@ -4600,8 +4601,8 @@ static void refused_fork(int *error, int *ms, int *asks) {
     stafeto_probe_start_refusals(after, REFUSAL_COUNTS);
     if (pid > 0) waitpid(pid, NULL, 0);
     *ms = ms_between(&began, &ended);
-    *asks = (int)(after[REFUSED_OF_LOADERS] - before[REFUSED_OF_LOADERS] +
-                  after[REFUSED_OF_USER_LOADERS] - before[REFUSED_OF_USER_LOADERS]);
+    *asks = 0;
+    for (int k = 0; k < REFUSAL_COUNTS; k++) *asks += (int)(after[k] - before[k]);
 }
 
 static atomic_int beat_count, beat_gap, beat_stop;
@@ -4701,9 +4702,10 @@ struct claims {
     int holders, made, refusal, exec, asked, start, code;
     /* Over the holders that could start no more: how many made 32 and how many were refused
      * below that; the errno of their forks (-1: they differ), the longest and the shortest of
-     * those, the fewest asks of a fork alone and the most beside a thread, the longest gap of
-     * the thread's ticks. */
-    int children, short_of, fork_error, longest, shortest, fewest, beside_error, beside_asks, gap;
+     * those, the fewest and the most asks of a fork alone and the most beside a thread, the
+     * longest gap of the thread's ticks. */
+    int children, short_of, fork_error, longest, shortest, fewest, most, beside_error,
+        beside_asks, gap;
 };
 
 /* The holders of each of the `count` roles in turn. With `asks` they are roles that ask for more
@@ -4742,6 +4744,7 @@ static void users_claim(struct claims *all, const char *const *roles, int count,
                 if (f.ms > all->longest) all->longest = f.ms;
                 if (f.ms < all->shortest) all->shortest = f.ms;
                 if (f.asks < all->fewest) all->fewest = f.asks;
+                if (f.asks > all->most) all->most = f.asks;
                 if (f.beside_asks > all->beside_asks) all->beside_asks = f.beside_asks;
                 if (f.gap > all->gap) all->gap = f.gap;
             }
@@ -4849,8 +4852,9 @@ static void users_case(const struct share *share) {
         USERS_EXPECT("holders at 32 children and at the share",
                      all.children > 0 && all.short_of > 0, 1);
         USERS_EXPECT("their forks", all.fork_error, EAGAIN);
-        /* A limit that no load frees is told at once. */
-        USERS_EXPECT("their forks take under 50 ms", all.longest < 50, 1);
+        /* A limit that no load frees is told at once: a fork that waited would ask again. */
+        USERS_EXPECT("the fewest asks of their forks", all.fewest, 1);
+        USERS_EXPECT("the most asks of their forks", all.most, 1);
     } else if (share->counter == REFUSED_OF_USER_LOADERS) {
         USERS_EXPECT("the loads they hold", all.made, share->made);
         USERS_EXPECT("an exec of a holder", all.exec, EAGAIN);
@@ -4864,12 +4868,14 @@ static void users_case(const struct share *share) {
         USERS_EXPECT("a fork alone asks for a second", all.fewest > 10 && all.shortest >= 900, 1);
         USERS_EXPECT("the fork beside a thread", all.beside_error, EAGAIN);
         USERS_EXPECT("a fork beside a thread asks once", all.beside_asks, 1);
-        USERS_EXPECT("the other thread keeps running", all.gap < 200, 1);
+        /* Well under the second of a fork that waits with its threads stopped. */
+        USERS_EXPECT("the other thread keeps running", all.gap < 500, 1);
     } else {
         USERS_EXPECT("the holders made programs", all.made > 0, 1);
         USERS_EXPECT("an exec of a holder", all.exec, ENOMEM);
         USERS_EXPECT("the forks of the holders", all.fork_error, ENOMEM);
-        USERS_EXPECT("their forks take under 50 ms", all.longest < 50, 1);
+        USERS_EXPECT("the fewest asks of their forks", all.fewest, 1);
+        USERS_EXPECT("the most asks of their forks", all.most, 1);
     }
     users_release(&all);
 

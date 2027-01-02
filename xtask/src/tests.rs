@@ -955,8 +955,8 @@ fn process_memory_requires_measured_ten_percent_reserve() {
     };
     let with = |line| check_process_memory_reserve(&[workload(90, 100), line]);
     assert!(with(worker(0, 594)).is_ok());
-    assert!(with(worker(1, 284)).is_ok());
-    assert!(with(worker(1, 285)).is_err());
+    assert!(with(worker(1, 285)).is_ok());
+    assert!(with(worker(1, 286)).is_err());
     // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
     assert!(check_process_memory_reserve(&[workload(612, 640)]).is_ok());
     assert!(check_process_memory_reserve(&[workload(613, 640)]).is_err());

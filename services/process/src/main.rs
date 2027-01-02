@@ -268,6 +268,52 @@ fn arm_hang(channel: &Handle<Channel>, level: u8) -> Result<(), abi::Error> {
     Ok(())
 }
 
+/// The last steps of the expired timers: when each began and ended, how many
+/// timers it took and when the timer of root among them was due (0 for none).
+#[cfg(feature = "cpu-report")]
+static STEPS: [[core::sync::atomic::AtomicU64; 4]; 2048] =
+    [const { [const { core::sync::atomic::AtomicU64::new(0) }; 4] }; 2048];
+#[cfg(feature = "cpu-report")]
+static KEPT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// The case the steps probe asked a filled table for (`Timers::fill_table`), 0 when
+/// none; the longest step of the expired timers since that; and what the
+/// longest step so far did, for the line to print.
+#[cfg(feature = "steps")]
+static FILLED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "steps")]
+static LONGEST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "steps")]
+static STEP_CASE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "steps")]
+static STEP_TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "steps")]
+static STEP_SIGNALS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "steps")]
+static STEP_ARMED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "steps")]
+fn print_filled_step() {
+    let case = STEP_CASE.swap(0, Ordering::Relaxed);
+    if case == 0 {
+        return;
+    }
+    rt::println!(
+        "posix: filled step: case {case:x}, {} signals, {} armed, {} ticks",
+        STEP_SIGNALS.load(Ordering::Relaxed),
+        STEP_ARMED.load(Ordering::Relaxed),
+        STEP_TICKS.load(Ordering::Relaxed),
+    );
+}
+
+/// The real user of the record `owner`, whose timers the pace of `Timers` judges; a record that
+/// is gone counts as a user other than root.
+fn real_uid<P>(records: &Records<P>, owner: u8) -> u32 {
+    records
+        .get(usize::from(owner))
+        .map_or(u32::MAX, |r| r.credentials.uid)
+}
+
 fn hang() -> ! {
     loop {
         core::hint::spin_loop();
@@ -703,19 +749,20 @@ fn main(_: u64) -> u64 {
         return 7;
     }
     owner.budgets = budgets::page(&start.process);
-    // The notification of a step goes to the loop's own channel at its
-    // level, so that a step waits in the queue with the requests.
-    let Ok(step) = sys::handle_label(&channel, Rights::NOTIFY, STEP, level) else {
+    // The notification of a step goes to the loop's own channel below the
+    // requests of services (`own_places`).
+    let Ok(step) = sys::handle_label(&channel, Rights::NOTIFY, STEP, timers::own_places(level))
+    else {
         return 7;
     };
     owner.step = Some(step);
-    // Its place is at the lower level too: a notice lifts the receiver to the
-    // level of its place until the next receive.
+    // The place of a step of the walks of the terminal, below the requests of
+    // services too.
     let Ok(tty_step) = sys::handle_label(
         &channel,
         Rights::NOTIFY,
         TTY_STEP,
-        level.saturating_sub(TTY_STEP_BELOW),
+        timers::own_places(level),
     ) else {
         return 7;
     };
@@ -765,10 +812,12 @@ fn main(_: u64) -> u64 {
     // The timers of the processes: one timer of the kernel on a labelled
     // copy of the channel, so that its notice comes apart from the
     // heartbeat's (label 0).
-    let Ok(timers) = sys::handle_label(&channel, Rights::RECEIVE, TIMERS, level) else {
+    let Ok(timers) =
+        sys::handle_label(&channel, Rights::RECEIVE, TIMERS, timers::own_places(level))
+    else {
         return 7;
     };
-    let Ok(timer) = sys::timer_create(&timers, level) else {
+    let Ok(timer) = sys::timer_create(&timers, timers::own_places(level)) else {
         return 7;
     };
     owner.timer = Some(timer);
@@ -2799,7 +2848,13 @@ impl Processes {
 
     /// The nearest instant of the kernel's scale at which a timer of the table is due.
     fn timer_next(&self) -> Option<u64> {
-        let (mono, calendar) = self.timers.earliest(self.timer_times());
+        let looks = self.timers.earliest(self.timer_times());
+        self.timer_instant_of(looks)
+    }
+
+    /// The nearer of two looks, on the kernel's scale and on the calendar, on
+    /// the kernel's scale.
+    fn timer_instant_of(&self, (mono, calendar): (Option<u64>, Option<u64>)) -> Option<u64> {
         let calendar = calendar.and_then(|calendar| self.timer_instant(calendar));
         match (mono, calendar) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -2888,8 +2943,25 @@ impl Processes {
         self.stop_step();
         let now = self.timer_times();
         let mut budget = timers::EXPIRY_BUDGET;
-        let (list, listed) = self.timers.due(now);
-        for &slot in &list[..listed] {
+        let mut taken = 0;
+        // The steps probe: the ticks of a step beside a filled table, from
+        // before its walk.
+        #[cfg(feature = "steps")]
+        let armed = self.timers.armed_count();
+        #[cfg(feature = "steps")]
+        let began = self.loop_ticks();
+        let mut pass = self.timers.pass(now);
+        #[cfg(feature = "cpu-report")]
+        let root_due = pass.list[..pass.count]
+            .iter()
+            .find_map(|&slot| self.timers.root_due(slot))
+            .unwrap_or(0);
+        #[cfg(feature = "steps")]
+        let signals = pass.list[..pass.count]
+            .iter()
+            .filter(|&&slot| self.timers.signal_of(slot) != 0)
+            .count();
+        for &slot in &pass.list[..pass.count] {
             let signal = self.timers.signal_of(slot);
             let cost = if signal == SIGKILL
                 || signal == SIGSTOP
@@ -2903,11 +2975,95 @@ impl Processes {
                 break;
             }
             budget -= cost;
+            taken += 1;
             let due = self.timers.expire(slot, now);
             self.timer_post(due);
         }
-        let nearest = self.timer_next();
+        let looks = self.timers.nearest_after(&mut pass, taken, now);
+        let nearest = self.timer_instant_of(looks);
         self.timer_arm(nearest);
+        #[cfg(feature = "steps")]
+        {
+            // The processor time of the loop: what preempts it does not count.
+            let case = FILLED.load(Ordering::Relaxed);
+            let took = self.loop_ticks() - began;
+            if case != 0 && LONGEST.fetch_max(took, Ordering::Relaxed) < took {
+                STEP_SIGNALS.store(signals.min(taken), Ordering::Relaxed);
+                STEP_ARMED.store(armed, Ordering::Relaxed);
+                STEP_TICKS.store(took, Ordering::Relaxed);
+                STEP_CASE.store(case, Ordering::Relaxed);
+                // Printed once the step has been sampled.
+                rt::service::step_after(print_filled_step);
+            }
+        }
+        #[cfg(feature = "cpu-report")]
+        {
+            self.keep_step(now.mono, taken, root_due);
+            self.report_cpu(now.mono);
+        }
+    }
+
+    /// Keeps the step that began at `began` for `report_steps`: how many
+    /// timers it took and the instant the timer of root among them was due.
+    #[cfg(feature = "cpu-report")]
+    fn keep_step(&self, began: u64, taken: usize, root_due: u64) {
+        let n = KEPT.fetch_add(1, Ordering::Relaxed);
+        let kept = &STEPS[n % STEPS.len()];
+        for (slot, value) in
+            kept.iter()
+                .zip([began, self.timer_times().mono, taken as u64, root_due])
+        {
+            slot.store(value, Ordering::Relaxed);
+        }
+    }
+
+    /// Prints the kept steps from 1 ms before `due`, when a tick of the row was
+    /// due, to the step that took it.
+    #[cfg(feature = "cpu-report")]
+    fn report_steps(&self, due: u64) {
+        let count = KEPT.load(Ordering::Relaxed);
+        for n in count.saturating_sub(STEPS.len())..count {
+            let [began, ended, taken, root_due] = STEPS[n % STEPS.len()]
+                .each_ref()
+                .map(|v| v.load(Ordering::Relaxed));
+            if ended + 1_000_000 < due {
+                continue;
+            }
+            rt::println!(
+                "posix: tick due {due}: step {began} to {ended}, {taken} timers, root's due {root_due}"
+            );
+            if root_due == due || began > due + 3_000_000 {
+                break;
+            }
+        }
+    }
+
+    /// The processor time of the loop, in ticks.
+    #[cfg(feature = "steps")]
+    fn loop_ticks(&self) -> u64 {
+        match self.loop_thread.as_ref().map(sys::thread_times) {
+            Some(Ok((ran, _))) => ran,
+            _ => 0,
+        }
+    }
+
+    /// Prints the processor time of the loop, at the first step after each
+    /// 50 ms of the kernel's scale.
+    #[cfg(feature = "cpu-report")]
+    fn report_cpu(&self, now: u64) {
+        use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        if now < NEXT.load(Relaxed) {
+            return;
+        }
+        NEXT.store(now - now % 50_000_000 + 50_000_000, Relaxed);
+        if let Some(Ok((ran, _))) = self.loop_thread.as_ref().map(sys::thread_times) {
+            rt::println!(
+                "posix: loop ran {} us by {} us",
+                rt::time::ticks_to_ns(ran) / 1000,
+                now / 1000
+            );
+        }
     }
 
     /// Timer (label of a record): the operation u32 of `timer_op` and its
@@ -2955,6 +3111,11 @@ impl Processes {
                 else {
                     return refuse(proto_process::INVALID);
                 };
+                let uid = real_uid(&self.records, owner);
+                self.timers.classify(owner, uid);
+                if uid != 0 && !self.timers.ordinary_room() {
+                    return refuse(proto_process::AGAIN);
+                }
                 let made = if external {
                     self.timers.create_external(owner, signal, value)
                 } else {
@@ -2984,11 +3145,24 @@ impl Processes {
                 if real && self.calendar.read().is_none() {
                     return refuse(proto_process::UNREGISTERED);
                 }
+                self.timers.classify(owner, real_uid(&self.records, owner));
                 let before = if operation == op::SET {
                     self.timers.set(owner, id, deadline, interval, now, real)
                 } else {
                     self.timers.alarm(owner, deadline, interval, now)
                 };
+                #[cfg(feature = "cpu-report")]
+                if before.is_ok() && operation == op::SET && self.timers.asks_for_steps(owner, id) {
+                    self.report_steps(interval);
+                }
+                #[cfg(feature = "steps")]
+                if before.is_ok()
+                    && operation == op::SET
+                    && let Some(case) = self.timers.fill_table(owner, id)
+                {
+                    FILLED.store(case, Ordering::Relaxed);
+                    LONGEST.store(0, Ordering::Relaxed);
+                }
                 match before {
                     Ok(before) => {
                         // A nearer deadline arms the kernel's timer at it; a
@@ -4778,6 +4952,7 @@ impl Processes {
                 core::sync::atomic::Ordering::Release,
             );
         }
+        self.timers.classify(index as u8, credentials.uid);
         self.generations.raise(index);
         // The timers of timer_create go with the old image; the alarm goes on.
         // So do its mappings: it uses no shared memory any more.
@@ -5293,6 +5468,7 @@ impl Processes {
         record.execed = !fork;
         if let Some(ids) = set_id {
             record.credentials = loaders::set_ids(record.credentials, ids);
+            self.timers.classify(index as u8, record.credentials.uid);
         }
         // As for exec: the caller's scheduling word goes with its rights.
         if set_id.is_some_and(|(uid, _)| uid != proto_process::NO_ID)
@@ -5772,6 +5948,8 @@ impl Service<0> for Processes {
                 // the new ones.
                 if result.is_ok() {
                     self.generations.raise(index);
+                    self.timers
+                        .classify(index as u8, real_uid(&self.records, index as u8));
                 }
                 Answer::Status(Status::from_code(result.err().unwrap_or(0)))
             }

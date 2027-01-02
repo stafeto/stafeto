@@ -156,6 +156,23 @@ pub const STOP_COUNT_TABLE: &[Record] = &[
     },
 ];
 
+/// The table of cargo xtask timer-storm (stafeto#1944): the services of a POSIX image and
+/// seven ordinary programs: `relibc-stop storm` and six `relibc-stop storm-child` with 32 timers each.
+pub const TIMER_STORM_TABLE: &[Record] = &[
+    super::normal::TABLE[0],
+    super::ramfs::RAM_CLOCKED,
+    super::ramfs::POSIX_ABI_TABLE[1],
+    super::ramfs::POSIX_ABI_TABLE[2],
+    super::aws::ENTROPY,
+    posix_program("storm", b"relibc-stop\0storm\0", true),
+    posix_program("storm1", b"relibc-stop\0storm-child\0", false),
+    posix_program("storm2", b"relibc-stop\0storm-child\0", false),
+    posix_program("storm3", b"relibc-stop\0storm-child\0", false),
+    posix_program("storm4", b"relibc-stop\0storm-child\0", false),
+    posix_program("storm5", b"relibc-stop\0storm-child\0", false),
+    posix_program("storm6", b"relibc-stop\0storm-child\0", false),
+];
+
 /// The table of the probe of the power button (feature `table-power-button`, `cargo xtask
 /// power-button`): the PL011's driver and the real service `power` (`aws::POWER`), on the
 /// kernel booted with no firmware. QEMU `virt` routes the monitor's `system_powerdown` to
@@ -244,6 +261,7 @@ mod tests {
     #[test]
     fn the_stop_count_table_passes_the_check_and_stops_its_programs_with_the_process_service() {
         crate::table::check(STOP_COUNT_TABLE).unwrap();
+        crate::table::check(TIMER_STORM_TABLE).unwrap();
         let place = |name: &str| {
             STOP_COUNT_TABLE
                 .iter()

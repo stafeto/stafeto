@@ -231,6 +231,8 @@ table-shutdown = []
 # stop-handlers): the same machine with POSIX programs and a file written just before the stop.
 table-stop-handlers = []
 table-stop-count = []
+# The table of cargo xtask timer-storm (stafeto#1944).
+table-timer-storm = []
 # The probe of the power button (the ci job `power button`): the PL011's driver and the service `power` on the kernel booted
 # with no firmware, where QEMU `virt` wires `system_powerdown` to pin 3 of the PL061.
 table-power-button = []
