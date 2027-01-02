@@ -643,6 +643,20 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
             .count()
     }
 
+    /// The threads that the records of jobs name: owners, and the helpers of
+    /// opens.
+    pub fn job_owners(&self) -> impl Iterator<Item = OwnerToken> + '_ {
+        self.residents
+            .iter()
+            .flat_map(|slot| match slot.held {
+                Held::Open(record) => [record.owner, record.claimant],
+                Held::Scalar(record) => [record.owner(), None],
+                Held::Control(record) => [record.owner(), None],
+                _ => [None, None],
+            })
+            .flatten()
+    }
+
     /// The places that records owned by `owner` take: the operations of one
     /// thread that are still in flight, those it left by a jump included.
     pub fn jobs_owned_by(&self, owner: OwnerToken) -> usize {

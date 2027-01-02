@@ -55,3 +55,9 @@ break-exit-hook-swap = ["rt/break-exit-hook-swap"]
 break-jump-leaves-every-handler = ["posix-abi/break-jump-leaves-every-handler"]
 # The same command: posix-abi/break-last-detaches-owner.
 break-last-detaches-owner = ["posix-abi/break-last-detaches-owner"]
+# The same command: posix-abi/break-end-leaves-opens.
+break-end-leaves-opens = ["posix-abi/break-end-leaves-opens"]
+# The same command: posix-abi/break-full-place-unpaid.
+break-full-place-unpaid = ["posix-abi/break-full-place-unpaid"]
+# The same command: posix-abi/break-own-open-waited.
+break-own-open-waited = ["posix-abi/break-own-open-waited"]

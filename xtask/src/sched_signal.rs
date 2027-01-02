@@ -59,6 +59,16 @@ pub(crate) const HOOK_SWAP_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-exit-hook-swap"]);
 pub(crate) const LAST_OWNER_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-last-detaches-owner"]);
+pub(crate) const END_LEAVES_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-end-leaves-opens"]);
+// The end pays nothing here, so that the places are still taken when the open asks.
+pub(crate) const FULL_UNPAID_PROGRAMS: [ImageProgram; 10] = with(&[
+    "signal-rows",
+    "break-end-leaves-opens",
+    "break-full-place-unpaid",
+]);
+pub(crate) const OWN_WAITED_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-own-open-waited"]);
 
 pub(crate) const JUMP_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-jump-leaves-every-handler"]);
@@ -72,7 +82,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 17] = [
+const BREAKS: [Break; 20] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -218,6 +228,27 @@ const BREAKS: [Break; 17] = [
         programs: &LAST_OWNER_PROGRAMS,
         cpus: 1,
         caught: &["past-atexit-end", "past-atexit-exit"],
+    },
+    Break {
+        name: "break-end-leaves-opens",
+        image: "boot-sched-signal-end-leaves.img",
+        programs: &END_LEAVES_PROGRAMS,
+        cpus: 1,
+        caught: &["past-dead-reader", "past-dup-exit"],
+    },
+    Break {
+        name: "break-full-place-unpaid",
+        image: "boot-sched-signal-unpaid.img",
+        programs: &FULL_UNPAID_PROGRAMS,
+        cpus: 1,
+        caught: &["past-full", "past-full-handler"],
+    },
+    Break {
+        name: "break-own-open-waited",
+        image: "boot-sched-signal-own.img",
+        programs: &OWN_WAITED_PROGRAMS,
+        cpus: 1,
+        caught: &["past-dup-handler"],
     },
 ];
 

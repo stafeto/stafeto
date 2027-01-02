@@ -40,7 +40,10 @@
  * joinable, as the last thread, the only thread of a child of fork, beside the routing thread, as
  * the router of the signals, in a handler that interrupts its pthread_exit or its exit hook, and in
  * a handler that interrupts its open of a FIFO. past-atexit-*: the handlers of exit(0) that the
- * end of the last thread runs open and remove a file.
+ * end of the last thread runs open and remove a file. past-full*: threads that ended inside opens
+ * hold all the places of jobs, and an open waits for none of them. past-dead-reader: a FIFO reader
+ * that ended takes no writer. past-dup-*: dup2 onto the number that an open of the calling thread
+ * holds answers without a wait.
  *
  * On two CPUs: the six ways with the receiver on each CPU; high-router (the
  * receiver on a free CPU, a higher thread on a busy one, made first);
@@ -1763,7 +1766,7 @@ static void past_ran_atexit(void) {
     if (past_armed) _exit(23);
 }
 
-static int past_ends(void (*body)(void)) {
+static int past_ends_within(void (*body)(void), long long limit) {
     pid_t child = fork();
     CHECK(child >= 0);
     if (!child) {
@@ -1773,7 +1776,7 @@ static int past_ends(void (*body)(void)) {
     }
     int status = 0;
     pid_t got;
-    long long until = now() + 2000 * MS;
+    long long until = now() + limit;
     while ((got = waitpid(child, &status, WNOHANG)) == 0 && now() < until) sleep_ms(5);
     if (got == 0) {
         CHECK(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child);
@@ -1786,6 +1789,10 @@ static int past_ends(void (*body)(void)) {
         return 1;
     }
     return 0;
+}
+
+static int past_ends(void (*body)(void)) {
+    return past_ends_within(body, 2000 * MS);
 }
 
 static void *past_after(void *arg) {
@@ -1967,6 +1974,12 @@ static void past_hook_body(void) {
 
 #define PAST_FIFO "/tmp/past-fifo"
 
+/* The rows share /tmp: the FIFO of a row before goes first. */
+static void past_make_fifo(void) {
+    unlink(PAST_FIFO);
+    CHECK(mkfifo(PAST_FIFO, 0600) == 0);
+}
+
 static void *past_opens(void *arg) {
     open(PAST_FIFO, O_RDONLY);
     _exit(24);
@@ -1978,7 +1991,7 @@ static void *past_opens(void *arg) {
 static void past_open_body(void) {
     struct sigaction on = {.sa_handler = past_end_in_handler};
     CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
-    CHECK(mkfifo(PAST_FIFO, 0600) == 0);
+    past_make_fifo();
     pthread_t opener = past_thread(past_opens, NULL, 1);
     sleep_ms(50);
     CHECK(stafeto_probe_owned_opens() == 1);
@@ -2066,6 +2079,138 @@ static void past_atexit_exit_body(void) {
     pthread_exit(NULL);
 }
 
+/* The places of jobs of the process (posix_fd::JOBS_MAX). */
+#define PAST_PLACES 16
+
+static void past_too_long(int signal) {
+    (void)signal;
+    _exit(26);
+}
+
+/* Makes a thread per place of a job, each inside an open of the FIFO, and only then ends them all
+ * by handlers: nothing after that makes, joins or forks, so nothing calls the collector. */
+static void past_fill_places(void) {
+    struct sigaction on = {.sa_handler = past_end_in_handler};
+    CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    on.sa_handler = past_too_long;
+    CHECK(sigaction(SIGALRM, &on, NULL) == 0);
+    past_make_fifo();
+    pthread_attr_t attr;
+    CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 65536) == 0);
+    CHECK(pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) == 0);
+    pthread_t openers[PAST_PLACES];
+    for (int i = 0; i < PAST_PLACES; i++)
+        CHECK(pthread_create(&openers[i], &attr, past_opens, NULL) == 0);
+    sleep_ms(200);
+    CHECK(stafeto_probe_owned_opens() == PAST_PLACES);
+    for (int i = 0; i < PAST_PLACES; i++) CHECK(pthread_kill(openers[i], SIGUSR1) == 0);
+    sleep_ms(200);
+    CHECK(stafeto_probe_owned_opens() == 0);
+}
+
+static void past_open_a_file(void) {
+    int fd = open("/tmp/past-after-places", O_CREAT | O_WRONLY, 0600);
+    CHECK(fd >= 0 && close(fd) == 0);
+}
+
+static void past_full_body(void) {
+    past_fill_places();
+    alarm(3);
+    past_open_a_file();
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static void past_open_in_handler(int signal) {
+    (void)signal;
+    past_open_a_file();
+}
+
+static void past_full_handler_body(void) {
+    past_fill_places();
+    struct sigaction on = {.sa_handler = past_open_in_handler};
+    CHECK(sigaction(SIGUSR2, &on, NULL) == 0);
+    alarm(3);
+    CHECK(raise(SIGUSR2) == 0);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+/* A writer that does not wait finds no reader once the thread that waited as one has ended. */
+static void past_dead_reader_body(void) {
+    struct sigaction on = {.sa_handler = past_end_in_handler};
+    CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    past_make_fifo();
+    pthread_t opener = past_thread(past_opens, NULL, 1);
+    sleep_ms(50);
+    CHECK(pthread_kill(opener, SIGUSR1) == 0);
+    sleep_ms(50);
+    int writer = open(PAST_FIFO, O_WRONLY | O_NONBLOCK);
+    if (writer >= 0 || errno != ENXIO) {
+        printf("signal: a writer paired with an ended reader (fd %d, errno %d)\n", writer, errno);
+        fflush(stdout);
+        _exit(27);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+/* The number the next open takes. */
+static int past_number;
+
+static void past_find_number(void) {
+    past_number = open("/tmp/past-number", O_CREAT | O_WRONLY, 0600);
+    CHECK(past_number >= 0 && close(past_number) == 0);
+}
+
+static void past_alarm_in(void (*handler)(int)) {
+    struct sigaction on = {.sa_handler = handler};
+    CHECK(sigaction(SIGALRM, &on, NULL) == 0);
+    struct itimerval once = {.it_value = {.tv_usec = 100000}};
+    CHECK(setitimer(ITIMER_REAL, &once, NULL) == 0);
+}
+
+static volatile int past_duped, past_dup_errno;
+
+static void past_dup_on_the_open(int signal) {
+    (void)signal;
+    past_duped = dup2(0, past_number);
+    past_dup_errno = errno;
+}
+
+/* A handler asks for the number that the open it interrupted holds: the wait would be for the
+ * thread itself. */
+static void past_dup_handler_body(void) {
+    past_make_fifo();
+    past_find_number();
+    past_alarm_in(past_dup_on_the_open);
+    CHECK(open(PAST_FIFO, O_RDONLY) == -1 && errno == EINTR);
+    CHECK(past_duped == -1 && past_dup_errno == EBUSY);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static void past_dup_at_exit(void) {
+    if (past_armed && dup2(0, past_number) != past_number) _exit(28);
+}
+
+static void past_exit_in_handler(int signal) {
+    (void)signal;
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+/* The last thread ends in a handler inside its own open, and a handler of exit(0) asks for the
+ * number that open held. */
+static void past_dup_exit_body(void) {
+    past_make_fifo();
+    past_find_number();
+    CHECK(atexit(past_dup_at_exit) == 0);
+    past_alarm_in(past_exit_in_handler);
+    open(PAST_FIFO, O_RDONLY);
+    _exit(24);
+}
+
 static int run(const char *row) {
     if (strcmp(row, "held-fork") == 0) return held_fork_row(row, SIGRTMIN, 0);
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
@@ -2124,6 +2269,12 @@ static int run(const char *row) {
     if (strcmp(row, "past-leaving") == 0) return past_ends(past_leaving_body);
     if (strcmp(row, "past-hook") == 0) return past_ends(past_hook_body);
     if (strcmp(row, "past-open") == 0) return past_ends(past_open_body);
+    if (strcmp(row, "past-full") == 0) return past_ends_within(past_full_body, 8000 * MS);
+    if (strcmp(row, "past-full-handler") == 0)
+        return past_ends_within(past_full_handler_body, 8000 * MS);
+    if (strcmp(row, "past-dead-reader") == 0) return past_ends(past_dead_reader_body);
+    if (strcmp(row, "past-dup-handler") == 0) return past_ends(past_dup_handler_body);
+    if (strcmp(row, "past-dup-exit") == 0) return past_ends(past_dup_exit_body);
     if (strcmp(row, "past-atexit-end") == 0) return past_ends(past_atexit_end_body);
     if (strcmp(row, "past-atexit-exit") == 0) return past_ends(past_atexit_exit_body);
     if (strcmp(row, "full") == 0) return full_row();
@@ -2149,6 +2300,11 @@ int signal_rows(int argc, char **argv) {
         "past-leaving",
         "past-hook",
         "past-open",
+        "past-full",
+        "past-full-handler",
+        "past-dead-reader",
+        "past-dup-handler",
+        "past-dup-exit",
         "past-atexit-end",
         "past-atexit-exit",
         "handler-jump",

@@ -617,6 +617,9 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "rt/break-exit-hook-swap",
     "posix-abi/break-jump-leaves-every-handler",
     "posix-abi/break-last-detaches-owner",
+    "posix-abi/break-end-leaves-opens",
+    "posix-abi/break-full-place-unpaid",
+    "posix-abi/break-own-open-waited",
 ];
 
 #[cfg(test)]

@@ -441,6 +441,11 @@ impl PosixFs {
         self.descriptors.open_tokens()
     }
 
+    /// The threads that the records of jobs name.
+    pub fn job_owners(&self) -> impl Iterator<Item = OwnerToken> + '_ {
+        self.descriptors.job_owners()
+    }
+
     /// Shared pins PosixFs before admission. The hold's wait header survives reuse.
     pub fn open_wait_address(&self, token: OpenToken) -> Result<usize, FsError> {
         self.descriptors
