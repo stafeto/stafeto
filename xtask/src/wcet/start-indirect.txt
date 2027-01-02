@@ -16,7 +16,8 @@ posix-data-probe | br | 1 | <posix_fs::PosixFs>::abandon_open_record | local dis
 posix-data-probe | blr | 1 | <posix_fs::PosixFs>::begin_fifo_io | descriptor operation callback
 posix-data-probe | br | 1 | <posix_fs::Target as core::cmp::PartialEq>::eq | local dispatch or tail transfer
 posix-data-probe | br | 1 | <posix_fs::Transport>::descriptor_information | local dispatch or tail transfer
-posix-data-probe | blr | 3 | <posix_fs::Transport>::release | descriptor operation callback
+posix-data-probe | blr | 1 | <posix_fs::Transport>::pipe_send | the signal hook of a CLOSE that a signal takes back (close_record::again)
+posix-data-probe | blr | 4 | <posix_fs::Transport>::release | descriptor operation callback; one is the signal hook of a CLOSE of the terminal (close_record::again)
 posix-data-probe | br | 1 | <posix_fs::Transport>::release | local dispatch or tail transfer
 posix-data-probe | br | 1 | <proto_loader::Descriptor>::bytes | local dispatch or tail transfer
 posix-data-probe | br | 2 | <proto_net::sockets::Request>::write | local dispatch or tail transfer
@@ -92,7 +93,8 @@ libc.so | blr | 1 | <posix_fs::PosixFs>::after_fork | registered atfork handler
 libc.so | br | 1 | <posix_fs::PosixFs>::closes_alias_with_no_record_lock | local dispatch or tail transfer
 libc.so | br | 2 | <posix_fs::Target as core::cmp::PartialEq>::eq | local dispatch or tail transfer
 libc.so | br | 1 | <posix_fs::Transport>::descriptor_information | local dispatch or tail transfer
-libc.so | blr | 5 | <posix_fs::Transport>::release | descriptor operation callback
+libc.so | blr | 1 | <posix_fs::Transport>::pipe_send | the signal hook of a CLOSE that a signal takes back (close_record::again)
+libc.so | blr | 6 | <posix_fs::Transport>::release | descriptor operation callback; one is the signal hook of a CLOSE of the terminal (close_record::again)
 libc.so | br | 1 | <posix_fs::Transport>::release | local dispatch or tail transfer
 libc.so | br | 1 | <proto_loader::Descriptor>::bytes | local dispatch or tail transfer
 libc.so | br | 2 | <proto_net::sockets::Request>::write | local dispatch or tail transfer

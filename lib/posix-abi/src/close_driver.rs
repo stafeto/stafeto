@@ -56,9 +56,12 @@ enum Admission {
         Option<Asked>,
     ),
     Pending(CloseToken),
-    Open(posix_fs::open::OpenToken),
-    Legacy(u32, Transport, Option<Target>),
+    /// The errno for the number if the open is the calling thread's own.
+    Open(posix_fs::open::OpenToken, i32),
+    Legacy(u32, Transport, Option<Target>, crate::close_record::Begun),
     Full,
+    /// Every place of the releases is taken: nothing was taken from the table.
+    NoRecord,
 }
 
 /// Admission and backend selection share one table lock.
@@ -93,14 +96,22 @@ fn operation(
         .ok()
         .and_then(|owner| OwnerToken::new(owner).ok());
     let frame = crate::change::frame();
+    // A number that an open reserved is not open yet. Where the open is the
+    // calling thread's own, `close` of it and a `dup` from it answer EBADF, and
+    // `dup2` onto it EBUSY.
+    let onto = if replacement.is_some() { EBUSY } else { EBADF };
+    crate::close_record::pay_orphans();
     loop {
         let step = crate::shared::with_files(|files| {
-            for number in [replacement.map_or(fd, |(source, _)| source), fd] {
+            for (number, own) in [
+                (replacement.map_or(fd, |(source, _)| source), EBADF),
+                (fd, onto),
+            ] {
                 if let Some(token) = files.closing(number) {
                     return Ok(Admission::Pending(token));
                 }
                 if let Some(token) = files.pending_open(number) {
-                    return Ok(Admission::Open(token));
+                    return Ok(Admission::Open(token, own));
                 }
             }
             let backend = files.target(fd);
@@ -111,6 +122,11 @@ fn operation(
             let local =
                 !remote || (replacement.is_none() && files.closes_alias_with_no_record_lock(fd));
             if local {
+                // The place of the record is found before the number goes: once it went there
+                // is no error to give for it.
+                if !files.releases().free() && crate::close_record::owner().is_some() {
+                    return Ok(Admission::NoRecord);
+                }
                 let (number, release) = match replacement {
                     Some((source, flags)) => match files
                         .try_take_dup3(source, fd, flags)
@@ -118,12 +134,13 @@ fn operation(
                     {
                         posix_fs::open::Replacement::Complete { fd, release } => (fd, release),
                         posix_fs::open::Replacement::Pending(token) => {
-                            return Ok(Admission::Open(token));
+                            return Ok(Admission::Open(token, onto));
                         }
                     },
                     None => (fd, files.take_close(fd).map_err(crate::error)?),
                 };
-                return Ok(Admission::Legacy(number, files.transport(), release));
+                let begun = crate::close_record::record(files, release);
+                return Ok(Admission::Legacy(number, files.transport(), release, begun));
             }
             let result = match replacement {
                 Some((source, flags)) => {
@@ -140,9 +157,9 @@ fn operation(
                     files.record_locks_question(),
                 )),
                 Ok(CloseAdmission::PendingClose(token)) => Ok(Admission::Pending(token)),
-                Ok(CloseAdmission::PendingOpen(token)) => Ok(Admission::Open(token)),
+                Ok(CloseAdmission::PendingOpen(token)) => Ok(Admission::Open(token, onto)),
                 Ok(CloseAdmission::Replaced(number)) => {
-                    Ok(Admission::Legacy(number, files.transport(), None))
+                    Ok(Admission::Legacy(number, files.transport(), None, None))
                 }
                 Err(FsError::TooManyOpenFiles) => Ok(Admission::Full),
                 Err(error) => Err(crate::error(error)),
@@ -159,16 +176,20 @@ fn operation(
                 return Ok((number, Ok(())));
             }
             Admission::Pending(token) => drive(token)?,
-            Admission::Open(token) => crate::open_driver::wait_pending(token)?,
-            Admission::Legacy(number, transport, release) => {
+            Admission::Open(token, own) => match crate::open_driver::wait_pending(token) {
+                Err(EBUSY) => return Err(own),
+                other => other?,
+            },
+            Admission::Legacy(number, transport, release, begun) => {
                 let data = matches!(release, Some(Target::Data(_)));
-                let released = match transport.release(release) {
+                let released = match crate::close_record::send(transport, release, begun) {
                     // `dup2` cannot fail once the number names the new descriptor.
                     Err(_) if data && replacement.is_some() => Ok(()),
                     other => other.map_err(crate::error),
                 };
                 return Ok((number, released));
             }
+            Admission::NoRecord => crate::close_record::wait_for_place(),
             Admission::Full => {
                 if !help_once() {
                     if !wait_for_admission {

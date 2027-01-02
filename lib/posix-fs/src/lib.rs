@@ -19,6 +19,7 @@ pub mod drain;
 pub mod fifo;
 pub mod layer;
 pub mod open;
+pub mod release;
 pub mod script;
 pub mod session;
 mod target;
@@ -522,6 +523,20 @@ pub fn set_data_release(release: fn(u32) -> Result<(), FsError>) {
 /// descriptor closes (0 until `set_layer_release`).
 static LAYER_RELEASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
+static SEND_AGAIN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Names the function asked when a signal takes back a request of a pipe or of a terminal: it
+/// lets the signal in where the caller sends a release, and says whether to send again.
+pub fn set_send_again(again: fn() -> bool) {
+    SEND_AGAIN.store(again as usize, core::sync::atomic::Ordering::Release);
+}
+
+fn send_again() -> bool {
+    let hook = SEND_AGAIN.load(core::sync::atomic::Ordering::Acquire);
+    // SAFETY: only `set_send_again` stores a value, a `fn() -> bool`.
+    hook == 0 || unsafe { core::mem::transmute::<usize, fn() -> bool>(hook) }()
+}
+
 /// Names the function that closes the description `handle` of a `Target::Layer`: the session with
 /// the service lives in the ABI layer (`posix_abi::layer`); the transport holds no handle of it.
 pub fn set_layer_release(release: fn(u32)) {
@@ -588,6 +603,7 @@ pub struct PosixFs {
     descriptors: Descriptors,
     /// What the process knows about its record locks (`closing`).
     record_locks: closing::RecordLocks,
+    releases: release::Releases,
 }
 
 /// The table of descriptors: `HOLDS_MAX` numbers in place, the rest in pages.
@@ -842,7 +858,8 @@ impl Transport {
         let terminal = self.terminal().ok_or(FsError::BadFileDescriptor)?;
         let reply = loop {
             match rt::sys::send(&terminal, request.as_bytes()) {
-                Err(rt::abi::Error::Interrupted) => continue,
+                Err(rt::abi::Error::Interrupted) if send_again() => continue,
+                Err(rt::abi::Error::Interrupted) => return Err(FsError::Interrupted),
                 result => break result.map_err(|_| FsError::Io)?,
             }
         };
@@ -911,7 +928,8 @@ impl Transport {
         let pipes = self.pipes()?;
         let reply = loop {
             match rt::sys::send(&pipes, request) {
-                Err(rt::abi::Error::Interrupted) => continue,
+                Err(rt::abi::Error::Interrupted) if send_again() => continue,
+                Err(rt::abi::Error::Interrupted) => return Err(FsError::Interrupted),
                 other => break other.map_err(|_| FsError::Io)?,
             }
         };
@@ -1567,13 +1585,26 @@ impl PosixFs {
             pipes,
             terminal,
         } = startup;
+        // Every field of `PosixFs` is written here by its name, but the table, which
+        // builds itself in place: the pattern names them all, so a new field without a
+        // value stops the build.
+        macro_rules! write_fields {
+            ($($field:ident: $value:expr,)+) => {{
+                $(core::ptr::addr_of_mut!((*destination).$field).write($value);)+
+                let _ = |PosixFs { descriptors: _, $($field: _),+ }: PosixFs| {};
+            }};
+        }
         // SAFETY: the caller supplies exclusive uninitialized storage; preflight
         // completed and every field receives its initial valid value here.
         unsafe {
-            core::ptr::addr_of_mut!((*destination).files).write(files);
-            core::ptr::addr_of_mut!((*destination).pipes).write(pipes);
-            core::ptr::addr_of_mut!((*destination).terminal).write(terminal);
-            core::ptr::addr_of_mut!((*destination).paths).write(paths);
+            write_fields!(
+                files: files,
+                pipes: pipes,
+                terminal: terminal,
+                paths: paths,
+                record_locks: closing::RecordLocks::new(),
+                releases: release::Releases::new(),
+            );
             Table::initialize_at(
                 core::ptr::addr_of_mut!((*destination).descriptors),
                 |target| matches!(target, Target::Tty(_)),
@@ -1693,6 +1724,7 @@ impl PosixFs {
         self.lock_commands_forgotten();
         self.descriptors.discard_open_after_fork();
         while self.descriptors.abandon_hold().is_some() {}
+        self.releases.clear();
         let mut closing = [false; OPEN_MAX];
         for (fd, _, flags) in self.descriptors.open() {
             closing[fd as usize] = flags.close_on_fork;
@@ -1921,6 +1953,7 @@ impl PosixFs {
             paths: PathState::new(),
             descriptors,
             record_locks: closing::RecordLocks::new(),
+            releases: release::Releases::new(),
         })
     }
 
@@ -1982,6 +2015,11 @@ impl PosixFs {
             .entry_token(fd)
             .map(|token| token.generation())
             .map_err(FsError::from)
+    }
+
+    /// The releases under way (`release`).
+    pub fn releases(&mut self) -> &mut release::Releases {
+        &mut self.releases
     }
 
     /// What `fd` names, held for a request outside the owner's lock.

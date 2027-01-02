@@ -251,11 +251,14 @@ fn reserve_waits(base: usize) -> Result<(), usize> {
     {
         return Err(1812);
     }
-    let mut fillers = [0; FILLERS];
+    // Main, the creator and the target take three places, and the routing thread of the library
+    // one more where it was made.
+    let mut all = [0; FILLERS];
+    let fillers = &mut all[..FILLERS - abi::relibc::routers()];
     let Some(small) = crate::small_stacks() else {
         return Err(1813);
     };
-    for filler_id in &mut fillers {
+    for filler_id in fillers.iter_mut() {
         if unsafe { ffi::pthread_create(filler_id, &small, Some(filler), ptr::null_mut()) } != 0
             || sys::receive(&ready_channel).is_err()
         {
@@ -272,7 +275,7 @@ fn reserve_waits(base: usize) -> Result<(), usize> {
         {
             return Err(1814);
         }
-        if abi::relibc::occupied() != abi::relibc::PLACES {
+        if abi::relibc::occupied() + abi::relibc::routers() != abi::relibc::PLACES {
             return Err(1815);
         }
         TARGET.store(id, Ordering::SeqCst);
@@ -311,10 +314,10 @@ fn reserve_waits(base: usize) -> Result<(), usize> {
     rt::println!(
         "kill-collect: a pthread_create on a full table waited for the pinned place and woke at its release ({ROUNDS} of {ROUNDS} rounds)"
     );
-    for _ in &fillers {
+    for _ in fillers.iter() {
         sys::notify(&fill_release, 1).expect("kill-collect release a filler");
     }
-    for filler_id in fillers {
+    for filler_id in fillers.iter().copied() {
         let mut value = ptr::null_mut();
         if unsafe { ffi::pthread_join(filler_id, &mut value) } != 0 {
             return Err(1821);

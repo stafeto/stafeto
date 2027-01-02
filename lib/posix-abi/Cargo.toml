@@ -95,7 +95,13 @@ break-posix-open-forked = ["layer"]
 break-posix-lapsed-final = ["layer"]
 # `break-posix-open-unheld`: handlers enter while the answer of an open is out.
 break-posix-open-unheld = ["layer"]
-# `probe-place-hook`: the probe's function runs once an open has recorded its empty place.
+# `break-posix-record-first`: the record of a CLOSE goes before the request, with no section
+# (`close_record`), and an exec between the two loses the description.
+break-posix-record-first = ["layer"]
+# The deliberate break of the row of a jump at the mark of a close: the mark before the section.
+break-posix-mark-first = ["layer"]
+# `probe-place-hook`: the probe's functions run once an open has recorded its empty place, and
+# once the service answered it.
 probe-place-hook = ["layer"]
 # Deliberate breakage (cargo xtask data-posix cache-breaks), each for a row of `restart`: the
 # O_SYNC that fcntl takes away stays; a truncation, or a part of a large write, of an O_SYNC file
@@ -298,8 +304,49 @@ break-route-every-delivery = []
 break-cancel-leaves-signal = []
 # The same command: a sigwait goes on with the set of a poll that a handler made inside it.
 break-sigwait-set-lost = []
+# The same command: no routing thread of the library, the main thread routes.
+break-router-main-only = []
+# The same command: of several waiters in sigwait the first of the table takes the signal.
+break-sigwait-first = []
+# The same command: the routing thread leaves a default action to a thread of the program.
+break-router-default = []
+break-router-handlers-open = ["thread-probe"]
+# The same command: the routing thread on the CPU after that of the first thread of real time.
+break-router-cpu = []
+# Deliberate break (`cargo xtask sched-recipe signal breaks`): a thread of pthread_create has no exit
+# hook, so its end by `rt::sys::thread_exit` leaves it in the table of threads.
+break-attach-no-exit-hook = []
+# Deliberate breakage (cargo xtask posix-procs levels-break): the routing thread stands at the
+# level of the ordinary programs, under a busy thread below the top of the program (the case
+# under0).
+break-router-low = []
+# A hook of the rows of `cargo xtask sched-recipe signal` in the routing thread.
+router-claim-hook = []
+# A callback of the probes in a thread that leaves, before its signals are blocked; tests/sched-recipe.
+leaving-hook = []
 # The same command: a long jump takes off the handler it stays inside.
 break-jump-leaves-every-handler = []
+# Deliberate break (`cargo xtask sched-recipe signal breaks`): the last thread of the process gives
+# up its owner of opens before the handlers of exit(0) run.
+break-last-detaches-owner = []
+# Deliberate breakage (cargo xtask sched-recipe signal breaks): every later call waits again
+# for a signal that was kept for lack of a place in the service (the row held-kept).
+break-kept-return-waits = []
+# Deliberate breakage (the same command): a new assignment keeps the mark of a kept signal (the
+# row held-kept-anew).
+break-kept-mark-stays = []
+# A thread that parks asks a return that failed once: the exec is refused (posix-jobs).
+break-park-return-once = []
+# An exec discards the signal a stopped thread still holds (posix-jobs).
+break-exec-drops-held = []
+# A thread still parked joins the next stop with what it could not return (posix-jobs).
+break-park-again-kept = []
+# Deliberate breaks (`cargo xtask sched-recipe signal breaks`): a thread that ends leaves its opens
+# to the collector; an open that finds every place of a job taken pays nothing; `dup2` waits for the
+# open of the calling thread itself.
+break-end-leaves-opens = []
+break-full-place-unpaid = []
+break-own-open-waited = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

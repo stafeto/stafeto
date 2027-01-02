@@ -621,6 +621,20 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
             core::ptr::addr_of_mut!((*destination).jobs).write(AtomicU32::new(0));
             core::ptr::addr_of_mut!((*destination).allocation_limit).write(Self::FDS as u32);
         }
+        // Every field is written above: a new one stops the build here.
+        let _ = |Self {
+                     entries: _,
+                     pages: _,
+                     occupied: _,
+                     holds: _,
+                     residents: _,
+                     closings: _,
+                     release_early: _,
+                     pins: _,
+                     pin_generations: _,
+                     jobs: _,
+                     allocation_limit: _,
+                 }: Self| {};
     }
 
     fn job_gone(&self) {
@@ -641,6 +655,20 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
                 )
             })
             .count()
+    }
+
+    /// The threads that the records of jobs name: owners, and the helpers of
+    /// opens.
+    pub fn job_owners(&self) -> impl Iterator<Item = OwnerToken> + '_ {
+        self.residents
+            .iter()
+            .flat_map(|slot| match slot.held {
+                Held::Open(record) => [record.owner, record.claimant],
+                Held::Scalar(record) => [record.owner(), None],
+                Held::Control(record) => [record.owner(), None],
+                _ => [None, None],
+            })
+            .flatten()
     }
 
     /// The places that records owned by `owner` take: the operations of one

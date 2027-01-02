@@ -26,6 +26,12 @@ pub const READS_CEILING: u32 = 256;
 /// have 8. STATFS has 8 as well: it never walks the volume (`Fs::free_blocks`), the walk that fills the
 /// window is its own step (`VOLUME_WALK_STEP_READS`, `Fs::walk_step`).
 /// No row is above `READS_CEILING`, and a row never goes up.
+///
+/// The rows are for directories of a few metadata pairs, which the probes have. A look through a
+/// directory cannot be cut, so a wide one passes them: 1,023 names of 255 bytes are about 684
+/// reads. A walk step then reads `WALK_STEP_READS` and one look at the most, and the step that
+/// carries a job out reads its looks at the parent and grandparent of each path, two or three of one
+/// directory for a call that creates or removes a name (`docs/data.md`).
 pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::Open, WALK_STEP_READS),
     (Method::Close, 8),
@@ -95,12 +101,18 @@ pub fn reads_per_step(method: Method) -> u32 {
     READS_PER_STEP[method as usize - 1].1
 }
 
-/// The components from which a path is walked in steps before its job runs (`Server::prewalk`): a
-/// cold walk reads two blocks for each, and the walks of one job (a rename makes two paths) add up.
+/// A path of more components than this has a call of `Server::prewalk` to itself: a cold walk reads
+/// two blocks for each component, and the walks of one job (a rename makes two paths) add up. Every path with
+/// a directory above its parent's entry is walked in steps, whatever its length.
 pub const DEEP_COMPS: usize = 32;
 
-/// The device reads one step of a walk in steps may make (`Fs::walk_chain`): the ceiling less the
-/// reads the step's own call may add before it checks its budget.
+/// A turn of the worker that read more blocks than this in a walk ends with the walk: the job runs
+/// at its next turn (`Server::prewalk`).
+pub const TURN_READS: u32 = 64;
+
+/// The device reads after which a step of a walk in steps begins no other directory
+/// (`Fs::walk_chain`). A step looks through one directory at the least, so a directory of more
+/// blocks than this is the whole of its step and the budget is passed by that look at the most.
 pub const WALK_STEP_READS: u32 = 192;
 
 #[cfg(test)]

@@ -41,6 +41,9 @@ probe-slow-disk = []
 probe-late-disk = []
 # The bring-up of the controller takes 16 s and fails, at every start.
 probe-slow-fail = []
+# The controller fails slowly until the machine has run 120 s, then comes up
+# (`cargo xtask layer-slow-disk limit`).
+probe-slow-then-well = []
 # On a controller with another name, while init has a further function, the service ends with
 # another exit code (`fails`) or faults before it says so (`faults`): neither moves the record.
 probe-mismatch-fails = []

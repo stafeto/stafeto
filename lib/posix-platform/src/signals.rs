@@ -326,6 +326,10 @@ pub extern "C" fn stafeto_probe_return_job_info(
 pub extern "C" fn stafeto_probe_return_failure() {
     posix_abi::signals::probe_return_failure();
 }
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_return_stuck(on: i32) {
+    posix_abi::signals::probe_return_stuck(on != 0);
+}
 
 /// Route while a pending assignment of the same number remains in the caller.
 #[unsafe(no_mangle)]

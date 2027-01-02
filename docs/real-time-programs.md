@@ -29,6 +29,19 @@ POSIX asks for at least 32 distinct priorities for SCHED_FIFO and SCHED_RR. An o
 - `mlockall(MCL_CURRENT | MCL_FUTURE)` succeeds; call it before the loop begins.
 - A program cannot put its threads under a budget: SCHED_SPORADIC gives EINVAL.
 
+## Signals
+
+A signal of the process (`kill`, `sigqueue`, a timer with SIGEV_SIGNAL, `setitimer`, SIGCHLD) goes to the waiter in `sigwait` with the highest priority, and with no waiter to the thread with the highest priority whose mask lets it through. A thread of the library does this in every process that has a SCHED_FIFO or SCHED_RR thread and at least one more thread. It runs one level above the top of the program where the process's `free` level leaves room, blocks every signal and runs no code of the program, so a busy thread below the receiver delays nothing. `pthread_kill` goes straight to its thread and does not pass through it.
+
+- A real-time thread whose mask is open gets SIGINT, SIGTERM and SIGCHLD before the main thread does. Block in the real-time threads the signals they are not to take.
+- A signal whose default action ends or stops the process (SIGTERM, SIGTSTP) is carried out by the library's thread itself, as long as one thread of the program lets it through.
+- The library's thread stays on the CPU of the first real-time thread it saw. A busy thread of another program at a level above yours on that CPU delays every signal of the program, those for threads on other CPUs too. This matters for a program started at a lowered priority, whose top level is that priority.
+- The kernel holds every thread without a budget at the `free` level of its process (32 for a program that the process service starts), the library's thread too. In a program whose top level is 32 or more, its highest threads and the library's thread all work at 32, and a SCHED_FIFO thread of that level on the library thread's CPU, of this program or of another, delays the program's signals, those for threads on other CPUs too.
+- Which priorities leave the library's thread above yours: an ordinary program (top 30, ceiling 31) has that room at every POSIX priority, 1 to 32. A program whose top is 33 has it at priorities 1 to 30 (levels up to 31); 31 and 32 work at level 32, with the library's thread.
+- It takes one of the 64 thread places of the process, so a real-time program can make 62 threads beside its main thread.
+- Each signal of the process that it routes interrupts its CPU for about 0.17 ms, signals for threads of a low priority too.
+- A core file written for a signal of the process with a default action (SIGQUIT) names the library's thread as the one that took the signal.
+
 ## What else runs at the loop's level or above it
 
 The services of the system stand at level 32 and above, so they run before the loop. Some of the system's work is done at the level of the program that asks for it, up to 30 ([levels.md](levels.md)). A loop can be late by that work: see the figures below.

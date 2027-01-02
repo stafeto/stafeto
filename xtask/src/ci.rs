@@ -41,7 +41,7 @@ pub mod shares;
 pub mod weights;
 
 /// Groups of the guest probes, balanced by expected time.
-const GUEST_GROUPS: usize = 7;
+const GUEST_GROUPS: usize = 8;
 const NET_GROUPS: usize = 2;
 /// Whether a probe is one of the long boots of a cold walk, which have the group `layer-walk`.
 fn is_walk(name: &str) -> bool {
@@ -543,8 +543,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("relibc-threads breaks", 75),
     ("sched-recipe", 40),
     ("sched-recipe break", 30),
-    ("sched-recipe signal", 40),
-    ("sched-recipe signal breaks", 60),
+    ("sched-recipe signal", 60),
+    ("sched-recipe signal breaks", 150),
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
@@ -554,6 +554,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-files", 52),
     ("posix-files steps", 62),
     ("posix-procs", 153),
+    ("posix-procs levels", 60),
+    ("posix-procs levels-break", 90),
     ("posix-procs EL2", 161),
     ("posix-map EL2", 73),
     ("posix-interrupt EL2", 10),
@@ -579,6 +581,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-lock-pages", 62),
     ("posix-lock-queue-core", 34),
     ("posix-jobs", 56),
+    ("posix-jobs breaks", 170),
     ("loader-channels", 56),
     ("image-gates", 36),
     ("ramfs-cleanup", 40),
@@ -776,6 +779,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-slow-disk late", 140),
     ("layer-slow-disk never", 130),
     ("layer-slow-disk restart", 95),
+    ("layer-slow-disk limit", 170),
+    ("layer-slow-disk limit breaks", 170),
     ("layer-slow-disk breaks", 270),
     ("layer-slow-disk breaks restart", 85),
     ("layer-steps", 217),
@@ -1142,7 +1147,12 @@ const HEAVY: [&str; 15] = [
 ///
 /// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
 /// sound one after it.
-const SOLO: [&str; 10] = [
+///
+/// `smp-speedup` compares the work of two threads with that of one, so it needs two processors of
+/// the host for its guest alone: 1.06 and 1.12 in a share beside another probe, 1.88 to 1.90 alone
+/// on the same commit. A probe that waits for the lock of cargo can start its build on every
+/// processor at the moment this guest boots.
+const SOLO: [&str; 11] = [
     // The shares of CPU 0 and the times of the guest: no guest beside them.
     "user-flood",
     "user-flood timer",
@@ -1150,6 +1160,7 @@ const SOLO: [&str; 10] = [
     "user-flood ends",
     "user-flood ends breaks",
     "nvme-persist steps",
+    "smp-speedup",
     "layer-cli",
     "layer-cli breaks",
     "script-exec breaks",
@@ -2281,6 +2292,11 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     ));
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])
+    }));
+    // Mesa's v3d driver against a stub of the graphics service, so that a patch of ports/mesa that
+    // no longer applies or builds is seen.
+    steps.push(step("host", "v3d driver", &[], || {
+        xtask_again(&["v3d-test"])
     }));
     steps.push(step(
         "host",

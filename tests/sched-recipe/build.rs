@@ -45,7 +45,11 @@ fn main() {
     // example.c is the program of docs/real-time-programs.md: compiled here
     // with the probe's flags, linked nowhere.
     for name in ["recipe", "example", "signal"] {
-        run(Command::new(tools.join("clang"))
+        let mut clang = Command::new(tools.join("clang"));
+        if env::var_os("CARGO_FEATURE_SIGNAL_ROWS").is_some() {
+            clang.arg("-DSIGNAL_ROWS");
+        }
+        run(clang
             .args([
                 // The Linux C ABI relibc's headers describe.
                 "--target=aarch64-linux-gnu",

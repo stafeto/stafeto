@@ -22,6 +22,9 @@ host-tests = []
 # leaves the page in place.
 stack-guard-off = []
 count-calls = []
+# Deliberate break (`cargo xtask sched-recipe signal breaks`): the exit hook of a thread is removed
+# before it runs.
+break-exit-hook-swap = []
 # The counts of the requests a named service takes, said once a second (service::rate_name).
 rate-stats = []
 # The probe images: a thread that is told INTERRUPTED many times under a deferral it never leaves

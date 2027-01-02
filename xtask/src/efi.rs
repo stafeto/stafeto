@@ -136,6 +136,8 @@ enum Layout {
     Plain,
     /// One byte of the file is changed after the digests were taken: the last one.
     Changed(&'static str),
+    /// No boot.img on the disk.
+    Missing,
     /// The disk of the row of a stalled read (`nbd`): boot.img is 4 MiB long and starts 2 MiB
     /// after Image.
     Stalled,
@@ -205,6 +207,9 @@ fn make_disk_with(loader: &Path, a: &Artifacts, out: &Path, layout: Layout) -> R
             bytes: &list,
         },
     ];
+    if layout == Layout::Missing {
+        files.retain(|f| f.path != "stafeto/boot.img");
+    }
     if let Some(gap) = &gap {
         // Before boot.img on the disk.
         files.insert(
@@ -774,6 +779,7 @@ fn loader_run_on(
 
 /// What the loader says before it reads the three files again.
 const AGAIN: &str = "reading the files again";
+const RIGHT: &str = "efi-loader: the files are right at the second look";
 
 /// A changed byte in either file refuses the start with a line that names the file, after a second
 /// read of the files, and the loader that ignores the digests starts with the changed byte of
@@ -829,10 +835,11 @@ fn stale_page(a: &Artifacts) -> Result<(), String> {
             .iter()
             .any(|l| l.contains(r"efi-loader: refused: stafeto\boot.img: its SHA-256 differs"));
         let again = o.lines.iter().any(|l| l.contains(AGAIN));
+        let right = o.lines.iter().any(|l| l.contains(RIGHT));
         let looked = !features.contains(&"break-no-second-look");
-        if shell != starts || refused == starts || again != looked {
+        if shell != starts || refused == starts || again != looked || right != starts {
             return Err(format!(
-                "{}: shell {shell}, refused {refused}, read again {again}",
+                "{}: shell {shell}, refused {refused}, read again {again}, right {right}",
                 features.join("+")
             ));
         }
@@ -843,6 +850,86 @@ fn stale_page(a: &Artifacts) -> Result<(), String> {
                 "the second read is right and the system comes up"
             } else {
                 "the loader refused, as it must"
+            }
+        );
+    }
+    Ok(())
+}
+
+/// The second look at the files begins from the sizes (stafeto#1886): a size that reads short or
+/// long and a file that reads as not found are right after the drivers are connected again, and a file
+/// that the disk does not have refuses after two looks.
+fn second_look(a: &Artifacts) -> Result<(), String> {
+    const SHORT: &str = r"stafeto\boot.img: its SHA-256 differs";
+    const NOT_FOUND: &str = r"cannot open stafeto\boot.img: UEFI Error NOT_FOUND";
+    const LONG: &str = r"stafeto\boot.img is shorter than its size";
+    let rows: [(&[&str], &str, Layout, bool, usize); 8] = [
+        (&["probe-stale-size"], SHORT, Layout::Plain, true, 1),
+        (
+            &["probe-stale-size", "break-size-kept"],
+            SHORT,
+            Layout::Plain,
+            false,
+            1,
+        ),
+        (&["probe-large-size"], LONG, Layout::Plain, true, 1),
+        (
+            &["probe-large-size", "break-size-kept"],
+            LONG,
+            Layout::Plain,
+            false,
+            1,
+        ),
+        (&["probe-missing-once"], NOT_FOUND, Layout::Plain, true, 1),
+        (
+            &["probe-missing-once", "break-no-second-look"],
+            NOT_FOUND,
+            Layout::Plain,
+            false,
+            0,
+        ),
+        (&[], NOT_FOUND, Layout::Missing, false, 1),
+        (&["break-third-look"], NOT_FOUND, Layout::Missing, false, 2),
+    ];
+    for (features, words, layout, starts, again) in rows {
+        let o = loader_run_on(&EFI, a, features, Duration::from_secs(120), layout)?;
+        let shell = o.lines.iter().any(|l| l == crate::SHELL_CONNECTED);
+        let booted = o.lines.iter().any(|l| crate::is_booting(l));
+        let refused = o
+            .lines
+            .iter()
+            .any(|l| l.contains("efi-loader: refused:") && l.contains(words));
+        let looked = o
+            .lines
+            .iter()
+            .filter(|l| l.contains(AGAIN) && l.contains(words))
+            .count();
+        let right = o.lines.iter().any(|l| l.contains(RIGHT));
+        let name = match (features.join("+"), layout == Layout::Missing) {
+            (n, false) => n,
+            (n, true) if n.is_empty() => "a disk with no boot.img".to_string(),
+            (n, true) => format!("a disk with no boot.img, {n}"),
+        };
+        if shell != starts
+            || booted != starts
+            || refused == starts
+            || looked != again
+            || right != starts
+        {
+            return Err(format!(
+                "{name}: shell {shell}, refused {refused}, read again {looked} times, right {right}: {:?}",
+                o.lines
+                    .iter()
+                    .filter(|l| l.contains("efi-loader:"))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        println!(
+            "{name}: {}",
+            if starts {
+                "the second look is right and the system comes up".to_string()
+            } else {
+                format!("the loader refused, read {} times", again + 1)
             }
         );
     }
@@ -1038,6 +1125,7 @@ pub fn breaks() -> Result<(), String> {
     println!("break-ebs-retry: the loader stops on the stale key");
     time_outs(&a)?;
     stale_page(&a)?;
+    second_look(&a)?;
     changed_bytes(&a)?;
     nbd::rows(&a)?;
     println!(

@@ -227,9 +227,13 @@ pub(crate) fn stop_self(signal: i32, ticket: u64) -> Result<(), i32> {
     ask(&w).map(|_| ())
 }
 
+/// 1 fails the next return, `u32::MAX` every return.
 static PROBE_RETURN_FAILURE: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn probe_return_failure() {
     PROBE_RETURN_FAILURE.store(1, Ordering::Release);
+}
+pub(crate) fn probe_return_stuck(on: bool) {
+    PROBE_RETURN_FAILURE.store(if on { u32::MAX } else { 0 }, Ordering::Release);
 }
 
 /// Return process information through its single publisher. Interrupted sends
@@ -239,7 +243,8 @@ pub(crate) fn return_signal(
     ticket: u64,
     info: &posix_types::SigInfo,
 ) -> Result<(), i32> {
-    if PROBE_RETURN_FAILURE.swap(0, Ordering::AcqRel) != 0 {
+    let failing = PROBE_RETURN_FAILURE.load(Ordering::Acquire);
+    if failing == u32::MAX || PROBE_RETURN_FAILURE.swap(0, Ordering::AcqRel) != 0 {
         return Err(crate::constants::EIO);
     }
     let mut w = request(proto_process::Method::ReturnSignal, &[signal as u32])?;
@@ -251,6 +256,48 @@ pub(crate) fn return_signal(
         .and_then(|()| w.u64(info.si_value))
         .map_err(|_| crate::constants::EIO)?;
     ask(&w).map(|_| ())
+}
+
+/// A copy of the session of the child `pid`, as its raw handle (the row held-zombie of
+/// sched-recipe signal).
+#[cfg(feature = "router-claim-hook")]
+pub(crate) fn child_session(pid: u32) -> Result<u64, i32> {
+    let mut w = Writer::new();
+    proto_wire::Header::new(proto_process::PROBE_CHILD_SESSION, proto_process::VERSION)
+        .write(&mut w)
+        .and_then(|()| w.u32(pid))
+        .map_err(|_| crate::constants::EIO)?;
+    let mut reply =
+        rt::sys::send(client().session(), w.as_bytes()).map_err(|_| crate::constants::EIO)?;
+    let session = reply
+        .handles
+        .take::<Channel>(0)
+        .map_err(|_| crate::constants::EIO)?;
+    let raw = session.raw().0;
+    // Kept open for the row, which has no later use for the number of the handle.
+    core::mem::forget(session);
+    Ok(raw)
+}
+
+/// A ReturnSignal of `signal` sent through `session`; whether the service took it.
+#[cfg(feature = "router-claim-hook")]
+pub(crate) fn return_through(session: u64, signal: u32) -> bool {
+    let Ok(mut w) = request(proto_process::Method::ReturnSignal, &[signal]) else {
+        return false;
+    };
+    // SI_QUEUE with no sender, status or value.
+    let sent = w
+        .u64(0)
+        .and_then(|()| w.u32(proto_process::SI_QUEUE as u32))
+        .and_then(|()| w.u32(0))
+        .and_then(|()| w.u32(0))
+        .and_then(|()| w.u32(0))
+        .and_then(|()| w.u64(0));
+    let session = rt::handle::Handle::<Channel>::borrowed(rt::abi::Handle(session));
+    let mut buffer = [0; rt::abi::MESSAGE_MAX];
+    sent.is_ok()
+        && rt::sys::send(&session, w.as_bytes())
+            .is_ok_and(|reply| proto_wire::Reader::new(reply.bytes(&mut buffer)).u32() == Ok(0))
 }
 
 /// Takes `session`, the process's identity session.
@@ -1009,10 +1056,7 @@ impl Shadow {
         match held {
             ShadowHold::Fifo(token, owner) => crate::fifo_io::finish(token, owner),
             ShadowHold::Ordinary(target) => {
-                let release = crate::shared::with_files(|files| Ok(files.unhold(target)));
-                if let Ok(Some(target)) = release {
-                    let _ = crate::shared::release_target(target);
-                }
+                let _ = crate::close_record::released(|files| files.unhold(target));
             }
         }
     }
@@ -2272,18 +2316,26 @@ fn exec_selected<'s>(
     let block = crate::threads::own_block();
     // Step 1: every signal of the caller held, the others stopped.
     let mask = block.mask.swap(!0, Ordering::SeqCst);
-    if let Err(error) = crate::signals::prepare_exec_jobs() {
+    if let Err(error) = crate::signals::prepare_exec_signals() {
         block.mask.store(mask, Ordering::SeqCst);
+        crate::signals::route();
         crate::signals::deliver_now();
         return Err(error);
     }
-    let pending = block.pending.load(Ordering::SeqCst) & !proto_process::job::MASK;
-    let stopped = crate::signals::stop_others();
-    let result =
-        stopped.and_then(|()| exec_stopped(source, argv, envp, umask, mask, pending, Probe::None));
+    // A router on another CPU may have read the mask as it was and assigned a signal after
+    // that return: with the others stopped, it comes back for good.
+    let stopped = crate::signals::stop_others()
+        .and_then(|()| crate::signals::prepare_exec_signals())
+        .and_then(|()| crate::signals::stopped_threads_returned());
+    let result = stopped.and_then(|()| {
+        let pending = block.pending.load(Ordering::SeqCst) & !proto_process::job::MASK;
+        exec_stopped(source, argv, envp, umask, mask, pending, Probe::None)
+    });
     // Back from an exec that failed before step 4: all as it was.
     crate::signals::resume_others();
     block.mask.store(mask, Ordering::SeqCst);
+    // The signals returned for the exec leave the page again.
+    crate::signals::route();
     #[cfg(feature = "change-probe")]
     crate::signals::probe_exec_signal(1);
     crate::signals::deliver_now();
@@ -2566,6 +2618,11 @@ fn image_ready(
 /// Whether the Loader took them.
 fn move_files(c: &Handle<Channel>) -> bool {
     use proto_loader::Slot;
+    // The CLOSE requests that the stopped threads have not sent go now, and free their places
+    // for the closes below.
+    if !crate::close_record::send_all() {
+        return false;
+    }
     // One pass over the numbers in use (not the 1 024 a table may have).
     let mut from = 0;
     loop {

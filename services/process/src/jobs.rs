@@ -42,7 +42,7 @@ impl Processes {
         // is a thread of the process, and a stopped one would hold its
         // place for as long as the stop lasts.
         let deferred = r.state == State::Loading || self.waits_for_take(target);
-        if !deferred && sys::process_control(&r.process, true, r.ceiling).is_err() {
+        if !deferred && control_process(&r.process, true, r.ceiling).is_err() {
             return;
         }
         self.records.set_stopped(target, Some(signal));
@@ -71,7 +71,11 @@ impl Processes {
             return;
         };
         let report = core::mem::take(&mut r.deferred_stop);
-        let _ = sys::process_control(&r.process, true, r.ceiling);
+        // A stop that did not happen is not reported, and the record runs.
+        if control_process(&r.process, true, r.ceiling).is_err() {
+            self.records.set_stopped(child, None);
+            return;
+        }
         if report {
             self.child_report(child, Some(signal));
         }
@@ -83,7 +87,7 @@ impl Processes {
             return;
         }
         let deferred = r.deferred_stop;
-        if !deferred && sys::process_control(&r.process, false, r.ceiling).is_err() {
+        if !deferred && control_process(&r.process, false, r.ceiling).is_err() {
             return;
         }
         self.records.set_stopped(target, None);
@@ -171,7 +175,12 @@ impl Processes {
         let Ok(signal) = u8::try_from(signal) else {
             return refuse(proto_process::INVALID);
         };
-        if !(1..=31).contains(&signal)
+        let highest = if cfg!(feature = "break-return-standard-only") {
+            31
+        } else {
+            SIGNAL_MAX
+        };
+        if !(1..=highest).contains(&signal)
             || matches!(signal, proto_process::SIGKILL | proto_process::SIGSTOP)
             || (proto_process::job::class(signal).is_none() && ticket != 0)
         {
@@ -180,19 +189,21 @@ impl Processes {
         let Some(page) = self.pages.page(index) else {
             return refuse(proto_process::NO_PROCESS);
         };
-        if signals::return_signal(
-            page,
-            signal,
-            ticket,
-            Info {
-                code: code as i32,
-                pid,
-                uid,
-                status: status as i32,
-                value,
-            },
-        ) == Some(Posted::Pending)
-        {
+        let info = Info {
+            code: code as i32,
+            pid,
+            uid,
+            status: status as i32,
+            value,
+        };
+        if proto_process::job::class(signal).is_none() {
+            return if self.take_back(index, signal, info) {
+                Answer::Status(Status::Ok)
+            } else {
+                refuse(proto_process::AGAIN)
+            };
+        }
+        if signals::return_signal(page, signal, ticket, info) == Some(Posted::Pending) {
             self.request_router(index);
         }
         Answer::Status(Status::Ok)
@@ -237,5 +248,44 @@ impl Processes {
             }
         }
         self.orphan_walk = Some((group, walk, continuing));
+    }
+}
+
+/// Ends the process of a record with the level `target` (0: a process whose
+/// image never ran, at the level of the caller's cleanup). The kernel refuses
+/// neither (`orders::level`); a process that has ended already is no error.
+pub(super) fn end_process(process: &Handle<Process>, target: u8) {
+    let level = if target == 0 {
+        0
+    } else {
+        orders::level(target)
+    };
+    if let Err(e) = sys::process_kill_at(process, level) {
+        rt::println!("posix-process: a process was not ended ({e:?})");
+    }
+}
+
+/// Stops or continues the process of a record with the level `target`. A
+/// process that has ended answers BAD_STATE; the kernel has no other refusal
+/// for this call (`orders::level`), and one would be said here.
+pub(super) fn control_process(
+    process: &Handle<Process>,
+    suspend: bool,
+    target: u8,
+) -> Result<(), rt::abi::Error> {
+    let done = sys::process_control(process, suspend, orders::level(target));
+    if let Err(e) = done
+        && e != rt::abi::Error::BadState
+    {
+        rt::println!("posix-process: a stop or continue was refused ({e:?})");
+    }
+    done
+}
+
+/// Sets the level of a thread of the service. Every level it sets is under
+/// the ceiling of its process, which the kernel checks; a refusal is said.
+pub(super) fn set_level(thread: &Handle<Thread>, level: u8) {
+    if let Err(e) = sys::thread_set_priority(thread, level, abi::Policy::Fifo) {
+        rt::println!("posix-process: the level {level} of a thread was refused ({e:?})");
     }
 }
