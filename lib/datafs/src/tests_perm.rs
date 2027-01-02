@@ -3811,3 +3811,55 @@ fn a_change_of_a_file_named_with_a_slash_is_refused() {
     assert_eq!(rig.stat(ROOT, b"/d").unwrap().mode & 0o7777, 0o700);
     assert_eq!(rig.chmod(ROOT, b"/none/", 0o600), Err(p::code(p::NO_ENTRY)));
 }
+
+/// The longest path of the volume named with its slash, one byte more than a path holds: CHMOD,
+/// CHOWN, UTIMENS, ACCESS and RMDIR take it (stafeto#1964).
+#[test]
+fn the_longest_path_takes_its_slash() {
+    let mut rig = Rig::new();
+    let above = format!("/{}", "a".repeat(255));
+    let path = format!("{above}/{}", "b".repeat(p::MAX_PATH - above.len() - 1));
+    assert_eq!(path.len(), p::MAX_PATH);
+    rig.mkdir(ROOT, above.as_bytes(), 0o755).unwrap();
+    rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
+    let slashed = format!("{path}/");
+    let at = slashed.as_bytes();
+    rig.chmod(ROOT, at, 0o700).unwrap();
+    rig.call(ROOT, |w| p::chown(at, 1000, 1000, w)).unwrap();
+    rig.call(ROOT, |w| {
+        p::utimens(at, p::TimeSpec::At(1), p::TimeSpec::At(1), w)
+    })
+    .unwrap();
+    rig.call(ROOT, |w| p::access(at, 0, 0, w)).unwrap();
+    let longer = format!("{path}b");
+    assert_eq!(
+        rig.chmod(ROOT, longer.as_bytes(), 0o700),
+        Err(p::code(p::NAME_TOO_LONG))
+    );
+    rig.call(ROOT, |w| p::path_call(p::Method::Rmdir, at, w))
+        .unwrap();
+}
+
+/// RENAME of the longest names as the client sends them: 507 and 505 bytes with both slashes, and
+/// 507 and 505 where the second slash was left out to fit (stafeto#1964).
+#[test]
+fn the_longest_names_are_renamed() {
+    let mut rig = Rig::new();
+    let above = format!("/{}", "a".repeat(255));
+    let long = format!("{above}/{}", "b".repeat(p::MAX_PATH - above.len() - 1));
+    let shorter = [
+        long[..p::MAX_PATH - 2].to_string(),
+        long[..p::MAX_PATH - 1].to_string(),
+    ];
+    rig.mkdir(ROOT, above.as_bytes(), 0o755).unwrap();
+    rig.mkdir(ROOT, long.as_bytes(), 0o755).unwrap();
+    let from = format!("{long}/");
+    for (to, slash) in [(&shorter[0], "/"), (&shorter[1], "")] {
+        let to = format!("{to}{slash}");
+        assert_eq!(from.len() + to.len(), 2 * p::MAX_PATH);
+        rig.call(ROOT, |w| p::rename(from.as_bytes(), to.as_bytes(), w))
+            .unwrap();
+        rig.call(ROOT, |w| p::rename(to.as_bytes(), from.as_bytes(), w))
+            .unwrap();
+    }
+}

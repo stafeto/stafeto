@@ -955,6 +955,26 @@ pub fn time_spec(seconds: u64, nanos: u64) -> p::TimeSpec {
     p::TimeSpec::At(clamped as i64)
 }
 
+/// Which slashes the message of a RENAME has room for: `first` and `second` are the lengths of the
+/// two names as the caller wrote them, slashes included, and `room` what the message holds of them.
+/// The service asks for a directory when either name ends in a slash, so the second slash goes
+/// when both are there and one is enough to fit. Some(true) sends both names as they are,
+/// Some(false) the second without its slash, None: the names do not fit.
+pub fn rename_slashes(
+    first: usize,
+    second: usize,
+    slashes: (bool, bool),
+    room: usize,
+) -> Option<bool> {
+    if first + second <= room {
+        Some(true)
+    } else if slashes == (true, true) && first + second - 1 <= room {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The errno of a `link` whose two paths are both on the volume: the volume has one name for a
 /// file (EMLINK), a directory has no second name (EPERM).
 pub fn link_errno(old_is_directory: bool) -> i32 {
@@ -1389,6 +1409,16 @@ mod tests {
             panic!()
         };
         assert!(top > i64::MAX - 10, "clamped to the end of the range");
+    }
+
+    #[test]
+    fn a_rename_of_the_longest_names_keeps_one_slash() {
+        let both = (true, true);
+        assert_eq!(rename_slashes(507, 505, both, 1012), Some(true));
+        assert_eq!(rename_slashes(507, 506, both, 1012), Some(false));
+        assert_eq!(rename_slashes(507, 507, both, 1012), None);
+        assert_eq!(rename_slashes(507, 506, (true, false), 1012), None);
+        assert_eq!(rename_slashes(506, 506, (false, false), 1012), Some(true));
     }
 
     #[test]
