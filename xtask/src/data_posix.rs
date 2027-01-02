@@ -884,6 +884,10 @@ fn programs_of(mode: Mode, breaks: &[&'static str]) -> Vec<ImageProgram> {
                 "posix-data" => b.starts_with("break-posix-"),
                 _ => b.starts_with("break-datafs-"),
             })
+            .chain(
+                // The role forks inside reads by the probe's hook and fails a copy in fork.
+                (mode == Mode::CacheFork && program == "posix-data").then_some("read-probe"),
+            )
             .collect();
         if mine.is_empty() {
             continue;

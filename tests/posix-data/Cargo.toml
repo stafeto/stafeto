@@ -16,6 +16,7 @@ bench = false
 [features]
 break-posix-cache-skip-live = ["posix-crt/break-posix-cache-skip-live"]
 break-posix-cache-fork = ["posix-crt/break-posix-cache-fork"]
+read-probe = ["posix-crt/read-probe"]
 break-posix-fork-pieces = ["posix-crt/break-posix-fork-pieces"]
 break-posix-fork-cache-reset = ["posix-crt/break-posix-fork-cache-reset"]
 break-posix-fork-record-kept = ["posix-crt/break-posix-fork-record-kept"]

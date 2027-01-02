@@ -351,6 +351,8 @@ break-jump-keeps-opens = []
 break-end-skips-jumped = []
 # fork by a handler inside a read (inflight): the child gets no copy of the memory the read uses,
 # the child resets the cache under it, a jump out leaves the record.
+# The probe's hook in the reads and its failing copy in fork (data-posix cache-fork).
+read-probe = []
 break-posix-fork-pieces = []
 break-posix-fork-cache-reset = []
 break-posix-fork-record-kept = []
