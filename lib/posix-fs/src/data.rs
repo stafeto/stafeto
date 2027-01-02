@@ -1568,13 +1568,6 @@ mod tests {
             Err(errno::EIO),
             "a count without the bytes that are there"
         );
-        // An error the service answered: no FSYNC of the layer makes a sum of it.
-        assert_eq!(
-            one_unsynced_part().failed(errno::ENOSPC, ErrorFrom::Service, || panic!(
-                "an FSYNC after the service's error"
-            )),
-            Err(errno::EIO)
-        );
         // EINTR after the first part: the sum once the sync succeeds, EIO when it does not.
         const EINTR: i32 = 4;
         assert_eq!(
@@ -1584,6 +1577,13 @@ mod tests {
         );
         assert_eq!(
             one_unsynced_part().failed(EINTR, ErrorFrom::Layer, || false),
+            Err(errno::EIO)
+        );
+        // An error the service answered: no FSYNC of the layer makes a sum of it.
+        assert_eq!(
+            one_unsynced_part().failed(errno::ENOSPC, ErrorFrom::Service, || panic!(
+                "an FSYNC after the service's error"
+            )),
             Err(errno::EIO)
         );
         // No sync where none is owed: nothing written, or nothing awaiting one.
