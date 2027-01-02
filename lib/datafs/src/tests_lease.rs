@@ -1494,3 +1494,14 @@ fn reads_at_a_position_another_reader_moves_keep_their_lease() {
     let r = fx.part(A, Method::ReadInto, h, 4000, lease, true).unwrap();
     assert_eq!((r.lease, r.flags, r.count), (lease, 0, 4000));
 }
+
+/// A job that a lease holds back does not hold the end of its session: the session's files are
+/// given back at once.
+#[test]
+fn the_end_of_a_session_does_not_wait_for_a_job_a_lease_holds() {
+    let mut fx = fixture();
+    fx.write_lease(A, fx.ha);
+    let gone = crate::server::GONE_REQUEST.to_vec();
+    assert_eq!(pick(&fx.rig, &[(B, stat_job())]), None);
+    assert_eq!(pick(&fx.rig, &[(B, stat_job()), (B, gone)]), Some(1));
+}
