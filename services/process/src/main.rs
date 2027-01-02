@@ -2788,7 +2788,12 @@ impl Processes {
 
     /// The nearest instant of the kernel's scale at which a timer of the table is due.
     fn timer_next(&self) -> Option<u64> {
-        let (mono, calendar) = self.timers.earliest(self.timer_times());
+        self.timer_instant_of(self.timers.earliest(self.timer_times()))
+    }
+
+    /// The nearer of two looks, on the kernel's scale and on the calendar, on
+    /// the kernel's scale.
+    fn timer_instant_of(&self, (mono, calendar): (Option<u64>, Option<u64>)) -> Option<u64> {
         let calendar = calendar.and_then(|calendar| self.timer_instant(calendar));
         match (mono, calendar) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -2877,8 +2882,8 @@ impl Processes {
         self.stop_step();
         let now = self.timer_times();
         let mut budget = timers::EXPIRY_BUDGET;
-        let (list, listed) = self.timers.due(now);
-        for &slot in &list[..listed] {
+        let pass = self.timers.pass(now);
+        for &slot in &pass.list[..pass.count] {
             let signal = self.timers.signal_of(slot);
             let cost = if signal == SIGKILL
                 || signal == SIGSTOP
@@ -2895,7 +2900,7 @@ impl Processes {
             let due = self.timers.expire(slot, now);
             self.timer_post(due);
         }
-        let nearest = self.timer_next();
+        let nearest = self.timer_instant_of(self.timers.nearest_after(&pass, self.timer_times()));
         self.timer_arm(nearest);
     }
 
@@ -2973,6 +2978,11 @@ impl Processes {
                 if real && self.calendar.read().is_none() {
                     return refuse(proto_process::UNREGISTERED);
                 }
+                let root = self
+                    .records
+                    .get(index)
+                    .is_some_and(|r| r.credentials.uid == 0);
+                self.timers.classify(owner, root);
                 let before = if operation == op::SET {
                     self.timers.set(owner, id, deadline, interval, now, real)
                 } else {
@@ -4732,6 +4742,7 @@ impl Processes {
             credentials = loaders::set_ids(credentials, ids);
         }
         record.credentials = credentials;
+        self.timers.classify(index as u8, credentials.uid == 0);
         self.generations.raise(index);
         // The timers of timer_create go with the old image; the alarm goes on.
         // So do its mappings: it uses no shared memory any more.
@@ -5247,6 +5258,8 @@ impl Processes {
         record.execed = !fork;
         if let Some(ids) = set_id {
             record.credentials = loaders::set_ids(record.credentials, ids);
+            self.timers
+                .classify(index as u8, record.credentials.uid == 0);
         }
         // The services that remember credentials see the new ones before
         // the child runs a request.
@@ -5717,6 +5730,11 @@ impl Service<0> for Processes {
                 // the new ones.
                 if result.is_ok() {
                     self.generations.raise(index);
+                    let root = self
+                        .records
+                        .get(index)
+                        .is_some_and(|r| r.credentials.uid == 0);
+                    self.timers.classify(index as u8, root);
                 }
                 Answer::Status(Status::from_code(result.err().unwrap_or(0)))
             }
