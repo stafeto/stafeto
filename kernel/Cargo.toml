@@ -21,6 +21,10 @@ kboot = { path = "../kboot", features = ["identity"] }
 kcore = { path = "../kcore" }
 
 [features]
+# A planted hang (stafeto#1905, `cargo xtask cpu-held`): a `yield` with the word of the probe in
+# x0 holds its CPU with interrupts masked for ever, as a read of a device that never completes
+# would.
+hold-cpu-probe = []
 # Diagnosis only: a line when the last reference or the last shell reference of a
 # process with a quota of 64 MiB or more goes (xtask, STAFETO_TEARDOWN_TRACE).
 teardown-trace = []
@@ -467,6 +471,12 @@ break-watchdog-no-suspect = ["kcore/break-watchdog-no-suspect"]
 break-watchdog-no-last = ["kcore/break-watchdog-no-last"]
 break-watchdog-feed-revives = ["kcore/break-watchdog-feed-revives"]
 break-watchdog-no-decide = []
+# A feed is taken with no look at the signs of life of the CPUs (stafeto#1905).
+break-watchdog-no-progress = []
+# No CPU is asked for a sign of life: one with nothing to do never gives it.
+break-watchdog-no-ask = []
+# The PSCI call of a reset never returns: the board resets by its own watchdog.
+break-psci-reset-hangs = []
 break-watchdog-second-resets = []
 wdog-second-panic = []
 # With wdog-second-panic: the first report starts with an exception of the

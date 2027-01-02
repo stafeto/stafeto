@@ -418,7 +418,7 @@ pub enum GemVariant {
     CycleBoth,
 }
 
-fn rp1_service_programs(
+pub(crate) fn rp1_service_programs(
     init: &'static [&'static str],
     features: &'static [&'static str],
 ) -> Vec<ImageProgram> {

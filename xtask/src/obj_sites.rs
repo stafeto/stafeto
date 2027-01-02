@@ -56,7 +56,8 @@ pub const OBJ_LOCK_SITES: &[(&str, usize)] = &[
     // (`commit_portions`), one take a stretch (kernel decision lazy,
     // 2026-12-21).
     ("kernel/src/syscall/mem.rs", 3),
-    ("kernel/src/syscall/mod.rs", 5),
+    // The sixth is the planted hang with the lock held (feature hold-cpu-probe).
+    ("kernel/src/syscall/mod.rs", 6),
     ("kernel/src/syscall/proc.rs", 1),
     ("kernel/src/timer.rs", 1),
     // The probes of the windows (feature window-probe): the stages of a

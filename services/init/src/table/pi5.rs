@@ -736,6 +736,16 @@ const RP1_PROBE_END: u64 = 6;
 #[cfg(feature = "pi5-gem-net")]
 const NETD_CYCLED: u64 = 11;
 
+/// The budget of the `rp1` service; `probe-rp1-cpu1` moves it with the service to CPU 1.
+#[cfg(feature = "pi5-rp1-phy")]
+const RP1_BUDGET: crate::table::Budget = {
+    let mut budget = crate::table::Budget::of("serve", levels::DATAKEY.budget());
+    if cfg!(feature = "probe-rp1-cpu1") {
+        budget.cpu = 1;
+    }
+    budget
+};
+
 /// The RP1 service (services/rp1, `cargo xtask pi5 --rp1-phy`, stafeto#1230 step 2): a client of
 /// init with the console and four windows (the bridge's from 0x4000 to 0xa000 of its block). It ends by itself. On QEMU the windows lie over the
 /// second flash bank, backed by zeros: the link reads down and the service stops at once.
@@ -847,12 +857,17 @@ pub const RP1_SERVICE: Record = Record {
     budgets: if cfg!(feature = "break-rp1-plain") {
         &[]
     } else {
-        &[crate::table::Budget::of("serve", levels::DATAKEY.budget())]
+        &[RP1_BUDGET]
     },
     free: if cfg!(feature = "break-rp1-plain") {
         0
     } else {
         levels::ORDINARY
+    },
+    cpus: if cfg!(feature = "probe-rp1-cpu1") {
+        0b0010
+    } else {
+        super::aws::CONSOLE.cpus
     },
     ..super::aws::CONSOLE
 };

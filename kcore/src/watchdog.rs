@@ -13,7 +13,7 @@
 //! (a paused machine). The second tells its winner to report and reset.
 //! The third resets with no report, in case the report itself stuck.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// The stage that waits for the feed.
 const FED: u64 = 0;
@@ -180,6 +180,18 @@ impl Watchdog {
         }
     }
 
+    /// A report that ends in a reset begins with no expiry: what follows resets with no
+    /// report a quarter of the period later.
+    pub fn reporting(&self, now: u64) {
+        let quarter = self.period.load(Ordering::Relaxed) / 4;
+        let next = word(now.saturating_add(quarter), LAST);
+        let _ = self
+            .state
+            .try_update(Ordering::Release, Ordering::Relaxed, |w| {
+                (w != 0).then_some(next)
+            });
+    }
+
     /// A panic of an armed kernel: its report gets a whole period, and a
     /// report that sticks ends in a reset by another CPU. A report that has
     /// begun keeps its deadline, so that a fault inside it, which comes here
@@ -204,11 +216,319 @@ impl Default for Watchdog {
     }
 }
 
+/// The sign of life of each CPU (stafeto#1905). A CPU stamps its word in its timer interrupt
+/// and in the turn of an SGI, both of which it takes only with interrupts unmasked. At a feed
+/// the CPUs with no stamp since the last one are asked, each with one SGI, and the next feed
+/// judges those asked: a first miss keeps the deadline where it stands, a CPU still silent at
+/// the feed after that is held for good. The feeds are kept apart by the caller (`OBJ`); the
+/// stamps come from any CPU.
+pub struct Alive<const N: usize> {
+    /// The number of the last ask, from 1; 0 before the first. Every stamp reads it.
+    epoch: Line,
+    /// The number of the ask a CPU last saw when it stamped: a line for each CPU, since a
+    /// stamp writes it at every timer interrupt.
+    seen: [Line; N],
+    /// The CPUs of the ask, which alone are judged.
+    asked: AtomicU32,
+    /// The CPUs that had no stamp at the last judgement.
+    missed: AtomicU32,
+    /// The counter at the last ask.
+    at: AtomicU64,
+}
+
+/// A word alone in a cache line of 64 bytes.
+#[repr(align(64))]
+struct Line(AtomicU64);
+
+/// What a feed does, from [`Alive::plan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feed {
+    /// The last ask is too young to be judged: nothing is asked; the deadline moves unless a
+    /// CPU was missing at the last judgement (`hold`).
+    Young { hold: bool },
+    /// Everyone asked has answered: move the deadline and ask these CPUs.
+    Take { ask: u32 },
+    /// The CPUs `missing` did not answer: the deadline stays, and every other CPU is asked
+    /// anew, so that the next judgement names all that are silent by then.
+    Refuse { ask: u32, missing: u32 },
+    /// A CPU was silent twice: report it, with every other that is silent, and reset.
+    Silent(u32),
+}
+
+impl<const N: usize> Alive<N> {
+    pub const fn new() -> Alive<N> {
+        Alive {
+            epoch: Line(AtomicU64::new(0)),
+            seen: [const { Line(AtomicU64::new(0)) }; N],
+            asked: AtomicU32::new(0),
+            missed: AtomicU32::new(0),
+            at: AtomicU64::new(0),
+        }
+    }
+
+    /// CPU `cpu` takes an interrupt: it is alive.
+    #[inline]
+    pub fn stamp(&self, cpu: usize) {
+        self.seen[cpu]
+            .0
+            .store(self.epoch.0.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    /// The CPUs of `cpus` with no stamp since the last ask; all of them before the first.
+    fn unstamped(&self, cpus: u32) -> u32 {
+        let epoch = self.epoch.0.load(Ordering::Relaxed);
+        (0..N.min(32))
+            .filter(|&c| cpus & 1 << c != 0)
+            .filter(|&c| epoch == 0 || self.seen[c].0.load(Ordering::Acquire) < epoch)
+            .fold(0, |mask, c| mask | 1 << c)
+    }
+
+    /// What the feed at `now` does. `others` are the CPUs that are up besides the feeder, and
+    /// an ask younger than `young` ticks is not judged (a caller may repeat a feed at once).
+    /// Changes nothing: [`Alive::apply`] takes the answer over.
+    pub fn plan(&self, now: u64, young: u64, others: u32) -> Feed {
+        let missed = self.missed.load(Ordering::Relaxed);
+        let first = self.epoch.0.load(Ordering::Relaxed) == 0;
+        if !first && now.saturating_sub(self.at.load(Ordering::Relaxed)) < young {
+            return Feed::Young { hold: missed != 0 };
+        }
+        let missing = if first {
+            0
+        } else {
+            self.unstamped(self.asked.load(Ordering::Relaxed) & others)
+        };
+        if missing & missed != 0 {
+            Feed::Silent(missing)
+        } else if missing != 0 {
+            Feed::Refuse {
+                ask: others,
+                missing,
+            }
+        } else {
+            Feed::Take {
+                ask: self.unstamped(others),
+            }
+        }
+    }
+
+    /// Takes a plan over: the caller sends the SGIs of its `ask` after this.
+    pub fn apply(&self, now: u64, plan: Feed) {
+        match plan {
+            Feed::Take { ask } => {
+                self.asked.store(ask, Ordering::Relaxed);
+                self.missed.store(0, Ordering::Relaxed);
+                self.at.store(now, Ordering::Relaxed);
+                let next = self.epoch.0.load(Ordering::Relaxed) + 1;
+                self.epoch.0.store(next, Ordering::Release);
+            }
+            Feed::Refuse { ask, missing } => {
+                self.asked.store(ask, Ordering::Relaxed);
+                self.missed.store(missing, Ordering::Relaxed);
+                self.at.store(now, Ordering::Relaxed);
+                let next = self.epoch.0.load(Ordering::Relaxed) + 1;
+                self.epoch.0.store(next, Ordering::Release);
+            }
+            Feed::Young { .. } | Feed::Silent(_) => {}
+        }
+    }
+
+    /// Forgets the asks. The kernel's tests alone do.
+    pub fn forget(&self) {
+        self.epoch.0.store(0, Ordering::Release);
+        self.asked.store(0, Ordering::Relaxed);
+        self.missed.store(0, Ordering::Relaxed);
+    }
+}
+
+impl<const N: usize> Default for Alive<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const T: u64 = 1_000;
+
+    fn refused(missing: u32) -> Feed {
+        Feed::Refuse {
+            ask: 0b1110,
+            missing,
+        }
+    }
+
+    /// A feed at `now` of a machine with the CPUs 1 to 3 besides the feeder; an ask is young
+    /// for 100 ticks.
+    fn fed(alive: &Alive<4>, now: u64) -> Feed {
+        let plan = alive.plan(now, 100, 0b1110);
+        alive.apply(now, plan);
+        plan
+    }
+
+    /// The CPUs of `mask` answer.
+    fn answer(alive: &Alive<4>, mask: u32) {
+        (0..4)
+            .filter(|c| mask & 1 << c != 0)
+            .for_each(|c| alive.stamp(c));
+    }
+
+    #[test]
+    fn a_report_without_an_expiry_resets_a_quarter_later() {
+        let dog = Watchdog::new();
+        dog.reporting(0);
+        assert_eq!(dog.deadline(), None, "an unarmed machine stays so");
+        dog.feed(0, T);
+        dog.reporting(100);
+        due(&dog, 350);
+        assert_eq!(dog.check(354), Check::Reset);
+    }
+
+    #[test]
+    fn the_first_feed_asks_everyone_and_answers_are_taken() {
+        let alive = Alive::new();
+        assert_eq!(fed(&alive, 0), Feed::Take { ask: 0b1110 });
+        answer(&alive, 0b1110);
+        // All stamped since the last feed: nobody gets an interrupt for nothing.
+        answer(&alive, 0b0010);
+        assert_eq!(fed(&alive, 1_000), Feed::Take { ask: 0 });
+        // No stamp since then: they are asked.
+        assert_eq!(fed(&alive, 2_000), Feed::Take { ask: 0b1110 });
+    }
+
+    #[test]
+    fn a_cpu_with_its_own_timer_is_not_asked() {
+        let alive = Alive::new();
+        fed(&alive, 0);
+        answer(&alive, 0b1110);
+        fed(&alive, 1_000);
+        alive.stamp(2);
+        assert_eq!(fed(&alive, 2_000), Feed::Take { ask: 0b1010 });
+    }
+
+    #[test]
+    fn one_silent_cpu_costs_a_feed_and_then_the_machine() {
+        let alive = Alive::new();
+        fed(&alive, 0);
+        answer(&alive, 0b1010);
+        assert_eq!(fed(&alive, 1_000), refused(0b0100));
+        answer(&alive, 0b1010);
+        assert_eq!(fed(&alive, 2_000), Feed::Silent(0b0100));
+    }
+
+    /// A CPU that stamped right before it was held is named with the one found missing first.
+    #[test]
+    fn a_cpu_held_after_its_stamp_is_named_too() {
+        let alive = Alive::new();
+        fed(&alive, 0);
+        answer(&alive, 0b1010);
+        assert_eq!(fed(&alive, 1_000), refused(0b0100));
+        // CPU 1 had stamped and is held since: it answers no more, CPU 3 does.
+        answer(&alive, 0b1000);
+        assert_eq!(fed(&alive, 2_000), Feed::Silent(0b0110));
+    }
+
+    /// The longest way from a hang to the reset, feeds 6 s apart: the CPU stamps right after
+    /// the feed at 0 and is held since. The feed at 6 s sees the stamp, the one at 12 s asks
+    /// and still moves the deadline, the miss at 18 s is the first and the one at 24 s resets.
+    #[test]
+    fn a_cpu_held_right_after_its_stamp_is_found_in_24_seconds() {
+        let s = 1_000;
+        let alive = Alive::new();
+        fed(&alive, 0);
+        answer(&alive, 0b1110);
+        answer(&alive, 0b1010);
+        assert_eq!(fed(&alive, 6 * s), Feed::Take { ask: 0 });
+        answer(&alive, 0b1010);
+        assert_eq!(fed(&alive, 12 * s), Feed::Take { ask: 0b0100 });
+        answer(&alive, 0b1010);
+        assert_eq!(fed(&alive, 18 * s), refused(0b0100));
+        answer(&alive, 0b1010);
+        assert_eq!(fed(&alive, 24 * s), Feed::Silent(0b0100));
+    }
+
+    #[test]
+    fn all_silent_cpus_are_named() {
+        let alive = Alive::new();
+        fed(&alive, 0);
+        answer(&alive, 0b0010);
+        assert_eq!(fed(&alive, 1_000), refused(0b1100));
+        answer(&alive, 0b0010);
+        assert_eq!(fed(&alive, 2_000), Feed::Silent(0b1100));
+    }
+
+    #[test]
+    fn a_cpu_that_answers_late_is_taken_back() {
+        let alive = Alive::new();
+        fed(&alive, 0);
+        answer(&alive, 0b1010);
+        assert_eq!(fed(&alive, 1_000), refused(0b0100));
+        answer(&alive, 0b1110);
+        assert!(matches!(fed(&alive, 2_000), Feed::Take { .. }));
+        // The miss is forgotten: the next one is a first miss again.
+        assert_eq!(fed(&alive, 3_000), Feed::Take { ask: 0b1110 });
+        assert_eq!(fed(&alive, 4_000), refused(0b1110));
+    }
+
+    #[test]
+    fn a_feed_repeated_at_once_judges_nothing() {
+        let alive = Alive::new();
+        fed(&alive, 0);
+        assert_eq!(fed(&alive, 10), Feed::Young { hold: false });
+        assert_eq!(fed(&alive, 1_000), refused(0b1110));
+        assert_eq!(fed(&alive, 1_010), Feed::Young { hold: true });
+    }
+
+    #[test]
+    fn a_cpu_that_came_up_after_the_ask_is_not_judged() {
+        let alive: Alive<4> = Alive::new();
+        let plan = alive.plan(0, 100, 0b0010);
+        alive.apply(0, plan);
+        alive.stamp(1);
+        assert_eq!(alive.plan(1_000, 100, 0b1110), Feed::Take { ask: 0b1100 });
+    }
+
+    /// The whole machine stops and the counter jumps between an ask and its judgement.
+    #[test]
+    fn a_pause_of_the_whole_machine_resets_nothing() {
+        let alive = Alive::new();
+        fed(&alive, 0);
+        let later = 100_000;
+        // The feeder comes back first; the others have not taken their interrupt yet.
+        assert_eq!(fed(&alive, later), refused(0b1110));
+        answer(&alive, 0b1110);
+        assert!(matches!(fed(&alive, later + 1_000), Feed::Take { .. }));
+    }
+
+    /// With feeds 6 s apart: one virtual CPU away for 7 s misses one feed at most, one away
+    /// for more than two of them is judged held.
+    #[test]
+    fn a_cpu_away_for_one_feed_is_kept_and_for_two_is_not() {
+        let s = 1_000;
+        let away = |for_ticks: u64| {
+            let alive = Alive::new();
+            fed(&alive, 0);
+            answer(&alive, 0b1110);
+            assert_eq!(fed(&alive, 6 * s), Feed::Take { ask: 0 });
+            // CPU 2 goes away right after the feed at 12 s asked it: it had no stamp.
+            answer(&alive, 0b1010);
+            assert_eq!(fed(&alive, 12 * s), Feed::Take { ask: 0b0100 });
+            let back = 12 * s + for_ticks;
+            let mut verdicts = std::vec::Vec::new();
+            for n in 3..7 {
+                let now = n * 6 * s;
+                answer(&alive, 0b1010);
+                if now >= back {
+                    alive.stamp(2);
+                }
+                verdicts.push(fed(&alive, now));
+            }
+            verdicts
+        };
+        assert!(!away(7 * s).iter().any(|v| matches!(v, Feed::Silent(_))));
+        assert!(away(13 * s).contains(&Feed::Silent(0b0100)));
+    }
 
     /// The deadline, within the 3 ticks its word rounds by.
     #[track_caller]

@@ -203,6 +203,10 @@ wdog-worker-job = ["wdog-short"]
 wdog-hang-worker = ["wdog-worker-job"]
 wdog-slow-worker = ["wdog-worker-job"]
 wdog-starve-worker = ["wdog-worker-job"]
+# A planted hang (stafeto#1905, `cargo xtask cpu-held`): the worker's job holds the worker's CPU.
+probe-hold-worker = ["wdog-worker-job", "rt/hold-cpu-probe"]
+# The `rp1` service and its budget on CPU 1, away from init (`cargo xtask cpu-held`).
+probe-rp1-cpu1 = []
 # init stays alive and feeds for the last time at four periods of uptime (xtask watchdog, and a
 # run on a board with the shipped period).
 wdog-no-feed = ["watchdog"]

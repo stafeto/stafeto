@@ -159,6 +159,14 @@ A debugger that stops init stops the feed, and the machine starts again. The sam
 
 `cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or test.
 
+### A CPU that is held
+
+A CPU held with interrupts masked, for example by a load from a device that never ends, takes no timer interrupt, and the feed of init on another CPU goes on. The kernel therefore asks every CPU for a sign of life (stafeto#1905). A CPU stamps a word of its own in each timer interrupt and in the turn of an interrupt from another CPU. At a feed, every 6 seconds, the kernel sends one interrupt to each other CPU that gave no stamp since the feed before, and the next feed judges the answers. A first missing answer leaves the deadline of the watchdog where it stands, and the kernel asks all other CPUs anew, so that a CPU held right after its stamp is found as well. When the first CPU is still silent at the feed after that, the kernel prints `stafeto: watchdog: silent CPUs 1 (mask 0x2), resetting`, naming all CPUs silent by then, and resets the machine: 12 to 24 seconds after the hang with the period of 30 seconds. A CPU that answers late is taken back, and an ask younger than one second is not judged.
+
+A held CPU that keeps the lock of the kernel's objects stops the other CPUs at their next call, init and its feed among them; no report comes then. On a Raspberry Pi 5 the hardware watchdog, which `power` stops feeding, ends the machine. The same holds where the firmware's call that resets never returns: the kernel tries again a quarter of the period later and feeds nobody. The held CPU may also be the one that a `mem_unmap` elsewhere waits for in `dsb ish`.
+
+`cargo xtask cpu-held` shows these cases on QEMU with a kernel built to hold a CPU (`hold-cpu-probe`), and `cargo xtask cpu-held breaks` checks that each planted break is caught.
+
 ### Starts in a row
 
 The EFI loader (EC2 and every other machine it boots) counts the starts that did not last. It keeps the number of the start and its time in the UEFI variable `StafetoStarts` (vendor `bfca387e-d694-4ebc-98c2-b865077d9658`, 16 bytes, read by the boot services alone), so nothing is written to a disk. A start more than 10 minutes after the one before it is number 1 again. The count needs no help from the running system. A restart by hand counts like a failure: the loader has no way to tell them apart.
