@@ -1472,7 +1472,8 @@ fn set_priority_cases(c: &Caller, low: NonNull<Thread>, h: Handle) -> Result<(),
 /// thread_set_priority answer ACCESS_DENIED, and round robin goes through
 /// (spec 8). The caller of ceiling 2 or 3 holds a process of ceiling 63.
 pub fn fifo_is_refused_at_the_ordinary_ceiling(_: &Boot) -> Result<(), &'static str> {
-    let callers = [63, 3, 2].map(Caller::with_ceiling);
+    // The kernel makes the thread of each caller at 1, under every ceiling here.
+    let callers = [63, 3, 2].map(|ceiling| Caller::with_quota(QUOTA, LIMIT, ceiling, 1));
     let result = match &callers {
         [Ok(high), Ok(three), Ok(two)] => [
             (high, three, true),
@@ -1488,6 +1489,10 @@ pub fn fifo_is_refused_at_the_ordinary_ceiling(_: &Boot) -> Result<(), &'static 
         _ => Err("no process or thread"),
     };
     for caller in callers.into_iter().flatten() {
+        // The threads the calls made never started: they go with their
+        // process.
+        // SAFETY: the process is the test's, and nothing of it runs.
+        unsafe { process::end(caller.process, ProcessState::Killed, CAUSE) };
         caller.release();
     }
     result
