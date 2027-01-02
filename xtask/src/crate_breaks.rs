@@ -862,7 +862,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     // sdhci
     (
         "sdhci/break-read-only-open",
-        "device::read_only_tests::a_command_that_writes_does_not_reach_the_card",
+        "card::driver::read_only_tests::a_command_that_writes_does_not_reach_the_card",
         "CMD32 must never be sent",
     ),
     (

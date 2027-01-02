@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The build that only reads (the feature `read-only`), against the model: it starts the card
-//! and reads it, and no command that writes reaches the card. A child of `device.rs`, so a test
+//! and reads it, and no command that writes reaches the card. A child of `card/driver.rs`, so a test
 //! can hand a command straight to the last gate.
 
 use super::*;
@@ -70,6 +70,7 @@ fn a_command_that_writes_does_not_reach_the_card() {
         size: SECTOR as u16,
         blocks: 1,
         read: false,
+        auto_stop: false,
     };
     let mut upside_down = Cmd::new(18, 0, Response::R1);
     upside_down.data = Some(data);
@@ -107,7 +108,7 @@ fn failed_start(silent: u32) -> Vec<String> {
                 return m.log_lines();
             }
             Event::Up => panic!("the start went on: {:?}", m.log_lines()),
-            Event::Idle => d.p.idle(d.wake()),
+            Event::Idle => d.engine.p.idle(d.wake()),
             Event::Working | Event::Done(_) => {}
         }
     }
