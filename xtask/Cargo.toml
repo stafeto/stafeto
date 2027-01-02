@@ -45,6 +45,7 @@ cyw = { path = "../lib/cyw" }
 kboot = { path = "../kboot", features = ["builder"] }
 # The picture of the probe of the frame buffer, drawn on the host (pi5/fb.rs).
 fb-probe = { path = "../tests/fb-probe" }
+v3d-probe = { path = "../tests/v3d-probe" }
 textscreen = { path = "../lib/textscreen" }
 screen = { path = "../services/screen" }
 frame-load = { path = "../tests/frame-load" }

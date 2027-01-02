@@ -97,6 +97,8 @@ tail step: ctl-loop hang
 tail step: ctl-loop hang-break
 tail step: pi5-fb
 tail step: pi5-fb break
+tail step: v3d-probe
+tail step: v3d-probe breaks
 tail step: screen-probe
 tail step: screen-probe break
 tail step: screen-probe shell

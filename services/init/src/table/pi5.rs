@@ -468,6 +468,7 @@ const BASE_TABLE: &[Record] = &[
     feature = "pi5-rp1-phy",
     feature = "pi5-fb-probe",
     feature = "pi5-uc-probe",
+    feature = "pi5-v3d-probe",
     feature = "pi5-screen",
     feature = "pi5-gpio",
     feature = "pi5-user-flood",
@@ -1104,6 +1105,82 @@ pub const TABLE: &[Record] = &[
         ..uc_probe("uc-time", &[255])
     },
 ];
+
+/// The windows of the probe of the V3D (tests/v3d-probe), in the order of its pages: the power
+/// manager, the SMS block, the hub and core 0, with their lengths. On QEMU they are pages of the
+/// second flash bank of the virt machine, which `cargo xtask v3d-probe` backs with a file.
+#[cfg(feature = "pi5-v3d-probe")]
+pub const V3D_PAGES: [(&str, u64, u64); 4] = if cfg!(feature = "pi5-qemu") {
+    [
+        ("pm", 0x0400_0000, 0x1000),
+        ("sms", 0x0400_1000, 0x1000),
+        ("hub", 0x0400_2000, 0x2000),
+        ("core", 0x0400_4000, 0x1000),
+    ]
+} else {
+    [
+        ("pm", 0x10_7d20_0000, 0x1000),
+        ("sms", 0x10_0203_0000, 0x1000),
+        ("hub", 0x10_0200_0000, 0x2000),
+        ("core", 0x10_0200_8000, 0x1000),
+    ]
+};
+
+/// A window of the probe: `duplicate` gives the handle the right to be copied, so that the
+/// program can drop the right to write before it maps the page.
+#[cfg(feature = "pi5-v3d-probe")]
+const fn v3d_window(n: usize) -> super::Window {
+    super::Window {
+        name: V3D_PAGES[n].0,
+        base: V3D_PAGES[n].1,
+        len: V3D_PAGES[n].2,
+        duplicate: true,
+        write_combine: false,
+        at: super::At::Fixed,
+    }
+}
+
+/// The probe of the V3D (`cargo xtask pi5 --v3d-probe`, stafeto#1902 step 2): a client of init
+/// with the console and four windows, which reads 36 registers and writes none. It ends by itself
+/// and is never restarted. It runs on CPU 2, away from the power service: a read that does not
+/// end holds a CPU, which the kernel's watchdog names (stafeto#1905).
+#[cfg(feature = "pi5-v3d-probe")]
+pub const V3D_PROBE: Record = Record {
+    name: "v3d-probe",
+    program: "v3d-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 15_000_000_000,
+    }),
+    priority: levels::ORDINARY,
+    ceiling: levels::ORDINARY,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    windows: &[v3d_window(0), v3d_window(1), v3d_window(2), v3d_window(3)],
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    cpus: 1 << 2,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(feature = "pi5-v3d-probe")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = V3D_PROBE;
+    out
+};
 
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
 #[cfg(feature = "pi5-rp1")]
@@ -2078,7 +2155,12 @@ mod tests {
     }
 
     /// The tables of the board pass init's checks: init refuses a bad table at boot.
-    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1", feature = "pi5-sd-read"))]
+    #[cfg(any(
+        feature = "pi5-rp1-phy",
+        feature = "pi5-rp1",
+        feature = "pi5-sd-read",
+        feature = "pi5-v3d-probe"
+    ))]
     #[test]
     fn the_table_of_the_board_passes_the_checks() {
         crate::table::check(TABLE).unwrap();

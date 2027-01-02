@@ -312,6 +312,8 @@ pub(crate) const OWN_STEPS: [&[&str]; 36] = [
     &["ctl-loop", "hang-break"],
     &["pi5-fb"],
     &["pi5-fb", "break"],
+    &["v3d-probe"],
+    &["v3d-probe", "breaks"],
     &["screen-probe"],
     &["screen-probe", "break"],
     &["screen-probe", "shell"],
@@ -2668,6 +2670,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
         (_, n)
             if n.starts_with("pi5-")
                 || n.starts_with("screen-probe")
+                || n.starts_with("v3d-probe")
                 || n.starts_with("gpio-probe")
                 || n.starts_with("radio-power")
                 || n.starts_with("bthci")

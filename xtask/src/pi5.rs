@@ -25,9 +25,12 @@ use super::*;
 
 mod fb;
 mod uc;
+mod v3d;
 pub use fb::qemu_double as fb_qemu;
 pub(crate) use fb::{rgb_of, with_framebuffer};
 pub use uc::run as uc_qemu;
+pub(crate) use v3d::IMAGES as V3D_IMAGES;
+pub use v3d::run as v3d_qemu;
 
 /// The image of the board's shell.
 pub const IMAGE: &str = "boot-pi5.img";
@@ -1009,6 +1012,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--uc-probe") {
         return uc::board(args);
+    }
+    if args.iter().any(|a| a == "--v3d-probe") {
+        return v3d::board(args);
     }
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;
@@ -2090,6 +2096,141 @@ fn files_lost(kernel: &Artifacts) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every image that `cargo xtask pi5` builds for the board.
+    fn board_images() -> Vec<(&'static str, &'static [ImageProgram])> {
+        let mut list = vec![
+            (IMAGE, programs()),
+            (SCREEN_IMAGE, screen_programs()),
+            (WAKE_IMAGE, wake_programs()),
+            (GPIO_IMAGE, gpio_programs()),
+            (GPIO_MEASURE_IMAGE, gpio_measure_programs()),
+            (CTL_IMAGE, ctl_programs()),
+            (RP1_IMAGE, rp1_programs()),
+            (RP1_PHY_IMAGE, rp1_phy_programs(false)),
+            (RP1_PHY_RO_IMAGE, rp1_phy_programs(true)),
+            (GEM_PROBE_IMAGE, gem_probe_programs()),
+            (GEM_IMAGE, gem_net_programs()),
+            (BREAK_INIT_IMAGE, break_init_programs()),
+            (BREAK_POWER_IMAGE, break_power_programs()),
+            (SHELL_NET_IMAGE, shell_net_programs()),
+            (
+                crate::debug_image::PI5_IMAGE,
+                crate::debug_image::pi5_programs(),
+            ),
+        ];
+        for variant in [
+            GemVariant::Die,
+            GemVariant::Poll,
+            GemVariant::NoIack,
+            GemVariant::Faults,
+            GemVariant::Cycle,
+            GemVariant::CycleRp1,
+            GemVariant::CycleBoth,
+        ] {
+            list.push((GEM_IMAGE, gem_variant_programs(variant)));
+        }
+        for probe in StopProbe::ALL {
+            list.push((probe.image(), probe.programs(false)));
+        }
+        list.extend(fb::board_images());
+        list.extend(uc::board_images());
+        list.extend(v3d::board_images());
+        list.extend([
+            (SD_IMAGE, sd_read_programs()),
+            (RADIO_IMAGE, radio_programs()),
+            (RADIO_BOARD_IMAGE, crate::radio_power::board_programs()),
+            (WLAN_IMAGE, wlan_programs()),
+        ]);
+        list
+    }
+
+    /// The images of the board that do not arm the kernel's watchdog, each with the reason why an
+    /// armed one would spoil its experiment. None needs that today: the probes of a hung init,
+    /// of a hung power service and of a long stop are ended by the firmware's watchdog after
+    /// 15 s, long before the 30 s of the kernel's.
+    const UNARMED: [(&str, &str); 0] = [];
+
+    /// The images of `pi5.rs` and `pi5/` that run on QEMU alone.
+    const QEMU_ONLY: [&str; 39] = [
+        "boot-pi5-qemu.img",
+        "boot-pi5-rp1-qemu.img",
+        "boot-pi5-rp1-phy-qemu.img",
+        "boot-pi5-rp1-beat.img",
+        "boot-pi5-rp1-beat-break.img",
+        "boot-pi5-rp1-fifo.img",
+        "boot-pi5-rp1-fifo-break.img",
+        "boot-pi5-rp1-break-qemu.img",
+        "boot-pi5-shell-net-qemu.img",
+        "boot-pi5-shell-net-break.img",
+        "boot-pi5-files-lost.img",
+        "boot-pi5-no-lend.img",
+        "boot-pi5-feed-load.img",
+        "boot-pi5-feed-hang.img",
+        "boot-pi5-feed-refuse.img",
+        "boot-pi5-feed-break.img",
+        "boot-pi5-feed-stop.img",
+        "boot-pi5-feed-stop-hang.img",
+        "boot-pi5-feed-stop-break.img",
+        "boot-pi5-fb-break.img",
+        "boot-pi5-v3d-probe-qemu.img",
+        "boot-pi5-v3d-probe-break.img",
+        "boot-pi5-fb-16.img",
+        "boot-pi5-fb-32.img",
+        "boot-pi5-fb-720.img",
+        "boot-pi5-sd-read-qemu.img",
+        "boot-pi5-sd-read-break.img",
+        "boot-pi5-sd-read-part.img",
+        "boot-pi5-wlan-qemu.img",
+        "boot-pi5-wlan-break.img",
+        "boot-pi5-uc-probe-qemu.img",
+        "boot-pi5-uc-cached-qemu.img",
+        "boot-pi5-uc-time-qemu.img",
+        "boot-pi5-radio-power.img",
+        "boot-pi5-radio-power-break.img",
+        "boot-pi5-radio-board-qemu.img",
+        "boot-pi5-radio-board-break.img",
+        "boot-pi5-radio-board-fail.img",
+        "boot-pi5-radio-board-agent.img",
+    ];
+
+    /// An image for the board arms the kernel's watchdog, or stands on the list with a reason.
+    #[test]
+    fn every_image_of_the_board_arms_the_watchdog_or_says_why_not() {
+        for (name, programs) in board_images() {
+            let armed = crate::armed::is_armed(&crate::armed::arm(programs));
+            let listed = UNARMED.iter().any(|(n, why)| *n == name && !why.is_empty());
+            assert!(
+                armed != listed,
+                "{name}: armed {armed}, on the list of the unarmed {listed}"
+            );
+        }
+    }
+
+    /// No image of these files escapes the two lists above.
+    #[test]
+    fn every_image_name_is_of_the_board_or_of_qemu() {
+        let board = board_images();
+        for source in [
+            include_str!("pi5.rs"),
+            include_str!("pi5/fb.rs"),
+            include_str!("pi5/uc.rs"),
+            include_str!("radio_power.rs"),
+            include_str!("pi5/v3d.rs"),
+        ] {
+            for name in source.split('"').filter(|w| {
+                w.starts_with("boot-pi5") && w.ends_with(".img") && !w.contains([' ', '*'])
+            }) {
+                assert!(
+                    board.iter().any(|(n, _)| *n == name) || QEMU_ONLY.contains(&name),
+                    "{name}"
+                );
+            }
+        }
+        // A new file of `pi5/` has to stand in the list of sources above.
+        let files = std::fs::read_dir(crate::root().join("xtask/src/pi5")).unwrap();
+        assert_eq!(files.count(), 3);
+    }
 
     #[test]
     fn the_command_line_of_the_debug_image_holds_the_key() {

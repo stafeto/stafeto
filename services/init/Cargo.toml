@@ -297,6 +297,9 @@ pi5-qemu = ["table-pi5"]
 pi5-wake = ["table-pi5"]
 # The Raspberry Pi 5 image with the probe of the RP1 (tests/rp1-probe, `cargo xtask pi5 --rp1`).
 pi5-rp1 = ["table-pi5"]
+# The Raspberry Pi 5 image with the probe of the V3D (tests/v3d-probe, `cargo xtask pi5
+# --v3d-probe`, stafeto#1902): the windows are read only.
+pi5-v3d-probe = ["table-pi5"]
 # The probe of the frame buffer (tests/fb-probe, `cargo xtask pi5 --fb-probe`, stafeto#1620
 # step 1): init prints what the device tree says of it and gives the program a window over it.
 pi5-fb-probe = ["table-pi5"]

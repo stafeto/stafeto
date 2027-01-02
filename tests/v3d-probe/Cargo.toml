@@ -1,0 +1,27 @@
+[package]
+name = "v3d-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Reads the state and the identity of the V3D graphics processor of the Raspberry Pi 5 and writes nothing (stafeto#1902, step 2)"
+
+[lib]
+bench = false
+
+[[bin]]
+name = "v3d-probe"
+test = false
+bench = false
+
+[features]
+# A planted fault: the gates are not looked at, so a block that is off is read. The host tests
+# `a_block_that_is_off_is_not_read` catches it (`cargo xtask crate-breaks v3d-probe`), and the
+# row `off` of `cargo xtask v3d-probe breaks`.
+break-read-when-off = []
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+rt = { path = "../../lib/rt" }
+v3d = { path = "../../lib/v3d" }
