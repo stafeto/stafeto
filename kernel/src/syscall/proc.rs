@@ -13,11 +13,12 @@ use crate::object::Object;
 use crate::process::{self, Process};
 use crate::thread::{self, Long, Thread};
 use crate::{arch, channel, cleanup, sched};
-use abi::{Call, Error, Handle, OWNER_RIGHTS, PROCESS_RIGHTS, ProcessState, Rights};
+use abi::{Call, Error, Handle, OWNER_RIGHTS, PROCESS_RIGHTS, Policy, ProcessState, Rights};
 use core::ptr::NonNull;
 use kcore::args::{
     check_buffer, check_start, child_free, free_arg, handle_limit_arg, notify_priority_arg,
-    policy_arg, policy_tail_arg, priority_arg, quota_arg, shares_arg, under_ceilings,
+    policy_arg, policy_tail_arg, policy_under_ceilings, priority_arg, quota_arg, shares_arg,
+    under_ceilings,
 };
 
 /// process_create(x0 memory quota, x1 handle limit, x2 priority ceiling and
@@ -352,7 +353,8 @@ pub(super) fn process_exit(thread: NonNull<Thread>, a: &Args, section: Section) 
 }
 
 /// thread_create(x0 process with MANAGE, x1 entry, x2 stack, x3 argument,
-/// x4 priority, x5 policy, x6 message buffer address, x7 exit channel, x8
+/// x4 priority, x5 policy (FIFO under a ceiling of the ordinary level or
+/// below: ACCESS_DENIED), x6 message buffer address, x7 exit channel, x8
 /// its priority): a stopped thread in the process with its message buffer
 /// mapped at x6, whose address its TPIDRRO_EL0 holds (spec 6.2); x1
 /// returns a handle to it with DUPLICATE, TRANSFER and MANAGE. The entry is
@@ -395,6 +397,7 @@ pub(super) fn thread_create(thread: NonNull<Thread>, a: &Args) -> Result<Values,
     // SAFETY: the handle holds the target process.
     let target_ceiling = unsafe { target.as_ref() }.ceiling();
     under_ceilings(priority, &[target_ceiling, caller_ceiling(thread)])?;
+    ordinary_is_round_robin(policy, target_ceiling, caller_ceiling(thread))?;
     under_ceilings(notice, &[caller_ceiling(thread)])?;
     // The CPU: an explicit one outside the CPU mask of the target is a
     // ceiling like the others; the default is the caller's CPU when the
@@ -435,6 +438,16 @@ pub(super) fn thread_create(thread: NonNull<Thread>, a: &Args) -> Result<Values,
     Ok(Values::new(&[h?.0]))
 }
 
+/// No FIFO thread for a process of the ordinary ceiling or by one
+/// (kcore::args::policy_under_ceilings). `break-fifo-ordinary` leaves the
+/// check out.
+fn ordinary_is_round_robin(policy: Policy, target: u8, caller: u8) -> Result<(), Error> {
+    if cfg!(feature = "break-fifo-ordinary") {
+        return Ok(());
+    }
+    policy_under_ceilings(policy, &[target, caller])
+}
+
 /// thread_start(x0 thread with MANAGE): the stopped thread becomes ready
 /// at the tail of its level; above the caller, it runs before the call
 /// returns. BAD_STATE for a thread that started before or whose process
@@ -459,7 +472,8 @@ pub(super) fn thread_exit(thread: NonNull<Thread>, section: Section) -> ! {
 /// policy, with abi::POLICY_TAIL in bit 8 for the tail of the new level):
 /// the thread's base priority and policy change. The priority is
 /// no higher than the ceiling of the thread's process nor than the
-/// caller's (ACCESS_DENIED): a handle to another process's thread does not
+/// caller's (ACCESS_DENIED), and the policy is not FIFO under a ceiling of
+/// the ordinary level or below (ACCESS_DENIED): a handle to another process's thread does not
 /// lift the thread above the caller's own ceiling. BAD_STATE for a thread
 /// that ended. The thread moves by the rules of `pthread_setschedprio`; a
 /// thread raised above the caller runs before the call returns, and so
@@ -472,6 +486,7 @@ pub(super) fn thread_set_priority(thread: NonNull<Thread>, a: &Args) -> Result<V
     // SAFETY: the handle holds the target thread, which holds its process.
     let target_ceiling = unsafe { target.as_ref().process().as_ref() }.ceiling();
     under_ceilings(priority, &[target_ceiling, caller_ceiling(thread)])?;
+    ordinary_is_round_robin(policy, target_ceiling, caller_ceiling(thread))?;
     sched::set_priority(target, priority, policy, tail)?;
     Ok(Values::none())
 }

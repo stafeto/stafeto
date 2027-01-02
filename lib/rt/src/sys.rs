@@ -336,7 +336,8 @@ pub fn process_exit(code: u64) -> ! {
 
 /// thread_create: a stopped thread of `process`, the caller's own, that
 /// runs `entry(arg)` with stack pointer `stack`, at `priority` under
-/// `policy`, with its message buffer at page `buffer` of the process. The
+/// `policy`, with its message buffer at page `buffer` of the process. FIFO
+/// is ACCESS_DENIED under a ceiling of 2 or below (abi::Policy). The
 /// handle carries DUPLICATE, TRANSFER and MANAGE. A thread at an address
 /// of another process takes `raw`.
 ///
@@ -455,7 +456,7 @@ pub fn thread_exit() -> ! {
 }
 
 /// thread_set_priority: the thread's priority (1-63, no higher than both
-/// ceilings) and policy change; a thread raised above the caller, or one
+/// ceilings) and policy (no FIFO under a ceiling of 2 or below) change; a thread raised above the caller, or one
 /// the caller lowered itself below, runs before the call returns.
 pub fn thread_set_priority(
     thread: &Handle<Thread>,
