@@ -281,6 +281,10 @@ pi5-fb-probe = ["table-pi5"]
 # The probe of exclusives and atomics on uncached memory (tests/uc-probe, `cargo xtask pi5 --uc-probe`
 # and `cargo xtask uc-probe`, stafeto#1900): one record for each case.
 pi5-uc-probe = ["table-pi5"]
+# The same on a cacheable object, with `stadd` from four CPUs; and the program that measures the
+# cache maintenance by address, without the cases.
+pi5-uc-cached = ["pi5-uc-probe"]
+pi5-uc-time = ["pi5-uc-probe"]
 # The shell image with the console on the screen (`cargo xtask pi5 --hdmi`).
 pi5-screen = ["table-pi5"]
 # The shell image with the pins of the header for programs (`cargo xtask pi5 --gpio`); with `pi5-qemu` a

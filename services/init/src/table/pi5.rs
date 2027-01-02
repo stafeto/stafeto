@@ -599,8 +599,9 @@ pub const FB_PROBE: Record = Record {
 #[cfg(feature = "pi5-fb-probe")]
 pub const TABLE: &[Record] = &[CONSOLE, FB_PROBE];
 
-/// One case of the probe of uncached memory (tests/uc-probe, stafeto#1900): a client of init with
-/// the console and a contiguous uncached object of one page. `args` holds the number of the case.
+/// One case of the probe of exclusives and atomics (tests/uc-probe, stafeto#1900): a client of
+/// init with the console and a contiguous object of one page, uncached or, with `pi5-uc-cached`,
+/// cacheable. `args` holds the number of the case.
 #[cfg(feature = "pi5-uc-probe")]
 const fn uc_probe(name: &'static str, args: &'static [u8]) -> Record {
     Record {
@@ -611,32 +612,39 @@ const fn uc_probe(name: &'static str, args: &'static [u8]) -> Record {
             deadline_ns: 60_000_000_000,
         }),
         priority: 30,
-        ceiling: 30,
-        quota: 64 * crate::PAGE,
-        handle_limit: 32,
+        ceiling: 40,
+        quota: 128 * crate::PAGE,
+        handle_limit: 64,
         restart: Restart::Never,
         console: true,
         log: false,
+        cpus: super::ALL_CPUS,
         trusted: true,
         windows: &[],
         bindings: &[],
         connects: &[],
         args,
-        dma: &[super::Dma {
-            name: "uc",
-            size: crate::PAGE,
-            uncached: true,
-            duplicate: false,
-        }],
+        dma: UC_DMA,
         budgets: &[],
         free: 0,
         ..super::aws::CONSOLE
     }
 }
 
+#[cfg(feature = "pi5-uc-probe")]
+const UC_DMA: &[super::Dma] = &[super::Dma {
+    name: "uc",
+    size: crate::PAGE,
+    uncached: !cfg!(feature = "pi5-uc-cached"),
+    duplicate: false,
+}];
+
 /// The console and the cases of the probe: nothing feeds the watchdog, so the board is back in its
 /// own system by itself after the run.
-#[cfg(feature = "pi5-uc-probe")]
+#[cfg(all(
+    feature = "pi5-uc-probe",
+    not(any(feature = "pi5-uc-cached", feature = "pi5-uc-time"))
+))]
 pub const TABLE: &[Record] = &[
     CONSOLE,
     uc_probe("uc0", &[0]),
@@ -648,6 +656,31 @@ pub const TABLE: &[Record] = &[
     uc_probe("uc6", &[6]),
     uc_probe("uc7", &[7]),
     uc_probe("uc8", &[8]),
+];
+
+#[cfg(feature = "pi5-uc-cached")]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    uc_probe("uc0", &[0]),
+    uc_probe("uc1", &[1]),
+    uc_probe("uc2", &[2]),
+    uc_probe("uc3", &[3]),
+    uc_probe("uc4", &[4]),
+    uc_probe("uc5", &[5]),
+    uc_probe("uc6", &[6]),
+    uc_probe("uc7", &[7]),
+    uc_probe("uc8", &[8]),
+    uc_probe("uc9", &[9]),
+];
+
+/// The program that measures: its quota holds a buffer of 16 MiB and three of 4 MiB.
+#[cfg(feature = "pi5-uc-time")]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    Record {
+        quota: 9216 * crate::PAGE,
+        ..uc_probe("uc-time", &[255])
+    },
 ];
 
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.

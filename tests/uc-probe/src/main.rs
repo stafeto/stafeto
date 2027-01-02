@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! What the instructions of `CASES` do at EL0 on Normal Non-cacheable memory (stafeto#1900;
-//! `cargo xtask uc-probe`, `cargo xtask pi5 --uc-probe`). Init starts one process of this program
-//! for each case, with the number of the case in its arguments and a contiguous uncached object
-//! of one page under the name `uc`. A process says `begin`, runs its case and says `done` with
-//! what it saw. A fault ends that process alone, and the kernel's log names the ESR. An SError
-//! stops the machine: the last `begin` names the case, and a build with `STAFETO_UC_FROM=N`
-//! starts again with the cases from N on.
+//! What the instructions of `CASES` do at EL0 on a contiguous object of one page, Normal
+//! Non-cacheable or cacheable as the record of init's table says, and what cache maintenance by
+//! address costs from EL0 (`time.rs`) (stafeto#1900; `cargo xtask uc-probe`,
+//! `cargo xtask pi5 --uc-probe`). Init starts one process of this program for each case, with the
+//! number of the case in its arguments and the object under the name `uc`; the number `TIMES`
+//! asks for the times. A process says `begin`, runs its case and says `done` with what it saw. A
+//! fault ends that process alone, and the kernel's log names the ESR. An SError stops the
+//! machine: the last `begin` names the case, and a build with `STAFETO_UC_FROM=N` starts again
+//! with the cases from N on.
 
 #![no_std]
 #![no_main]
 
-use abi::Access;
+mod four;
+mod times;
+
+use abi::{Access, Policy};
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
-use rt::handle::{Channel, Memory, Resource, Timer};
-use rt::{Handle, println, sys, time};
+use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use rt::handle::{Channel, Memory, Process, Resource, Timer};
+use rt::{Handle, Stack, println, sys, time};
 
 rt::entry!(main);
 
-const CASES: [&str; 9] = [
+const CASES: [&str; 10] = [
     "ldr-str",
     "ldxr-stxr",
     "ldaxr-stlxr",
@@ -30,7 +36,12 @@ const CASES: [&str; 9] = [
     "stadd",
     "dc-zva",
     "unaligned",
+    "stadd-4cpu",
 ];
+/// The case of `four.rs`.
+const FOUR: usize = 9;
+/// The number of the record that measures the cache maintenance.
+const TIMES: usize = 255;
 
 const AT: usize = 0x10_0000_0000;
 const PAGE: u64 = 4096;
@@ -58,10 +69,49 @@ fn first() -> usize {
 
 /// Waits `ms` milliseconds on a timer of the process's channel.
 fn sleep(channel: &Handle<Channel>, timer: &Handle<Timer>, ms: u64) {
-    let deadline = time::now() + time::ns_to_ticks(ms * 1_000_000);
+    // The deadline of a timer is in nanoseconds.
+    let deadline = time::ticks_to_ns(time::now()) + ms * 1_000_000;
     if sys::timer_set(timer, deadline).is_ok() {
         let _ = sys::receive(channel);
     }
+}
+
+/// The threads started so far.
+static THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Starts `entry` with `x0` on CPU `cpu` at `priority` on `stack`: false when the CPU is not up
+/// or the thread cannot be made.
+fn spawn(
+    process: &Handle<Process>,
+    entry: extern "C" fn(u64) -> !,
+    x0: u64,
+    stack: &'static Stack<8192>,
+    priority: u8,
+    cpu: u8,
+) -> bool {
+    // The message buffer of each thread is a page of its own after the first thread's.
+    let buffer = abi::INIT_MSGBUF as usize + 4096 * (1 + THREADS.fetch_add(1, SeqCst));
+    // SAFETY: each stack is one thread's alone.
+    let made = unsafe {
+        sys::thread_create_on(
+            process,
+            entry,
+            stack.top(),
+            x0,
+            priority,
+            Policy::Fifo,
+            buffer,
+            None,
+            cpu + 1,
+        )
+    };
+    let Ok(thread) = made else {
+        return false;
+    };
+    let started = sys::thread_start(&thread).is_ok();
+    // The thread runs on after its handle closes.
+    drop(thread);
+    started
 }
 
 fn barrier() {
@@ -222,6 +272,9 @@ fn main(_: u64) -> u64 {
     if rt::service::register(&s.parent, &channel).is_err() {
         return NOT_REGISTERED;
     }
+    if number == TIMES {
+        return times::run(&s.process, &channel);
+    }
     if number >= CASES.len() || number < first() {
         return 0;
     }
@@ -238,7 +291,20 @@ fn main(_: u64) -> u64 {
     println!("uc {number} {}: begin", CASES[number]);
     sleep(&channel, &timer, SETTLE_MS);
     barrier();
-    case(number);
+    if number == FOUR {
+        // The word is zero before the threads add to it.
+        put(AT as *mut u64, 0);
+        if !four::start(&s.process, AT as *mut u64) {
+            println!(
+                "uc {number} {}: no thread on each of four CPUs",
+                CASES[number]
+            );
+            return 0;
+        }
+        four::run(CASES[number], AT as *mut u64, &channel, &timer);
+    } else {
+        case(number);
+    }
     sleep(&channel, &timer, SETTLE_MS);
     println!("uc {number} {}: still running", CASES[number]);
     0
