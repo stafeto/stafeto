@@ -216,7 +216,9 @@ impl Queued {
     /// when the record has RETURNED_MAX of those queued, or every place of the pool is taken,
     /// those for returns too. No sender counts it.
     pub fn push_front(&mut self, record: usize, signal: u8, mut info: Info) -> bool {
-        if self.free == NONE || usize::from(self.returned[record]) >= RETURNED_MAX {
+        let full = usize::from(self.returned[record]) >= RETURNED_MAX
+            && !cfg!(feature = "break-returns-unlimited");
+        if self.free == NONE || full {
             return false;
         }
         if info.code == proto_process::SI_QUEUE {

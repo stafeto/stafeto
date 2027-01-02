@@ -33,6 +33,17 @@ break-stop-any-user = []
 # thread that gives a real-time signal back panics then (xtask sched-recipe signal breaks, the
 # rows held-*).
 break-return-standard-only = []
+# Probe: a process is given a copy of its child's session (the row held-zombie).
+return-probe = []
+# Deliberate break: a zombie's session is answered as a live one's, so the row held-zombie returns
+# a signal through it (xtask sched-recipe signal breaks).
+break-zombie-requests = []
+# Deliberate break: a new record keeps what was queued under its index. It is seen only beside the
+# first one, which is what puts something there, so it turns it on.
+break-record-keeps-queue = ["break-zombie-requests"]
+# Deliberate break: a receiver has any number of returned occurrences queued, so the rows forged
+# and held-again see no limit (xtask sched-recipe signal breaks).
+break-returns-unlimited = []
 # Deliberate breaks of the rules of DEBUG, each caught by a host test of `debug` (xtask
 # debug-rule-breaks): a caller of another UID, a target above the caller, a target between
 # two images, a program init started, a second session of one caller and a fifth caller pass.

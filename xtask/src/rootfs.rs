@@ -2650,6 +2650,9 @@ pub const IMAGES: &[&str] = &[
     "boot-sched-signal-default.img",
     "boot-sched-signal-cpu.img",
     "boot-sched-signal-return.img",
+    "boot-sched-signal-unlimited.img",
+    "boot-sched-signal-zombie.img",
+    "boot-sched-signal-heir.img",
     "boot-posix-procs.img",
     "boot-posix-procs-cwd.img",
     "boot-posix-procs-kept.img",
@@ -3607,6 +3610,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-sched-signal-default.img"
         | "boot-sched-signal-cpu.img"
         | "boot-sched-signal-return.img"
+        | "boot-sched-signal-unlimited.img"
+        | "boot-sched-signal-zombie.img"
+        | "boot-sched-signal-heir.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
         | "boot-posix-lock-rules.img"
@@ -5168,6 +5174,9 @@ mod tests {
                 "boot-sched-signal-default.img" => &crate::sched_signal::DEFAULT_PROGRAMS,
                 "boot-sched-signal-cpu.img" => &crate::sched_signal::ROUTER_CPU_PROGRAMS,
                 "boot-sched-signal-return.img" => &crate::sched_signal::RETURN_PROGRAMS,
+                "boot-sched-signal-unlimited.img" => &crate::sched_signal::UNLIMITED_PROGRAMS,
+                "boot-sched-signal-zombie.img" => &crate::sched_signal::ZOMBIE_PROGRAMS,
+                "boot-sched-signal-heir.img" => &crate::sched_signal::HEIR_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-glob.img" => &crate::POSIX_GLOB_PROGRAMS,

@@ -885,7 +885,10 @@ pub const PROBE_BASE: u16 = 0xfff0;
 /// the groups of a session.
 pub const PROBE_NEWBORN: u16 = 0xfff1;
 pub const PROBE_GROUPS: u16 = 0xfff2;
+/// The signal probe's method: a copy of a child's session (feature `return-probe`).
+pub const PROBE_CHILD_SESSION: u16 = 0xfff3;
 const _: () = assert!(PROBE_NEWBORN >= PROBE_BASE && PROBE_GROUPS >= PROBE_BASE);
+const _: () = assert!(PROBE_CHILD_SESSION >= PROBE_BASE);
 const _: () = {
     let mut i = 0;
     while i < METHODS.len() {

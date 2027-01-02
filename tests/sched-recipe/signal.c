@@ -1512,11 +1512,15 @@ static int held_exec_failed_row(void) {
 /* Two threads hold one number, and a third occurrence waits on the page: a fork takes the two
  * back, and each of the three is delivered once. Those given back have no order among
  * themselves. */
+extern unsigned recipe_holders(int signal);
+
 static int held_two_row(void) {
     pthread_t second;
     hold_start_two(SIGRTMIN, &second);
     for (int value = 1; value <= 3; value++) send_value(SIGRTMIN, value);
-    int ok = held_fork_wait("held-two");
+    int ok = recipe_holders(SIGRTMIN) == 2;
+    if (!ok) printf("signal: held-two: %u threads hold it\n", recipe_holders(SIGRTMIN));
+    ok = held_fork_wait("held-two") && ok;
     hold_end();
     int seen = 0;
     for (int i = 0; i < held_count && i < HELD_MAX; i++) seen |= 1 << held_values[i];
@@ -1568,6 +1572,90 @@ static int forged_row(void) {
     int status = 0;
     CHECK(kill(forger, SIGKILL) == 0 && waitpid(forger, &status, 0) == forger);
     return !ok;
+}
+
+/* The process fills the 33 places its returns have (one on the page, 32 queued), and a thread
+ * holds an occurrence whose number has a later one on the page: fork asks for about a second,
+ * the thread keeps its occurrence, and both are delivered. */
+static int held_again_row(void) {
+    static const int both[] = {1, 2};
+    block_all();
+    int taken = 0;
+    while (taken < 40 && recipe_raw_return(SIGRTMIN + 1, getpid(), SI_QUEUE, 0, 0) == 0) taken++;
+    if (taken != 33) {
+        printf("signal: held-again: %d returns were taken\n", taken);
+        return 1;
+    }
+    hold_start(SIGRTMIN);
+    send_value(SIGRTMIN, 1);
+    send_value(SIGRTMIN, 2);
+    long long before = now();
+    int ok = held_fork_wait("held-again");
+    long long took = (now() - before) / MS;
+    if (took < 900 || took > 3000) {
+        printf("signal: held-again: fork took %lld ms\n", took);
+        ok = 0;
+    }
+    hold_end();
+    return !(held_got("held-again", 2, both) && ok);
+}
+
+extern unsigned long long recipe_child_session(int pid);
+extern _Bool recipe_return_through(unsigned long long session, int signal);
+
+/* A child's session, kept by another process past the child's end: the zombie answers nothing
+ * through it, and the process that gets the record after the wait gets nothing but what is sent
+ * to it. */
+static int held_zombie_row(void) {
+    sigset_t set;
+    siginfo_t info;
+    struct timespec half = {0, 500 * MS};
+    block_all();
+    sigemptyset(&set);
+    sigaddset(&set, SIGRTMIN);
+    pid_t gone = fork();
+    if (gone == 0) {
+        sigset_t go;
+        int signal;
+        sigemptyset(&go);
+        sigaddset(&go, SIGUSR1);
+        sigwait(&go, &signal);
+        _exit(0);
+    }
+    unsigned long long session = gone > 0 ? recipe_child_session(gone) : 0;
+    if (session == 0) {
+        printf("signal: held-zombie: no session of the child\n");
+        return 1;
+    }
+    kill(gone, SIGUSR1);
+    if (waitid(P_PID, (id_t)gone, &info, WEXITED | WNOWAIT) != 0) return 1;
+    int ok = 1;
+    /* The first would go to the page, the second to the queue of the record. */
+    int first = recipe_return_through(session, SIGRTMIN);
+    int second = recipe_return_through(session, SIGRTMIN);
+    if (first || second) {
+        printf("signal: held-zombie: a zombie's session returned a signal (%d %d)\n", first, second);
+        ok = 0;
+    }
+    waitpid(gone, NULL, 0);
+    pid_t heir = fork();
+    if (heir == 0) {
+        struct timespec wait = {2, 0};
+        int values[4], count = 0;
+        while (count < 4 && sigtimedwait(&set, &info, count == 0 ? &wait : &half) == SIGRTMIN)
+            values[count++] = info.si_value.sival_int;
+        if (count != 1 || values[0] != 7) {
+            printf("signal: held-zombie: the next process took %d, the first of value %d\n", count,
+                   count ? values[0] : -1);
+            _exit(1);
+        }
+        _exit(0);
+    }
+    union sigval value = {.sival_int = 7};
+    sigqueue(heir, SIGRTMIN, value);
+    int status = 0;
+    waitpid(heir, &status, 0);
+    return !(ok && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 /* SIG_IGN set while the signal is held: it goes, and the next one comes once. */
@@ -1668,6 +1756,8 @@ static int run(const char *row) {
     if (strcmp(row, "held-exec-failed") == 0) return held_exec_failed_row();
     if (strcmp(row, "held-two") == 0) return held_two_row();
     if (strcmp(row, "forged") == 0) return forged_row();
+    if (strcmp(row, "held-again") == 0) return held_again_row();
+    if (strcmp(row, "held-zombie") == 0) return held_zombie_row();
     if (strcmp(row, "held-exec-image") == 0) return held_exec_image();
     if (strcmp(row, "held-ignored") == 0) return held_ignored_row();
     if (strcmp(row, "held-timer") == 0) return held_timer_row();
@@ -1721,7 +1811,7 @@ int signal_rows(int argc, char **argv) {
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
         "held-fork", "held-later", "held-later-usr1", "held-end", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
-        "held-exec-self", "held-exec-failed", "held-two", "forged",
+        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

@@ -15,7 +15,15 @@ use crate::{
 
 const fn with(features: &'static [&'static str]) -> [ImageProgram; 10] {
     let mut programs = SCHED_RECIPE_PROGRAMS;
+    programs[3].3 = &["return-probe"];
     programs[5] = ("posix-procs", "sched-recipe", POSIX_STACK_SIZE, features);
+    programs
+}
+
+/// The signal rows with a break in the process service.
+const fn service(features: &'static [&'static str]) -> [ImageProgram; 10] {
+    let mut programs = PROGRAMS;
+    programs[3].3 = features;
     programs
 }
 
@@ -37,11 +45,14 @@ pub(crate) const DEFAULT_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-router-default"]);
 pub(crate) const ROUTER_CPU_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-router-cpu"]);
-pub(crate) const RETURN_PROGRAMS: [ImageProgram; 10] = {
-    let mut programs = PROGRAMS;
-    programs[3].3 = &["break-return-standard-only"];
-    programs
-};
+pub(crate) const UNLIMITED_PROGRAMS: [ImageProgram; 10] =
+    service(&["return-probe", "break-returns-unlimited"]);
+pub(crate) const RETURN_PROGRAMS: [ImageProgram; 10] =
+    service(&["return-probe", "break-return-standard-only"]);
+pub(crate) const ZOMBIE_PROGRAMS: [ImageProgram; 10] =
+    service(&["return-probe", "break-zombie-requests"]);
+pub(crate) const HEIR_PROGRAMS: [ImageProgram; 10] =
+    service(&["return-probe", "break-record-keeps-queue"]);
 
 /// A break with its image and the rows that must fail with it.
 struct Break {
@@ -52,7 +63,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 10] = [
+const BREAKS: [Break; 13] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -136,7 +147,30 @@ const BREAKS: [Break; 10] = [
             "held-exec",
             "held-timer",
             "held-full",
+            "held-exec-self",
+            "held-two",
         ],
+    },
+    Break {
+        name: "break-returns-unlimited",
+        image: "boot-sched-signal-unlimited.img",
+        programs: &UNLIMITED_PROGRAMS,
+        cpus: 1,
+        caught: &["forged", "held-again"],
+    },
+    Break {
+        name: "break-zombie-requests",
+        image: "boot-sched-signal-zombie.img",
+        programs: &ZOMBIE_PROGRAMS,
+        cpus: 1,
+        caught: &["held-zombie"],
+    },
+    Break {
+        name: "break-record-keeps-queue",
+        image: "boot-sched-signal-heir.img",
+        programs: &HEIR_PROGRAMS,
+        cpus: 1,
+        caught: &["held-zombie"],
     },
 ];
 

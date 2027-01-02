@@ -161,7 +161,8 @@ const TRACE_METHODS: [u16; proto_process::METHODS.len() + 1] = {
 #[cfg(any(
     feature = "tty-probe",
     feature = "image-probe",
-    feature = "lifetime-probe"
+    feature = "lifetime-probe",
+    feature = "return-probe"
 ))]
 const PROBE_METHODS: [u16; proto_process::METHODS.len()
     + if cfg!(feature = "tty-probe") { 2 } else { 0 }
@@ -170,7 +171,8 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
         1
     } else {
         0
-    }] = {
+    }
+    + if cfg!(feature = "return-probe") { 1 } else { 0 }] = {
     let mut methods = [0; proto_process::METHODS.len()
         + if cfg!(feature = "tty-probe") { 2 } else { 0 }
         + if cfg!(feature = "image-probe") { 3 } else { 0 }
@@ -178,7 +180,8 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
             1
         } else {
             0
-        }];
+        }
+        + if cfg!(feature = "return-probe") { 1 } else { 0 }];
     let mut i = 0;
     while i < proto_process::METHODS.len() {
         methods[i] = proto_process::METHODS[i];
@@ -202,6 +205,10 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
             + if cfg!(feature = "tty-probe") { 2 } else { 0 }
             + if cfg!(feature = "image-probe") { 3 } else { 0 };
         methods[offset] = 0xfff0;
+    }
+    #[cfg(feature = "return-probe")]
+    {
+        methods[methods.len() - 1] = proto_process::PROBE_CHILD_SESSION;
     }
     methods
 };
@@ -1031,6 +1038,10 @@ impl Processes {
             create.ceiling,
             Join::Inherit,
         );
+        // A new record starts with nothing queued, whatever its index had.
+        if !cfg!(feature = "break-record-keeps-queue") {
+            self.queued.clear(index);
+        }
         if let Some(record) = self.records.get_mut(index) {
             #[cfg(feature = "trace")]
             {
@@ -4045,6 +4056,9 @@ impl Processes {
             create.ceiling,
             join,
         );
+        if !cfg!(feature = "break-record-keeps-queue") {
+            self.queued.clear(child);
+        }
         self.rejoin.born(child);
         if let Some(record) = self.records.get_mut(child) {
             #[cfg(feature = "trace")]
@@ -5306,6 +5320,32 @@ impl Processes {
     /// Method::Budget: in 0.5.0 every operation is refused, so that no
     /// program binds, unbinds or reports on a budget of its own
     /// (`posix_process_service::budget`).
+    /// A copy of the session of a child of `index`, for a row that keeps it past the child's end
+    /// (sched-recipe signal, held-zombie).
+    #[cfg(feature = "return-probe")]
+    fn child_session(&mut self, index: usize, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let (Ok(pid), Ok(())) = (body.u32(), body.finish()) else {
+            return Answer::Status(Status::BadSize);
+        };
+        let child = self.records.find_pid(pid).filter(|&child| {
+            self.records
+                .get(child)
+                .is_some_and(|record| record.parent_index == Some(index as u16))
+        });
+        let Some(label) = child.and_then(|child| self.records.session_label(child)) else {
+            return refuse(proto_process::PERMISSION);
+        };
+        let rights = Rights::SEND | Rights::TRANSFER;
+        let Ok(copy) = sys::handle_label(&self.channel, rights, label, self.level) else {
+            return Answer::Status(Status::Kernel(abi::Error::NoMemory));
+        };
+        let _ = r.reply().u32(0);
+        let mut out = Outgoing::new();
+        let _ = out.push(copy.erase());
+        Answer::Reply(out)
+    }
+
     fn budget(&mut self, r: &mut Request<'_>) -> Answer {
         use posix_process_service::budget::{Reply, answer};
         let mut body = r.body();
@@ -5336,7 +5376,8 @@ impl Service<0> for Processes {
         #[cfg(any(
             feature = "tty-probe",
             feature = "image-probe",
-            feature = "lifetime-probe"
+            feature = "lifetime-probe",
+            feature = "return-probe"
         ))]
         {
             &PROBE_METHODS
@@ -5346,7 +5387,8 @@ impl Service<0> for Processes {
             not(any(
                 feature = "tty-probe",
                 feature = "image-probe",
-                feature = "lifetime-probe"
+                feature = "lifetime-probe",
+                feature = "return-probe"
             ))
         ))]
         {
@@ -5356,6 +5398,7 @@ impl Service<0> for Processes {
             feature = "tty-probe",
             feature = "image-probe",
             feature = "lifetime-probe",
+            feature = "return-probe",
             feature = "trace"
         )))]
         {
@@ -5430,7 +5473,9 @@ impl Service<0> for Processes {
         if loaders_own.map(|m| m as u16).contains(&method) {
             return refuse(proto_process::PERMISSION);
         }
-        let Some(index) = self.records.find(r.label()) else {
+        // A zombie's session asks for nothing: its parent waits for it, and /proc reads it,
+        // through sessions of their own.
+        let Some(index) = self.records.find_running(r.label()) else {
             return refuse(proto_process::UNREGISTERED);
         };
         #[cfg(feature = "lifetime-probe")]
@@ -5467,6 +5512,10 @@ impl Service<0> for Processes {
         #[cfg(feature = "trace")]
         if method == proto_process::SERIALS {
             return self.serials(index, r);
+        }
+        #[cfg(feature = "return-probe")]
+        if method == proto_process::PROBE_CHILD_SESSION {
+            return self.child_session(index, r);
         }
         if method == Method::WaitTake as u16 {
             return self.wait_take(index, s, r);

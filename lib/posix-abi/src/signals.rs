@@ -816,22 +816,22 @@ fn give_back(block: &Block, bits: u64) -> Result<(), i32> {
                         back_off(&mut pause);
                         continue;
                     }
+                    rt::println!("posix-abi: no place to return signal {signal}, it is kept");
                 }
                 // ESRCH (the service has no page for the process) and EIO (the send to the
-                // service failed) answer the same to the next try, so there is none. The
-                // thread keeps the assignment where its place is empty still, and a later
-                // return may pass; at the thread's end it goes with the thread.
-                _ => {
-                    if let Some(_assignment) = AssignmentClaim::try_new(block, bit) {
-                        let _guard = INFO_LOCK.lock();
-                        if thread_pending(block) & bit == 0 {
-                            keep_taken(block, signal, &info);
-                            if assign(block, signal, ticket, true) {
-                                failure = Some(error);
-                            }
-                            break;
-                        }
+                // service failed) answer the same to the next try, so there is none.
+                _ => {}
+            }
+            // The thread keeps the assignment where its place is empty still, and a later
+            // return may pass; it goes with the thread at its end, or with an exec.
+            if let Some(_assignment) = AssignmentClaim::try_new(block, bit) {
+                let _guard = INFO_LOCK.lock();
+                if thread_pending(block) & bit == 0 {
+                    keep_taken(block, signal, &info);
+                    if assign(block, signal, ticket, true) {
+                        failure = Some(error);
                     }
+                    break;
                 }
             }
             rt::println!("posix-abi: signal {signal} could not be returned and is dropped");
@@ -1847,7 +1847,11 @@ static CARRIED: AtomicU64 = AtomicU64::new(0);
 /// own: they wait for the new image with their information. Only the signals sent to the thread
 /// are carried as bits.
 pub(crate) fn prepare_exec_signals() -> Result<(), i32> {
-    give_back(own(), u64::MAX)
+    match give_back(own(), u64::MAX) {
+        // No place for it: the thread keeps it, and the exec carries it as a bit.
+        Err(EAGAIN) => Ok(()),
+        other => other,
+    }
 }
 
 /// Keeps ordinary pending signals carried by exec for its main thread.
@@ -3711,6 +3715,27 @@ pub fn probe_raw_return(signal: i32, pid: i32, code: i32, status: i32, value: u6
     crate::process::return_signal(signal, 0, &info)
         .err()
         .unwrap_or(0)
+}
+
+#[cfg(feature = "router-claim-hook")]
+pub fn probe_child_session(pid: u32) -> u64 {
+    crate::process::child_session(pid).unwrap_or(0)
+}
+
+#[cfg(feature = "router-claim-hook")]
+pub fn probe_return_through(session: u64, signal: u32) -> bool {
+    crate::process::return_through(session, signal)
+}
+
+/// How many threads hold the signal of the process (the row held-two of sched-recipe signal).
+#[cfg(feature = "router-claim-hook")]
+pub fn probe_holders(signal: i32) -> u32 {
+    let bit = 1u64 << (signal - 1);
+    let mut held = 0;
+    threads::each_block(|block| {
+        held += u32::from(block.process.load(Ordering::SeqCst) & bit != 0);
+    });
+    held
 }
 
 pub fn probe_return_job(signal: i32, ticket: u64) -> i32 {
