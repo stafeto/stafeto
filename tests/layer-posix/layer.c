@@ -1929,6 +1929,7 @@ void stafeto_probe_answered_hook(void (*hook)(void));
 void stafeto_probe_closing_hook(void (*hook)(void));
 void stafeto_probe_marking_hook(void (*hook)(void));
 void stafeto_probe_interrupt_data(void);
+uint64_t stafeto_probe_close_records(void);
 /* A `close` that stands between its number and its CLOSE, so that the exec finds the openers
  * there (#1953). */
 static void slow_close(void) {
@@ -2513,11 +2514,24 @@ static int seteuid_during_opens(void) {
     return 0;
 }
 
+/* A program that has closed nothing by a jump or a lost thread has no record of a CLOSE, with
+ * an owner or without one (#1953). */
+static int no_close_record_at_start(void) {
+    uint64_t records = stafeto_probe_close_records();
+    if (records != 0) {
+        printf("layer-posix: %llu records with no owner, %llu places taken\n",
+               (unsigned long long)(records >> 32), (unsigned long long)(records & 0xffffffffULL));
+        return 1;
+    }
+    return 0;
+}
+
 static int write_first(void) {
     if (lp_session() != 0) {
         printf("layer-posix: the program started with a session\n");
         failures++;
     }
+    run_check("a program starts with no record of a CLOSE", no_close_record_at_start);
     run_check("a file is created and written", created_file);
     run_check("a file of the layer is rewritten", rewritten_file);
     run_check("a refused slash changes nothing", refused_slashes_change_nothing);

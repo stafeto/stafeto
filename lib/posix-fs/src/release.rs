@@ -72,6 +72,11 @@ impl Releases {
         self.records.iter().any(Option::is_none)
     }
 
+    /// The places with a record.
+    pub fn taken(&self) -> usize {
+        self.records.iter().flatten().count()
+    }
+
     pub fn begin(
         &mut self,
         target: Target,
