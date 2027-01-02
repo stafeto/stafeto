@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "radio-power"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The power service of the radio chip of the Raspberry Pi 5: its two lines and the pins of its ports"
+
+[features]
+# The model of the registers in their place: the probe on QEMU.
+model = ["radio-lines/model"]
+# RAISE with the word 0xffffffff ends the service, for the probe of its restart.
+crash = []
+# The end of a session leaves its line up (`cargo xtask radio-power break`).
+break-power-kept = ["radio-lines/break-power-kept"]
+
+[[bin]]
+name = "radio-power"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+levels = { path = "../../lib/levels" }
+proto-init = { path = "../../proto/init" }
+proto-radio = { path = "../../proto/radio" }
+proto-wire = { path = "../../proto/wire" }
+radio-lines = { path = "../../lib/radio-lines" }
+rt = { path = "../../lib/rt" }

@@ -273,6 +273,11 @@ break-no-exit-timer = []
 # `all-cpus`: the image of the runs on 1 to 8 cores (`cargo xtask aws image --all-cpus`): a place of
 # the grant of nginx-fast for each core.
 all-cpus = []
+# The Raspberry Pi 5 image with the power service of the radio chip (`cargo xtask pi5 --radio`,
+# stafeto#1928).
+pi5-radio = ["table-pi5"]
+# The probe of that service on QEMU, with `pi5-qemu` (`cargo xtask radio-power`).
+pi5-radio-probe = ["pi5-radio"]
 # The shell on a Raspberry Pi 5 (table/pi5.rs).
 table-pi5 = []
 # The table of the Raspberry Pi 5 on QEMU's virt machine: its console and no watchdog window.
@@ -704,6 +709,7 @@ table-wfd-steps = []
 table-display = []
 
 [dependencies]
+proto-radio = { path = "../../proto/radio" }
 trace = { path = "../../lib/trace", optional = true }
 levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }

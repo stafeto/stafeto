@@ -3532,6 +3532,11 @@ impl Init {
                 mark,
                 duplicate: false,
             }
+        } else if let Some(mark) = table::radio_mark(client, name.as_bytes()) {
+            Grant {
+                mark,
+                duplicate: false,
+            }
         } else if let Some(mark) = table::data_mark(client, name.as_bytes()) {
             Grant {
                 mark,

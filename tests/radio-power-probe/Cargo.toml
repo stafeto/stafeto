@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "radio-power-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The clients of the power service of the radio chip in its probe on QEMU (`cargo xtask radio-power`)"
+
+[[bin]]
+name = "radio-power-probe"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+proto-init = { path = "../../proto/init" }
+proto-radio = { path = "../../proto/radio" }
+proto-wire = { path = "../../proto/wire" }
+rt = { path = "../../lib/rt" }
