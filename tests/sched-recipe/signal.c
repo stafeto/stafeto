@@ -2369,6 +2369,42 @@ static void past_jump_open_body(void) {
     pthread_exit(NULL);
 }
 
+/* Right after the jump, with no open in between: close of the number answers EBADF, and dup2 onto
+ * it works, as the first call on the number or after that close. */
+static void past_jump_number_body(void) {
+    past_make_fifo();
+    past_find_number();
+    int source = fcntl(1, F_DUPFD, past_number + 2);
+    CHECK(source > past_number);
+    for (volatile int i = 0; i < PAST_JUMPS; i++) {
+        if (sigsetjmp(past_jump, 1) == 0) {
+            past_alarm_in(past_jump_out);
+            int fd = open(PAST_FIFO, O_RDONLY);
+            printf("signal: past-jump-number: jump %d: open gave %d, errno %d\n", i, fd, errno);
+            fflush(stdout);
+            _exit(29);
+        }
+        if (i % 2 == 0) {
+            int closed = close(past_number);
+            if (closed != -1 || errno != EBADF) {
+                printf("signal: past-jump-number: jump %d: close gave %d, errno %d\n", i, closed,
+                       errno);
+                fflush(stdout);
+                _exit(30);
+            }
+        }
+        int copy = dup2(source, past_number);
+        if (copy != past_number) {
+            printf("signal: past-jump-number: jump %d: dup2 gave %d, errno %d\n", i, copy, errno);
+            fflush(stdout);
+            _exit(30);
+        }
+        CHECK(close(copy) == 0);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
 static int run(const char *row) {
     if (strcmp(row, "held-fork") == 0) return held_fork_row(row, SIGRTMIN, 0);
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
@@ -2437,6 +2473,8 @@ static int run(const char *row) {
     if (strcmp(row, "past-dup-handler") == 0) return past_ends(past_dup_handler_body);
     if (strcmp(row, "past-dup-exit") == 0) return past_ends(past_dup_exit_body);
     if (strcmp(row, "past-jump-open") == 0) return past_ends_within(past_jump_open_body, 8000 * MS);
+    if (strcmp(row, "past-jump-number") == 0)
+        return past_ends_within(past_jump_number_body, 8000 * MS);
     if (strcmp(row, "past-atexit-end") == 0) return past_ends(past_atexit_end_body);
     if (strcmp(row, "past-atexit-exit") == 0) return past_ends(past_atexit_exit_body);
     if (strcmp(row, "full") == 0) return full_row();
@@ -2469,6 +2507,7 @@ int signal_rows(int argc, char **argv) {
         "past-dup-handler",
         "past-dup-exit",
         "past-jump-open",
+        "past-jump-number",
         "past-atexit-end",
         "past-atexit-exit",
         "handler-jump",

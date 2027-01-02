@@ -295,7 +295,7 @@ const BREAKS: [Break; 23] = [
         image: "boot-sched-signal-jump-keeps.img",
         programs: &JUMP_KEEPS_PROGRAMS,
         cpus: 1,
-        caught: &["past-jump-open"],
+        caught: &["past-jump-open", "past-jump-number"],
     },
 ];
 
