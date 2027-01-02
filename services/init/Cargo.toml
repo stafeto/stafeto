@@ -207,6 +207,9 @@ wdog-starve-worker = ["wdog-worker-job"]
 probe-hold-worker = ["wdog-worker-job", "rt/hold-cpu-probe"]
 # The `rp1` service and its budget on CPU 1, away from init (`cargo xtask cpu-held`).
 probe-rp1-cpu1 = []
+# A planted fault (`cargo xtask cpu-held breaks`): init does not wait for the end of a service it
+# killed, and stops its device at once.
+break-end-not-awaited = []
 # init stays alive and feeds for the last time at four periods of uptime (xtask watchdog, and a
 # run on a board with the shipped period).
 wdog-no-feed = ["watchdog"]

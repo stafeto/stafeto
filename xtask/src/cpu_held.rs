@@ -11,7 +11,11 @@
 //! the worker of init, and the driver on the CPU of init (the machine resets); the CPU held with
 //! the lock of the kernel's objects taken (the power service stops feeding); two CPUs held (both
 //! are named); a healthy machine with idle CPUs over four periods (no reset). `breaks` runs each
-//! planted break of the watchdog against the row that has to catch it. `build` builds the
+//! planted break of the watchdog against the row that has to catch it.
+//!
+//! Two rows are init's (stafeto#1939), on the images with no watchdog of the kernel: a driver
+//! that is held for ever is killed, and init says that it has not ended and leaves it so; a
+//! driver that only stops beating, on CPU 1, ends after its kill and starts again. `build` builds the
 //! images and the kernels and starts no guest.
 
 use super::*;
@@ -35,13 +39,17 @@ const AFTER_OBJ: Duration = Duration::from_secs(12);
 const IN_FLIGHT: usize = 4;
 
 /// The images of the cases; they have the files of the board's image (`rootfs::twin`).
-pub const IMAGES: [&str; 6] = [
+pub const IMAGES: [&str; 10] = [
     "boot-cpu-held-driver.img",
     "boot-cpu-held-worker.img",
     "boot-cpu-held-shared.img",
     "boot-cpu-held-obj.img",
     "boot-cpu-held-two.img",
     "boot-cpu-held-healthy.img",
+    "boot-cpu-held-end.img",
+    "boot-cpu-held-mute.img",
+    "boot-cpu-held-end-break.img",
+    "boot-cpu-held-mute-break.img",
 ];
 
 struct Case {
@@ -83,11 +91,92 @@ const TWO: Case = Case {
     init: AWAY,
     rp1: &["probe-stay", "probe-hold-two"],
 };
+const END_HELD: Case = Case {
+    image: 6,
+    init: UNWATCHED,
+    rp1: &["probe-stay", "probe-hold-cpu"],
+};
+const END_MUTE: Case = Case {
+    image: 7,
+    init: UNWATCHED,
+    rp1: &["probe-stay", "probe-mute"],
+};
+const END_HELD_BROKEN: Case = Case {
+    image: 8,
+    init: UNWATCHED_BROKEN,
+    rp1: &["probe-stay", "probe-hold-cpu"],
+};
+const END_MUTE_BROKEN: Case = Case {
+    image: 9,
+    init: UNWATCHED_BROKEN,
+    rp1: &["probe-stay", "probe-mute"],
+};
 const NONE_HELD: Case = Case {
     image: 5,
     init: AWAY,
     rp1: &["probe-stay"],
 };
+
+/// `AWAY` with no watchdog of the kernel, which would reset the machine before init's lines.
+const UNWATCHED: &[&str] = &["table-pi5", "pi5-qemu", "pi5-rp1-phy", "probe-rp1-cpu1"];
+const UNWATCHED_BROKEN: &[&str] = &[
+    "table-pi5",
+    "pi5-qemu",
+    "pi5-rp1-phy",
+    "probe-rp1-cpu1",
+    "break-end-not-awaited",
+];
+/// How long a run waits for init to find `rp1` silent, and then for what follows.
+const FOUND_SILENT: Duration = Duration::from_secs(90);
+const AFTER_KILL: Duration = Duration::from_secs(10);
+const KILL_ASKED: &str = "init: rp1 went silent, kill asked";
+const NOT_ENDED: &str = "init: rp1 has not ended, not restarted until it does";
+const ENDED: &str = "init: rp1 ended ";
+const STARTS: &str = "rp1: service starts";
+
+/// A driver held for ever: init asks for its end, says that it has not ended, and starts
+/// nothing in its place.
+fn end_never_comes(case: &Case, build_only: bool) -> Result<(), String> {
+    let Some(mut run) = start(case, Variant::HoldCpuProbe, 2, build_only)? else {
+        return Ok(());
+    };
+    let asked = run.expect_line(KILL_ASKED, |l| l.contains(KILL_ASKED), FOUND_SILENT);
+    let told = run.expect_line(NOT_ENDED, |l| l.contains(NOT_ENDED), AFTER_KILL);
+    let again = run.expect_line(STARTS, |l| l.contains(STARTS), AFTER_KILL);
+    let lines = run.stop().lines;
+    asked?;
+    told?;
+    let at = lines
+        .iter()
+        .position(|l| l.contains(KILL_ASKED))
+        .unwrap_or(0);
+    if again.is_ok() || lines[at..].iter().any(|l| l.contains(ENDED)) {
+        return Err("the held driver ended or started again".into());
+    }
+    println!("cpu-held: init said that the held driver had not ended, and left it so");
+    Ok(())
+}
+
+/// A driver that only stops beating, on a CPU that init is not on: it ends after its kill and
+/// starts again.
+fn end_comes(case: &Case, build_only: bool) -> Result<(), String> {
+    let Some(mut run) = start(case, Variant::HoldCpuProbe, 2, build_only)? else {
+        return Ok(());
+    };
+    let asked = run.expect_line(KILL_ASKED, |l| l.contains(KILL_ASKED), FOUND_SILENT);
+    let ended = run.expect_line(ENDED, |l| l.contains(ENDED), AFTER_KILL);
+    let again = run.expect_line(STARTS, |l| l.contains(STARTS), AFTER_KILL);
+    let lines = run.stop().lines;
+    asked?;
+    ended?;
+    again?;
+    let line = lines.iter().find(|l| l.contains(ENDED));
+    println!(
+        "cpu-held: the silent driver was started again; {}",
+        line.map_or("", String::as_str)
+    );
+    Ok(())
+}
 
 fn start(
     case: &Case,
@@ -241,7 +330,9 @@ pub fn probes(build_only: bool) -> Result<(), String> {
     resets(&SHARED, held, 2, None, build_only)?;
     resets(&TWO, held, 4, Some(" 1 2 (mask 0x6)"), build_only)?;
     holds_obj(build_only)?;
-    healthy(held, build_only)
+    healthy(held, build_only)?;
+    end_never_comes(&END_HELD, build_only)?;
+    end_comes(&END_MUTE, build_only)
 }
 
 /// The probes of the breaks: each row has to fail on the kernel with its break.
@@ -265,6 +356,14 @@ pub fn breaks(build_only: bool) -> Result<(), String> {
     caught(
         "break-watchdog-no-ask",
         healthy(Variant::HoldCpuNoAsk, build_only),
+    )?;
+    caught(
+        "break-end-not-awaited with a held driver",
+        end_never_comes(&END_HELD_BROKEN, build_only),
+    )?;
+    caught(
+        "break-end-not-awaited with a silent driver",
+        end_comes(&END_MUTE_BROKEN, build_only),
     )?;
     reset_call_stuck(build_only)
 }

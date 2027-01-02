@@ -2860,6 +2860,8 @@ impl Init {
         let teardown = gone.is_some();
         if let Some(instance) = gone.as_ref()
             && work == Work::Kill
+            // The deliberate break `break-end-not-awaited`: nothing waits for the end.
+            && !cfg!(feature = "break-end-not-awaited")
         {
             entry.ending = Some(Ending {
                 label: instance.label,
