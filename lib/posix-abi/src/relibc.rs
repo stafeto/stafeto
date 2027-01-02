@@ -508,6 +508,7 @@ pub unsafe fn after_fork(id: u64, native: u64) {
     for pins in &PINS {
         pins.store(0, Ordering::Relaxed);
     }
+    crate::close_record::after_fork();
     PIN_WAIT.store(0, Ordering::Relaxed);
     // A thread of the parent that was made and not yet started has no
     // child of its own.

@@ -185,7 +185,7 @@ pub const REREAD_CHECKS: [&str; 5] = [
 /// The breaks of the layer service and of the C library (`break-posix-`) the write probe must catch: the feature, the phase whose probe
 /// must fail (the second boot reads what the first left) and the check that must be one of the
 /// failures.
-pub const WRITE_BREAKS: [(&str, bool, &str); 9] = [
+pub const WRITE_BREAKS: [(&str, bool, &str); 10] = [
     // The sticky bit of a directory is not looked at by a removal or a rename.
     ("break-layerd-sticky", false, "a sticky directory is kept"),
     // The mark of the deletion of a lower name is not written to the volume: the index hides the
@@ -229,6 +229,11 @@ pub const WRITE_BREAKS: [(&str, bool, &str); 9] = [
         "break-posix-record-first",
         false,
         "an exec or a spawn during an open takes no place of it",
+    ),
+    (
+        "break-posix-mark-first",
+        false,
+        "a jump at the mark of a close leaves no mark behind",
     ),
 ];
 
