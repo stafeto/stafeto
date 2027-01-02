@@ -417,6 +417,7 @@ const BASE_TABLE: &[Record] = &[
 /// measurement when init is built with the feature `pi5-wake`.
 #[cfg(not(any(
     feature = "pi5-wake",
+    feature = "pi5-call-cost",
     feature = "pi5-rp1",
     feature = "pi5-rp1-phy",
     feature = "pi5-fb-probe",
@@ -837,6 +838,34 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = WAKE;
+    out
+};
+
+/// The probe of the cost of a call (tests/call-cost, `cargo xtask pi5 --call-cost`): a client of
+/// init with the console, whose threads stand at 30 and 5 on CPUs 2 and 3.
+#[cfg(feature = "pi5-call-cost")]
+pub const CALL_COST: Record = Record {
+    name: "call-cost",
+    program: "call-cost",
+    quota: 4096 * crate::PAGE,
+    handle_limit: 64,
+    cpus: super::ALL_CPUS,
+    log: false,
+    priority: 30,
+    ceiling: 30,
+    ..super::pc_probe::PROBE
+};
+
+#[cfg(feature = "pi5-call-cost")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = CALL_COST;
     out
 };
 

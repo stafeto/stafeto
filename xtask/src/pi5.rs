@@ -90,6 +90,73 @@ pub fn wake_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The image of the probe of the cost of a call (`cargo xtask pi5 --call-cost`): the board's with
+/// the program of tests/call-cost, init arming the kernel's watchdog.
+pub const CALL_COST_IMAGE: &str = "boot-pi5-call-cost.img";
+/// The same on QEMU's virt machine (`cargo xtask pi5-call-cost`), with a few calls a row.
+pub const CALL_COST_QEMU_IMAGE: &str = "boot-pi5-call-cost-qemu.img";
+
+fn call_cost(init: &'static [&'static str], probe: &'static [&'static str]) -> Vec<ImageProgram> {
+    let mut programs = programs().to_vec();
+    programs[0] = ("init", "init", INIT_STACK_SIZE, init);
+    programs.push(("call-cost", "call-cost", SVC_STACK_SIZE, probe));
+    programs
+}
+
+/// The programs of the board's image.
+pub fn call_cost_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| call_cost(&["table-pi5", "pi5-call-cost", "watchdog"], &[]))
+}
+
+/// The programs of the image for QEMU.
+pub fn call_cost_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        call_cost(
+            &["table-pi5", "pi5-qemu", "pi5-call-cost", "watchdog"],
+            &["check"],
+        )
+    })
+}
+
+/// `cargo xtask pi5-call-cost`: every row of the probe prints on QEMU. The numbers of an
+/// emulator are no claim, and none of them is checked.
+pub fn call_cost_qemu() -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(DEFAULT_LIMIT))
+        .map_err(|_| "pi5-call-cost: the limit is set twice")?;
+    shell_parts()?;
+    let kernel = probe_kernel(call_cost_qemu_programs())?;
+    let image = build_boot_image(
+        CALL_COST_QEMU_IMAGE,
+        call_cost_qemu_programs(),
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    // The probe takes CPUs 2 and 3, as the board has them.
+    cmd.args(["-smp", "4"]);
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = run.expect("call-cost done", BOOT_TIMEOUT);
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    driven?;
+    let rows: Vec<&String> = outcome
+        .lines
+        .iter()
+        .filter(|l| l.contains("call-cost row "))
+        .collect();
+    for row in &rows {
+        println!("{row}");
+    }
+    if rows.len() != 7 || outcome.lines.iter().any(|l| l.contains("call-cost error")) {
+        return Err(format!("pi5-call-cost: {} rows of 7", rows.len()));
+    }
+    println!("pi5-call-cost: the seven rows printed");
+    Ok(())
+}
+
 /// The image of the probe of the RP1 (`cargo xtask pi5 --rp1`, stafeto#1230 step 1): the board's
 /// with the program of tests/rp1-probe and a record for it in init's table.
 pub const RP1_IMAGE: &str = "boot-pi5-rp1.img";
@@ -958,13 +1025,14 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read | --call-cost] [--hdmi] [--gpio | --gpio-measure | --ctl-loop] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
     let mut out = None::<PathBuf>;
     let mut limit = None;
     let mut wake = false;
+    let mut call_cost = false;
     let mut with_radio = false;
     let mut radio_board = false;
     let mut with_wlan = false;
@@ -1024,6 +1092,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "--wake" => wake = true,
+            "--call-cost" => call_cost = true,
             "--hdmi" => with_screen = true,
             "--gpio" => with_pins = true,
             "--gpio-measure" => (with_pins, pins_measured) = (true, true),
@@ -1069,10 +1138,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan, each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read | --call-cost] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan, each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
+    }
+    if call_cost
+        && (stop_probe.is_some()
+            || wake
+            || sd_read
+            || with_screen
+            || with_pins
+            || with_radio
+            || break_init
+            || break_power
+            || rp1
+            || rp1_phy
+            || gem_probe
+            || gem_net)
+    {
+        return Err("pi5: --call-cost stands alone: it is an image of its own kind".into());
     }
     if stop_probe.is_some()
         && (wake
@@ -1179,6 +1264,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if gem_probe => "pi5-gem-probe",
             _ if gem_net => "pi5-gem-net",
             _ if sd_read => "pi5-sd-read",
+            _ if call_cost => "pi5-call-cost",
             _ if with_screen => "pi5-hdmi",
             _ if radio_board => "pi5-radio-board",
             _ if with_wlan => "pi5-wlan",
@@ -1238,6 +1324,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(GEM_IMAGE, programs, BOOT_PROFILE)?
     } else if sd_read {
         build_boot_image(SD_IMAGE, sd_read_programs(), BOOT_PROFILE)?
+    } else if call_cost {
+        let initrd = build_boot_image(CALL_COST_IMAGE, call_cost_programs(), BOOT_PROFILE)?;
+        crate::armed::require(&initrd)?;
+        initrd
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else if radio_board {
