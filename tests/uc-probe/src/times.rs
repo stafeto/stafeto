@@ -333,7 +333,7 @@ fn portion_row(process: &Handle<Process>, row: usize, began: u64) {
         if took > longest[LONGEST - 1].0 {
             let at = (now_ns() - began) / 1_000_000;
             longest[LONGEST - 1] = (took, round, at);
-            longest.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            longest.sort_unstable_by_key(|a| core::cmp::Reverse(a.0));
         }
     }
     // The kernel prints what it counted in the row.
