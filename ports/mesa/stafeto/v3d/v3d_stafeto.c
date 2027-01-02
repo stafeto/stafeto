@@ -175,6 +175,11 @@ reply_is_sound(const uint8_t *request, const uint8_t *reply)
    case V3DW_SUBMIT:
       return v3dw_get64(reply + 8) != 0 &&
              v3dw_get64(reply + 16) <= v3dw_get64(reply + 8);
+#ifndef V3D_STAFETO_BREAK_STATE_UNCHECKED
+   case V3DW_STATE:
+      /* The lost frames are among the resets. */
+      return v3dw_get32(reply + 24) <= v3dw_get32(reply + 4);
+#endif
    }
 #endif
    return true;
