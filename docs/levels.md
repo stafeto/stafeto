@@ -134,12 +134,19 @@ The kernel knows one ceiling for each process, and no thread of the process gets
 
 A set-user-ID root program that a user starts runs at 2 itself, since the service makes its process before the file service says what the file sets; the programs its root user makes have the limit. The scheduling its caller asked for goes with the caller: it starts SCHED_OTHER. A program of init's table that runs for a user other than root keeps the table's ceiling for its own `exec`, and its children have 2.
 
+The kernel makes no FIFO thread there: `thread_create` and `thread_set_priority` answer ACCESS_DENIED for FIFO when the ceiling of the thread's process or of the caller is 2 or below. A thread with no quantum at that level would hold its CPU from every ordinary program.
+
+What a user can still take of a CPU at its level, as on Linux without control groups:
+
+- Many threads or processes: each gets a share, so ten of them get ten shares.
+- A thread that sleeps just before its quantum ends gets a new quantum when it wakes, at the tail of its level.
+- The kernel's cleanup of what ended at level 2 runs before the threads at 2 and is charged to nobody. This is a known rest.
+
 At the ceiling 2 every thread of a process stands at one round-robin level, so the locks of the C library raise no level and make no call of the kernel for it.
 
 What stays open in this series:
 
 - A process that gives up root and runs on with no `exec`, and a set-user-ID program of another user that root starts, keep the limit until their next `exec`.
-- A thread of SCHED_FIFO has no quantum at any level. The C library gives a user no SCHED_FIFO, but a program that asks the kernel itself can make such a thread at level 2, which holds its CPU from the other ordinary programs for as long as it runs.
 - There is no way yet for the administrator to allow a user real-time levels.
 
 ## Conditional response times
