@@ -20,7 +20,7 @@
 
 extern crate std;
 
-use crate::queue::{FAULT_WINDOW_US, JOBS, LIMITS, SubmitError};
+use crate::queue::{FAULT_WINDOW_US, JOBS, LIMITS, Queue, SubmitError};
 use crate::regs::Block::{self, Core, Hub, Sms};
 use crate::regs::{self, linux_only};
 use crate::service::{Chunk, Client, Init, Overflow};
@@ -1513,7 +1513,7 @@ fn a_user_released_from_a_hold_takes_turns_with_the_others() {
         r.drain();
     }
     for _ in 0..3 {
-        r.render(a, good(&[1])).unwrap();
+        r.render(a, good(&[1; 500])).unwrap();
     }
     // B runs on while A is held, and its used time grows past that of A.
     for n in 1..=30 {
@@ -1546,6 +1546,91 @@ fn a_user_released_from_a_hold_takes_turns_with_the_others() {
     assert!(a.completed <= 3, "the released user took every turn");
     r.drain();
     r.check();
+}
+
+/// A queue with a session for each user of `users`; user 0 is the compositor.
+fn queue_of(users: &[u32]) -> (Queue, Vec<usize>) {
+    let mut q = Queue::default();
+    let slots = users
+        .iter()
+        .map(|&user| {
+            let client = Client {
+                table_pfn: 1,
+                compositor: user == 0,
+                user,
+            };
+            q.open(client, 0).unwrap()
+        })
+        .collect();
+    (q, slots)
+}
+
+fn queue_job() -> Job {
+    Job {
+        render: Some(List { start: 0, end: 4 }),
+        ..Job::default()
+    }
+}
+
+/// Runs the next job of the queue for `used_us` and names its session.
+fn run_next(q: &mut Queue, now: u64, used_us: u64) -> usize {
+    let (slot, _) = q.peek(now).unwrap();
+    q.take(slot);
+    q.charge(slot, used_us);
+    slot
+}
+
+#[test]
+fn a_hold_that_ends_after_a_long_compositor_leaves_the_turns_shared() {
+    let (mut q, s) = queue_of(&[7, 8, 0]);
+    let (held, other, compositor) = (s[0], s[1], s[2]);
+    q.strike(7, 0);
+    q.strike(7, 0);
+    q.submit(held, queue_job(), 0).unwrap();
+    // The other program keeps a backlog while the compositor uses far more time.
+    for _ in 0..JOBS {
+        q.submit(other, queue_job(), 0).unwrap();
+    }
+    q.release(0);
+    for _ in 0..2 {
+        q.submit(compositor, queue_job(), 0).unwrap();
+        while run_next(&mut q, 0, 1000) != compositor {}
+        q.charge(compositor, 50_000);
+    }
+    let now = FAULT_WINDOW_US;
+    q.release(now);
+    for _ in 0..3 {
+        q.submit(held, queue_job(), now).unwrap();
+    }
+    let turns: Vec<usize> = (0..4).map(|_| run_next(&mut q, now, 1000)).collect();
+    let of = |slot| turns.iter().filter(|&&t| t == slot).count();
+    assert!(of(held) >= 2, "the released user got no turn: {turns:?}");
+    assert!(of(other) >= 2, "the other program got no turn: {turns:?}");
+}
+
+#[test]
+fn a_new_session_takes_turns_with_a_long_running_one() {
+    let (mut q, s) = queue_of(&[7]);
+    let old = s[0];
+    for _ in 0..30 {
+        q.submit(old, queue_job(), 0).unwrap();
+        run_next(&mut q, 0, 1000);
+    }
+    // The old program is idle for a moment when the new one opens.
+    let client = Client {
+        table_pfn: 1,
+        compositor: false,
+        user: 8,
+    };
+    let new = q.open(client, 0).unwrap();
+    for _ in 0..3 {
+        q.submit(old, queue_job(), 0).unwrap();
+        q.submit(new, queue_job(), 0).unwrap();
+    }
+    let turns: Vec<usize> = (0..4).map(|_| run_next(&mut q, 0, 1000)).collect();
+    let of = |slot| turns.iter().filter(|&&t| t == slot).count();
+    assert!(of(old) >= 2, "the old program got no turn: {turns:?}");
+    assert!(of(new) >= 2, "the new program got no turn: {turns:?}");
 }
 
 #[test]
