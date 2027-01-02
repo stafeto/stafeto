@@ -1067,7 +1067,7 @@ complete = "yes"
 [[path]]
 name = "portion of mem_create"
 symbol = "kernel::syscall::mem::make"
-measured = []
+measured = ["cleaned portions ticks: create"]
 complete = "yes"
 
 [[path]]

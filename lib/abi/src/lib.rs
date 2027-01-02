@@ -335,6 +335,9 @@ pub const MEM_CONTIGUOUS: u64 = 1 << 0;
 /// Bit 1 of the flags of `mem_create`, only with MEM_CONTIGUOUS (spec
 /// 7.3, 7.4): every mapping of the object is Normal Non-cacheable, so a
 /// device and the program see the same bytes without cache maintenance.
+/// Such memory takes plain loads and stores alone: an exclusive or an atomic
+/// instruction on it may fault (a synchronous abort under HVF), so a program
+/// places no lock and no atomic counter there.
 pub const MEM_UNCACHED: u64 = 1 << 1;
 
 /// Bit 2 of the flags of `mem_create`, alone (spec 7.3, kernel decision
