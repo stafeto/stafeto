@@ -855,7 +855,9 @@ pub const POSIX_SHARES_TABLE: &[Record] = &[
         // The CPUs of the services: the probe finds that its children of
         // fork keep them though the process service has every CPU.
         cpus: GENERAL_CPUS,
-        quota: PROCS_QUOTA,
+        // The threads up to the share take memory too: with the C library of 0.12 and
+        // `PROCS_QUOTA`, 832 pages, posix_spawn past the share said ENOMEM.
+        quota: FORKTHREADS_QUOTA,
         ..POSIX_PROCS_TABLE[4]
     },
     POSIX_PROCS_TABLE[5],
