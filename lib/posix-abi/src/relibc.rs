@@ -1394,6 +1394,7 @@ fn end_own_opens(own: u64) {
     {
         crate::open_driver::end_own(owner);
     }
+    crate::close_record::pay_own();
 }
 
 /// The records of opens and changes of thread `own` lose their owner.

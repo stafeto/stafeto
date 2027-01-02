@@ -95,6 +95,9 @@ break-posix-open-forked = ["layer"]
 break-posix-lapsed-final = ["layer"]
 # `break-posix-open-unheld`: handlers enter while the answer of an open is out.
 break-posix-open-unheld = ["layer"]
+# `break-posix-record-first`: the record of a CLOSE goes before the request, with no section
+# (`close_record`), and an exec between the two loses the description.
+break-posix-record-first = ["layer"]
 # `probe-place-hook`: the probe's functions run once an open has recorded its empty place, and
 # once the service answered it.
 probe-place-hook = ["layer"]

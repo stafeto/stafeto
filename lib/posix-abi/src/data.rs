@@ -848,6 +848,10 @@ fn call_held(
                         status: FORKED_MARK,
                     });
                 }
+                // A close lets the handler in here, or parks for a stop.
+                if !crate::close_record::again() {
+                    return Err(Failed::local(EINTR));
+                }
                 continue;
             }
             Err(Error::PeerClosed) => {
@@ -1687,6 +1691,8 @@ pub fn close_description(handle: u32) -> Result<(), FsError> {
     } else {
         match call_status(w.as_bytes(), false) {
             Ok(_) => CloseReply::Done,
+            // Someone else sent it (`close_record`): nothing of it stays here.
+            Err(_) if crate::close_record::sent_elsewhere() => CloseReply::Done,
             Err(failed) => {
                 // The description may stay in the session: an exec must not hand the session to
                 // an image that could read it by guessing the handle (`session_for_exec`).

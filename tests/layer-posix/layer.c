@@ -1919,6 +1919,112 @@ static void slow_close(void) {
     nanosleep(&pause, NULL);
 }
 
+/* The other ways out of a `close` between its number and its CLOSE (#1953): each must still close
+ * the write end of a pipe, which its reader sees as the end. */
+static volatile sig_atomic_t closing_now, closer_pid;
+static sigjmp_buf out_of_close;
+
+static int pipe_ended(int from) {
+    char byte;
+    struct timespec pause = {0, 10000000};
+    if (fcntl(from, F_SETFL, O_NONBLOCK) != 0) return 0;
+    for (int i = 0; i < 200; i++) {
+        ssize_t got = read(from, &byte, 1);
+        if (got == 0) return 1;
+        if (got < 0 && errno != EAGAIN) return 0;
+        nanosleep(&pause, NULL);
+    }
+    return 0;
+}
+
+static void stay_in_close(void) {
+    stafeto_probe_closing_hook(NULL);
+    closing_now = 1;
+    sleep(1);
+}
+
+static void *closes(void *fd) {
+    return close(*(int *)fd) == 0 ? NULL : (void *)1;
+}
+
+/* The role "ended": the image an exec starts, which holds the read end alone. */
+static int ended_role(char **argv) {
+    if (pipe_ended(atoi(argv[2]))) return 0;
+    printf("layer-posix: the pipe has a writer after the exec\n");
+    return 1;
+}
+
+/* An exec while another thread is between the number and the CLOSE. */
+static int exec_over_a_close(void) {
+    int ends[2];
+    pthread_t thread;
+    char from[16];
+    struct timespec pause = {0, 1000000};
+    if (pipe(ends) != 0) return 2;
+    snprintf(from, sizeof from, "%d", ends[0]);
+    char *argv[] = {"layer-posix", "ended", from, NULL};
+    stafeto_probe_closing_hook(stay_in_close);
+    if (pthread_create(&thread, NULL, closes, &ends[1]) != 0) return 3;
+    while (!closing_now) nanosleep(&pause, NULL);
+    execve("/bin/layer-posix", argv, environ);
+    return 4;
+}
+
+static void jump_out_of_close(int sig) {
+    (void)sig;
+    siglongjmp(out_of_close, 1);
+}
+
+static void raise_in_close(void) {
+    stafeto_probe_closing_hook(NULL);
+    raise(SIGUSR1);
+}
+
+/* A handler that jumps out of a `close`: the next call on a file sends its CLOSE. */
+static int jump_over_a_close(void) {
+    int ends[2];
+    if (pipe(ends) != 0) return 2;
+    if (signal(SIGUSR1, jump_out_of_close) == SIG_ERR) return 3;
+    if (sigsetjmp(out_of_close, 1) == 0) {
+        stafeto_probe_closing_hook(raise_in_close);
+        (void)close(ends[1]);
+        return 4;
+    }
+    return pipe_ended(ends[0]) ? 0 : 5;
+}
+
+static void fork_in_close(void) {
+    stafeto_probe_closing_hook(NULL);
+    closer_pid = fork();
+}
+
+/* A handler's fork inside a `close`: both processes return from it, the parent alone sends. */
+static int fork_over_a_close(void) {
+    int ends[2];
+    if (pipe(ends) != 0) return 2;
+    stafeto_probe_closing_hook(fork_in_close);
+    int closed = close(ends[1]);
+    if (closer_pid == 0) _exit(closed == 0 ? 0 : 6);
+    if (closer_pid < 0 || closed != 0) return 3;
+    if (wait_ok(closer_pid) != 0) return 4;
+    return pipe_ended(ends[0]) ? 0 : 5;
+}
+
+static int closes_left_early_lose_nothing(void) {
+    int (*ways[])(void) = {exec_over_a_close, jump_over_a_close, fork_over_a_close};
+    for (int i = 0; i < 3; i++) {
+        pid_t pid = fork();
+        LP_CHECK(pid >= 0);
+        if (pid == 0) _exit(ways[i]());
+        int code = wait_ok(pid);
+        if (code != 0) {
+            printf("layer-posix: way %d out of a close answered %d\n", i, code);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* One fork for each open under way: a handler armed for it. Signals that came during a fork would
  * otherwise fork again at the same place. */
 static volatile sig_atomic_t armed;
@@ -2381,6 +2487,7 @@ static int write_first(void) {
     run_check("a jump out of an open loses no number and no place", jumps_out_of_opens);
     run_check("a fork inside an open opens in both processes", fork_inside_opens);
     run_check("an exec or a spawn during an open takes no place of it", exec_and_spawn_during_opens);
+    run_check("a close left by an exec, a jump or a fork loses no description", closes_left_early_lose_nothing);
     run_check("an open goes on through a change of the user", seteuid_during_opens);
     run_check("a fork inside a create makes no second open of it", fork_inside_creates);
     run_check("a fork inside a cut cuts once", fork_inside_cuts);
@@ -6219,6 +6326,7 @@ int main(int argc, char **argv) {
     if (argc > 3 && strcmp(argv[1], "dev-child") == 0) return dev_child(argv);
     if (argc > 2 && strcmp(argv[1], "nopath-child") == 0) return nopath_child(argv);
     if (argc > 2 && strcmp(argv[1], "places") == 0) return places_role(argv);
+    if (argc > 2 && strcmp(argv[1], "ended") == 0) return ended_role(argv);
     if (argc > 1 && strcmp(argv[1], "forged") == 0) return forged_role();
     if (argc > 1 && strcmp(argv[1], "setid") == 0) return setid_role();
     if (argc > 2 && strcmp(argv[1], "genuine") == 0) return genuine_role(argv);
