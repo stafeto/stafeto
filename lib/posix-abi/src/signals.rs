@@ -169,7 +169,8 @@ static CLAIMING: [AtomicU32; crate::relibc::PLACES + 1] =
     [const { AtomicU32::new(0) }; crate::relibc::PLACES + 1];
 const CLAIM_WAITING: u32 = 1 << 31;
 /// The signals of each thread place that a return found no place for in the service: the thread
-/// keeps them, and a later call asks once. The claim of the occurrence takes the mark off.
+/// keeps them, and a later call asks once. The next assignment of the number takes the
+/// mark off, and so does the reset of the place.
 static KEPT: [AtomicU64; crate::relibc::PLACES + 1] =
     [const { AtomicU64::new(0) }; crate::relibc::PLACES + 1];
 
@@ -832,7 +833,7 @@ fn give_back(block: &Block, bits: u64, ends: bool) -> Result<(), i32> {
         let Some((ticket, Some(info))) = claim_thread_info(block, signal) else {
             continue;
         };
-        // After the claim: the mark is that of the assignment claimed.
+        // After the claim: the mark is never that of an earlier assignment.
         let kept =
             marks.load(Ordering::SeqCst) & bit != 0 && !cfg!(feature = "break-kept-return-waits");
         let mut pause = FIRST_PAUSE_NS;
