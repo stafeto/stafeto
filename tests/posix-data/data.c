@@ -3663,6 +3663,8 @@ static volatile pid_t h_pid;
 
 /* The handler acts once, in the first call it finds under way (a signal between two calls waits for
  * the next one): a long jump, the end of the thread, a write to the file the call writes, or a fork. */
+extern _Noreturn void posix_data_end_thread(void);
+
 static void on_usr1(int sig) {
     (void)sig;
     if (h_fired) return;
@@ -3672,6 +3674,7 @@ static void on_usr1(int sig) {
     h_fired = 1;
     if (h_mode == 1) siglongjmp(h_jump, 1);
     if (h_mode == 2) pthread_exit(NULL);
+    if (h_mode == 5) posix_data_end_thread();
     if (h_mode == 3) {
         unsigned char small[1000];
         fill_salt(small, sizeof small, 41);
@@ -3796,6 +3799,19 @@ static void *exit_thread(void *arg) {
     return (void *)4; /* the signal never came */
 }
 
+static void *end_thread_mid_call(void *arg) {
+    (void)arg;
+    int fd = open("/data/ended", O_RDWR | O_CREAT, 0644);
+    if (fd < 0) return (void *)1;
+    fill_salt(big_buf, MIB, 33);
+    pthread_t me = pthread_self(), kick;
+    h_mode = 5;
+    if (pthread_create(&kick, NULL, kicker, &me) != 0) return (void *)2;
+    for (int i = 0; i < 4000; i++)
+        if (pwrite(fd, big_buf, MIB, 0) != (ssize_t)MIB) return (void *)3;
+    return (void *)4; /* the signal never came */
+}
+
 static int check_exit_body(void) {
     DATA_CHECK(arm_signal() == 0);
     pthread_t t;
@@ -3816,6 +3832,31 @@ static int check_exit_body(void) {
     if (waited > 500) printf("posix-data: the stat after the exit waited %llu ms\n", waited);
     DATA_CHECK(waited <= 500);
     DATA_CHECK(unlink("/data/gone") == 0);
+    return 0;
+}
+
+/* A thread that ends by the call of `rt` in such a handler, without pthread_exit: it gives the
+ * cell and the lease up too. It has no value to join. */
+static int check_end_body(void) {
+    DATA_CHECK(arm_signal() == 0);
+    pthread_t t;
+    DATA_CHECK(pthread_create(&t, NULL, end_thread_mid_call, NULL) == 0);
+    DATA_CHECK(pthread_detach(t) == 0);
+    for (int i = 0; i < 5000 && !h_fired; i++) pause_ms(1);
+    DATA_CHECK(h_fired && h_live >= 1);
+    pause_ms(100);
+    h_mode = 0;
+    struct dcount c = dcounts();
+    printf("posix-data: after the end of the thread: %llu free cells, %llu RELEASEs lost, %llu leases unrecorded\n",
+           c.free_cells, c.dropped, c.unrecorded);
+    DATA_CHECK(c.free_cells == 2 && c.dropped == 0 && c.unrecorded == 0);
+    struct stat st;
+    unsigned long long t0 = now_ms();
+    DATA_CHECK(stat("/data/ended", &st) == 0);
+    unsigned long long waited = now_ms() - t0;
+    if (waited > 500) printf("posix-data: the stat after the end waited %llu ms\n", waited);
+    DATA_CHECK(waited <= 500);
+    DATA_CHECK(unlink("/data/ended") == 0);
     return 0;
 }
 
@@ -4229,6 +4270,7 @@ static int check_cells_only(void) {
 }
 static int check_jump(void) { return isolated(check_jump_body); }
 static int check_exit(void) { return isolated(check_exit_body); }
+static int check_end(void) { return isolated(check_end_body); }
 static int check_handler_write(void) { return isolated(check_handler_write_body); }
 static int check_fork_in_handler(void) { return isolated(check_fork_in_handler_body); }
 static int check_fork_and_scm(void) { return isolated(check_fork_and_scm_body); }
@@ -4260,6 +4302,7 @@ static int atomic_run(void) {
     run_check("lease lapse waits for its tail", check_lapse_tail);
     run_check("siglongjmp out of a handler returns the cell", check_jump);
     run_check("thread exit mid-call returns the cell", check_exit);
+    run_check("an end by rt mid-call returns the cell", check_end);
     run_check("handler write during a long write", check_handler_write);
     run_check("fork in a handler whose child returns", check_fork_in_handler);
     run_check("close in a handler during a large aio write", check_aio_close_handler);

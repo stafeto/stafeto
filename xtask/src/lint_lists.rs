@@ -611,6 +611,9 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/return-probe",
     "posix-process-service/break-zombie-requests",
     "posix-process-service/break-record-keeps-queue",
+    "posix-abi/break-attach-no-exit-hook",
+    "posix-abi/leaving-hook",
+    "rt/break-exit-hook-swap",
 ];
 
 #[cfg(test)]

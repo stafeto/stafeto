@@ -23,8 +23,12 @@ posix-abi = { path = "../../lib/posix-abi" }
 break-protect-unprivileged = ["posix-abi/break-protect-unprivileged"]
 # The same command: posix-abi/break-no-raise-ceiling.
 break-no-raise-ceiling = ["posix-abi/break-no-raise-ceiling"]
-# The rows of signal.c (`cargo xtask sched-recipe signal`) for the recipe's own.
-signal-rows = ["posix-abi/router-claim-hook"]
+# The rows of signal.c (`cargo xtask sched-recipe signal`) for the recipe's own; they read /proc.
+signal-rows = [
+    "posix-abi/router-claim-hook",
+    "posix-abi/leaving-hook",
+    "posix-crt/procfs",
+]
 # Deliberate break (`cargo xtask sched-recipe signal breaks`): posix-abi/break-next-while-waiting.
 break-next-while-waiting = ["posix-abi/break-next-while-waiting"]
 # The same command: posix-abi/break-no-second-look.
@@ -43,3 +47,7 @@ break-sigwait-first = ["posix-abi/break-sigwait-first"]
 break-router-default = ["posix-abi/break-router-default"]
 # The same command: posix-abi/break-router-cpu.
 break-router-cpu = ["posix-abi/break-router-cpu"]
+# The same command: posix-abi/break-attach-no-exit-hook.
+break-attach-no-exit-hook = ["posix-abi/break-attach-no-exit-hook"]
+# The same command: rt/break-exit-hook-swap.
+break-exit-hook-swap = ["rt/break-exit-hook-swap"]

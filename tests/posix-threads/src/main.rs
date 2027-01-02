@@ -189,8 +189,8 @@ fn at_the_top(probe: fn() -> bool) -> bool {
     passed
 }
 
-/// Ends its thread with thread_exit, past the library: no EXIT reaches the
-/// owner, only the kernel's notification of the thread's end.
+/// Ends its thread with the call of `rt`, without pthread_exit: the exit hook of the layer takes it
+/// out of the table of threads.
 #[cfg(not(feature = "cancel-input"))]
 unsafe extern "C" fn past_the_library(_: *mut c_void) -> *mut c_void {
     sys::thread_exit()
@@ -699,7 +699,7 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
         return false;
     }
 
-    // A thread that ends past the library and that nobody joins: the
+    // A thread that ends without pthread_exit and that nobody joins: the
     // process still ends with its last application thread.
     let mut unjoined = 0;
     if unsafe {

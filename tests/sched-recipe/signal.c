@@ -36,6 +36,10 @@
  * threads asleep are not interrupted by the signals of others. ends: threads
  * raised and lowered while they end. full: a process with no thread to spare,
  * before and after the library's thread is made.
+ * past-*: a thread of pthread_create ends by the call of rt, without pthread_exit: detached,
+ * joinable, as the last thread, the only thread of a child of fork, beside the routing thread, as
+ * the router of the signals, in a handler that interrupts its pthread_exit or its exit hook, and in
+ * a handler that interrupts its open of a FIFO.
  *
  * On two CPUs: the six ways with the receiver on each CPU; high-router (the
  * receiver on a free CPU, a higher thread on a busy one, made first);
@@ -49,6 +53,7 @@
 #define _GNU_SOURCE
 /* setitimer is one of the six ways a signal takes. */
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -64,6 +69,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1745,6 +1751,243 @@ static int held_full_row(void) {
     return !(held_got("held-full", 2, both) && ok);
 }
 
+/* The rows past-*: a thread of pthread_create that ends by the call of `rt` (main.rs), without
+ * pthread_exit, leaves the process as a thread does. Each scenario runs in a child of fork whose end
+ * the row waits for. The child's status is 23 only when the library ended the process with its last
+ * thread, which runs the atexit handlers. */
+extern _Noreturn void recipe_end_thread(void);
+static volatile int past_armed, past_alarms;
+
+static void past_ran_atexit(void) {
+    if (past_armed) _exit(23);
+}
+
+static int past_ends(void (*body)(void)) {
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        CHECK(atexit(past_ran_atexit) == 0);
+        body();
+        _exit(3);
+    }
+    int status = 0;
+    pid_t got;
+    long long until = now() + 2000 * MS;
+    while ((got = waitpid(child, &status, WNOHANG)) == 0 && now() < until) sleep_ms(5);
+    if (got == 0) {
+        CHECK(kill(child, SIGKILL) == 0 && waitpid(child, &status, 0) == child);
+        printf("signal: the process did not end with its last thread\n");
+        return 1;
+    }
+    CHECK(got == child);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 23) {
+        printf("signal: the process ended with status %d\n", status);
+        return 1;
+    }
+    return 0;
+}
+
+static void *past_after(void *arg) {
+    sleep_ms((int)(intptr_t)arg);
+    recipe_end_thread();
+}
+
+static pthread_t past_thread(void *(*body)(void *), void *arg, int detached) {
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, body, arg) == 0);
+    if (detached) CHECK(pthread_detach(thread) == 0);
+    return thread;
+}
+
+/* The threads of the process that /proc/<pid>/task lists. */
+static int past_tasks(void) {
+    char name[48];
+    snprintf(name, sizeof name, "/proc/%d/task", (int)getpid());
+    DIR *dir = opendir(name);
+    CHECK(dir != NULL);
+    int count = 0;
+    for (struct dirent *entry; (entry = readdir(dir)) != NULL;)
+        count += entry->d_name[0] != '.';
+    CHECK(closedir(dir) == 0);
+    return count;
+}
+
+/* A detached thread ends first; main is the last thread. */
+static void past_detached_body(void) {
+    int before = past_tasks();
+    past_thread(past_after, (void *)0, 1);
+    sleep_ms(100);
+    if (past_tasks() != before) {
+        printf("signal: the ended thread is still listed\n");
+        return;
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+/* Main leaves first; the thread that ends by the call of `rt` is the last one. */
+static void past_last_body(void) {
+    past_thread(past_after, (void *)100, 1);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static volatile int past_join_back;
+
+static void *past_joiner(void *arg) {
+    pthread_join((pthread_t)arg, NULL);
+    past_join_back = 1;
+    return NULL;
+}
+
+/* A joinable thread gives no value: its joiner waits until it is cancelled. */
+static void past_joinable_body(void) {
+    pthread_t ended = past_thread(past_after, (void *)0, 0);
+    sleep_ms(50);
+    /* A signal to the ended thread alone is discarded. */
+    if (pthread_kill(ended, SIGUSR1) != 0) return;
+    pthread_t joiner = past_thread(past_joiner, (void *)ended, 0);
+    sleep_ms(100);
+    void *value = NULL;
+    if (past_join_back || pthread_cancel(joiner) != 0 || pthread_join(joiner, &value) != 0 ||
+        value != PTHREAD_CANCELED)
+        return;
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static void *past_forks(void *arg) {
+    (void)arg;
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        /* The only thread of the child attached anew. */
+        past_armed = 1;
+        recipe_end_thread();
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 23 ? (void *)1 : NULL;
+}
+
+static void past_fork_body(void) {
+    void *ok = NULL;
+    if (pthread_join(past_thread(past_forks, NULL, 0), &ok) != 0 || !ok) return;
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static void past_alarm(int signal) {
+    (void)signal;
+    past_alarms++;
+}
+
+/* Sends a timer's signal to the process and waits for the handler. */
+static void *past_listener(void *arg) {
+    (void)arg;
+    sleep_ms(100);
+    struct itimerval in = {.it_value = {.tv_usec = 20000}};
+    CHECK(setitimer(ITIMER_REAL, &in, NULL) == 0);
+    /* The handler ends the sleep under way with EINTR. */
+    struct timespec step = {0, 5 * MS};
+    for (int i = 0; i < 100 && !past_alarms; i++) (void)nanosleep(&step, NULL);
+    if (!past_alarms) _exit(4);
+    past_armed = 1;
+    return NULL;
+}
+
+/* The first real-time thread makes the routing thread of the library, which takes the role from
+ * main. The signal of the process goes to no dead thread, though the one that ended had the highest
+ * level. */
+static void past_routed_body(void) {
+    struct sigaction on = {.sa_handler = past_alarm};
+    CHECK(sigaction(SIGALRM, &on, NULL) == 0);
+    fifo_thread(past_after, (void *)50, 20);
+    fifo_thread(past_listener, NULL, 10);
+    pthread_exit(NULL);
+}
+
+/* Two threads of the default policy, so there is no routing thread: main leaves, the thread made
+ * first gets the role, ends by the call of `rt` and hands it to the second. */
+static void past_router_body(void) {
+    struct sigaction on = {.sa_handler = past_alarm};
+    CHECK(sigaction(SIGALRM, &on, NULL) == 0);
+    past_thread(past_after, (void *)60, 1);
+    past_thread(past_listener, NULL, 1);
+    sleep_ms(20);
+    pthread_exit(NULL);
+}
+
+extern void stafeto_probe_leaving_hook(void (*hook)(void));
+extern void stafeto_probe_exit_hook(void (*hook)(void));
+extern size_t stafeto_probe_owned_opens(void);
+
+static void past_end_in_handler(int signal) {
+    (void)signal;
+    recipe_end_thread();
+}
+
+static void past_kill_self(void) {
+    CHECK(pthread_kill(pthread_self(), SIGUSR1) == 0);
+}
+
+static void *past_exits(void *arg) {
+    stafeto_probe_leaving_hook(past_kill_self);
+    pthread_exit(arg);
+}
+
+/* A handler that runs in pthread_exit, before the thread blocked its signals, ends the thread by
+ * the call of `rt`. */
+static void past_leaving_body(void) {
+    struct sigaction on = {.sa_handler = past_end_in_handler};
+    CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    past_thread(past_exits, NULL, 1);
+    sleep_ms(100);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+static void *past_ends_twice(void *arg) {
+    stafeto_probe_exit_hook(past_kill_self);
+    recipe_end_thread();
+    return arg;
+}
+
+/* A handler that runs in the exit hook, before the thread blocked its signals, ends the thread
+ * again: the hook is still there and the inner end runs all of it. */
+static void past_hook_body(void) {
+    struct sigaction on = {.sa_handler = past_end_in_handler};
+    CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    past_thread(past_ends_twice, NULL, 1);
+    sleep_ms(100);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
+#define PAST_FIFO "/tmp/past-fifo"
+
+static void *past_opens(void *arg) {
+    open(PAST_FIFO, O_RDONLY);
+    _exit(24);
+    return arg;
+}
+
+/* A handler ends a thread inside an open of a FIFO that has no writer: the record of the open
+ * has no owner after it, with no thread made or joined in between. */
+static void past_open_body(void) {
+    struct sigaction on = {.sa_handler = past_end_in_handler};
+    CHECK(sigaction(SIGUSR1, &on, NULL) == 0);
+    CHECK(mkfifo(PAST_FIFO, 0600) == 0);
+    pthread_t opener = past_thread(past_opens, NULL, 1);
+    sleep_ms(50);
+    CHECK(stafeto_probe_owned_opens() == 1);
+    CHECK(pthread_kill(opener, SIGUSR1) == 0);
+    sleep_ms(50);
+    CHECK(stafeto_probe_owned_opens() == 0);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
 static int run(const char *row) {
     if (strcmp(row, "held-fork") == 0) return held_fork_row(row, SIGRTMIN, 0);
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
@@ -1793,6 +2036,15 @@ static int run(const char *row) {
     if (strcmp(row, "highest") == 0) return highest_row();
     if (strcmp(row, "eintr") == 0) return eintr_row();
     if (strcmp(row, "ends") == 0) return ends_row();
+    if (strcmp(row, "past-detached") == 0) return past_ends(past_detached_body);
+    if (strcmp(row, "past-joinable") == 0) return past_ends(past_joinable_body);
+    if (strcmp(row, "past-last") == 0) return past_ends(past_last_body);
+    if (strcmp(row, "past-fork") == 0) return past_ends(past_fork_body);
+    if (strcmp(row, "past-routed") == 0) return past_ends(past_routed_body);
+    if (strcmp(row, "past-router") == 0) return past_ends(past_router_body);
+    if (strcmp(row, "past-leaving") == 0) return past_ends(past_leaving_body);
+    if (strcmp(row, "past-hook") == 0) return past_ends(past_hook_body);
+    if (strcmp(row, "past-open") == 0) return past_ends(past_open_body);
     if (strcmp(row, "full") == 0) return full_row();
     if (strcmp(row, "high-router") == 0) return high_router_row();
     if (strcmp(row, "lowered") == 0) return lowered_row();
@@ -1812,6 +2064,10 @@ int signal_rows(int argc, char **argv) {
         "held-fork", "held-later", "held-later-usr1", "held-end", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
         "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie",
+        "past-detached", "past-joinable", "past-last", "past-fork", "past-routed", "past-router",
+        "past-leaving",
+        "past-hook",
+        "past-open",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

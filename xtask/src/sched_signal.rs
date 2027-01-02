@@ -53,6 +53,10 @@ pub(crate) const ZOMBIE_PROGRAMS: [ImageProgram; 10] =
     service(&["return-probe", "break-zombie-requests"]);
 pub(crate) const HEIR_PROGRAMS: [ImageProgram; 10] =
     service(&["return-probe", "break-record-keeps-queue"]);
+pub(crate) const NO_EXIT_HOOK_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-attach-no-exit-hook"]);
+pub(crate) const HOOK_SWAP_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-exit-hook-swap"]);
 
 /// A break with its image and the rows that must fail with it.
 struct Break {
@@ -63,7 +67,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 13] = [
+const BREAKS: [Break; 15] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -171,6 +175,30 @@ const BREAKS: [Break; 13] = [
         programs: &HEIR_PROGRAMS,
         cpus: 1,
         caught: &["held-zombie"],
+    },
+    Break {
+        name: "break-attach-no-exit-hook",
+        image: "boot-sched-signal-exit-hook.img",
+        programs: &NO_EXIT_HOOK_PROGRAMS,
+        cpus: 1,
+        caught: &[
+            "past-detached",
+            "past-joinable",
+            "past-last",
+            "past-fork",
+            "past-routed",
+            "past-router",
+            "past-leaving",
+            "past-hook",
+            "past-open",
+        ],
+    },
+    Break {
+        name: "break-exit-hook-swap",
+        image: "boot-sched-signal-hook-swap.img",
+        programs: &HOOK_SWAP_PROGRAMS,
+        cpus: 1,
+        caught: &["past-hook"],
     },
 ];
 

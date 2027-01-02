@@ -269,7 +269,7 @@ pub fn write_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The checks of the atomic role, in the order the probe runs them.
-pub const ATOMIC_CHECKS: [&str; 22] = [
+pub const ATOMIC_CHECKS: [&str; 23] = [
     "1 MiB writes and reads never mix",
     "the service keeps no cell mapped",
     "O_APPEND 200 KiB records whole",
@@ -285,6 +285,7 @@ pub const ATOMIC_CHECKS: [&str; 22] = [
     "lease lapse waits for its tail",
     "siglongjmp out of a handler returns the cell",
     "thread exit mid-call returns the cell",
+    "an end by rt mid-call returns the cell",
     "handler write during a long write",
     "fork in a handler whose child returns",
     "close in a handler during a large aio write",
