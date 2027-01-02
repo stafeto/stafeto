@@ -4145,7 +4145,7 @@ commands:
                            section, under a fork
   posix-procs cwd-break    the probe on a layer that takes no directory of /proc for
                            fchdir and no .. out of one (must be caught)
-  posix-procs glob-break   relibc's glob that reads the directories above a pattern, needs
+  posix-procs glob-break   relibc's glob reading above a pattern, and matching as before, needs
                            STAFETO_RELIBC_LOCAL (must be caught)
   posix-procs users        the share of one user of the process service beside the
                            superuser, on a pool past its records (2 GiB)
@@ -12179,25 +12179,34 @@ fn posix_procs_glob(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask posix-procs glob-break`: relibc's glob reads the directory above every component
-/// (`break-glob-reads-parents`, a local clone, #1870), and a user's pattern below a directory of
-/// mode 0711 matches nothing.
+/// `cargo xtask posix-procs glob-break`, with a local clone of relibc, built with both breaks of
+/// glob: a run of xtask builds the probe once. `break-glob-reads-parents`: glob reads the directory
+/// above every component (#1870), and a user's pattern below a directory of mode 0711 matches
+/// nothing. `break-glob-old-matching` (#1876): a trailing slash, the pattern `/`, a leading period
+/// and a pattern without a match are each answered as before. Each line below comes of one of them.
 fn posix_procs_glob_break(machine: &qemu::Machine) -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
         return Err("posix-procs glob-break needs STAFETO_RELIBC_LOCAL".to_owned());
     }
+    let features = "break-glob-reads-parents,break-glob-old-matching";
     // SAFETY: xtask is single-threaded here; the child builds read the variable.
-    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-glob-reads-parents") };
+    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", features) };
     let caught = posix_procs_share_caught(
         machine,
         &POSIX_GLOB_PROGRAMS,
         "boot-posix-glob.img",
-        &["posix-procs: glob of /tmp/g/search/open/*.txt, flags 0, gave "],
+        &[
+            "posix-procs: glob of /tmp/g/search/open/*.txt, flags 0, gave ",
+            "posix-procs: glob of /tmp/g/shapes/*/, flags 0, gave ",
+            "posix-procs: glob of /, flags 0, gave ",
+            "posix-procs: glob of /tmp/g/shapes/?hidden, flags 0, gave ",
+            "posix-procs: glob of /tmp/g/shapes/zz*, flags 0x1, gave ",
+        ],
     );
     // SAFETY: as above.
     unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
     caught?;
-    println!("posix-procs glob-break: break-glob-reads-parents is caught");
+    println!("posix-procs glob-break: {features} are caught");
     Ok(())
 }
 
