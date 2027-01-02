@@ -270,7 +270,7 @@ The figures of the last row that stood here before (23.2 % on 4 CPUs) and the sh
 
 ## A call to a service on another CPU (Raspberry Pi 5)
 
-One run of `cargo xtask pi5 --call-cost` on 2027-01-02 (the probe at dfb9a9ab0, docs/pi5-boot.md). The client stands on CPU 2, the service on CPU 2 or CPU 3. Times are in nanoseconds of the 54 MHz counter, median, 99th percentile and longest. Each row is 100,000 calls, and 20,000 with the gap of 1 ms. The kernel of the board does not poll in its idle loop, so an idle CPU 3 sleeps in `wfi`.
+One run of `cargo xtask pi5 --call-cost` on 2027-01-02 (the probe at dfb9a9ab0, docs/pi5-boot.md). The client stands on CPU 2, the service on CPU 2 or CPU 3. Times are in nanoseconds of the 54 MHz counter, median, 99th percentile and longest. Each row is 100,000 calls, and 20,000 with the gap of 1 ms. The kernel of the board does not poll in its idle loop, so an idle CPU 3 sleeps in `wfi`. The two rows with the poll on come from a second run with a kernel built with the feature `idle-poll`: the SGI and its entry are a small share of the crossing, and the board keeps the poll off.
 
 | service | gap | CPU 3 | whole call | to the service | back |
 |---|---|---|---|---|---|
@@ -281,6 +281,8 @@ One run of `cargo xtask pi5 --call-cost` on 2027-01-02 (the probe at dfb9a9ab0, 
 | other CPU | 50 us | level 5 | 2629 / 2648 / 3296 | 1444 / 1462 / 2018 | 1166 / 1185 / 1833 |
 | other CPU | 1 ms | idle | 2759 / 2796 / 3203 | 1518 / 1574 / 1888 | 1222 / 1222 / 1611 |
 | other CPU | 1 ms | level 5 | 2629 / 2685 / 3092 | 1444 / 1499 / 1592 | 1166 / 1185 / 1611 |
+| other CPU, poll on | 0 | idle | 2444 / 2481 / 3074 | 1333 / 1370 / 1685 | 1074 / 1111 / 1666 |
+| other CPU, poll on | 0 | level 5 | 2481 / 2499 / 3111 | 1370 / 1407 / 1759 | 1074 / 1111 / 1537 |
 
 Under QEMU with HVF on the M4 host, in a run on a loaded host, the same kind of call took 4 us to a CPU that still polled and 14 to 26 us to a sleeping one, so the larger figures of HVF belong to the wake of a virtual CPU.
 
