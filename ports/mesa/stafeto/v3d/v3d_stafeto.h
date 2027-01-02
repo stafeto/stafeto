@@ -39,6 +39,8 @@ struct v3d_stafeto_transport {
    void (*cache_clean)(void *ctx, void *start, size_t len);
    void (*cache_clean_invalidate)(void *ctx, void *start, size_t len);
    void (*cache_barrier)(void *ctx);
+   /* Called by v3d_stafeto_copying(); NULL outside tests. */
+   void (*copying)(void *ctx);
 };
 
 /* Opens a session of the service and makes the driver's screen over it; NULL

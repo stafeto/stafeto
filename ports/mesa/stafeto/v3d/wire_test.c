@@ -99,6 +99,7 @@ main(int argc, char **argv)
    expect("seq", v3dw_get64(r + 8), 9);
    expect("completed", v3dw_get64(r + 16), 7);
    expect("peak", v3dw_get64(r + 24), 0x20000);
+   expect("lost", v3dw_get32(r + 32), 1);
    reply("wait_reply", V3DW_WAIT, r);
    expect("completed", v3dw_get64(r + 8), 9);
    reply("state_reply", V3DW_STATE, r);

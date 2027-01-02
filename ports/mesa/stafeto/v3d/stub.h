@@ -68,6 +68,8 @@ void stub_gpu_write(struct stub *stub, unsigned n, uint32_t address,
 const uint8_t *stub_memory(struct stub *stub, unsigned n, uint32_t address);
 struct stub_counts stub_counts_of(const struct stub *stub);
 /* The last accepted job. */
+/* Runs `during` once, in the middle of the next tiled copy. */
+void stub_during_copy(struct stub *stub, void (*during)(void *), void *arg);
 struct v3dw_submit stub_last_job(const struct stub *stub, unsigned n);
 
 #endif

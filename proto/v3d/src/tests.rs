@@ -99,6 +99,7 @@ fn replies() -> [(&'static str, Method, Reply); 7] {
                 seq: 9,
                 completed: 7,
                 overflow_peak: 0x2_0000,
+                lost: 1,
             },
         ),
         ("wait_reply", Method::Wait, Reply::Wait { completed: 9 }),
@@ -240,7 +241,8 @@ fn a_reply_with_a_bad_field_is_refused() {
             Reply::Submit {
                 seq: 3,
                 completed: 4,
-                overflow_peak: 0
+                overflow_peak: 0,
+                lost: 0
             }
         )
         .is_err()

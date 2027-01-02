@@ -73,6 +73,8 @@ struct stub {
    unsigned depth;
    bool automatic, dead, refuse_pools, out_of_use;
    unsigned spoiled; /* the method whose replies are spoiled */
+   void (*during_copy)(void *); /* once, in the next tiled copy */
+   void *during_arg;
    size_t quota;
    uint32_t next_address;
    struct stub_object objects[CONNECTIONS * V3DW_POOLS];
@@ -276,6 +278,7 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
       v3dw_put64(r + 8, c->last);
       v3dw_put64(r + 16, c->completed);
       v3dw_put64(r + 24, c->overflow_peak);
+      v3dw_put32(r + 32, c->lost);
       break;
    }
    case V3DW_WAIT: {
@@ -424,6 +427,23 @@ stub_barrier(void *ctx)
 {
 }
 
+static void
+stub_copying(void *ctx)
+{
+   struct stub *stub = ((struct connection *)ctx)->stub;
+   void (*during)(void *) = stub->during_copy;
+   stub->during_copy = NULL;
+   if (during)
+      during(stub->during_arg);
+}
+
+void
+stub_during_copy(struct stub *stub, void (*during)(void *), void *arg)
+{
+   stub->during_copy = during;
+   stub->during_arg = arg;
+}
+
 struct v3d_stafeto_transport
 stub_connect(struct stub *stub)
 {
@@ -438,6 +458,7 @@ stub_connect(struct stub *stub)
       .cache_clean = stub_clean,
       .cache_clean_invalidate = stub_clean_invalidate,
       .cache_barrier = stub_barrier,
+      .copying = stub_copying,
    };
 }
 

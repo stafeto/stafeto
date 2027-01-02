@@ -94,7 +94,9 @@ struct session {
    bool dead;
    uint32_t id;
    uint64_t last_seq, completed, overflow_peak;
-   uint32_t resets, lost;
+   /* `guilty` is `resets` without the frames lost for want of memory, both
+    * from one STATE; `lost` may be newer, from a SUBMIT. */
+   uint32_t resets, lost, guilty;
    uint64_t overflow_size;
    /* A pool the service or the program refused: what it was asked for, so
     * that the same peak does not ask again at every job. */
@@ -224,6 +226,7 @@ refresh_state(struct session *s)
       note_completed(s, v3dw_get64(r + 8));
       s->overflow_peak = v3dw_get64(r + 16);
       s->lost = v3dw_get32(r + 24);
+      s->guilty = s->resets - s->lost;
    }
 }
 
@@ -320,6 +323,14 @@ v3d_stafeto_end(struct v3d_stafeto_batch *batch)
    struct session *s = batch->session;
    s->transport.cache_barrier(s->transport.ctx);
    mtx_unlock(&s->lock);
+}
+
+void
+v3d_stafeto_copying(const struct v3d_stafeto_batch *batch)
+{
+   struct session *s = batch->session;
+   if (s->transport.copying)
+      s->transport.copying(s->transport.ctx);
 }
 
 static int
@@ -655,9 +666,16 @@ get_param(struct session *s, struct drm_v3d_get_param *gp)
    if (gp->param == DRM_V3D_PARAM_GLOBAL_RESET_COUNTER ||
        gp->param == DRM_V3D_PARAM_CONTEXT_RESET_COUNTER) {
       /* Both are the resets this session is guilty of, so the others see
-       * none. A service that is gone is one more reset nobody is guilty of. */
+       * none. A frame lost for want of overflow memory is none of them: the
+       * pool added before the next job mends it, and a context need not be
+       * built anew. A service that is gone is one more reset nobody is guilty
+       * of. */
       refresh_state(s);
+#ifdef V3D_STAFETO_BREAK_LOST_IS_GUILTY
       gp->value = s->resets;
+#else
+      gp->value = s->guilty;
+#endif
       if (gp->param == DRM_V3D_PARAM_GLOBAL_RESET_COUNTER && s->dead)
          gp->value++;
       return 0;
@@ -726,6 +744,9 @@ submit_cl(struct session *s, struct drm_v3d_submit_cl *submit)
          seq = v3dw_get64(r + 8);
          note_completed(s, v3dw_get64(r + 16));
          s->overflow_peak = v3dw_get64(r + 24);
+#ifndef V3D_STAFETO_BREAK_LOST_UNREAD
+         s->lost = v3dw_get32(r + 32);
+#endif
          break;
       }
       if (status < 0) {

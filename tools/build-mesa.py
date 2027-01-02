@@ -169,6 +169,9 @@ V3D_BREAKS = {
     "device_not_dead": "device_error_is_a_dead_service",
     "replies_unchecked": "spoiled_replies_end_the_service",
     "refusal_repeated": "lost_frames_and_a_refused_pool",
+    "lost_is_guilty": "lost_frames_and_a_refused_pool",
+    "lost_unread": "lost_frames_and_a_refused_pool",
+    "marks_before_copy": "a_copy_marks_after_it_wrote",
 }
 V3D_TEST = V3D_DRIVER.relative_to("src") / "stafeto" / "v3d_stafeto_test"
 # The Python packages the generators of Mesa import, and meson for a host

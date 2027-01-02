@@ -167,7 +167,7 @@ v3dw_reply_len(uint16_t method)
    case V3DW_WAIT:
       return 16;
    case V3DW_SUBMIT:
-      return 32;
+      return 40;
    case V3DW_STATE:
       return 32;
    default:

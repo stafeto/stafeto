@@ -903,8 +903,13 @@ test_lost_frames_and_a_refused_pool(void)
    program_open(&p, stub);
    draw_and_finish(&p);
    stub_lose_frame(stub, 0);
-   CHECK(p.pipe->get_device_reset_status(p.pipe) == PIPE_GUILTY_CONTEXT_RESET);
+   /* The next job's reply tells of the lost frame, with no question asked. */
+   draw_and_finish(&p);
    struct v3d_stafeto_counts counts;
+   v3d_stafeto_counts_of(p.screen, &counts);
+   CHECK(counts.lost == 1);
+   /* A lost frame is no reset to the program. */
+   CHECK(p.pipe->get_device_reset_status(p.pipe) == PIPE_NO_RESET);
    v3d_stafeto_counts_of(p.screen, &counts);
    CHECK(counts.resets == 1 && counts.lost == 1);
 
@@ -915,6 +920,34 @@ test_lost_frames_and_a_refused_pool(void)
    for (unsigned i = 0; i < 3; i++)
       draw_and_finish(&p);
    CHECK(stub_counts_of(stub).pool_refusals <= refused + 1);
+   program_close(&p);
+}
+
+static void
+job_of_another_context(void *program)
+{
+   draw_and_finish(program);
+}
+
+/* A job that names the texture goes while a tiled upload is copying: what is
+ * written after it still reaches memory before the next job. */
+static void
+test_a_copy_marks_after_it_wrote(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   draw_and_finish(&p);
+   static uint32_t pixels[32 * 32];
+   memset(pixels, 0x5a, sizeof(pixels));
+   struct pipe_box box;
+   u_box_2d(0, 0, 32, 32, &box);
+   stub_during_copy(stub, job_of_another_context, &p);
+   const unsigned submits = stub_counts_of(stub).submits;
+   p.pipe->texture_subdata(p.pipe, p.target, 0, PIPE_MAP_WRITE, &box, pixels, 32 * 4, 0);
+   CHECK(stub_counts_of(stub).submits == submits + 1);
+   draw_and_finish(&p);
+   CHECK(stub_counts_of(stub).dirty_at_submit == 0);
    program_close(&p);
 }
 
@@ -945,6 +978,7 @@ static const struct {
    { "device_error_is_a_dead_service", test_device_error_is_a_dead_service },
    { "spoiled_replies_end_the_service", test_spoiled_replies_end_the_service },
    { "lost_frames_and_a_refused_pool", test_lost_frames_and_a_refused_pool },
+   { "a_copy_marks_after_it_wrote", test_a_copy_marks_after_it_wrote },
 };
 
 int

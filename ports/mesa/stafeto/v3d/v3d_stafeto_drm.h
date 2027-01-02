@@ -36,6 +36,9 @@ bool v3d_stafeto_begin(struct v3d_stafeto_batch *batch, const void *ptr);
 void v3d_stafeto_line(struct v3d_stafeto_batch *batch, void *line, bool invalidate,
                       bool written);
 void v3d_stafeto_end(struct v3d_stafeto_batch *batch);
+/* Between the caches of a copy and the copy itself, with no lock held: the
+ * place where a test puts another context's job. */
+void v3d_stafeto_copying(const struct v3d_stafeto_batch *batch);
 /* A buffer the driver cannot go on without was refused: ends the program
  * with a line on the log. */
 void v3d_stafeto_buffer_refused(const char *name);
