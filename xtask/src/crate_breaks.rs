@@ -982,13 +982,38 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "v3d/break-no-tlb-clear",
-        "model_tests::the_tlb_holds_nothing_of_the_last_program",
+        "model_tests::nothing_of_the_last_table_translates_an_address",
+        "a write went through an entry of the last table",
+    ),
+    (
+        "v3d/break-no-table-cache-flush",
+        "model_tests::nothing_of_the_last_table_translates_an_address",
         "a write went through an entry of the last table",
     ),
     (
         "v3d/break-no-flush",
         "model_tests::a_finished_job_has_its_writes_in_its_own_memory",
-        "writes landed in memory of another",
+        "a job was reported done with its writes still inside the GPU",
+    ),
+    (
+        "v3d/break-no-write-back-wait",
+        "model_tests::the_table_changes_only_after_the_write_back_ended",
+        "the table changed before the write-back ended",
+    ),
+    (
+        "v3d/break-stale-lines",
+        "model_tests::a_program_reads_no_cached_data_of_another",
+        "a program read the cached data of another",
+    ),
+    (
+        "v3d/break-no-slice-invalidate",
+        "model_tests::a_program_reads_no_cached_data_of_another",
+        "a program read the cached data of another",
+    ),
+    (
+        "v3d/break-no-barrier",
+        "model_tests::a_pool_added_to_the_standing_table_is_seen_by_the_next_job",
+        "the write to the new pool was lost",
     ),
     (
         "v3d/break-idle-by-interrupt",
