@@ -83,9 +83,17 @@ The chip runs a firmware that its maker publishes under a licence of its own. No
 
 With an empty slot `wlan` recognises the chip and ends. With a filled one it takes the firmware and the settings by their length and SHA-256 alone; the known ones stand in `cyw::slot` (the files of the package firmware-brcm80211 1:20260519-1~bpo13+1+rpt4). Another file ends the driver with the chip untouched, and its line says the length and sum it met.
 
-The load (`cyw::load`) raises the clock of the card to 25 MHz and moves the bytes with CMD53 through the buffer port, with no DMA. It asks for the chip's clock, requires the chip word of the board, reads the sleep register of function 1 and sets its keep-awake bit when that is clear, halts the chip's processor and holds the radio's core, writes both files to the chip's memory in pieces of 2 KiB with each piece read back, writes the reset vector, lets the processor go, forces the fast clock on, writes the protocol version to the mailbox and enables function 2. It stops after the first 4 KiB when the upload would take more than 20 s, and at any later piece that finds 20 s passed. A failure names a step, an offset or a number of a line, and no byte of a file. No command goes to the firmware, and no transmission is requested. The driver then closes the session of the power and prints how long the firmware ran.
+The load (`cyw::load`) raises the clock of the card to 25 MHz and moves the bytes with CMD53 through the buffer port, with no DMA. It asks for the chip's clock, requires the chip word of the board, reads the sleep register of function 1 and sets its keep-awake bit when that is clear, halts the chip's processor and holds the radio's core, writes both files to the chip's memory in pieces of 2 KiB with each piece read back, writes the reset vector, lets the processor go, forces the fast clock on, writes the protocol version to the mailbox and enables function 2. It stops after the first 4 KiB when the upload would take more than 20 s, and at any later piece that finds 20 s passed. A failure names a step, an offset or a number of a line, and no byte of a file. The driver then asks the firmware its version (below), closes the session of the power and prints how long the firmware ran. No transmission is requested.
 
 The load is tested on the host against a model of the chip.
+
+### Commands
+
+`cyw::talk` sends a command as one frame of function 2 and waits for its answer. No interrupt is used: it reads the word of the bus's core that says what the chip has for the host, clears it, answers the word of the mailbox, and reads frames until one read finds no header, and also every 50 ms with no word. A frame is read at one address and written from it on, in pieces of 64 bytes by CMD53. From the first command on the gate lets the card write two registers of that core and frames of at most 2 KiB at its addresses.
+
+With no country in the image the one command the driver sends is the read of the variable `ver`, and of the answer it prints the word behind "version " alone, with a notice when it is another than the 7.45.265 the board's own Linux reports. The radio stays off. This is tested on the host against a model of a firmware; it has not run on the board.
+
+The frames are read and written at the window of the chip's common core, and the first of them has the number 255. A window of the chip out of range is cut to two frames and counted. Each new word of the mailbox is printed, and the one with which the firmware says that it stopped ends the talk. After a failure the status of the bus's core is printed. No block size of function 2, no watermark and no `MESBUSYCTRL` is written: this exchange needs none, and `cargo xtask pi5 --wlan --block-512` builds a driver that sets blocks of 512 bytes, the first thing to try should no answer come.
 
 ### The runs on the board
 
@@ -104,3 +112,13 @@ The load passed at its first run, with the firmware written into the slot on the
 | Clock register after the stop, at 25 MHz | 0x00030403 |
 
 The firmware ran and function 2 was ready. No command went to the firmware and no transmission was requested. The session of `WL_ON` ended and the driver exited with 0. No byte of the firmware or of the settings left the board.
+
+### Country and scan
+
+`cyw::up` is what follows the start of the firmware: the events that are asked for, the table of countries, the country of the owner and its read back, the form of the request of a scan, and "up". With no country the radio is never started, and another country read back ends the way. The codes and the revision read back are printed in both cases.
+
+The read of the variable `scan_ver` tells the form of the request of a scan. A firmware that refuses it takes the first form, and the way goes on. An answered read names a version: the third 16-bit word of six bytes, or the first where the third is zero. The driver prints it and stops before "up", and the radio stays off until that form has been looked at.
+
+Before the scan the firmware is told to scan passively (command 49 with 1), and the request of the scan says the same: the radio is asked to listen on every channel and send nothing. Only a receiver nearby could prove that it is silent, and the radio may calibrate itself at "up". After the scan the country is read once more, and a changed one fails the run.
+
+The country is a parameter of the image with no default: `cargo xtask pi5 --wlan --country CC --limit SECONDS` writes its two letters into the slot. With one the driver also takes the table of countries by its sum, brings the radio up, runs one passive scan, prints how it ended, the number of networks heard, their channels and the number of results that were dropped, and takes the radio down. No name and no address of a network is printed. A scan with no end in 10 s is told to end. This is tested on the host against models; it has not run on the board.

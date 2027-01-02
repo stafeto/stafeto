@@ -34,9 +34,14 @@ pub const VIOLATION_NS: u64 = 60_000_000_000;
 /// The authentication frames of the air that are taken in a second.
 pub const AUTH_FRAMES: u32 = 32;
 
-/// The window after the start of the firmware, and the farthest a window may be ahead.
-const FIRST_WINDOW: u8 = 4;
+/// The number of the first frame and the window before the chip told one: one frame may go.
+/// The chip counts from these numbers too, so a frame it sends before it took ours tells a
+/// window of 0.
+const FIRST_SEQUENCE: u8 = 255;
+const FIRST_WINDOW: u8 = 0;
+/// The farthest a window may be ahead, and what is taken for one that is farther.
 const WINDOW: u8 = 64;
+const CUT_WINDOW: u8 = 2;
 
 /// The chip must be started again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +140,7 @@ pub struct Link {
     violation_count: usize,
     second: u64,
     auth_frames: u32,
+    wrong_windows: u32,
 }
 
 impl Default for Link {
@@ -147,7 +153,7 @@ impl Link {
     pub const fn new() -> Link {
         Link {
             fault: None,
-            sequence: 0,
+            sequence: FIRST_SEQUENCE,
             window: FIRST_WINDOW,
             flow: 0,
             id: 0,
@@ -160,6 +166,7 @@ impl Link {
             violation_count: 0,
             second: 0,
             auth_frames: 0,
+            wrong_windows: 0,
         }
     }
 
@@ -262,10 +269,17 @@ impl Link {
         })
     }
 
-    /// The window the chip gives. A window behind or far ahead of the sequence is wrong.
-    fn window(&mut self, window: u8, flow: u8) -> Result<(), Layout> {
+    /// The frames whose window was behind or far ahead of the sequence.
+    pub fn wrong_windows(&self) -> u32 {
+        self.wrong_windows
+    }
+
+    /// The window the chip gives. One behind or far ahead of the sequence leaves the frame as
+    /// it is: it is counted, and two frames may go.
+    fn window(&mut self, mut window: u8, flow: u8) {
         if !cfg!(feature = "break-credit") && window.wrapping_sub(self.sequence) > WINDOW {
-            return Err(Layout::Window);
+            self.wrong_windows = self.wrong_windows.saturating_add(1);
+            window = self.sequence.wrapping_add(CUT_WINDOW);
         }
         self.window = window;
         self.flow = flow;
@@ -275,7 +289,6 @@ impl Link {
         if self.credits() > 1 {
             self.data_wait = None;
         }
-        Ok(())
     }
 
     /// The frames that may still be sent.
@@ -288,11 +301,11 @@ impl Link {
     pub fn receive<'a>(&mut self, bytes: &'a [u8], now: u64) -> Result<Received<'a>, Fault> {
         self.check(now)?;
         if let Some((list, _)) = self.list.take() {
-            let taken = list
-                .split(bytes)
-                .and_then(|(whole, frames)| Ok((self.window(whole.window, whole.flow)?, frames)));
-            return Ok(match taken {
-                Ok(((), frames)) => Received::Several(frames),
+            return Ok(match list.split(bytes) {
+                Ok((whole, frames)) => {
+                    self.window(whole.window, whole.flow);
+                    Received::Several(frames)
+                }
                 Err(layout) => Received::Dropped(self.violation(layout, now)),
             });
         }
@@ -304,9 +317,7 @@ impl Link {
             }
             Err(layout) => return Ok(Received::Dropped(self.violation(layout, now))),
         };
-        if let Err(layout) = self.window(header.window, header.flow) {
-            return Ok(Received::Dropped(self.violation(layout, now)));
-        }
+        self.window(header.window, header.flow);
         let data = &bytes[header.offset..header.len];
         if data.is_empty() {
             return Ok(Received::Nothing);

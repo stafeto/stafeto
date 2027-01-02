@@ -2208,18 +2208,21 @@ impl Server {
                 let (mode, raw) = p::read_mode_path(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
+                self.slash_names_a_directory(fs, &caller, false, &path[..n], raw)?;
                 self.change_mode(fs, &caller, true, &path[..n], mode)
             }
             Method::Chown => {
                 let (uid, gid, raw) = p::read_chown(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
+                self.slash_names_a_directory(fs, &caller, false, &path[..n], raw)?;
                 self.change_owner(fs, &caller, true, &path[..n], uid, gid)
             }
             Method::Utimens => {
                 let (atime, mtime, raw) = p::read_utimens(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
+                self.slash_names_a_directory(fs, &caller, false, &path[..n], raw)?;
                 self.change_times(fs, &caller, true, &path[..n], atime, mtime)
             }
             Method::Fchmod => {
@@ -2247,6 +2250,13 @@ impl Server {
                 let (bits, flags, raw) = p::read_access(r)?;
                 let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
+                self.slash_names_a_directory(
+                    fs,
+                    &caller,
+                    flags & p::ACCESS_REAL != 0,
+                    &path[..n],
+                    raw,
+                )?;
                 let real = flags & p::ACCESS_REAL != 0;
                 let found = self.lookup(fs, &caller, real, &path[..n])?;
                 let (info, entry) = found.last.ok_or_else(|| p::code(p::NO_ENTRY))?;

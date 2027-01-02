@@ -656,10 +656,29 @@ fn a_create_needs_write_and_search_on_the_directory_and_refuses_the_layer_s_name
         open(&mut core, 0, creating(f::WRITE_ONLY, 0o600), "/nodir/x").err(),
         Some(st(f::NO_ENTRY))
     );
-    assert_eq!(
-        open(&mut core, 0, creating(f::WRITE_ONLY, 0o600), "/shared/dir/").err(),
-        Some(st(f::IS_DIRECTORY))
-    );
+    // A slash at the end names a directory: nothing is made or opened for writing under it
+    // (stafeto#1964).
+    for (flags, path, status) in [
+        (creating(f::WRITE_ONLY, 0o600), "/shared/dir/", f::NO_ENTRY),
+        (f::WRITE_ONLY | f::TRUNCATE, "/shared/dir/", f::NO_ENTRY),
+        (creating(f::WRITE_ONLY, 0o600), "/shared/", f::IS_DIRECTORY),
+        (
+            creating(f::WRITE_ONLY, 0o600),
+            "/shared/rootfile/",
+            f::NOT_DIRECTORY,
+        ),
+        (
+            f::WRITE_ONLY | f::TRUNCATE,
+            "/shared/rootfile/",
+            f::NOT_DIRECTORY,
+        ),
+    ] {
+        assert_eq!(
+            open(&mut core, 0, flags, path).err(),
+            Some(st(status)),
+            "{path} {flags:#x}"
+        );
+    }
     // A name whose path on the volume would pass the limit of the volume.
     let long = "a".repeat(250);
     let path = std::format!("/{long}/{}", "b".repeat(250));

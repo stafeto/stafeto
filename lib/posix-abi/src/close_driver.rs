@@ -124,7 +124,7 @@ fn operation(
             if local {
                 // The place of the record is found before the number goes: once it went there
                 // is no error to give for it.
-                if !files.releases().free() {
+                if !files.releases().free() && crate::close_record::owner().is_some() {
                     return Ok(Admission::NoRecord);
                 }
                 let (number, release) = match replacement {

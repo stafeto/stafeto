@@ -37,6 +37,21 @@ const ELEMENT_EXTENSION: u8 = 244;
 const RESULT: usize = 12;
 const DESCRIPTION: usize = 128;
 
+/// A set of channel numbers, written as numbers with a space between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Channels([u32; 8]);
+
+impl core::fmt::Display for Channels {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let set = (0..256).filter(|&c| self.0[c / 32] & 1 << (c % 32) != 0);
+        for (number, channel) in set.enumerate() {
+            let space = if number == 0 { "" } else { " " };
+            write!(f, "{space}{channel}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Network {
     pub address: [u8; 6],
@@ -161,6 +176,8 @@ pub struct Scan {
     count: usize,
     sync: u16,
     state: State,
+    /// The results of the scan that were not kept.
+    dropped: u32,
     wanted: [u8; NAME],
     wanted_len: Option<usize>,
 }
@@ -178,6 +195,7 @@ impl Scan {
             count: 0,
             sync: 0,
             state: State::Idle,
+            dropped: 0,
             wanted: [0; NAME],
             wanted_len: None,
         }
@@ -199,6 +217,7 @@ impl Scan {
             None => None,
         };
         self.count = 0;
+        self.dropped = 0;
         self.sync = self.sync.wrapping_add(1);
         self.state = State::Running(now.saturating_add(DEADLINE_NS));
         Some(self.sync)
@@ -206,6 +225,23 @@ impl Scan {
 
     pub fn networks(&self) -> &[Network] {
         &self.list[..self.count]
+    }
+
+    /// How many results of the scan were not kept: wrong ones, ones of another scan, and ones
+    /// too weak for a full list.
+    pub fn dropped(&self) -> u32 {
+        self.dropped
+    }
+
+    /// The channels the kept networks are on, each once, as the firmware numbers them (the
+    /// middle one of a wide channel).
+    pub fn channels(&self) -> Channels {
+        let mut seen = [0u32; 8];
+        for network in self.networks() {
+            let channel = usize::from(network.channel & 0xff);
+            seen[channel / 32] |= 1 << (channel % 32);
+        }
+        Channels(seen)
     }
 
     /// When the running or drained scan must be over.
@@ -242,6 +278,14 @@ impl Scan {
     }
 
     pub fn event(&mut self, event: &Event<'_>, now: u64) -> Progress {
+        let progress = self.taken(event, now);
+        if progress == Progress::Dropped {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        progress
+    }
+
+    fn taken(&mut self, event: &Event<'_>, now: u64) -> Progress {
         if event.code != SCAN_RESULT {
             return Progress::Other;
         }
@@ -321,11 +365,11 @@ impl Scan {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::event::{self, tests::made};
 
-    fn result(sync: u16, last: u8, signal: i16, elements: &[u8]) -> Vec<u8> {
+    pub(crate) fn result(sync: u16, last: u8, signal: i16, elements: &[u8]) -> Vec<u8> {
         let mut bss = vec![0; DESCRIPTION];
         let len = DESCRIPTION + elements.len();
         bss[4..8].copy_from_slice(&(len as u32).to_le_bytes());
@@ -393,6 +437,12 @@ mod tests {
             assert_eq!(give(&mut scan, 8, &good[..end], 1), Progress::Dropped);
         }
         assert!(scan.networks().is_empty());
+        // One cut element, one of another scan, five wrong bytes and every shorter length.
+        assert_eq!(scan.dropped(), 7 + good.len() as u32);
+        assert!(scan.start(None, 2 * DEADLINE_NS).is_none());
+        scan.abort(2);
+        assert!(scan.start(None, 2 * DEADLINE_NS).is_some());
+        assert_eq!(scan.dropped(), 0);
     }
 
     #[test]
@@ -509,5 +559,20 @@ mod tests {
             let data = result(sync, 1, -40, elements);
             assert_eq!(give(&mut scan, 8, &data, 1), Progress::Dropped);
         }
+    }
+
+    #[test]
+    fn the_channels_of_the_networks_are_told_once_each() {
+        let mut scan = Scan::new();
+        let sync = scan.start(None, 0).unwrap();
+        for (last, channel) in [(1, 0x1006u16), (2, 0xe02a), (3, 0x1006), (4, 0x1001)] {
+            let mut data = result(sync, last, -50, &[]);
+            data[RESULT + 72..RESULT + 74].copy_from_slice(&channel.to_le_bytes());
+            let frame = made(SCAN_RESULT, STATUS_PARTIAL, &data);
+            let frame = event::frame(&frame).unwrap();
+            let event = event::parse(frame.ethernet).unwrap();
+            assert_eq!(scan.event(&event, 0), Progress::Network);
+        }
+        assert_eq!(format!("{}", scan.channels()), "1 6 42");
     }
 }

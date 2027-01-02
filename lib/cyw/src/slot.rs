@@ -2,12 +2,14 @@
 // Copyright (C) 2027 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The place in the Wi-Fi driver's image that the owner of a board fills with the firmware's
-//! files: three regions of fixed offsets behind a mark, all zero in the image as it is built.
+//! files: three regions of fixed offsets behind a mark, and two bytes for the country, all zero
+//! in the image as it is built. There is no country unless the owner names one.
 //! No file of the firmware is in the tree or in an image built here (stafeto#1925).
 //!
 //! A file is taken when its sum is one of the known ones: a version nobody has tried is not
 //! given to the chip.
 
+use crate::up::Country;
 use core::fmt;
 
 /// The mark the slot begins with: `cargo xtask pi5` finds the slot by it.
@@ -20,8 +22,10 @@ pub const SETTINGS_MAX: usize = crate::nvram::TEXT_MAX;
 /// The table of countries, which a later step gives to the firmware.
 pub const COUNTRIES_AT: usize = SETTINGS_AT + SETTINGS_MAX;
 pub const COUNTRIES_MAX: usize = 16 << 10;
+/// The two letters of the owner's country (`cargo xtask pi5 --wlan --country`).
+pub const COUNTRY_AT: usize = COUNTRIES_AT + COUNTRIES_MAX;
 /// The bytes of the slot.
-pub const BYTES: usize = COUNTRIES_AT + COUNTRIES_MAX;
+pub const BYTES: usize = COUNTRY_AT + 2;
 
 /// The slot as an image is built with it.
 pub const fn empty() -> [u8; BYTES] {
@@ -108,6 +112,10 @@ pub enum Bad {
     Firmware(Met),
     /// The same for the settings.
     Settings(Met),
+    /// The same for the table of countries.
+    Countries(Met),
+    /// The two bytes of the country are no code of one.
+    Country,
 }
 
 /// The files of a filled slot.
@@ -156,6 +164,26 @@ pub fn files<'a>(
         firmware: known(code, firmware, &sum).ok_or_else(|| Bad::Firmware(met(code, &sum)))?,
         settings: known(text, settings, &sum).ok_or_else(|| Bad::Settings(met(text, &sum)))?,
     })
+}
+
+/// The owner's country, `None` when the image names none.
+pub fn country(slot: &[u8; BYTES]) -> Result<Option<Country>, Bad> {
+    let code = &slot[COUNTRY_AT..COUNTRY_AT + 2];
+    if code == [0, 0] {
+        let made_up = cfg!(feature = "break-cyw-country-default").then_some(b"XX");
+        return Ok(made_up.and_then(|code| Country::new(code)));
+    }
+    Country::new(code).map(Some).ok_or(Bad::Country)
+}
+
+/// The table of countries of `slot`, of a length and a sum of the list.
+pub fn countries<'a>(
+    slot: &'a [u8; BYTES],
+    list: &[Known],
+    sum: impl Fn(&[u8]) -> [u8; 32],
+) -> Result<&'a [u8], Bad> {
+    let table = &slot[COUNTRIES_AT..COUNTRY_AT];
+    known(table, list, &sum).ok_or_else(|| Bad::Countries(met(table, &sum)))
 }
 
 #[cfg(test)]
@@ -238,5 +266,35 @@ mod tests {
         let slot = filled(&[], &[]);
         assert_eq!(&slot[..16], &MARK);
         assert_eq!(files(&slot, &[], &[], sum).map(drop), Err(Bad::Empty));
+    }
+
+    #[test]
+    fn a_slot_has_the_country_the_owner_named_and_no_other() {
+        let mut slot = filled(b"code", b"text");
+        assert_eq!(
+            country(&slot),
+            Ok(None),
+            "a country was made up for an image that names none"
+        );
+        slot[COUNTRY_AT..].copy_from_slice(b"DE");
+        assert_eq!(country(&slot), Ok(Country::new(b"DE")));
+        for wrong in [b"de", b"D\0", b"D1"] {
+            slot[COUNTRY_AT..].copy_from_slice(wrong);
+            assert_eq!(country(&slot), Err(Bad::Country));
+        }
+    }
+
+    #[test]
+    fn a_table_of_countries_is_taken_by_its_sum() {
+        let table = [9u8; 300];
+        let mut slot = filled(b"code", b"text");
+        slot[COUNTRIES_AT..][..table.len()].copy_from_slice(&table);
+        slot[COUNTRY_AT..].copy_from_slice(b"DE");
+        assert_eq!(countries(&slot, &of(&table), sum), Ok(&table[..]));
+        slot[COUNTRIES_AT] = 8;
+        assert!(matches!(
+            countries(&slot, &of(&table), sum),
+            Err(Bad::Countries(_))
+        ));
     }
 }

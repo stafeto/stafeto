@@ -285,6 +285,8 @@ break-datafs-parent-looked = []
 break-datafs-chain-stale-mode = []
 # MKDIR writes the record of a new directory in a commit of its own (stafeto#1894).
 break-datafs-mkdir-two-commits = []
+# CHMOD, CHOWN, UTIMENS and ACCESS take a name with a slash for a file (stafeto#1964).
+break-datafs-slash-change = []
 # OPEN with CREATE writes the record of a new file in a commit of its own (stafeto#1894).
 break-datafs-create-two-commits = []
 # The handle of a new file keeps the record of the creation, and its sync writes it again.

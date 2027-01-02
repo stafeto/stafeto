@@ -737,6 +737,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "cyw/break-scan-drain",
     "cyw/break-data-faults",
     "cyw/break-auth-any",
+    "cyw/break-no-country",
 ];
 
 #[cfg(test)]

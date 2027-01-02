@@ -71,9 +71,39 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a changed file was taken",
     ),
     (
+        "cyw/break-no-country",
+        "up::tests::the_radio_starts_after_the_table_the_country_and_its_read_back",
+        "the radio was started without a country",
+    ),
+    (
         "cyw/break-cyw-force-ht-late",
         "load::tests::the_firmware_and_the_settings_are_written_and_the_chip_is_started",
         "before the fast clock is forced",
+    ),
+    (
+        "cyw/break-cyw-word-alone",
+        "talk::tests::a_frame_is_found_with_no_word_of_the_chip",
+        "a frame with no word of the chip was left",
+    ),
+    (
+        "cyw/break-cyw-country-default",
+        "slot::tests::a_slot_has_the_country_the_owner_named_and_no_other",
+        "a country was made up for an image that names none",
+    ),
+    (
+        "cyw/break-cyw-scan-form",
+        "up::tests::an_answered_read_of_the_form_of_the_scan_stops_before_up",
+        "the radio was started past an answered form",
+    ),
+    (
+        "cyw/break-cyw-scan-awake",
+        "talk::tests::a_passive_scan_keeps_the_networks_until_its_end",
+        "a scan with no word to stay passive",
+    ),
+    (
+        "cyw/break-cyw-scan-left",
+        "talk::tests::a_scan_with_no_end_is_told_to_end",
+        "a scan with no end was left running",
     ),
     (
         "cyw/break-cyw-forecast-only",
@@ -127,7 +157,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "cyw/break-credit",
-        "link::tests::a_window_too_far_ahead_is_refused",
+        "link::tests::a_window_too_far_ahead_is_cut_to_two_frames",
         "a window 200 ahead was taken",
     ),
     (
@@ -493,6 +523,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "datafs/break-datafs-mkdir-two-commits",
         "tests_cut::a_cut_of_a_mkdir_leaves_no_name_without_its_record",
         "a name without its record",
+    ),
+    (
+        "datafs/break-datafs-slash-change",
+        "tests_perm::a_change_of_a_file_named_with_a_slash_is_refused",
+        "the slash was not looked at",
     ),
     (
         "datafs/break-datafs-create-two-commits",
@@ -1131,6 +1166,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-sdio-force-ht-open",
         "sdio::tests::the_clock_register_is_forced_with_the_opened_value_alone",
         "another value of the forced clock",
+    ),
+    (
+        "sdhci/break-sdio-frames-open",
+        "sdio::tests::a_frame_past_its_span_is_refused",
+        "a frame outside what was opened went",
+    ),
+    (
+        "sdhci/break-sdio-block-open",
+        "sdio::tests::the_block_size_of_function_2_takes_512_alone_once_opened",
+        "another block size went",
     ),
     (
         "sdhci/break-sdio-window-open",

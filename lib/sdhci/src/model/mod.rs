@@ -366,6 +366,18 @@ impl Model {
             .collect()
     }
 
+    /// Gives the SDIO card bytes of frames of function 2 to hand out.
+    pub fn frames_wait(&self, bytes: &[u8]) {
+        let mut s = self.state.borrow_mut();
+        s.sdio.as_mut().expect("an SDIO card").waiting.extend(bytes);
+    }
+
+    /// The bytes of frames of function 2 that the SDIO card was given.
+    pub fn frames_sent(&self) -> std::vec::Vec<u8> {
+        let s = self.state.borrow();
+        s.sdio.as_ref().expect("an SDIO card").sent.clone()
+    }
+
     /// Whether the clock of the card runs, and whether the bus has power.
     pub fn clock_and_power(&self) -> (bool, bool) {
         let s = self.state.borrow();

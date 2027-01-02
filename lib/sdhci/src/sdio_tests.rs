@@ -429,6 +429,8 @@ fn the_gate_lets_no_other_transfer_through() {
         function2: false,
         keep_awake: None,
         force_ht: None,
+        frames: None,
+        block_size: false,
     };
     rules.open.registers[0] = 0x18_1408;
     let sent = m.commands().len();
@@ -585,4 +587,85 @@ fn a_bit_of_the_block_that_moves_by_itself_is_no_failure() {
     m.sdio_faults(|f| f.cfg_live_bit = true);
     let (result, _) = identify(&m);
     assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn frames_go_through_function_2_once_it_is_open() {
+    let m = raised();
+    let out: Vec<u8> = (0..200u32).map(|i| i as u8).collect();
+    m.frames_wait(&out);
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        let mut open = Open {
+            function2: true,
+            ..Open::default()
+        };
+        d.open(open);
+        d.register_byte(0, 0x02, Some(6))?;
+        let mut none = [0; 12];
+        assert!(d.read_frame(&mut none).is_err(), "frames of no core");
+        assert!(d.write_frame(&none).is_err(), "frames of no core");
+        open.frames = Some(0x1800_2000);
+        d.open(open);
+        let mut head = [0; 12];
+        let mut rest = [0; 188];
+        d.read_frame(&mut head)?;
+        d.read_frame(&mut rest)?;
+        assert_eq!([&head[..], &rest[..]].concat(), out);
+        d.write_frame(&out)
+    });
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
+    assert_eq!(m.frames_sent(), out);
+}
+
+#[test]
+fn a_frame_past_its_span_is_refused() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        let mut open = Open {
+            function2: true,
+            frames: Some(0x1800_2000),
+            ..Open::default()
+        };
+        d.open(open);
+        d.register_byte(0, 0x02, Some(6))?;
+        open.function2 = false;
+        d.open(open);
+        let closed = d.write_frame(&[0; 16]);
+        open.function2 = true;
+        d.open(open);
+        d.write_frame(&[0; FRAME_SPAN as usize + 4])
+            .map(|()| closed)
+    });
+    let refused = Failure::Refused {
+        address: 0x1800_2000 + FRAME_SPAN,
+    };
+    assert_eq!(
+        result.map(|(_, closed)| closed),
+        Err(refused),
+        "a frame outside what was opened went"
+    );
+    assert_eq!(m.frames_sent().len(), FRAME_SPAN as usize);
+}
+
+#[test]
+fn the_block_size_of_function_2_takes_512_alone_once_opened() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        let shut = d.register_byte(0, 0x211, Some(2));
+        assert!(shut.is_err(), "the block size before it was opened");
+        d.open(Open {
+            block_size: true,
+            ..Open::default()
+        });
+        assert!(
+            d.register_byte(0, 0x211, Some(1)).is_err(),
+            "another block size went"
+        );
+        d.register_byte(0, 0x210, Some(0))?;
+        d.register_byte(0, 0x211, Some(2))
+    });
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
 }

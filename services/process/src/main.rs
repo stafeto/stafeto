@@ -411,6 +411,8 @@ struct Processes {
     window_prev_at: u64,
     window_marks: [(u64, u64); MAX_CPUS],
     window_load: [u32; MAX_CPUS],
+    /// The full windows in a row of each CPU (placing::full_windows).
+    window_full: [u8; MAX_CPUS],
     window_issued: [[u32; MAX_CPUS]; 2],
     /// The ticket init gave each record of its table, 0 for the others.
     tickets: [u64; RECORDS],
@@ -4243,7 +4245,8 @@ impl Processes {
     /// window of LOAD_WINDOW_NS (the time it slept, from object_info CPU,
     /// which one call per CPU reads at the close of a window), and each image
     /// put on it in this window and the one before counts as one more, since
-    /// it may not have run enough to show in that time yet. Before that
+    /// it may not have run enough to show in that time yet. A CPU that was
+    /// full in the last three windows weighs two more (`placing`). Before that
     /// comes the count of the image's siblings on the CPU (`Records::kin`).
     fn place(&mut self, child: usize, parent: usize) -> u8 {
         let Ok(info) = sys::cpu_info(0) else {
@@ -4269,6 +4272,7 @@ impl Processes {
         let parent = placing::discounted_parent(&self.records, allowed, parent);
         let crowd = Crowd {
             load: &self.window_load,
+            full: &self.window_full,
             issued: [&self.window_issued[0], &self.window_issued[1]],
             parent,
             // The siblings of the image, by the parent of its record: for
@@ -4306,6 +4310,7 @@ impl Processes {
             } else {
                 (1000 - u128::from(slept) * 1000 / u128::from(span)) as u32
             };
+            self.window_full[c] = placing::full_windows(self.window_full[c], self.window_load[c]);
             self.window_marks[c] = (info.since, info.idle);
         }
         self.window_issued[1] = self.window_issued[0];

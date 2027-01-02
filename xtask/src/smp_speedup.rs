@@ -16,6 +16,7 @@
 //! (a step on a Mac with a quiet host: GitHub has no Hypervisor framework).
 
 use super::*;
+use crate::ci::{HOST_MARK, TIMING_MARK};
 
 /// Whether the threads of a program take the CPUs by turns, the layout of
 /// #1289 (#1337): the gates on 2 and 4 CPUs hold once it is so. Without it
@@ -30,6 +31,16 @@ const PROGRAMS: [ImageProgram; 7] = {
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const ENDED: &str = "init: relibc-threads ended: exit code 0, not restarted";
+
+/// The programs of the break `break-threads-stay`: every thread on the CPU of its creator.
+const STAY_PROGRAMS: [ImageProgram; 7] = {
+    let mut programs = PROGRAMS;
+    programs[4].3 = &["break-threads-stay"];
+    programs
+};
+
+/// What a failure for the speed-up below its gate says.
+const BELOW: &str = "hundredths of one thread's speed, below";
 
 /// The least ratio of the time of one thread to the time of the threads, in
 /// hundredths. On one CPU the threads may cost nothing; TCG shares the host's
@@ -159,18 +170,42 @@ fn ratio(line: &str, cpus: usize) -> Result<u64, String> {
     Ok(figure(line, "one_ns")? * 100 / figure(line, "many_ns")?.max(1))
 }
 
-fn run(machine: &qemu::Machine, cpus: usize, gated: bool) -> Result<(), String> {
-    let kernel = probe_kernel(&PROGRAMS)?;
-    let image = build_boot_image("boot-smp-speedup.img", &PROGRAMS, BOOT_PROFILE)?;
-    let output = qemu::on_cpus(cpus, || {
+/// The verdict on a run under the gate: `got` hundredths against `least`, with what the host gave
+/// the emulator. A host that kept it waiting gives no verdict: the run is invalid for its
+/// reasons, and the job runs it again once (`crate::ci`).
+fn verdict(cpus: usize, got: u64, least: u64, host: Option<qemu::HostUse>) -> Result<(), String> {
+    if got >= least {
+        return Ok(());
+    }
+    let said = format!("{cpus} CPUs give {got} {BELOW} {least}");
+    match host {
+        Some(host) if host.starved() => Err(format!(
+            "smp-speedup: {TIMING_MARK}{HOST_MARK}invalid run: {said}: not judged; the host kept \
+             the emulator waiting {} ms and took {} ms while it ran {} ms",
+            host.waited_ms, host.steal_ms, host.ran_ms
+        )),
+        _ => Err(format!("smp-speedup: {said}")),
+    }
+}
+
+fn run(
+    machine: &qemu::Machine,
+    programs: &'static [ImageProgram],
+    image: &'static str,
+    cpus: usize,
+    gated: bool,
+) -> Result<(), String> {
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+    let (output, host) = qemu::on_cpus(cpus, || {
         let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
-        run_until(
-            cmd,
-            TIMEOUT,
-            Some("init: relibc-threads ended"),
-            &kernel.elf,
-        )
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let ended = run.expect("init: relibc-threads ended", TIMEOUT).map(drop);
+        let host = run.host_use();
+        let output = run.stop();
+        symbolize::backtrace(&output.lines, &kernel.elf);
+        ended.map(|()| (output, host))
     })?;
     qemu::expect_marker(&output, ENDED)?;
     let line = output
@@ -195,10 +230,14 @@ fn run(machine: &qemu::Machine, cpus: usize, gated: bool) -> Result<(), String> 
         line.split_once("result ")
             .map_or("", |(_, figures)| figures)
     );
-    if (cpus == 1 || gated) && got < least {
-        return Err(format!(
-            "smp-speedup: {cpus} CPUs give {got} hundredths of one thread's speed, below {least}"
-        ));
+    if let Some(host) = host {
+        println!(
+            "smp-speedup: the host: ran {} ms, waited {} ms, steal {} ms",
+            host.ran_ms, host.waited_ms, host.steal_ms
+        );
+    }
+    if cpus == 1 || gated {
+        verdict(cpus, got, least, host)?;
     }
     Ok(())
 }
@@ -207,9 +246,37 @@ fn run(machine: &qemu::Machine, cpus: usize, gated: bool) -> Result<(), String> 
 pub fn command(force: bool) -> Result<(), String> {
     relibc()?;
     for cpus in [1, 2] {
-        run(&qemu::VIRT, cpus, force || LAYOUT_BY_TURNS)?;
+        run(
+            &qemu::VIRT,
+            &PROGRAMS,
+            "boot-smp-speedup.img",
+            cpus,
+            force || LAYOUT_BY_TURNS,
+        )?;
     }
     Ok(())
+}
+
+/// `smp-speedup break`: on two CPUs the program built with `break-threads-stay` must fall below
+/// the gate, on a host that gave the emulator its CPUs.
+pub fn caught() -> Result<(), String> {
+    relibc()?;
+    let failed = run(
+        &qemu::VIRT,
+        &STAY_PROGRAMS,
+        "boot-smp-speedup-break.img",
+        2,
+        true,
+    );
+    match failed {
+        Err(e) if e.contains(HOST_MARK) => Err(e),
+        Err(e) if e.contains(BELOW) => {
+            println!("smp-speedup break: break-threads-stay is caught: {e}");
+            Ok(())
+        }
+        Err(e) => Err(e),
+        Ok(()) => Err("smp-speedup break: break-threads-stay was not caught".to_owned()),
+    }
 }
 
 /// The step on a Mac: HVF on 1, 2 and 4 CPUs; every CPU count runs before a
@@ -222,7 +289,16 @@ pub fn on_hvf(force: bool) -> Result<(), String> {
     relibc()?;
     let failed: Vec<String> = [1, 2, 4]
         .into_iter()
-        .filter_map(|cpus| run(&qemu::HVF_V3, cpus, force || LAYOUT_BY_TURNS).err())
+        .filter_map(|cpus| {
+            run(
+                &qemu::HVF_V3,
+                &PROGRAMS,
+                "boot-smp-speedup.img",
+                cpus,
+                force || LAYOUT_BY_TURNS,
+            )
+            .err()
+        })
         .collect();
     match failed.is_empty() {
         true => Ok(()),
@@ -246,6 +322,27 @@ mod tests {
         assert!(ratio(LINE, 4).is_err());
         assert!(ratio(&LINE.replace("raised=1", "raised=0"), 2).is_err());
         assert!(ratio(&LINE.replace("many_ns", "other"), 2).is_err());
+    }
+
+    #[test]
+    fn a_low_speed_up_on_a_starved_host_is_not_judged() {
+        let host = |waited_ms| {
+            Some(qemu::HostUse {
+                ran_ms: 2_700,
+                waited_ms,
+                steal_ms: 0,
+            })
+        };
+        assert_eq!(verdict(2, 188, 140, host(2_000)), Ok(()));
+        let low = verdict(2, 112, 140, host(2_000)).unwrap_err();
+        assert!(
+            low.contains(TIMING_MARK) && low.contains(HOST_MARK),
+            "{low}"
+        );
+        for quiet in [host(50), None] {
+            let low = verdict(2, 112, 140, quiet).unwrap_err();
+            assert!(low.contains(BELOW) && !low.contains(TIMING_MARK), "{low}");
+        }
     }
 
     /// The gates of #1289 on the host's processor: 1.8 on two CPUs, 3.5 on four.

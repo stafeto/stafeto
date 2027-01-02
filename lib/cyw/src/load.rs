@@ -84,6 +84,9 @@ pub struct Gate {
     pub keep_awake: Option<u8>,
     /// The one value with the force HT bit the clock register may be given.
     pub force_ht: Option<u8>,
+    /// The address whose window carries the frames of the second function, the base of the
+    /// common core.
+    pub frames: Option<u32>,
 }
 
 /// The card and the machine the load runs on.
@@ -156,6 +159,8 @@ pub struct Report {
     pub first_ns: u64,
     /// When the processor of the chip was let go: from then on the firmware runs.
     pub released: Option<u64>,
+    /// The base of the core of the bus, where the frames of the firmware are.
+    pub bus: Option<u32>,
 }
 
 struct Load<'a, T: Target> {
@@ -357,6 +362,7 @@ impl<T: Target> Load<'_, T> {
         let missing = |id| Failure::Cores(erom::Error::Missing(id));
         let arm = *cores.find(CORE_ARM_CR4).ok_or(missing(CORE_ARM_CR4))?;
         let bus = *cores.find(CORE_SDIO).ok_or(missing(CORE_SDIO))?;
+        report.bus = Some(bus.base);
         let radios = || {
             cores
                 .list()

@@ -140,9 +140,11 @@ const PASSED_REREAD: &str = "layer-posix: reread checks passed";
 
 /// The checks of the write phase (`cargo xtask layer-posix write`): the changes of names on the
 /// layer, in the order the probe runs them.
-pub const WRITE_CHECKS: [&str; 30] = [
+pub const WRITE_CHECKS: [&str; 32] = [
+    "a program starts with no record of a CLOSE",
     "a file is created and written",
     "a file of the layer is rewritten",
+    "a refused slash changes nothing",
     "directories are made and removed",
     "names are deleted from the layer and from the lower set",
     "directories are removed and made again opaque",
