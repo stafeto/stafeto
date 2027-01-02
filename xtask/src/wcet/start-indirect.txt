@@ -55,6 +55,7 @@ posix-data-probe | blr | 1 | posix_abi::handlers::call_noted::<posix_abi::signal
 posix-data-probe | blr | 2 | posix_abi::signals::deliver_signal | installed signal action
 posix-data-probe | blr | 1 | posix_abi::signals::deliver_signal::{closure#3} | installed signal action
 posix-data-probe | br | 1 | posix_abi::signals::deliver_signal::{closure#3} | installed signal action
+posix-data-probe | br | 1 | posix_abi::signals::with_context::{closure#0} | installed signal action
 posix-data-probe | blr | 1 | posix_abi::signals::with_context::{closure#0} | installed signal action
 posix-data-probe | blr | 2 | posix_abi::signals::send_to_thread | pin release of relibc::with_target (pin_released), once on each way out
 posix-data-probe | blr | 1 | posix_abi::signals::take_from_page | signal delivery hook
@@ -143,6 +144,7 @@ libc.so | blr | 1 | posix_abi::handlers::call_noted::<posix_abi::signals::with_c
 libc.so | blr | 2 | posix_abi::signals::deliver_signal | installed signal action
 libc.so | blr | 1 | posix_abi::signals::deliver_signal::{closure#3} | installed signal action
 libc.so | br | 1 | posix_abi::signals::deliver_signal::{closure#3} | installed signal action
+libc.so | br | 1 | posix_abi::signals::with_context::{closure#0} | installed signal action
 libc.so | blr | 1 | posix_abi::signals::with_context::{closure#0} | installed signal action
 libc.so | blr | 2 | posix_abi::signals::send_to_thread | pin release of relibc::with_target (pin_released), once on each way out
 libc.so | blr | 1 | posix_abi::signals::take_from_page | signal delivery hook
