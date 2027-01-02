@@ -2677,6 +2677,13 @@ impl Server {
             cell,
             w,
         );
+        // A part that left bytes in the file has no count the layer could add up.
+        let done = match done {
+            Err(_) if self.part_stranded && !cfg!(feature = "break-datafs-stranded-unnamed") => {
+                Err(p::code(p::NOT_ON_DISK))
+            }
+            done => done,
+        };
         // The lease goes on for another gap after a part that leaves more to come, and ends after
         // the last part, after a part that a limit or the end of the file stopped, and after a
         // failure: nobody waits for a call that is over.
@@ -2785,7 +2792,12 @@ impl Server {
             let last = !more || held.is_none();
             // The part is synced apart from its write: a failure of the sync leaves the bytes in
             // the file. A part that stopped short with more to come is the last of its call.
-            let (at, n) = self.write_at(fs, di, caller, pos, append, data, false)?;
+            let written = self.write_at(fs, di, caller, pos, append, data, false);
+            // Without `SYNC` a call ends short by what it counted, as any short write does.
+            if written.is_err() {
+                self.part_stranded &= sync;
+            }
+            let (at, n) = written?;
             if sync && ((last && n > 0) || (more && n < count && !last)) {
                 self.sync_part(fs, usize::from(d.object))?;
             }

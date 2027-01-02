@@ -673,6 +673,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the bytes written are counted",
     ),
     (
+        "posix-fs/break-posix-stranded-counted",
+        "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
+        "a count without the bytes that are there",
+    ),
+    (
         "posix-fs/break-posix-served-error-synced",
         "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
         "an FSYNC after the service's error",
@@ -691,6 +696,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "datafs/break-datafs-part-stranded",
         "tests_lease::a_part_that_stays_unsynced_ends_the_call_with_its_error",
         "no sum without the bytes that are there",
+    ),
+    (
+        "datafs/break-datafs-stranded-unnamed",
+        "tests_lease::a_part_with_no_lease_that_stays_unsynced_says_so",
+        "the layer is not told",
     ),
     (
         "datafs/break-datafs-sync-keeps-at",

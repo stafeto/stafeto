@@ -144,6 +144,9 @@ break-datafs-part-one-sync = []
 # `break-datafs-part-stranded`: a part whose bytes stayed in the file unsynced ends the call with
 # the sum of the parts before it.
 break-datafs-part-stranded = []
+# `break-datafs-stranded-unnamed`: a part that left bytes in the file answers the error of its
+# sync or write, which the layer reads as a count of the parts before it.
+break-datafs-stranded-unnamed = []
 # `break-datafs-sync-keeps-at`: a failed sync of a file leaves the offset the service believes the
 # file has.
 break-datafs-sync-keeps-at = []

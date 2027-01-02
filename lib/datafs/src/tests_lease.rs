@@ -973,6 +973,36 @@ fn a_synced_rewrite_that_failed_once_goes_on_at_the_right_place() {
 }
 
 #[test]
+fn a_part_with_no_lease_that_stays_unsynced_says_so() {
+    let mut fx = fixture();
+    // Four calls of the session hold its leases: the fifth goes with none.
+    let held: Vec<_> = (0..p::LEASES_PER_SESSION)
+        .map(|i| {
+            let path = format!("/d/l{i}");
+            let h = fx
+                .rig
+                .open(B, path.as_bytes(), p::WRITE | p::CREATE, 0o666)
+                .unwrap();
+            fx.part(B, Method::WriteFrom, h, 100, 0, true).unwrap()
+        })
+        .collect();
+    assert!(held.iter().all(|r| r.lease != 0));
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::WRITE | p::SYNC | p::APPEND, 0)
+        .unwrap();
+    let first = fx.part(B, Method::WriteFrom, h, 4000, 0, true).unwrap();
+    assert_eq!((first.lease, first.flags), (0, p::UNLEASED));
+    fx.rig.fs.syncs_without_room = 2;
+    let second = fx.part(B, Method::WriteFrom, h, 4000, 0, false);
+    assert_eq!(
+        second.map(drop),
+        Err(p::code(p::NOT_ON_DISK)),
+        "the layer is not told"
+    );
+}
+
+#[test]
 fn a_part_whose_write_failed_ends_the_call_with_its_error() {
     // The device refuses a write while the second part is put into the file: some of it may be
     // there, so the sum of the first part alone is no answer.

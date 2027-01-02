@@ -505,6 +505,17 @@ pub enum Step {
     Bad,
 }
 
+/// Where the error of a part came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorFrom {
+    /// The layer itself: a signal, or a queue that stayed full.
+    Layer,
+    /// The service answered the part with an error.
+    Service,
+    /// The service answered `NOT_ON_DISK`.
+    NotOnDisk,
+}
+
 /// The state of a call of more than one message, which goes in parts of at most `max` bytes: the
 /// bytes done, the lease the next part carries and what the replies said. It decides the parts, the
 /// result (the sum; an error after some parts is that sum, the error alone when none went), and
@@ -657,16 +668,21 @@ impl Parts {
     /// when none went. Parts with O_SYNC that are not known to be on the disk are counted once
     /// `sync` has put them there, and the call is EIO when it cannot: the caller's error would
     /// say that nothing was written, and a program that writes again would append the bytes twice.
-    /// With `served` the error is the service's reply to a part: the service has then failed to
-    /// sync what the call wrote, the bytes of that part with it, so the call is EIO and no sum.
+    /// `from` says where the error came from. One the service answered to a part means that it
+    /// failed to sync what the call wrote, the bytes of that part with it, so the call is EIO and
+    /// no sum. `NotOnDisk` is EIO whatever the parts before said: bytes of the part are in the
+    /// file, and a sum that leaves them out would have the program write them again.
     pub fn failed(
         &self,
         error: i32,
-        served: bool,
+        from: ErrorFrom,
         sync: impl FnOnce() -> bool,
     ) -> Result<usize, i32> {
         if self.done == 0 {
             return Err(error);
+        }
+        if from == ErrorFrom::NotOnDisk && !cfg!(feature = "break-posix-stranded-counted") {
+            return Err(errno::EIO);
         }
         if !self.short_unsynced() {
             return Ok(self.done);
@@ -674,7 +690,7 @@ impl Parts {
         if cfg!(feature = "break-posix-unsynced-unconfirmed") {
             return Err(error);
         }
-        if served && !cfg!(feature = "break-posix-served-error-synced") {
+        if from == ErrorFrom::Service && !cfg!(feature = "break-posix-served-error-synced") {
             return Err(errno::EIO);
         }
         if sync() {
@@ -1012,11 +1028,12 @@ mod tests {
             (p::NO_WINDOW, EIO),
             (p::WALKING, EAGAIN),
             (p::PLACE_LAPSED, EIO),
+            (p::NOT_ON_DISK, EIO),
         ] {
             assert_eq!(errno_of(code), want, "{code}");
         }
         // Every code the protocol lists is in the table above, and a code it does not have is EIO.
-        assert_eq!(p::CODES.len(), 26);
+        assert_eq!(p::CODES.len(), 27);
         assert_eq!(errno_of(0), EIO);
         assert_eq!(errno_of(9999), EIO);
         assert_eq!(errno::EROFS, 30);
@@ -1465,7 +1482,7 @@ mod tests {
     fn a_synced_write_that_loses_its_service_counts_nothing_unsynced() {
         // The sync of the last part failed, or the service went between two parts.
         assert_eq!(
-            one_unsynced_part().failed(5, false, || false),
+            one_unsynced_part().failed(5, ErrorFrom::Layer, || false),
             Err(5),
             "no count off the disk"
         );
@@ -1488,9 +1505,25 @@ mod tests {
 
     #[test]
     fn a_synced_write_cut_by_a_signal_counts_what_it_syncs() {
+        // Bytes of the failed part are in the file: no sum, synced parts before or not.
+        let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
+        let first = parts.next_part().unwrap();
+        parts.took(
+            &first,
+            PartAnswer {
+                count: first.len as u32,
+                flags: 0,
+                lease: 0,
+            },
+        );
+        assert_eq!(
+            parts.failed(errno::EIO, ErrorFrom::NotOnDisk, || panic!("synced")),
+            Err(errno::EIO),
+            "a count without the bytes that are there"
+        );
         // An error the service answered: no FSYNC of the layer makes a sum of it.
         assert_eq!(
-            one_unsynced_part().failed(errno::ENOSPC, true, || panic!(
+            one_unsynced_part().failed(errno::ENOSPC, ErrorFrom::Service, || panic!(
                 "an FSYNC after the service's error"
             )),
             Err(errno::EIO)
@@ -1498,22 +1531,25 @@ mod tests {
         // EINTR after the first part: the sum once the sync succeeds, EIO when it does not.
         const EINTR: i32 = 4;
         assert_eq!(
-            one_unsynced_part().failed(EINTR, false, || true),
+            one_unsynced_part().failed(EINTR, ErrorFrom::Layer, || true),
             Ok(p::CELL_BYTES),
             "the bytes written are counted"
         );
         assert_eq!(
-            one_unsynced_part().failed(EINTR, false, || false),
+            one_unsynced_part().failed(EINTR, ErrorFrom::Layer, || false),
             Err(errno::EIO)
         );
         // No sync where none is owed: nothing written, or nothing awaiting one.
         let parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
-        assert_eq!(parts.failed(EINTR, false, || panic!("synced")), Err(EINTR));
+        assert_eq!(
+            parts.failed(EINTR, ErrorFrom::Layer, || panic!("synced")),
+            Err(EINTR)
+        );
         let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
         let first = parts.next_part().unwrap();
         assert_eq!(parts.took(&first, ans(first.len, 0, 5)), Step::Next);
         assert_eq!(
-            parts.failed(EINTR, false, || panic!("synced")),
+            parts.failed(EINTR, ErrorFrom::Layer, || panic!("synced")),
             Ok(p::CELL_BYTES)
         );
     }
@@ -1546,7 +1582,7 @@ mod tests {
         assert_eq!(parts.took(&first, ans(p::CELL_BYTES + 1, 0, 3)), Step::Bad);
         assert_eq!(parts.live_lease(), Some(3));
         assert_eq!(parts.done(), 0);
-        assert_eq!(parts.failed(5, false, || true), Err(5));
+        assert_eq!(parts.failed(5, ErrorFrom::Layer, || true), Err(5));
         // Bad after a part that went well keeps the lease the part before it gave.
         let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
         let a = parts.next_part().unwrap();
@@ -1554,7 +1590,10 @@ mod tests {
         let b = parts.next_part().unwrap();
         assert_eq!(parts.took(&b, ans(b.len + 1, 0, 0)), Step::Bad);
         assert_eq!(parts.live_lease(), Some(3));
-        assert_eq!(parts.failed(5, false, || false), Ok(p::CELL_BYTES));
+        assert_eq!(
+            parts.failed(5, ErrorFrom::Layer, || false),
+            Ok(p::CELL_BYTES)
+        );
     }
 
     #[test]
@@ -1579,10 +1618,13 @@ mod tests {
     #[test]
     fn an_error_after_some_parts_is_the_sum_and_the_first_alone_is_the_error() {
         let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
-        assert_eq!(parts.failed(28, false, || false), Err(28));
+        assert_eq!(parts.failed(28, ErrorFrom::Layer, || false), Err(28));
         let first = parts.next_part().unwrap();
         assert_eq!(parts.took(&first, ans(first.len, 0, 2)), Step::Next);
-        assert_eq!(parts.failed(28, false, || false), Ok(p::CELL_BYTES));
+        assert_eq!(
+            parts.failed(28, ErrorFrom::Layer, || false),
+            Ok(p::CELL_BYTES)
+        );
     }
 
     #[test]
