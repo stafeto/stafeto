@@ -993,7 +993,9 @@ static void *cut_kicker(void *arg) {
 }
 
 /* Large writes with O_SYNC and O_APPEND under a caught signal without SA_RESTART: each call
- * answers the bytes it added to the file, or EINTR with none added. */
+ * answers the bytes it added to the file, or EINTR with none added. The layer sends an
+ * interrupted part again, so the row proves the bytes; the path of a call that a signal cuts is
+ * covered by the host tests of the layer (posix-fs). */
 static int sync_writes_under_signals(void) {
     enum { SIZE = 128 * 1024, CALLS = 12 };
     static unsigned char out[SIZE], back[SIZE];

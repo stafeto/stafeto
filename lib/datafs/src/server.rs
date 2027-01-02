@@ -2786,11 +2786,13 @@ impl Server {
             // The part is synced apart from its write: a failure of the sync leaves the bytes in
             // the file. A part that stopped short with more to come is the last of its call.
             let (at, n) = self.write_at(fs, di, caller, pos, append, data, false)?;
-            if offset.is_none() {
-                self.descriptions[di].pos = at + n as u32;
-            }
             if sync && ((last && n > 0) || (more && n < count && !last)) {
                 self.sync_part(fs, usize::from(d.object))?;
+            }
+            // The position moves once the part is answered: a program that gets the error of a
+            // sync and writes again writes the same place.
+            if offset.is_none() {
+                self.descriptions[di].pos = at + n as u32;
             }
             let ends = !more || n < count;
             let lease = if ends { 0 } else { number_of(self, held) };
@@ -3152,7 +3154,11 @@ impl Server {
             self.invalidate(ni);
         }
         self.mark_unsynced(ni);
-        let n = volume(fs.write(file, &data[..allowed]))?;
+        // A write that fails may have put some of its blocks into the file, which a later sync
+        // keeps.
+        let n = volume(fs.write(file, &data[..allowed])).inspect_err(|_| {
+            self.part_stranded = !cfg!(feature = "break-datafs-write-error-counted");
+        })?;
         #[cfg(feature = "break-generation-write-error")]
         self.invalidate(ni);
         self.nodes[ni].at = Some(pos + n as u32);
@@ -3200,7 +3206,14 @@ impl Server {
             return Err(status_of(e));
         }
         let slot = n.slot;
-        volume(fs.sync(File(slot)))?;
+        if let Err(e) = volume(fs.sync(File(slot))) {
+            // A flush that stopped in the middle of a copy left the file's offset inside it: the
+            // next call on the node seeks.
+            if !cfg!(feature = "break-datafs-sync-keeps-at") {
+                self.nodes[ni].at = None;
+            }
+            return Err(e);
+        }
         self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         self.write_times(fs, ni)

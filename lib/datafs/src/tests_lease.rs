@@ -936,6 +936,76 @@ fn a_part_that_stays_unsynced_ends_the_call_with_its_error() {
 }
 
 #[test]
+fn a_synced_rewrite_that_failed_once_goes_on_at_the_right_place() {
+    // A rewrite in the middle of a file has its sync copy what lies past it. The device refuses
+    // one write, each in turn: after a call that succeeds all the same, the next write of the
+    // sequence and the file are what they say.
+    for nth in 0..24 {
+        let mut fx = fixture();
+        let h = fx
+            .rig
+            .open(B, b"/d/f", p::READ | p::WRITE | p::SYNC, 0)
+            .unwrap();
+        let mut want = pattern(0, 300_000);
+        fx.rig.fs.device().fail_write_after(Some(nth));
+        for (at, byte) in [(100_000usize, 1u8), (100_200, 2)] {
+            let part = head(h, 200, at as u64, 0, 0);
+            let done = fx
+                .rig
+                .part(B, Method::PwriteFrom, part, &[byte; 200], &mut cells());
+            if done.is_ok() {
+                want[at..at + 200].fill(byte);
+            }
+        }
+        fx.rig.fs.device().fail_write_after(None);
+        let mut got = Vec::new();
+        while got.len() < want.len() {
+            let some = fx.rig.read(B, h, p::MAX_READ as u32).unwrap();
+            assert!(!some.is_empty(), "refused write {nth}: short file");
+            got.extend(some);
+        }
+        let differs = got.iter().zip(&want).position(|(a, b)| a != b);
+        assert_eq!(
+            differs, None,
+            "refused write {nth}: a byte at the wrong place"
+        );
+    }
+}
+
+#[test]
+fn a_part_whose_write_failed_ends_the_call_with_its_error() {
+    // The device refuses a write while the second part is put into the file: some of it may be
+    // there, so the sum of the first part alone is no answer.
+    let mut fx = fixture();
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::WRITE | p::SYNC | p::APPEND, 0)
+        .unwrap();
+    let first = fx.part(B, Method::WriteFrom, h, 4000, 0, true).unwrap();
+    fx.rig.fs.device().fail_write_after(Some(0));
+    let second = fx.part(B, Method::WriteFrom, h, 4000, first.lease, false);
+    assert!(
+        second.is_err(),
+        "the sum leaves out bytes that may be there: {second:?}"
+    );
+}
+
+#[test]
+fn a_position_stays_where_a_sync_failed() {
+    let mut fx = fixture();
+    let h = fx
+        .rig
+        .open(B, b"/d/f", p::READ | p::WRITE | p::SYNC, 0)
+        .unwrap();
+    fx.rig.fs.syncs_without_room = 2;
+    assert!(fx.part(B, Method::WriteFrom, h, 100, 0, false).is_err());
+    // Written again by the program, the bytes land on the same place.
+    fx.part(B, Method::WriteFrom, h, 100, 0, false).unwrap();
+    let next = fx.rig.read(B, h, 4).unwrap();
+    assert_eq!(next, pattern(100, 4), "the position moved with the error");
+}
+
+#[test]
 fn a_lapse_that_cannot_sync_says_so_to_the_late_part() {
     for cleared in [false, true] {
         let mut fx = fixture();

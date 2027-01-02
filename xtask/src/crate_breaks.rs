@@ -693,6 +693,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "no sum without the bytes that are there",
     ),
     (
+        "datafs/break-datafs-sync-keeps-at",
+        "tests_lease::a_synced_rewrite_that_failed_once_goes_on_at_the_right_place",
+        "a byte at the wrong place",
+    ),
+    (
+        "datafs/break-datafs-write-error-counted",
+        "tests_lease::a_part_whose_write_failed_ends_the_call_with_its_error",
+        "the sum leaves out bytes that may be there",
+    ),
+    (
         "posix-fd/break-open-number-replaced",
         "tests::a_held_number_is_taken_and_names_nothing",
         "the number is the open's",

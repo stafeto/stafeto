@@ -144,6 +144,12 @@ break-datafs-part-one-sync = []
 # `break-datafs-part-stranded`: a part whose bytes stayed in the file unsynced ends the call with
 # the sum of the parts before it.
 break-datafs-part-stranded = []
+# `break-datafs-sync-keeps-at`: a failed sync of a file leaves the offset the service believes the
+# file has.
+break-datafs-sync-keeps-at = []
+# `break-datafs-write-error-counted`: a part whose write failed ends its call with the sum of the
+# parts before it, though blocks of it may be in the file.
+break-datafs-write-error-counted = []
 # `break-datafs-place-open`: an empty place (EMPTY) is a description like any other for every call.
 break-datafs-place-open = []
 # `break-datafs-place-pid`: OPEN_INTO fills the place of any process.
