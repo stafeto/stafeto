@@ -4685,6 +4685,13 @@ impl Processes {
         if !exec {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         }
+        // Another thread may have given up root during the load: the new
+        // process has its ceiling already, which no call lowers.
+        let record = self.records.get(index).expect("the caller");
+        let now = loaders::child_credentials(record.credentials, 0);
+        if records::ceiling_for(now, record.limit, record.grant) < record.next_ceiling {
+            return refuse(proto_process::AGAIN);
+        }
         let Ok(set_id) = self.loaders.commit(index) else {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         };
@@ -4748,8 +4755,10 @@ impl Processes {
         if set_id.is_some_and(|(uid, _)| uid != proto_process::NO_ID)
             && let Some(page) = self.pages.page(index)
         {
-            page.start_sched
-                .store(0, core::sync::atomic::Ordering::Release);
+            page.start_sched.store(
+                proto_process::start_word_set_id(record.limit),
+                core::sync::atomic::Ordering::Release,
+            );
         }
         self.generations.raise(index);
         // The timers of timer_create go with the old image; the alarm goes on.
@@ -5271,8 +5280,10 @@ impl Processes {
         if set_id.is_some_and(|(uid, _)| uid != proto_process::NO_ID)
             && let Some(page) = self.pages.page(child)
         {
-            page.start_sched
-                .store(0, core::sync::atomic::Ordering::Release);
+            page.start_sched.store(
+                proto_process::start_word_set_id(record.limit),
+                core::sync::atomic::Ordering::Release,
+            );
         }
         // The services that remember credentials see the new ones before
         // the child runs a request.

@@ -292,9 +292,9 @@ pub(crate) fn for_child(spec: Option<(i32, i32)>) -> Result<(u8, u64), i32> {
     )?;
     let mut word = START | pack(policy, priority);
     if let Some(top) = child.top {
-        word |= u64::from(top) << TOP_SHIFT;
+        word |= u64::from(top) << proto_process::START_TOP_SHIFT;
         if !child.inherits {
-            word |= OWN_TOP;
+            word |= proto_process::START_OWN_TOP;
         }
     }
     if child.lowered {
@@ -307,12 +307,6 @@ pub(crate) fn for_child(spec: Option<(i32, i32)>) -> Result<(u8, u64), i32> {
 pub fn own_policy() -> i32 {
     unpack(crate::threads::own_block().sched.load(Ordering::Relaxed)).0
 }
-
-/// Where a start word carries the top of the parent's levels (0 for none).
-const TOP_SHIFT: u32 = 16;
-
-/// Bit 24 of a start word: the top it carries is the child's own (`posix_thread::levels::Child`).
-const OWN_TOP: u64 = 1 << 24;
 
 /// Bit 63 of a start word: the word names a scheduling.
 pub(crate) const START: u64 = 1 << 63;
@@ -330,10 +324,10 @@ pub(crate) fn start_apply(word: u64) -> Result<(), i32> {
     let (policy, priority) = unpack(word);
     // A child placed below its parent's top maps its priorities to levels
     // from the parent's top (`for_child`).
-    let parent_top = (word >> TOP_SHIFT & 0xFF) as u8;
+    let parent_top = (word >> proto_process::START_TOP_SHIFT & 0xFF) as u8;
     if parent_top != 0 {
         set_top(parent_top);
-        TOP_INHERITED.store(word & OWN_TOP == 0, Ordering::Relaxed);
+        TOP_INHERITED.store(word & proto_process::START_OWN_TOP == 0, Ordering::Relaxed);
         if !cfg!(feature = "break-no-raise-ceiling") {
             crate::raise_ceiling(parent_top);
         }
