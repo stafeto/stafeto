@@ -92,7 +92,7 @@ fn a_rename_from_a_deep_path_to_a_short_one_runs() {
     assert!(rig.stat(ROOT, b"/x/w/f").is_ok());
 }
 
-/// A path with no directory above its parent's entry has no walk, and no table of a walk serves its
+/// A path whose parent is the root has no walk, and no table of a walk serves its
 /// lookup. One written there would leave the record of an open directory in a table whose chain
 /// knows a closed one at the same depth, and the next walk of that table, which begins where its
 /// chain knows, would take the open record for the closed directory (stafeto#1892).
@@ -117,12 +117,10 @@ fn a_short_path_is_checked_against_the_directories_on_it() {
     for name in ["f", "h"] {
         rig.put(ROOT, format!("{far}/{name}").as_bytes(), 0o666, b"");
     }
+    rig.put(ROOT, b"/r", 0o666, b"");
     let (x, y) = (format!("{shut}/x"), format!("{shut}/y"));
     assert_eq!(rename(&mut rig, ROOT, &x, &y), Ok(()));
-    assert_eq!(
-        rename(&mut rig, ROOT, &format!("{far}/f"), "/open/g"),
-        Ok(())
-    );
+    assert_eq!(rename(&mut rig, ROOT, &format!("{far}/f"), "/r"), Ok(()));
     assert_eq!(
         rename(&mut rig, OTHER, &format!("{far}/h"), "/shut/w/v/u/g"),
         Err(p::ACCESS),
@@ -207,7 +205,7 @@ fn a_table_serves_its_own_job_as_far_as_its_walk_came() {
     assert_eq!(rig.server.test_slot(from.as_bytes()), None);
     rig.server.prewalk_end(1);
     assert_eq!(prewalk(&mut rig, &job, 0), Prewalk::Run);
-    assert_eq!(rig.server.test_slot(from.as_bytes()), Some((0, 39)));
+    assert_eq!(rig.server.test_slot(from.as_bytes()), Some((0, 40)));
     rig.server.prewalk_end(0);
     // A walk that stops at a missing name serves no deeper than it came.
     let missing = format!("{}/no/such/name", &one[..2 * 10]) + &"/b".repeat(30);
@@ -697,4 +695,32 @@ fn a_job_that_runs_after_the_end_of_its_session_makes_no_session() {
         0,
         "a session of an ended label"
     );
+}
+
+/// The parent of a path changes its mode after each of the first turns of a job, more often than
+/// a walk is made again, and closes at last: the job is refused, whatever the walk read.
+#[test]
+fn a_parent_closed_after_the_last_walk_of_a_job_refuses_it() {
+    let mut rig = Rig::new();
+    let parent = deep(&mut rig, "");
+    let file = format!("{parent}/f");
+    rig.put(ROOT, file.as_bytes(), 0o666, b"");
+    let job = bytes(&|w| p::path_call(p::Method::Stat, file.as_bytes(), w));
+    let mut modes = [0o711, 0o755, 0o711, 0o700].into_iter();
+    let mut turns = 0;
+    cold(&mut rig);
+    while rig.server.prewalk(&mut rig.fs, OTHER, &job, 0) == Prewalk::More {
+        if let Some(mode) = modes.next() {
+            rig.chmod(ROOT, parent.as_bytes(), mode).unwrap();
+        }
+        turns += 1;
+        assert!(turns < 1000, "the walk does not end");
+    }
+    for mode in modes {
+        rig.chmod(ROOT, parent.as_bytes(), mode).unwrap();
+    }
+    let reply = rig.server.handle(&mut rig.fs, OTHER, 0, &job);
+    rig.server.prewalk_end(0);
+    let code = u32::from_le_bytes(reply.as_bytes()[..4].try_into().unwrap());
+    assert_eq!(code, p::ACCESS, "a directory of mode 0700 was searched");
 }

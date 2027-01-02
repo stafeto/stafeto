@@ -2065,11 +2065,17 @@ impl<D: Device> Fs<'_, D> {
     }
 
     /// `path_attrs_pair` that may begin at the deepest directory of the path the chain `slot` knows
-    /// (at least two components from the end, so that the entry of the parent is walked): the
-    /// places of `entries` and `bytes` before `start` are not written, and the caller has them from
-    /// the walk that made that chain. No other chain gives the beginning: a change of a directory
-    /// between two walks cuts both, and the later walk learns it again with its new record in its
-    /// own table only.
+    /// (the parent of the entry at the deepest, `max_depth` at the most): the places of `entries`
+    /// and `bytes` before `start` are not written, and the caller has them from the walk that made
+    /// that chain. No other chain gives the beginning: a change of a directory between two walks
+    /// cuts both, and the later walk learns it again with its new record in its own table only.
+    ///
+    /// A walk that begins at the parent takes the record of the parent from the table, and that
+    /// record is never stale: every change of a directory's mode or owner (`forget_pairs_at`),
+    /// every rename and removal of one (`cut_chains`) cuts the chains at it, and a pair that moved
+    /// clears them (`check_relocations`). A cut chain gives no beginning at or below the cut. A
+    /// change of a new kind to what a lookup reads of a directory has to cut the chains too.
+    /// `break-datafs-chain-stale-mode` shows the guard of the mode and the owner (stafeto#1894).
     #[allow(clippy::too_many_arguments)]
     pub fn path_attrs_chain(
         &mut self,
@@ -2191,7 +2197,13 @@ impl<D: Device> Fs<'_, D> {
         } else if chain_hint {
             let limit = self.chain_limit;
             let only = (!cfg!(feature = "break-datafs-hint-any-chain")).then_some(self.chain_slot);
-            self.hints_from(only, &[path], |c| c.saturating_sub(2).min(limit))
+            // The deliberate break `break-datafs-parent-looked` looks the parent up again.
+            let above = if cfg!(feature = "break-datafs-parent-looked") {
+                2
+            } else {
+                1
+            };
+            self.hints_from(only, &[path], |c| c.saturating_sub(above).min(limit))
                 .map_or(0, |d| d + 1)
         } else {
             self.unhint();

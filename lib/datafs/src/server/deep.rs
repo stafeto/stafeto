@@ -103,13 +103,13 @@ impl JobPaths {
     }
 }
 
-/// Whether the path has a directory above the entry of its parent, which the walk in steps looks
-/// for before the job runs.
+/// Whether the path has a parent below the root, which the walk in steps looks for before the job
+/// runs: its lookup then begins at the parent (`Fs::path_attrs_chain`).
 fn walked(path: &[u8]) -> bool {
     if cfg!(feature = "break-datafs-walk-deep-only") {
         return components(path) > DEEP_COMPS;
     }
-    components(without_last(path, 2)) > 0
+    components(without_last(path, 1)) > 0
 }
 
 impl Server {
@@ -234,7 +234,7 @@ impl Server {
                 self.deep.again = 0;
                 self.deep.reach = [None; 2];
                 for i in 0..jp.n {
-                    let target = without_last(jp.get(i), 2);
+                    let target = without_last(jp.get(i), 1);
                     self.deep.targets[i].set(target);
                     // A path with nothing above its parent's entry needs no walk.
                     self.deep.done[i] = !walked(jp.get(i));

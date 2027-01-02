@@ -24,7 +24,10 @@ mod worker;
 use abi::{Rights, Source};
 use core::sync::atomic::Ordering::{Acquire, Release};
 use datafs::admit::{self, Adopt, Fifo, Forgotten, Held, Wait};
-use proto_data::{METHODS as DATA_METHODS, Method, VERSION};
+// `OWN` marks the labels the service gives itself (the clones of CLONE and the passes of EXPORT),
+// which no label of init has; the rest of such a label is a count that is never used twice. The
+// server makes no session for one that has ended.
+use proto_data::{METHODS as DATA_METHODS, Method, OWN, VERSION};
 use proto_init::ServiceArgs;
 use proto_wire::Status;
 use rt::handle::{Any, Channel, Memory, Outgoing, Process};
@@ -294,10 +297,6 @@ const PAGE: usize = 4096;
 const FORGOTTEN: usize = admit::closers(SESSIONS, datafs::server::PASSES, JOBS);
 const _: () = assert!(SESSIONS == datafs::server::SESSIONS + 1);
 const _: () = assert!(FORGOTTEN >= SESSIONS + datafs::server::PASSES + 3 * JOBS);
-
-/// Bit 63 marks the labels the service gives itself (the clones of CLONE and the passes of
-/// EXPORT), which no label of init has; the rest is a count that is never used twice.
-const OWN: u64 = 1 << 63;
 
 /// The finished jobs the main thread answers in one step; the rest follow in later steps.
 const SETTLE_AT_ONCE: usize = 4;

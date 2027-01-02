@@ -339,6 +339,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "left: Err(1201)",
     ),
     (
+        "datafs/break-datafs-parent-looked",
+        "tests_reads::a_job_begins_at_the_parent_its_walk_found",
+        "the job looked through a grandparent",
+    ),
+    (
         "datafs/break-datafs-gone-session",
         "tests_lease::a_job_a_lease_held_past_the_end_of_its_session_leaves_none",
         "a session of an ended label",
