@@ -224,6 +224,17 @@ const REALTIME_MIN: u8 = 35;
 /// SIGURG and SIGWINCH, the signals ignored by default besides SIGCHLD and SIGCONT.
 const SIGURG: u8 = 23;
 const SIGWINCH: u8 = 28;
+/// The level of the places of the service's own repeating work in its queue: the expired timers
+/// (TIMERS), the steps of walks (STEP) and of the terminal (TTY_STEP). It stands above every
+/// program and below every service that calls this one, so that a request waits for one step at
+/// most (stafeto#1944). A notice at this level leaves the service at its own base level.
+const fn own_places(level: u8) -> u8 {
+    if cfg!(feature = "break-own-steps-above-services") {
+        level
+    } else {
+        levels::SERVICE_LOW
+    }
+}
 /// The label of the service's own place for the notification that makes
 /// the next step of a walk: a service label no record has (its index
 /// is past RECORDS).
@@ -701,20 +712,16 @@ fn main(_: u64) -> u64 {
         return 7;
     }
     owner.budgets = budgets::page(&start.process);
-    // The notification of a step goes to the loop's own channel at its
-    // level, so that a step waits in the queue with the requests.
-    let Ok(step) = sys::handle_label(&channel, Rights::NOTIFY, STEP, level) else {
+    // The notification of a step goes to the loop's own channel below the
+    // requests of services (`own_places`).
+    let Ok(step) = sys::handle_label(&channel, Rights::NOTIFY, STEP, own_places(level)) else {
         return 7;
     };
     owner.step = Some(step);
-    // Its place is at the lower level too: a notice lifts the receiver to the
-    // level of its place until the next receive.
-    let Ok(tty_step) = sys::handle_label(
-        &channel,
-        Rights::NOTIFY,
-        TTY_STEP,
-        level.saturating_sub(TTY_STEP_BELOW),
-    ) else {
+    // The place of a step of the walks of the terminal, below the requests of
+    // services too.
+    let Ok(tty_step) = sys::handle_label(&channel, Rights::NOTIFY, TTY_STEP, own_places(level))
+    else {
         return 7;
     };
     owner.tty_step = Some(tty_step);
@@ -763,10 +770,10 @@ fn main(_: u64) -> u64 {
     // The timers of the processes: one timer of the kernel on a labelled
     // copy of the channel, so that its notice comes apart from the
     // heartbeat's (label 0).
-    let Ok(timers) = sys::handle_label(&channel, Rights::RECEIVE, TIMERS, level) else {
+    let Ok(timers) = sys::handle_label(&channel, Rights::RECEIVE, TIMERS, own_places(level)) else {
         return 7;
     };
-    let Ok(timer) = sys::timer_create(&timers, level) else {
+    let Ok(timer) = sys::timer_create(&timers, own_places(level)) else {
         return 7;
     };
     owner.timer = Some(timer);

@@ -354,3 +354,19 @@ fn the_band_of_the_real_time_programs_has_the_named_rows_alone() {
     assert_eq!(NETD_SWITCH.ceiling + 1, BAND_LOW);
     assert!(BAND_TOP + 1 < INIT.level);
 }
+
+/// The places of the repeating work of the process service stand at SERVICE_LOW, below every
+/// service that calls it and above every program (stafeto#1944).
+#[test]
+fn the_services_stand_above_the_own_places_of_the_process_service() {
+    const { assert!(SERVICE_LOW > POSIX_CEILING) };
+    for name in [
+        "uart", "tty", "ramfs", "pipe", "clock", "nvme", "entropy", "datafs", "layerd",
+    ] {
+        let row = TABLE
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no row {name}"));
+        assert!(row.level > SERVICE_LOW, "{name}");
+    }
+}
