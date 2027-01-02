@@ -5,7 +5,8 @@
 //! in the air chose: a result that is wrong is dropped, and the list has a fixed size in which
 //! the weakest signal gives way. A network is known by its address and its name. Those of the
 //! wanted name are never put out by another name; stations that forge the wanted name itself
-//! can still fill the list, and the handshake is what tells them apart. A scan has one
+//! can still fill the list, and a forged beacon with the address and the name of a network
+//! replaces its entry, the RSN element included. The handshake is what tells them apart. A scan has one
 //! deadline, which results do not move.
 //!
 //! The event that ends a scan is not known to carry the number of the scan, so a scan that was
@@ -247,11 +248,6 @@ impl Scan {
         self.drained(now);
         match (self.state, event.status) {
             (State::Running(at), STATUS_PARTIAL) if now >= at => Progress::Other,
-            // The end came late: nothing is left to drain.
-            (State::Running(at), _) if now >= at => {
-                self.state = State::Idle;
-                Progress::Other
-            }
             (State::Idle, _) | (State::Draining(_), STATUS_PARTIAL) => Progress::Other,
             (State::Draining(_), _) => {
                 self.state = State::Idle;
@@ -266,6 +262,7 @@ impl Scan {
                     None => Progress::Dropped,
                 }
             }
+            // An end that comes late is still the end, and the driver hears of it here alone.
             (State::Running(_), status) => {
                 self.state = State::Idle;
                 if status == STATUS_SUCCESS {
@@ -487,6 +484,21 @@ mod tests {
         assert_eq!(scan.start(None, DEADLINE_NS), None);
         assert!(scan.overdue(DEADLINE_NS), "the driver was not told");
         assert!(scan.networks().is_empty());
+    }
+
+    #[test]
+    fn an_end_past_the_deadline_is_told() {
+        for (status, progress) in [(0, Progress::Done), (4, Progress::Ended(4))] {
+            let mut scan = Scan::new();
+            scan.start(None, 0).unwrap();
+            assert_eq!(
+                give(&mut scan, status, &[], DEADLINE_NS),
+                progress,
+                "the end of the scan was swallowed"
+            );
+            assert_eq!(scan.until(), None);
+            assert!(scan.start(None, DEADLINE_NS + 1).is_some());
+        }
     }
 
     #[test]

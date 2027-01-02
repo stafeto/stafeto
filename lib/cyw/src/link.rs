@@ -89,6 +89,9 @@ pub enum Received<'a> {
     List,
     /// Each part goes to [`Link::deliver`].
     Several(Subframes<'a>),
+    /// The frame was not taken. After [`Layout::Parts`] the frame of several is still in the
+    /// chip, and the driver aborts function 2 before it reads again: read without its list,
+    /// that frame counts as a wrong layout.
     Dropped(Why),
 }
 

@@ -394,6 +394,16 @@ fn a_list_of_too_many_frames_counts_for_nothing() {
         ));
     }
     assert_eq!((link.fault(), link.superframe()), (None, None));
+    // Without the abort of function 2 the joined frame arrives with no list and counts.
+    let joined = framed(GLOM, 5, &[0; 24 * 33]);
+    for _ in 0..VIOLATIONS - 1 {
+        assert!(matches!(
+            link.receive(&joined, 0),
+            Ok(Received::Dropped(Why::Layout(Layout::Channel)))
+        ));
+    }
+    assert!(link.receive(&joined, 0).is_ok());
+    assert_eq!(link.fault(), Some(Fault::Layout));
 }
 
 #[test]
