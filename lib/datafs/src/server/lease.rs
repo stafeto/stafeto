@@ -983,17 +983,25 @@ impl Server {
                 parked |= 1 << i;
             }
         }
-        // The end of a session comes after every job that arrived before it: one that took a step
-        // of a walk or of a growth has a later ticket, and run after the end it would make a new
-        // session that nobody closes (stafeto#1894). A job of a client that came under the same
-        // label later waits behind that end.
+        // The end of a session comes after a job of it that arrived before and walks, waits for the
+        // chains of the walks or grows a file: a step gives a job a later ticket and the chains
+        // park it, and run after the end it would make a new session that nobody closes
+        // (stafeto#1894). A job of a client that came under the same label later waits behind that
+        // end. A job held by a lease does not hold the end back, which gives the session's files
+        // back at once.
         for g in 0..n {
             if jobs[g].request != GONE_REQUEST || cfg!(feature = "break-datafs-gone-ahead") {
                 continue;
             }
             let (owner, at) = (jobs[g].owner, jobs[g].queued_at);
             let own = |k: usize| k != g && jobs[k].owner == owner;
-            if !(0..n).any(|k| own(k) && jobs[k].queued_at <= at) {
+            let stepping = |k: usize| {
+                let job = &jobs[k];
+                job.request != GONE_REQUEST
+                    && (self.grown_for(job.owner, job.id).is_some()
+                        || (self.deep_owner().is_some() && self.is_deep(job.owner, job.request)))
+            };
+            if !(0..n).any(|k| own(k) && jobs[k].queued_at <= at && stepping(k)) {
                 continue;
             }
             for k in (0..n).filter(|&k| k == g || (own(k) && jobs[k].queued_at > at)) {

@@ -308,7 +308,8 @@ impl Server {
             if self.deep.done[i]
                 && self.deep.reach[i] == Some(comps)
                 && comps > 0
-                && fs.chain_depth(i) < comps
+                // A chain that reached its target knows the root and each component.
+                && fs.chain_depth(i) <= comps
                 && self.deep.again < WALKS_AGAIN
                 && !cfg!(feature = "break-datafs-walk-cut-kept")
             {
@@ -316,6 +317,12 @@ impl Server {
                 self.deep.done[i] = false;
             }
         }
+    }
+
+    /// How many walks of the last job with the chains were made again.
+    #[cfg(test)]
+    pub(crate) fn test_walks_again(&self) -> u8 {
+        self.deep.again
     }
 
     /// The job `job` was answered: it gives the chains up.

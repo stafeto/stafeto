@@ -4110,7 +4110,7 @@ commands:
   smp-speedup-efi read FILE CPUS
                       judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
-  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing | break-malloc-no-collect] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
@@ -4308,6 +4308,7 @@ commands:
   os-test-headers compile and link the pinned include corpus and check namespace
   posix-tty run the C probe of the terminal: termios, isatty, ttyname and the
             names of terminals through the terminal service, with typed input
+  posix-tty break-malloc-plain-lock   a plain allocator lock (a local relibc clone)
   posix-tty clones-break-clock | clones-break-identity | clones-break-pipe |
   clones-break-terminal  the probe on a clock, pipe or terminal service without its share
                   of the clones of a user (#1835; must be caught)
@@ -5274,6 +5275,7 @@ fn main() {
             Some("break-timer-gone") => relibc_threads_timer_break(TIMER_GONE_BREAK),
             Some("break-timer-section") => relibc_threads_timer_break(TIMER_SECTION_BREAK),
             Some("break-timer-firing") => relibc_threads_timer_break(TIMER_FIRING_BREAK),
+            Some("break-malloc-no-collect") => relibc_threads_timer_break(MALLOC_NO_COLLECT_BREAK),
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing]"
                 .to_owned()),
         },
@@ -5379,11 +5381,12 @@ fn main() {
         Some("doom") => doom::doom_window(&args[1..]),
         Some("ls") => ls_probe(),
         Some("posix-tty") => match args.get(1).map(String::as_str) {
-            None => posix_tty_probe(false, false),
+            None => posix_tty_probe(false, false, None),
+            Some("break-malloc-plain-lock") => posix_tty_malloc_break(),
             Some(name) => posix_tty_clones_break(name),
         },
-        Some("posix-tty-vz") => posix_tty_probe(true, false),
-        Some("posix-tty-steps") => posix_tty_probe(false, true),
+        Some("posix-tty-vz") => posix_tty_probe(true, false, None),
+        Some("posix-tty-steps") => posix_tty_probe(false, true, None),
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
         Some("console-flood") => console_flood::probe(),
@@ -9147,7 +9150,10 @@ fn posix_tty_control_steps() -> Result<(), String> {
     Ok(())
 }
 
-fn posix_tty_probe(vz: bool, measure: bool) -> Result<(), String> {
+/// With `caught`, the run ends at that line of the jump rows (a break's).
+fn posix_tty_probe(vz: bool, measure: bool, caught: Option<&str>) -> Result<(), String> {
+    // The jump rows take thousands of rounds, each with a timer of its own.
+    const JUMP_ROWS: std::time::Duration = std::time::Duration::from_secs(300);
     relibc()?;
     let image = if measure {
         build_boot_image(
@@ -9224,6 +9230,11 @@ fn posix_tty_probe(vz: bool, measure: bool) -> Result<(), String> {
             "posix-tty: spawned child wrote through the descriptor of a file action",
             DIALOG_STEP,
         )?;
+        // A siglongjmp out of the C library leaves it usable, and a handler may allocate (#1951).
+        if let Some(line) = caught {
+            return run.expect(line, JUMP_ROWS).map(drop);
+        }
+        run.expect("posix-tty: jump rows ok", JUMP_ROWS)?;
         run.expect("posix-tty: foreground changed during read", DIALOG_STEP)?;
         run.send("r")?;
         run.expect("posix-tty: stopped reader resumed", DIALOG_STEP)?;
@@ -9952,6 +9963,7 @@ fn relibc_hello_probe() -> Result<(), String> {
         "relibc-hello: an input stream with no buffer ok",
         "relibc-hello: lines after a byte pushed back, and the end of a file ok",
         "relibc-hello: getentropy gives bytes from the service",
+        "relibc-hello: byteswap.h turns the bytes around",
         "relibc-hello: ok",
         "RELIBC PANIC: ",
     ] {
@@ -15404,6 +15416,29 @@ const TIMER_SECTION_BREAK: (&str, &str) = (
 
 /// `break-timer-firing`: a call on a one-shot timer does not wait for the
 /// signal of its expiry.
+/// `cargo xtask relibc-threads break-malloc-no-collect`: a failed allocation is not made again
+/// after the memory of ended threads came back (a local clone of relibc, stafeto#1951).
+const MALLOC_NO_COLLECT_BREAK: (&str, &str) = (
+    "break-malloc-no-collect",
+    "allocations of 1 MiB fit before two joined threads",
+);
+
+/// `cargo xtask posix-tty break-malloc-plain-lock`: relibc's allocator takes its lock with no
+/// section (a local clone, stafeto#1951), and the row that jumps out of malloc waits for ever.
+fn posix_tty_malloc_break() -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
+        return Err("posix-tty break-malloc-plain-lock needs STAFETO_RELIBC_LOCAL".to_owned());
+    }
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-malloc-plain-lock") };
+    let caught = posix_tty_probe(false, false, Some("posix-tty: jump: malloc: exit 40"));
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
+    caught?;
+    println!("posix-tty break-malloc-plain-lock: caught: the call after the jump waits for ever");
+    Ok(())
+}
+
 const TIMER_FIRING_BREAK: (&str, &str) = (
     "break-timer-firing",
     "relibc-threads: a one-shot timer read as expired with no signal",
@@ -15602,6 +15637,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: malloc takes the frames of joined threads' stacks at the limit ok",
     )?;
     qemu::expect_marker(
         &output,
@@ -16453,7 +16492,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-shared", posix_shared_probe),
         job("posix-input", || posix_input_probe(false)),
         job("posix-interrupt", || posix_interrupt_probe(false)),
-        job("posix-tty", || posix_tty_probe(false, false)),
+        job("posix-tty", || posix_tty_probe(false, false, None)),
         job("posix-tty clones-break-clock", || {
             posix_tty_clones_break("clones-break-clock")
         }),
@@ -16467,7 +16506,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_tty_clones_break("clones-break-terminal")
         }),
         job("posix-tty-control-steps", posix_tty_control_steps),
-        job("posix-tty-steps", || posix_tty_probe(false, true)),
+        job("posix-tty-steps", || posix_tty_probe(false, true, None)),
         job("relibc-hello", relibc_hello_probe),
         job("relibc-hello break", relibc_hello_break),
         job("core-probe", core_probe),

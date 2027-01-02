@@ -324,3 +324,5 @@ feature xtask/break-tail-timer
 
 [unrun] its break is a feature of relibc, which takes a local clone (STAFETO_RELIBC_LOCAL) that ci refuses (issue 1843)
 command posix-random ARGS
+command posix-tty break-malloc-plain-lock
+command relibc-threads break-malloc-no-collect

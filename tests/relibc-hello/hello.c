@@ -1234,9 +1234,35 @@ int main(int argc, char **argv) {
         return 9;
     }
     printf("relibc-hello: getentropy gives bytes from the service\n");
+    int byte_order(void);
+    status = byte_order();
+    if (status) return status;
     /* The last of all: it closes the standard input. */
     status = pushed_back();
     if (status) return status;
     printf("relibc-hello: ok\n");
+    return 0;
+}
+
+/* <byteswap.h> and the names of <endian.h> that programs of Linux test. */
+#include <byteswap.h>
+#include <endian.h>
+
+#if __BYTE_ORDER != __LITTLE_ENDIAN || __BYTE_ORDER == __BIG_ENDIAN
+#error "the byte order of AArch64"
+#endif
+
+int byte_order(void) {
+    volatile uint16_t half = 0x0102;
+    volatile uint32_t word = 0x01020304;
+    volatile uint64_t wide = 0x0102030405060708;
+    uint16_t a = bswap_16(half);
+    uint32_t b = bswap_32(word);
+    uint64_t c = bswap_64(wide);
+    if (a != 0x0201 || b != 0x04030201 || c != 0x0807060504030201) {
+        printf("relibc-hello: bytes turned %x %x %llx\n", a, b, (unsigned long long)c);
+        return 10;
+    }
+    printf("relibc-hello: byteswap.h turns the bytes around\n");
     return 0;
 }

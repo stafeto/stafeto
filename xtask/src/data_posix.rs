@@ -333,7 +333,8 @@ fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// `cargo xtask data-posix write break`: the table of a path that had no walk serves a lookup
-/// (`break-datafs-slot-unwalked`, #1892), and a rename between a deep path and a short one fails.
+/// (`break-datafs-slot-unwalked`, #1892) and takes its records, a later walk takes one of them for
+/// a directory of its own path, and a rename between a deep path and a short one fails.
 pub fn write_break(machine: &qemu::Machine) -> Result<(), String> {
     const FEATURE: &str = "break-datafs-slot-unwalked";
     const MARKER: &str = "rename between a deep path and a short one FAILED";
