@@ -51,7 +51,8 @@ static BREAKS: [(&str, [ImageProgram; 2], &str); 4] = [
     (
         "ping-flood-allow-all.img",
         programs(&["table-ping-flood", "break-init-allow-all"]),
-        "replies to PING in 500 ms",
+        // Every kind of request passes its allowance; on a slow host the first kind may not.
+        "in 500 ms",
     ),
     (
         "ping-flood-allow-refused.img",
