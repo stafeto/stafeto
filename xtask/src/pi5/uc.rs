@@ -98,21 +98,21 @@ fn build_with(from: usize, load: Option<&str>) {
 }
 
 /// The words `--load` and `uc-probe time` take (`STAFETO_UC_LOAD`, tests/uc-probe/src/times.rs).
-const LOADS: [&str; 5] = ["idle", "busy", "portion", "portion1", "ranges"];
+const LOADS: [&str; 4] = ["idle", "busy", "portion", "ranges"];
 
 /// What the program reads for the word of `--load`, and the kernel of the board that the word
-/// asks for: `portion1` is `portion` on the kernel with one page a portion.
+/// asks for: `portion` takes the kernel that times its portions.
 fn load_of(word: Option<&str>) -> (Option<&str>, Variant) {
     match word {
         Some("portion") => (word, Variant::Pi5UcTime),
-        Some("portion1") => (Some("portion"), Variant::Pi5UcTimeOne),
         _ => (word, Variant::Pi5),
     }
 }
 
-/// `cargo xtask uc-probe [hvf] [cached | time [idle | busy | portion | portion1 | ranges]]`, on four CPUs.
+/// `cargo xtask uc-probe [hvf] [cached | time [idle | busy | portion | ranges]]`, on four CPUs.
 pub fn run(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "uc-probe: usage: cargo xtask uc-probe [hvf] [cached | time [idle|busy|portion|portion1|ranges]]";
+    const USAGE: &str =
+        "uc-probe: usage: cargo xtask uc-probe [hvf] [cached | time [idle|busy|portion|ranges]]";
     let (mut machine, mut part, mut load) = (A76, Part::Uncached, None);
     for word in args {
         match word.as_str() {
@@ -153,9 +153,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     driven
 }
 
-/// `cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle | busy | portion | portion1 | ranges] [--out DIR]`.
+/// `cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle | busy | portion | ranges] [--out DIR]`.
 pub(super) fn board(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "pi5: usage: cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle|busy|portion|portion1|ranges] [--out DIR]";
+    const USAGE: &str = "pi5: usage: cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle|busy|portion|ranges] [--out DIR]";
     let (mut from, mut out, mut load) = (0, None::<PathBuf>, None::<&str>);
     let mut part = Part::Uncached;
     let mut args = args.iter();

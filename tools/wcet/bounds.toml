@@ -1179,14 +1179,14 @@ function = "kernel::memory::fill"
 key = "0c4c464e92eaaa9668fd2dff8c620f22"
 basis = "FRAMES_PER_SECTION"
 bound = 6
-why = "the addresses of the pages one portion of a cleaned object added, read back from its list: CLEANED_PORTION = 2 pages, 6 in the break of that size (kcore::pagelist::PageList::frames)"
+why = "the addresses of the pages one portion of a cleaned object added, read back from its list: CLEANED_PORTION = 1 page, 6 in the break of that size (kcore::pagelist::PageList::frames)"
 
 [[loop]]
 function = "karch::cache::clean_invalidate_frame_list"
 key = "e88c97df70514b4a3d800bbe3209ffa6"
 basis = "FRAMES_PER_SECTION"
 bound = 6
-why = "the pages of one portion of a cleaned object: CLEANED_PORTION = 2, 6 in the break of that size (memory::clean_new_pages)"
+why = "the pages of one portion of a cleaned object: CLEANED_PORTION = 1, 6 in the break of that size (memory::clean_new_pages)"
 
 [[loop]]
 function = "karch::cache::clean_invalidate_frame_list"

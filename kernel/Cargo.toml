@@ -368,10 +368,8 @@ break-cleaned-no-clean = ["karch/break-cleaned-no-clean"]
 break-cleaned-exec = []
 break-cleaned-portion = []
 # The probe of the board (`cargo xtask pi5 --uc-probe time --load portion`, stafeto#1900): the
-# kernel times every portion of the making of a memory object (`uc_time`), and `uc-portion-one`
-# takes one page a portion of a cleaned object.
+# kernel times every portion of the making of a memory object (`uc_time`).
 uc-portion-time = []
-uc-portion-one = []
 # Deliberate breakage only (xtask llq-kernel, kernel decision of 2027-01-02): a
 # pin holder needs an ITS; takes any object; its cleanup sends the ITS a
 # command; the last reference of a pin queues the object at the caller's level.

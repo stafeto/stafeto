@@ -4983,13 +4983,13 @@ pub fn cleaned_memory_has_no_right_to_run(_: &Boot) -> Result<(), &'static str> 
 }
 
 /// A cleaned mem_create goes in portions of memory::CLEANED_PORTION pages,
-/// two: with an interrupt pending all along, each entry of a call for 7
+/// one: with an interrupt pending all along, each entry of a call for 7
 /// pages takes one portion.
-pub fn cleaned_create_goes_two_pages_a_portion(_: &Boot) -> Result<(), &'static str> {
+pub fn cleaned_create_goes_one_page_a_portion(_: &Boot) -> Result<(), &'static str> {
     with_caller(|c| {
         let n = Call::MemCreate.number();
         let args = [7 * PAGE_SIZE, abi::MEM_CLEANED];
-        let mut filled = [0; 6];
+        let mut filled = [0; 9];
         let mut got = [0; 10];
         with_interrupt_pending(|| {
             got = c.call(n, &args);
@@ -5009,8 +5009,8 @@ pub fn cleaned_create_goes_two_pages_a_portion(_: &Boot) -> Result<(), &'static 
         c.close(Handle(got[1]))?;
         cleanup::drain();
         check(
-            filled == [0, 2, 4, 6, 7, 0],
-            "a cleaned object did not grow two pages an entry",
+            filled == [0, 1, 2, 3, 4, 5, 6, 7, 0],
+            "a cleaned object did not grow one page an entry",
         )
     })
 }

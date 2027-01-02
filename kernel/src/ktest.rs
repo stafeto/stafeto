@@ -793,8 +793,8 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::cleaned_memory_has_no_right_to_run,
     ),
     (
-        "cleaned_create_goes_two_pages_a_portion",
-        calls::cleaned_create_goes_two_pages_a_portion,
+        "cleaned_create_goes_one_page_a_portion",
+        calls::cleaned_create_goes_one_page_a_portion,
     ),
     (
         "cleaned_portions_are_timed",

@@ -73,12 +73,13 @@ pub const CREATE_PORTION: usize = FRAMES_PER_SECTION;
 /// Pages one portion of the making of a cleaned object takes, zeroes and
 /// cleans (abi::MEM_CLEANED): every program may make such an object at any
 /// time, and each page costs a `dc civac` of every line besides its zeros.
+/// One page: beside three CPUs that write memory a portion of two pages ran
+/// up to 41.4 us on the Raspberry Pi 5, past the 31 to 35 us of the longest
+/// section under OBJ measured there (docs/non-preemptible-paths.md).
 pub const CLEANED_PORTION: usize = if cfg!(feature = "break-cleaned-portion") {
     FRAMES_PER_SECTION
-} else if cfg!(feature = "uc-portion-one") {
-    1
 } else {
-    2
+    1
 };
 
 /// A memory object (spec 7.3): pages whose frames it takes whole when it
