@@ -29,7 +29,7 @@ pub mod coredump;
 mod fifo_io;
 pub mod fork;
 pub mod gpio;
-mod handlers;
+pub mod handlers;
 pub mod loader_probe;
 mod lock_call;
 #[cfg(any(feature = "wfc", feature = "wfd"))]
@@ -535,6 +535,7 @@ pub fn close(number: c_int) -> Result<(), c_int> {
     if fastnet::above_table(number) {
         return fastnet::close_cold(number);
     }
+    data::pay_debts();
     close_driver::close(fd(number)?)
 }
 

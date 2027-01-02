@@ -190,6 +190,7 @@ pub fn takes_job(request: &[u8]) -> bool {
     match NameMethod::from_number(header.method) {
         Some(
             NameMethod::Open
+            | NameMethod::OpenPlace
             | NameMethod::Stat
             | NameMethod::Access
             | NameMethod::Change

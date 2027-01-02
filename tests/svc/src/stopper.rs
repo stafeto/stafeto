@@ -326,6 +326,28 @@ pub fn writer(mut s: Startup) -> u64 {
     code
 }
 
+/// How long `power_alone` waits for the POSIX programs of the table to say they are ready.
+const ALONE_NS: u64 = 5_000_000_000;
+
+/// The role `power-alone` (`y`): `power` of `cargo xtask user-flood stop`, which waits and asks
+/// init to stop the system.
+pub fn power_alone(mut s: Startup) -> u64 {
+    if let Ok(console) = s.take::<Resource>("console") {
+        rt::console::set(console);
+    }
+    let Ok(channel) = sys::channel_create(crate::base(&s)) else {
+        return FAILED;
+    };
+    if rt::service::register(&s.parent, &channel).is_err() {
+        return FAILED;
+    }
+    let Ok(waiter) = Waiter::new(&channel, 0, crate::base(&s)) else {
+        return FAILED;
+    };
+    let _ = waiter.receive_until(&channel, time::ticks_to_ns(time::now()) + ALONE_NS);
+    ask(&s, &channel)
+}
+
 /// The role `power-data` (`w`): `power` of the probe of the stop handlers. Its session with
 /// `stop-writer` answers once the file is written (or read back); then it waits for the POSIX
 /// programs of the table, and asks init to stop the system.

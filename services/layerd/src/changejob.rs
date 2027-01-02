@@ -40,6 +40,7 @@ use crate::change::{
 use crate::index::{BELOW, Fields, Kind, NAME_MAX, OPAQUE, Room, UNSCANNED};
 use crate::listing::LOWER_PER_STEP;
 use crate::lookup::{Hidden, Outcome, STEP, Step, Walk, normalize_dots};
+use crate::names::Asks;
 use crate::names::{Client, Core, Done, attr_of, from_volume, open_from_volume, st};
 use crate::scan::{LINK_PREFIX, OPAQUE_NAME, WHITEOUT_PREFIX};
 use crate::starting::{self, Cause};
@@ -62,7 +63,7 @@ pub enum CommitStart {
 
 /// What a step of a change job came to.
 #[allow(clippy::large_enum_variant)]
-pub enum ChangeStep<P> {
+pub enum ChangeStep {
     /// Another job holds the lock: the job takes no step.
     Wait,
     /// The job goes on.
@@ -75,7 +76,7 @@ pub enum ChangeStep<P> {
     /// changed twice: the order is sent once, and the step takes its answer.
     Posted,
     /// The job is done: the answer.
-    Done(R<Done<P>>),
+    Done(R<Done>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -440,7 +441,12 @@ pub struct ChangeJob<V: Volume, L: Lower> {
     ens_created: Created,
     link: LinkRead,
     attr: AttrPlan,
-    pass: Option<V::Pass>,
+    /// For an OPEN that creates: which request it was, and what it answers once the file is in the
+    /// client's place.
+    asks: Asks,
+    answer: OpenAnswer<'static>,
+    /// A job runs its calls on the volume `V`.
+    volume: core::marker::PhantomData<V>,
     /// The copy up the job plans: what it copies and the stat of the lower file; the ticket the
     /// answer COPYING carries (0 for none).
     copy_kind: crate::copy::Kind,
@@ -548,7 +554,9 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
                 err: None,
             },
             attr: NO_ATTR,
-            pass: None,
+            asks: Asks::Open,
+            answer: OpenAnswer::Placed,
+            volume: core::marker::PhantomData,
             copy_kind: crate::copy::Kind::Whole,
             copy_stat: LowerStat {
                 kind: 2,
@@ -595,7 +603,8 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
         self.empty.dir = None;
         self.empty.sub = 0;
         self.err = None;
-        self.pass = None;
+        self.asks = Asks::Open;
+        self.answer = OpenAnswer::Placed;
         self.attr = NO_ATTR;
         self.ticket = 0;
         self.commit_of = None;
@@ -638,12 +647,20 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
     }
 
     /// An OPEN that creates, at a name the walk of `plain` did not find in the layer.
-    pub fn start_create(&mut self, id: u8, flags: u32, plain: &[u8], trailing: bool) -> R<()> {
+    pub fn start_create(
+        &mut self,
+        id: u8,
+        asks: Asks,
+        flags: u32,
+        plain: &[u8],
+        trailing: bool,
+    ) -> R<()> {
         if plain.len() > self.a.plain.len() {
             return Err(Status::BadSize);
         }
         self.reset(id);
         self.creating = true;
+        self.asks = asks;
         self.flags = flags;
         self.op = ChangeOp::Mkdir;
         self.a.plain[..plain.len()].copy_from_slice(plain);
@@ -668,11 +685,6 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
         self.a.plain[..path.len()].copy_from_slice(path);
         self.a.len = path.len();
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn holds_a_pass(&self) -> bool {
-        self.pass.is_some()
     }
 
     /// The copy a commit job works for.
@@ -804,21 +816,17 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     pub(crate) fn create_and_open(
         &mut self,
         c: &Client<'_>,
+        asks: Asks,
         flags: u32,
         walked: &crate::names::Walked,
         w: &mut Writer,
-    ) -> R<Option<Done<V::Pass>>> {
+    ) -> R<Option<Done>> {
         let mut job = ChangeJob::<V, L>::new();
-        job.start_create(0, flags, walked.path(), walked.trailing)?;
+        job.start_create(0, asks, flags, walked.path(), walked.trailing)?;
         self.run_job(c, &mut job, w).map(Some)
     }
 
-    fn run_job(
-        &mut self,
-        c: &Client<'_>,
-        job: &mut ChangeJob<V, L>,
-        w: &mut Writer,
-    ) -> R<Done<V::Pass>> {
+    fn run_job(&mut self, c: &Client<'_>, job: &mut ChangeJob<V, L>, w: &mut Writer) -> R<Done> {
         for _ in 0..1_000_000 {
             match self.change_step(c, job, w) {
                 ChangeStep::More => {}
@@ -844,7 +852,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         w: &mut Writer,
-    ) -> ChangeStep<V::Pass> {
+    ) -> ChangeStep {
         let mut step = self.change_step_once(c, job, w);
         // The deliberate break: the whole change in one step.
         while cfg!(feature = "break-layerd-change-one-step") && matches!(step, ChangeStep::More) {
@@ -858,7 +866,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         w: &mut Writer,
-    ) -> ChangeStep<V::Pass> {
+    ) -> ChangeStep {
         if !job.locked && !job.lockless {
             if !self.work.lock(job.id) {
                 return ChangeStep::Wait;
@@ -922,9 +930,6 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if let Some(link) = job.lprobe.take() {
             self.lower.readlink_cancel(link);
         }
-        // A pass that is not handed on (a stage after the EXPORT failed) goes now: the place of the
-        // job may stay unused for long, and the data service counts the pass against all.
-        job.pass = None;
         if job.locked {
             self.work.unlock(job.id);
             job.locked = false;
@@ -939,7 +944,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         job: &mut ChangeJob<V, L>,
         stop: Stop,
         w: &mut Writer,
-    ) -> R<Option<Done<V::Pass>>> {
+    ) -> R<Option<Done>> {
         match stop {
             Stop::Status(s) => Err(s),
             Stop::Link {
@@ -976,7 +981,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         w: &mut Writer,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         match job.phase {
             Phase::PlainA => {
                 if job.class() == Class::Link {
@@ -1176,12 +1181,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     // ------------------------------------------------------------------ the generic phases
 
-    fn step_walk(
-        &mut self,
-        c: &Client<'_>,
-        job: &mut ChangeJob<V, L>,
-        b: bool,
-    ) -> F<Option<Done<V::Pass>>> {
+    fn step_walk(&mut self, c: &Client<'_>, job: &mut ChangeJob<V, L>, b: bool) -> F<Option<Done>> {
         let which = u32::from(b);
         let who = c.who.identity(false);
         let leg = if b { &mut job.b } else { &mut job.a };
@@ -1254,7 +1254,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         b: bool,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         let which = u32::from(b);
         let who = c.who.identity(false);
         let leg = if b { &mut job.b } else { &mut job.a };
@@ -1522,7 +1522,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         done: Phase,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         match job.class() {
             Class::Mkdir | Class::Symlink | Class::Create => self.decide_make(c, job, done),
             Class::Unlink | Class::Rmdir => self.decide_remove(c, job, done),
@@ -1542,11 +1542,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// A finished copy: its name is walked again, and the copy is made visible when the name is
     /// still the lower set's and visible and the layer has the directory of the path; otherwise,
     /// and when the worker failed, the copy goes to the reaper.
-    fn decide_commit(
-        &mut self,
-        job: &mut ChangeJob<V, L>,
-        done: Phase,
-    ) -> F<Option<Done<V::Pass>>> {
+    fn decide_commit(&mut self, job: &mut ChangeJob<V, L>, done: Phase) -> F<Option<Done>> {
         let Some((place, generation)) = job.commit_of else {
             return fail(proto_fs::INVALID_ARGUMENT);
         };
@@ -1555,8 +1551,12 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 let Some((_, _, code, _)) = self.copies.facts(place, generation) else {
                     return fail(proto_fs::INVALID_ARGUMENT);
                 };
-                if code != 0 {
-                    // The worker failed: nothing to walk.
+                let checked = self.copies.checked(place, generation);
+                if let Some(ino) = checked {
+                    self.checked.note(ino);
+                }
+                if code != 0 || checked.is_some() {
+                    // The worker failed, or made no file: nothing to walk.
                     job.committed = true;
                     job.push(Stage::CopyDrop);
                     job.pc = 0;
@@ -1597,13 +1597,57 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
     }
 
+    /// The open is about to make or fill a file: whether the request brought a place for it. With
+    /// none the answer is NEED_PLACE, and nothing has changed.
+    fn has_place(job: &mut ChangeJob<V, L>) -> F<bool> {
+        match job.asks {
+            Asks::Place(Some(_)) => Ok(true),
+            Asks::Place(None) => {
+                job.answer = OpenAnswer::NeedPlace;
+                // The break `break-layerd-place-late` makes the file before it asks for the place.
+                Ok(cfg!(feature = "break-layerd-place-late"))
+            }
+            Asks::Open => fail(proto_fs::NOT_SUPPORTED),
+        }
+    }
+
+    /// The OPEN with a cut of a file of the lower set or of a frozen layer: an empty file with the
+    /// number, the owner and the mode of the old one takes its name as it opens into the place, so
+    /// an open that is refused leaves the old file whole.
+    fn plan_cut(&mut self, job: &mut ChangeJob<V, L>, ls: LowerStat) -> F<Option<Done>> {
+        if job.a.frozen.is_none() {
+            self.number_kept(&ls)?;
+        }
+        if !Self::has_place(job)? {
+            Self::begin_commit(job);
+            return Ok(None);
+        }
+        let mut vp = [0u8; 512];
+        self.leg_vpath(&job.a, job.a.parts.len, false, &mut vp)?;
+        job.committed = true;
+        let created = Created {
+            mode: ls.mode & 0o7777,
+            uid: ls.uid,
+            gid: ls.gid,
+        };
+        job.push(Stage::Ensure { b: false });
+        job.push(Stage::File {
+            kind: Kind::File,
+            created,
+            lower: Some(ls.ino),
+            open: true,
+        });
+        Self::begin_commit(job);
+        Ok(None)
+    }
+
     /// `mkdir`, `symlink` and the OPEN that creates.
     fn decide_make(
         &mut self,
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         done: Phase,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         let class = job.class();
         let who = c.who.identity(false);
         match done {
@@ -1654,6 +1698,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         self.work.unlock(job.id);
                         job.locked = false;
                         job.lockless = true;
+                        if !Self::has_place(job)? {
+                            Self::begin_commit(job);
+                            return Ok(None);
+                        }
                         job.push(Stage::OpenFile);
                         Self::begin_commit(job);
                         return Ok(None);
@@ -1689,12 +1737,15 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         if !permits(who, &lower_attr(&ls), bits) {
                             return fail(proto_fs::ACCESS_DENIED);
                         }
-                        let kind = if job.flags & proto_fs::TRUNCATE != 0 {
-                            crate::copy::Kind::Empty
-                        } else {
-                            crate::copy::Kind::Whole
-                        };
-                        return self.plan_copy(job, ls, kind);
+                        if job.flags & proto_fs::TRUNCATE == 0 {
+                            return self.plan_copy(job, ls, crate::copy::Kind::Whole);
+                        }
+                        // The cut makes an empty file: no byte of the lower one is copied. A file
+                        // of the lower set is first checked to be no program (`Kind::Empty`).
+                        if job.a.frozen.is_none() && !self.checked.has(ls.ino) {
+                            return self.plan_copy(job, ls, crate::copy::Kind::Empty);
+                        }
+                        return self.plan_cut(job, ls);
                     }
                 };
                 // Without CREATE a name that is not there is NO_ENTRY.
@@ -1703,6 +1754,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 }
                 if !permits(who, &attr, WRITE | EXEC) {
                     return fail(proto_fs::ACCESS_DENIED);
+                }
+                if class == Class::Create && !Self::has_place(job)? {
+                    Self::begin_commit(job);
+                    return Ok(None);
                 }
                 // The path must fit the volume before anything is made for it.
                 let mut vp = [0u8; 512];
@@ -1834,7 +1889,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         done: Phase,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         let dir = job.class() == Class::Rmdir;
         let who = c.who.identity(false);
         match done {
@@ -1933,7 +1988,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         &mut self,
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         let who = c.who.identity(false);
         let (Some(p), Some(victim)) = (job.a.parent.as_ref(), job.victim.attr) else {
             return fail(proto_fs::NO_ENTRY);
@@ -1955,7 +2010,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         self.plan_remove_upper(job)
     }
 
-    fn plan_remove_lower(&mut self, job: &mut ChangeJob<V, L>) -> F<Option<Done<V::Pass>>> {
+    fn plan_remove_lower(&mut self, job: &mut ChangeJob<V, L>) -> F<Option<Done>> {
         job.push(Stage::Ensure { b: false });
         // The break `break-layerd-frozen-no-mark` leaves the mark of a name of a frozen layer out:
         // the index hides the name until the next start, and the layer shows it again.
@@ -1973,7 +2028,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         Ok(None)
     }
 
-    fn plan_remove_upper(&mut self, job: &mut ChangeJob<V, L>) -> F<Option<Done<V::Pass>>> {
+    fn plan_remove_upper(&mut self, job: &mut ChangeJob<V, L>) -> F<Option<Done>> {
         let Some(up) = job.a.parent.as_ref().and_then(|p| p.up) else {
             return fail(proto_fs::NO_ENTRY);
         };
@@ -2024,7 +2079,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         done: Phase,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         match done {
             Phase::PlainA => {
                 job.a.parts = split(&job.a.plain[..job.a.len])?;
@@ -2196,11 +2251,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     /// The source's attributes are known: the name it lands on.
-    fn rename_after_src(
-        &mut self,
-        c: &Client<'_>,
-        job: &mut ChangeJob<V, L>,
-    ) -> F<Option<Done<V::Pass>>> {
+    fn rename_after_src(&mut self, c: &Client<'_>, job: &mut ChangeJob<V, L>) -> F<Option<Done>> {
         match job.rn.dst {
             Some(Leaf::Upper { kind, id, .. }) => {
                 if kind == Kind::Dir {
@@ -2223,11 +2274,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
     }
 
-    fn rename_checks(
-        &mut self,
-        c: &Client<'_>,
-        job: &mut ChangeJob<V, L>,
-    ) -> F<Option<Done<V::Pass>>> {
+    fn rename_checks(&mut self, c: &Client<'_>, job: &mut ChangeJob<V, L>) -> F<Option<Done>> {
         let Some(dst) = job.rn.dst else {
             return fail(proto_fs::NO_ENTRY);
         };
@@ -2270,7 +2317,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         &mut self,
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         let who = c.who.identity(false);
         let (Some(pa), Some(pb), Some(dst), Some(src_attr)) = (
             job.a.parent.as_ref(),
@@ -2375,11 +2422,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     /// The copy up of the source of a rename: a file is queued (COPYING, the bytes move outside
     /// the loop), a link is made in the layer in this job once its text is read. Either way the
     /// answer sends the program to WAIT and then to the same request, which finds the copy.
-    fn plan_rename_copy(
-        &mut self,
-        job: &mut ChangeJob<V, L>,
-        ls: LowerStat,
-    ) -> F<Option<Done<V::Pass>>> {
+    fn plan_rename_copy(&mut self, job: &mut ChangeJob<V, L>, ls: LowerStat) -> F<Option<Done>> {
         if ls.kind == 2 || job.a.frozen.is_some() {
             return self.plan_copy(job, ls, crate::copy::Kind::Whole);
         }
@@ -2393,11 +2436,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     // ------------------------------------------------------------------ chmod, chown, utimensat, truncate
 
     /// The walk of the whole path of an attribute operation.
-    fn step_walk_full(
-        &mut self,
-        c: &Client<'_>,
-        job: &mut ChangeJob<V, L>,
-    ) -> F<Option<Done<V::Pass>>> {
+    fn step_walk_full(&mut self, c: &Client<'_>, job: &mut ChangeJob<V, L>) -> F<Option<Done>> {
         let who = c.who.identity(false);
         let leg = &mut job.a;
         // The C library resolves the links of a path before it asks (all but the last for `lchown`,
@@ -2488,7 +2527,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         done: Phase,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         match done {
             Phase::PlainA => {
                 job.a.restart();
@@ -2613,7 +2652,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         ls: LowerStat,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         let attr = lower_attr(&ls);
         let trailing = job.a.parts.trailing;
         // The number of a name of a frozen layer is the layer's own (bit 62 may be set).
@@ -2685,11 +2724,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     /// The text of the lower link is in the second path: the link is made in the layer.
-    fn step_lower_link(
-        &mut self,
-        _c: &Client<'_>,
-        job: &mut ChangeJob<V, L>,
-    ) -> F<Option<Done<V::Pass>>> {
+    fn step_lower_link(&mut self, _c: &Client<'_>, job: &mut ChangeJob<V, L>) -> F<Option<Done>> {
         let Some(probe) = job.lprobe.as_mut() else {
             let path = &job.a.plain[..job.a.parts.len];
             match self.lower.readlink_start(path) {
@@ -2750,7 +2785,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         job: &mut ChangeJob<V, L>,
         ls: LowerStat,
         kind: crate::copy::Kind,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         // The names the layer would make must fit the volume.
         let mut vp = [0u8; 512];
         self.leg_vpath(&job.a, job.a.parts.len, ls.kind == 5, &mut vp)?;
@@ -2860,7 +2895,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 impl<V: Volume, L: Lower> Core<'_, V, L> {
     // ------------------------------------------------------------------ the commit
 
-    fn finish_ok(&mut self, job: &mut ChangeJob<V, L>, w: &mut Writer) -> F<Option<Done<V::Pass>>> {
+    fn finish_ok(&mut self, job: &mut ChangeJob<V, L>, w: &mut Writer) -> F<Option<Done>> {
         if job.ticket != 0 {
             // The file is copied up outside the loop: the program waits for the ticket and asks
             // again.
@@ -2868,12 +2903,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             return Ok(Some(Done::Written));
         }
         if job.creating {
-            OpenAnswer::Pass.write(w)?;
-            let pass = job
-                .pass
-                .take()
-                .ok_or_else(|| Stop::Status(st(proto_fs::INVALID_ARGUMENT)))?;
-            Ok(Some(Done::Pass(pass)))
+            job.answer.write(w)?;
+            Ok(Some(Done::Written))
         } else {
             w.u32(0)?;
             Ok(Some(Done::Written))
@@ -2887,7 +2918,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         w: &mut Writer,
-    ) -> F<Option<Done<V::Pass>>> {
+    ) -> F<Option<Done>> {
         let _ = c;
         loop {
             if job.pc >= job.nstages {
@@ -2986,7 +3017,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 created,
                 lower,
                 open,
-            } => self.stage_file(job, kind, created, lower, open),
+            } => self.stage_file(c, job, kind, created, lower, open),
             Stage::Mark { dir, b } => self.stage_mark(job, dir, b),
             Stage::IndexMark { dir, b } => {
                 let fields = Fields {
@@ -3473,10 +3504,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// A file or a link at the leaf of the first leg, with the text of a link for its bytes,
     /// prepared in `work/`: the number from the counter of COMPOSITION (written back, in steps, when
-    /// its block is used up), the file, its bytes, its owner and mode, the pass of a file that an
-    /// OPEN makes (`open`), the rename.
+    /// its block is used up), the file, its bytes, its owner and mode, the rename. A file that an OPEN
+    /// makes (`open`) takes its name as it opens into the client's place (OPEN_INTO).
     fn stage_file(
         &mut self,
+        c: &Client<'_>,
         job: &mut ChangeJob<V, L>,
         kind: Kind,
         created: Created,
@@ -3589,41 +3621,39 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     job.dsub = if open { 40 } else { 7 };
                     return Ok(Flow::Call);
                 }
-                // The pass of an OPEN that creates is taken while the file has no name yet. The data
-                // service refuses an OPEN or an EXPORT when its places are taken, and the program is
-                // told so with nothing made: a file that is there already would answer EEXIST to a
-                // program that asks again with O_EXCL.
+                // The file takes its name in the job of the data file service that fills the
+                // client's place: a place or a share that is refused leaves no name, and so a
+                // program that asks again with O_EXCL finds none.
                 40 => {
+                    let Asks::Place(Some(place)) = job.asks else {
+                        // Only `break-layerd-place-late` gets here: the file takes its name anyway.
+                        job.dsub = 7;
+                        return Ok(Flow::Call);
+                    };
                     let (work, wl) = Self::work_path_of(job.work);
+                    let mut live = [0u8; 512];
+                    let n = self.leg_vpath(&job.a, job.a.parts.len, link, &mut live)?;
                     // The file is empty, and an open with no cut waits for nobody.
                     let flags = Self::wire_flags(job.flags) & !proto_data::TRUNCATE;
-                    match self.volume.open(&work[..wl], flags, 0) {
-                        Ok(handle) => job.handle = handle,
-                        Err(e) => return Err(self.scrub_fail(job, false, e)),
+                    let filled =
+                        self.volume
+                            .open_into(place, c.who.pid, flags, &work[..wl], &live[..n]);
+                    match filled {
+                        Ok(()) => job.dsub = 43,
+                        Err(e) if asks_again(&e) => return Err(Stop::Status(e)),
+                        Err(e) => match Self::place_answer(&e) {
+                            // The client's place is no longer there to fill: nothing is made.
+                            Some(answer) => {
+                                job.answer = answer;
+                                let _ = self.work.push(&work[..wl], false, 0);
+                                job.pc = job.nstages;
+                            }
+                            None => {
+                                let _ = self.work.push(&work[..wl], false, 0);
+                                return Err(Stop::Status(open_from_volume(e)));
+                            }
+                        },
                     }
-                    job.err = None;
-                    job.dsub = 41;
-                    return Ok(Flow::Call);
-                }
-                41 => {
-                    match self.volume.export(job.handle) {
-                        Ok(pass) => job.pass = Some(pass),
-                        Err(e) if crate::volume::is_wait(&e) => return Err(Stop::Status(e)),
-                        Err(e) => job.err = Some(e),
-                    }
-                    job.dsub = 42;
-                    return Ok(Flow::Call);
-                }
-                42 => {
-                    if let Err(e) = self.volume.close(job.handle)
-                        && crate::volume::is_wait(&e)
-                    {
-                        return Err(Stop::Status(e));
-                    }
-                    if let Some(e) = job.err.take() {
-                        return Err(self.scrub_fail(job, false, e));
-                    }
-                    job.dsub = 7;
                     return Ok(Flow::Call);
                 }
                 30 => {
@@ -3642,7 +3672,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     let (work, wl) = Self::work_path_of(job.work);
                     let mut live = [0u8; 512];
                     let n = self.leg_vpath(&job.a, job.a.parts.len, link, &mut live)?;
-                    if let Err(e) = self.volume.rename(&work[..wl], &live[..n]) {
+                    // A file that opened into the place has its name already.
+                    if job.dsub != 43
+                        && let Err(e) = self.volume.rename(&work[..wl], &live[..n])
+                    {
                         return Err(self.scrub_fail(job, false, e));
                     }
                     let fields = Fields {
@@ -3876,58 +3909,40 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         Ok(Flow::CallDone)
     }
 
-    /// The file an OPEN that creates found there: opened, its pass taken and the description closed
-    /// (`stage_file` takes the pass of a file it makes).
+    /// The file an OPEN that creates found there: its rights, then the description in the client's
+    /// place.
     fn stage_open_file(&mut self, c: &Client<'_>, job: &mut ChangeJob<V, L>) -> F<Flow> {
         // A job that holds no lock (the file was there already) must not open a writer while a
         // FREEZE is ordered.
         if job.lockless && (job.dsub == 0 || job.dsub == 10) {
             self.freeze_refuses(job.flags).map_err(Stop::Status)?;
         }
-        match job.dsub {
-            0 => {
-                // A file that was there: the rights of the open are read from the volume.
-                let mut path = [0u8; 512];
-                let n = self.leg_vpath(&job.a, job.a.parts.len, false, &mut path)?;
-                self.open_rights(c, &path[..n], job.flags)?;
-                job.dsub = 10;
-                Ok(Flow::Call)
-            }
-            10 => {
-                let mut path = [0u8; 512];
-                let n = self.leg_vpath(&job.a, job.a.parts.len, false, &mut path)?;
-                // A file that has a writer answers WALKING to the program, which asks again after a
-                // pause: the job would ask at once for as long as the file grows (#1702).
-                let flags = Self::wire_flags(job.flags);
-                job.handle = self
-                    .volume
-                    .open(&path[..n], flags, 0)
-                    .map_err(open_from_volume)?;
-                job.err = None;
-                job.dsub = 1;
-                Ok(Flow::Call)
-            }
-            1 => {
-                match self.volume.export(job.handle) {
-                    Ok(pass) => job.pass = Some(pass),
-                    Err(e) if crate::volume::is_wait(&e) => return Err(Stop::Status(e)),
-                    Err(e) => job.err = Some(e),
-                }
-                job.dsub = 2;
-                Ok(Flow::Call)
-            }
-            _ => {
-                if let Err(e) = self.volume.close(job.handle)
-                    && crate::volume::is_wait(&e)
-                {
-                    return Err(Stop::Status(e));
-                }
-                match job.err.take() {
-                    Some(e) => Err(Stop::Status(from_volume(e))),
-                    None => Ok(Flow::CallDone),
-                }
-            }
+        let mut path = [0u8; 512];
+        let n = self.leg_vpath(&job.a, job.a.parts.len, false, &mut path)?;
+        if job.dsub == 0 {
+            // A file that was there: the rights of the open are read from the volume.
+            self.open_rights(c, &path[..n], job.flags)?;
+            job.dsub = 10;
+            return Ok(Flow::Call);
         }
+        let Asks::Place(Some(place)) = job.asks else {
+            return Ok(Flow::CallDone);
+        };
+        // A file that has a writer answers WALKING to the program, which asks again after a
+        // pause: the job would ask at once for as long as the file grows (#1702).
+        let flags = Self::wire_flags(job.flags);
+        match self
+            .volume
+            .open_into(place, c.who.pid, flags, &path[..n], b"")
+        {
+            Ok(()) => {}
+            Err(e) if crate::volume::is_wait(&e) => return Err(Stop::Status(e)),
+            Err(e) => match Self::place_answer(&e) {
+                Some(answer) => job.answer = answer,
+                None => return Err(Stop::Status(open_from_volume(e))),
+            },
+        }
+        Ok(Flow::CallDone)
     }
 
     /// The code a change fails with when the index has no room for `name` in `parent`: NO_SPACE,

@@ -310,7 +310,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pin-330cf927.
 # aio: a request whose end is published is no longer one that runs, and cancelled requests end
 # in the step that takes them out of the queue (#1881); tagged pin-d3ee227a.
-COMMIT = "d3ee227a2aca21e61819c111517bf67e67409724"
+# close and dup2 retire the aio queue of the number, a refused notice holds no request back and
+# carries SI_ASYNCIO (#1882, #1883), and a stored $7$ or $8$ hash takes its password (#1843);
+# tagged pin-1ffa89f2.
+COMMIT = "1ffa89f2c2946bd87b12cd50fc31bbbf2d41a179"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

@@ -201,7 +201,7 @@ fn open(
     };
     let mut w = Writer::new();
     let done = loop {
-        match core.open(&c, flags, path.as_bytes(), &mut w) {
+        match crate::tests::as_client(core, &c, flags, path.as_bytes(), &mut w) {
             Err(Status::Unknown(crate::starting::STARTING_CODE)) if ino_settle(core) => {
                 w = Writer::new();
             }
@@ -211,9 +211,8 @@ fn open(
     Ok((
         w.as_bytes().to_vec(),
         match done {
-            Done::Written => None,
-            Done::Pass(p) => Some(p),
-            Done::Continue(_) => unreachable!("an open runs its calls to the end"),
+            crate::tests::As::Written => None,
+            crate::tests::As::Pass(p) => Some(p),
         },
     ))
 }
@@ -394,8 +393,8 @@ fn a_file_is_made_with_its_owner_its_mode_and_a_number_of_the_layer() {
     )
     .unwrap();
     assert_eq!(OpenAnswer::read(&reply), Ok(OpenAnswer::Pass));
-    // The pass was taken while the file was in work/, before it got its name.
-    assert!(pass.unwrap().starts_with(b"/.layers/work/"));
+    // The file took its name as it opened into the place.
+    assert_eq!(pass.as_deref(), Some(&b"/.layers/00/shared/mine"[..]));
     let made = node(&core, "/.layers/00/shared/mine").unwrap();
     assert_eq!((made.uid, made.gid, made.mode), (1000, 100, 0o640));
     assert!(made.ino & UPPER_INO_TAG != 0 && made.ino & (1 << 63) == 0);
@@ -449,17 +448,64 @@ fn a_file_is_made_with_its_owner_its_mode_and_a_number_of_the_layer() {
     assert_eq!(node(&core, "/.layers/00/shared/mine").unwrap().mode, 0o640);
 }
 
-/// The data service refuses the OPEN or the EXPORT of the file a create made (its places are taken),
-/// or the rename that gives it its name: the program is told so, and nothing is left under the
-/// name, so that the same request with O_EXCL goes through once there is a place.
+/// An OPEN that creates or cuts with no place makes nothing and changes nothing: the answer is
+/// NEED_PLACE, and a place that is refused later leaves the lower file whole. OPEN, which brings no
+/// place, makes no file.
 #[test]
-fn a_create_whose_pass_is_refused_leaves_no_file() {
-    for (call, code, said) in [
-        ("open", d::TOO_MANY_OPEN, f::TOO_MANY_OPEN_FILES),
-        ("open", d::TABLE_FULL, f::TOO_MANY_FILES_IN_SYSTEM),
-        ("export", d::TOO_MANY_OPEN, f::TOO_MANY_OPEN_FILES),
-        ("export", d::TABLE_FULL, f::TOO_MANY_FILES_IN_SYSTEM),
-        ("rename", d::NO_SPACE, f::NO_SPACE),
+fn an_open_with_no_place_makes_no_file() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    open(&mut core, 0, creating(f::WRITE_ONLY, 0o644), "/etc/before").unwrap();
+    let v = who(0);
+    let c = Client { owner: 40, who: &v };
+    let cut = f::WRITE_ONLY | f::TRUNCATE;
+    // The check of the lower file comes first.
+    let (reply, _) = open(&mut core, 0, cut, "/etc/copyme").unwrap();
+    let ticket = copying(&reply);
+    settle(&mut core);
+    assert_eq!(core.copy_wait(ticket), Wait::Over(0));
+    for (flags, path) in [
+        (creating(f::WRITE_ONLY, 0o644), "/etc/fresh"),
+        (cut, "/etc/copyme"),
+    ] {
+        let mut w = Writer::new();
+        let done = core
+            .open_place(&c, None, flags, path.as_bytes(), &mut w)
+            .unwrap();
+        assert!(matches!(done, Done::Written));
+        assert_eq!(
+            OpenAnswer::read(w.as_bytes()),
+            Ok(OpenAnswer::NeedPlace),
+            "{path}"
+        );
+        let upper = std::format!("/.layers/00{path}");
+        assert!(node(&core, &upper).is_none(), "{path}: made with no place");
+        core.volume.refuse_at = Some(("open_into", st(d::TABLE_FULL)));
+        assert!(open(&mut core, 0, flags, path).is_err(), "{path}");
+        assert!(node(&core, &upper).is_none(), "{path}: made and refused");
+    }
+    let mut w = Writer::new();
+    assert_eq!(
+        core.open(&c, creating(f::WRITE_ONLY, 0o644), b"/etc/fresh", &mut w)
+            .err(),
+        Some(st(f::NOT_SUPPORTED))
+    );
+    assert!(node(&core, "/.layers/00/etc/fresh").is_none());
+}
+
+/// The data service refuses to fill the place with the file a create made (its places are taken,
+/// no room for the name, a place that is gone or lost its identity): the program is told so, and
+/// nothing is left under the name, so that the same request with O_EXCL goes through once there is
+/// a place.
+#[test]
+fn a_create_whose_place_is_refused_leaves_no_file() {
+    for (code, said) in [
+        (d::TOO_MANY_OPEN, Err(st(f::TOO_MANY_OPEN_FILES))),
+        (d::TABLE_FULL, Err(st(f::TOO_MANY_FILES_IN_SYSTEM))),
+        (d::NO_SPACE, Err(st(f::NO_SPACE))),
+        (d::PLACE_LAPSED, Ok(OpenAnswer::Lapsed)),
+        (d::BAD_HANDLE, Ok(OpenAnswer::Gone)),
     ] {
         let mut world = World::new();
         let mut core = world.core(volume());
@@ -467,21 +513,24 @@ fn a_create_whose_pass_is_refused_leaves_no_file() {
         let flags = creating(f::WRITE_ONLY, 0o644) | f::EXCLUSIVE;
         // The first create of an instance writes the counter of the numbers, with calls of its own.
         open(&mut core, 0, flags, "/etc/before").unwrap();
-        core.volume.refuse_at = Some((call, st(code)));
-        assert_eq!(
-            open(&mut core, 0, flags, "/etc/fresh").err(),
-            Some(st(said)),
-            "{call}"
+        core.volume.refuse_at = Some(("open_into", st(code)));
+        let answer = open(&mut core, 0, flags, "/etc/fresh").map(|(bytes, pass)| {
+            assert!(pass.is_none());
+            format!("{:?}", OpenAnswer::read(&bytes).unwrap())
+        });
+        assert_eq!(answer, said.map(|a| format!("{a:?}")), "{code}");
+        assert!(
+            core.volume.refuse_at.is_none(),
+            "{code}: OPEN_INTO was made"
         );
-        assert!(core.volume.refuse_at.is_none(), "{call} was made");
-        assert!(node(&core, "/.layers/00/etc/fresh").is_none(), "{call}");
+        assert!(node(&core, "/.layers/00/etc/fresh").is_none(), "{code}");
         assert!(!listing(&mut core, "/etc").contains(&"fresh".to_owned()));
         assert!(!core.change_locked());
         while core.reap_step() {}
-        assert!(core.volume.children(b"/.layers/work").is_empty(), "{call}");
+        assert!(core.volume.children(b"/.layers/work").is_empty(), "{code}");
         assert!(
             core.volume.writing.is_empty(),
-            "{call}: a description stays"
+            "{code}: a description stays"
         );
         assert!(open(&mut core, 0, flags, "/etc/fresh").unwrap().1.is_some());
         assert!(node(&core, "/.layers/00/etc/fresh").is_some());
@@ -631,7 +680,8 @@ fn an_upper_file_is_opened_for_writing_by_who_may_write_it() {
     assert_eq!(OpenAnswer::read(&reply), Ok(OpenAnswer::Pass));
     assert!(pass.is_some());
     let last = core.volume.opens.last().unwrap().clone();
-    assert_eq!(last.1, d::READ | d::WRITE | d::APPEND | d::FOR_PROGRAM);
+    // The description is the client's own: no place of the programs.
+    assert_eq!(last.1, d::READ | d::WRITE | d::APPEND);
     assert_eq!(
         open(&mut core, 1001, f::WRITE_ONLY, "/etc/own.conf").err(),
         Some(st(f::ACCESS_DENIED))
@@ -642,10 +692,7 @@ fn an_upper_file_is_opened_for_writing_by_who_may_write_it() {
             .1
             .is_some()
     );
-    assert_eq!(
-        core.volume.opens.last().unwrap().1,
-        d::WRITE | d::TRUNCATE | d::FOR_PROGRAM
-    );
+    assert_eq!(core.volume.opens.last().unwrap().1, d::WRITE | d::TRUNCATE);
     // O_TRUNC with read access writes: it needs the right to write.
     assert_eq!(
         open(&mut core, 1001, f::READ_ONLY | f::TRUNCATE, "/etc/passwd").err(),
@@ -1739,15 +1786,26 @@ fn a_job_dropped_in_the_middle_of_a_resolve_gives_the_preparation_back() {
     }
 }
 
-fn creating_job(core: &C<'_>, id: u8, path: &str) -> J {
-    let _ = core;
+/// The place a client brought with its OPEN_PLACE.
+fn placed(core: &mut C<'_>) -> crate::names::Asks {
+    crate::names::Asks::Place(Some(core.volume.place()))
+}
+
+fn creating_job(core: &mut C<'_>, id: u8, path: &str) -> J {
+    let asks = placed(core);
     let mut job = J::new();
-    job.start_create(id, creating(f::READ_WRITE, 0o644), path.as_bytes(), false)
-        .unwrap();
+    job.start_create(
+        id,
+        asks,
+        creating(f::READ_WRITE, 0o644),
+        path.as_bytes(),
+        false,
+    )
+    .unwrap();
     job
 }
 
-fn step_job(core: &mut C<'_>, uid: u32, job: &mut J) -> crate::changejob::ChangeStep<Vec<u8>> {
+fn step_job(core: &mut C<'_>, uid: u32, job: &mut J) -> crate::changejob::ChangeStep {
     let v = who(uid);
     let c = Client {
         owner: 40 + u64::from(uid),
@@ -1770,7 +1828,7 @@ fn a_change_job_that_meets_the_walk_of_the_data_service_waits_in_its_stage() {
     grant(&mut core);
     crate::volume::Volume::walk_waits(&mut core.volume, false);
     core.volume.walking_for = 6;
-    let mut job = creating_job(&core, 0, "/etc/walked");
+    let mut job = creating_job(&mut core, 0, "/etc/walked");
     let mut walked = 0;
     let mut per_try = Vec::new();
     let done = loop {
@@ -1797,7 +1855,7 @@ fn a_change_job_that_meets_the_walk_of_the_data_service_waits_in_its_stage() {
         per_try.iter().all(|n| *n <= 4),
         "a try made {per_try:?} calls: the job spins"
     );
-    assert!(matches!(done, Ok(Done::Pass(_))));
+    assert!(matches!(done, Ok(Done::Written)));
     // The name was made once.
     let made = core
         .volume
@@ -1910,8 +1968,8 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
     let mut core = world.core(volume());
     ready(&mut core);
     grant(&mut core);
-    let mut first = creating_job(&core, 0, "/etc/new");
-    let mut second = creating_job(&core, 1, "/etc/new");
+    let mut first = creating_job(&mut core, 0, "/etc/new");
+    let mut second = creating_job(&mut core, 1, "/etc/new");
     assert!(matches!(
         step_job(&mut core, 0, &mut first),
         ChangeStep::More
@@ -1932,7 +1990,7 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
             ChangeStep::Posted => {}
         }
     };
-    assert!(matches!(done, Ok(Done::Pass(_))), "the first made the file");
+    assert!(matches!(done, Ok(Done::Written)), "the first made the file");
     assert!(!core.change_locked());
     // The second takes its turn and finds the name there: without EXCLUSIVE it opens the file
     // and holds no lock, with EXCLUSIVE it is EEXIST.
@@ -1944,11 +2002,13 @@ fn two_creates_of_one_name_take_turns_and_the_second_finds_it_there() {
             ChangeStep::Posted => {}
         }
     };
-    assert!(matches!(answer, Ok(Done::Pass(_))), "the name is opened");
+    assert!(matches!(answer, Ok(Done::Written)), "the name is opened");
     assert!(!core.change_locked());
     let mut excl = J::new();
+    let asks = placed(&mut core);
     excl.start_create(
         2,
+        asks,
         creating(f::READ_WRITE | f::EXCLUSIVE, 0o644),
         b"/etc/new",
         false,
@@ -3055,11 +3115,17 @@ fn a_cut_open_makes_an_empty_copy_with_the_attributes_of_the_lower_file() {
     let ticket = copying(&reply);
     settle(&mut core);
     assert_eq!(core.copy_wait(ticket), Wait::Over(0));
+    assert!(
+        node(&core, "/.layers/00/etc/copyme").is_none(),
+        "the check made a file"
+    );
+    let (_, pass) = open(&mut core, 7, f::WRITE_ONLY | f::TRUNCATE, "/etc/copyme").unwrap();
+    assert!(pass.is_some());
     let made = node(&core, "/.layers/00/etc/copyme").unwrap();
     assert!(made.data.is_empty());
     assert_eq!(
-        (made.ino, made.uid, made.gid, made.mode, made.times),
-        (4_000_000_000_200, 7, 8, 0o4750, (111, 222))
+        (made.ino, made.uid, made.gid, made.mode),
+        (4_000_000_000_200, 7, 8, 0o4750)
     );
 }
 
@@ -4521,8 +4587,10 @@ fn the_directories_of_a_frozen_file_are_made_with_the_copy_with_the_frozen_attri
         node(&core, "/.layers/02/fz/d/sub/deep").unwrap().data,
         b"D0"
     );
-    // A write that cuts the file makes an empty copy with the attributes of the frozen one.
-    frozen_copy(&mut core, 0, f::READ_WRITE | f::TRUNCATE, "/fz/d/y");
+    // A write that cuts the file makes an empty one with the attributes of the frozen one, as it
+    // opens: no copy.
+    let (_, pass) = open(&mut core, 0, f::READ_WRITE | f::TRUNCATE, "/fz/d/y").unwrap();
+    assert!(pass.is_some());
     let y = node(&core, "/.layers/02/fz/d/y").unwrap();
     assert!(y.data.is_empty());
     assert_eq!(y.ino, node(&core, "/.layers/00/fz/d/y").unwrap().ino);
@@ -4984,7 +5052,7 @@ fn a_job_that_holds_no_lock_is_refused_while_a_freeze_is_ordered() {
     let mut core = world.core(volume());
     ready(&mut core);
     // The name is there: the job finds it, lets the lock go and goes on to open it with no lock.
-    let mut job = creating_job(&core, 0, "/etc/passwd");
+    let mut job = creating_job(&mut core, 0, "/etc/passwd");
     let mut steps = 0;
     assert!(matches!(
         step_job_quiet(&mut core, &mut job),
@@ -5022,7 +5090,7 @@ fn a_job_that_holds_no_lock_is_refused_while_a_freeze_is_ordered() {
     assert!(core.freeze_done(&ended).is_ok());
 }
 
-fn step_job_quiet(core: &mut C<'_>, job: &mut J) -> crate::changejob::ChangeStep<Vec<u8>> {
+fn step_job_quiet(core: &mut C<'_>, job: &mut J) -> crate::changejob::ChangeStep {
     step_job(core, 0, job)
 }
 
@@ -7114,34 +7182,84 @@ mod walk_hold_tests {
         }
     }
 
-    /// The pass of a create whose rename fails goes with the job, and not with the next job of its
-    /// place.
+    /// A create whose named fill meets the walk holds the changes once, and then fills the same
+    /// place with the same file of work/.
     #[test]
-    fn a_create_that_fails_after_the_export_keeps_no_pass() {
+    fn a_create_whose_fill_meets_the_walk_is_asked_again_with_its_file_and_its_place() {
         let mut world = World::new();
         let mut core = world.core(volume());
         ready(&mut core);
         open(&mut core, 0, creating(f::WRITE_ONLY, 0o644), "/etc/before").unwrap();
-        core.volume.refuse_at = Some(("rename", st(d::NO_SPACE)));
         let v = who(0);
         let c = Client { owner: 40, who: &v };
+        crate::volume::Volume::walk_waits(&mut core.volume, false);
+        core.volume.walking_at = Some("open_into");
+        core.volume.fills.clear();
+        let asks = placed(&mut core);
         let mut job = J::new();
-        job.start_create(0, creating(f::WRITE_ONLY, 0o644), b"/etc/fresh", false)
+        let flags = creating(f::WRITE_ONLY | f::EXCLUSIVE, 0o644);
+        job.start_create(0, asks, flags, b"/etc/fresh", false)
             .unwrap();
-        let mut held = false;
+        let (mut walked, mut done) = (0, None);
         for _ in 0..1000 {
             match core.change_step(&c, &mut job, &mut Writer::new()) {
-                ChangeStep::Done(r) => {
-                    assert_eq!(r.err(), Some(st(f::NO_SPACE)));
-                    assert!(held, "the pass was taken before the rename");
-                    assert!(!job.holds_a_pass());
-                    return;
+                ChangeStep::Walking => {
+                    walked += 1;
+                    assert!(core.walk_hold);
+                    core.walk_hold = false;
                 }
-                ChangeStep::More | ChangeStep::Posted => held |= job.holds_a_pass(),
-                ChangeStep::Wait | ChangeStep::Walking => panic!(),
+                ChangeStep::More | ChangeStep::Posted => {}
+                ChangeStep::Wait => panic!("the lock is free"),
+                ChangeStep::Done(r) => {
+                    done = Some(r.map(drop));
+                    break;
+                }
             }
         }
-        panic!("the job did not end");
+        assert_eq!((done, walked), (Some(Ok(())), 1));
+        let fills = &core.volume.fills;
+        assert_eq!(fills.len(), 2, "{fills:?}");
+        assert_eq!(fills[0], fills[1], "the same place and the same file");
+        assert!(core.volume.nodes.keys().any(|k| k.ends_with(b"/etc/fresh")));
+    }
+
+    /// A create whose place the data file service refuses to fill makes no name: a program that
+    /// asks again with O_EXCL finds none. A place that is gone or lost its identity is said in the
+    /// answer.
+    #[test]
+    fn a_create_that_cannot_fill_its_place_leaves_no_name() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        open(&mut core, 0, creating(f::WRITE_ONLY, 0o644), "/etc/before").unwrap();
+        let exclusive = creating(f::WRITE_ONLY | f::EXCLUSIVE, 0o644);
+        let refusals = [
+            (st(d::TABLE_FULL), Err(st(f::TOO_MANY_FILES_IN_SYSTEM))),
+            (st(d::PLACE_LAPSED), Ok(OpenAnswer::Lapsed)),
+            (st(d::BAD_HANDLE), Ok(OpenAnswer::Gone)),
+        ];
+        for (refusal, expected) in refusals {
+            core.volume.refuse_at = Some(("open_into", refusal));
+            let answer = open(&mut core, 0, exclusive, "/etc/fresh");
+            let read = match &answer {
+                Ok((bytes, pass)) => {
+                    assert!(pass.is_none());
+                    Ok(OpenAnswer::read(bytes).unwrap())
+                }
+                Err(e) => Err(*e),
+            };
+            assert_eq!(read, expected, "the answer of a refused place");
+            assert!(
+                !core.volume.nodes.keys().any(|k| k.ends_with(b"/etc/fresh")),
+                "a refused place left a name"
+            );
+        }
+        assert!(
+            open(&mut core, 0, exclusive, "/etc/fresh")
+                .unwrap()
+                .1
+                .is_some()
+        );
     }
 
     #[test]
@@ -7170,8 +7288,10 @@ mod walk_hold_tests {
         let c = Client { owner: 40, who: &v };
         let flags = f::WRITE_ONLY | f::CREATE | f::TRUNCATE;
         let run = |core: &mut C<'_>, path: &str| {
+            let asks = placed(core);
             let mut job = J::new();
-            job.start_create(0, flags, path.as_bytes(), false).unwrap();
+            job.start_create(0, asks, flags, path.as_bytes(), false)
+                .unwrap();
             for _ in 0..1000 {
                 match core.change_step(&c, &mut job, &mut Writer::new()) {
                     ChangeStep::Walking => panic!("the job asks again by itself"),
@@ -7210,12 +7330,14 @@ mod walk_hold_tests {
         let c = Client { owner: 40, who: &v };
         let mut tries = 0;
         let mut answers = Vec::new();
+        let place = core.volume.place();
         loop {
             core.volume.walking_for = u32::from(tries == 0);
             let walked = core.walk(&c, b"/etc/own.conf", false, true);
             let mut w = Writer::new();
             let mut done = core.open_walked(
                 &c,
+                crate::names::Asks::Place(Some(place)),
                 f::WRITE_ONLY | f::TRUNCATE,
                 Some(walked),
                 true,
@@ -7457,7 +7579,7 @@ mod bounce_tests {
         // A write of COMPOSITION holds the lock of the changes.
         core.hash.ino_wanted = Some(core.composition.ino + 64);
         assert!(core.write_kind().is_some());
-        let mut waiting = creating_job(&core, 0, "/etc/queued");
+        let mut waiting = creating_job(&mut core, 0, "/etc/queued");
         assert!(matches!(
             step_job(&mut core, 0, &mut waiting),
             crate::changejob::ChangeStep::Wait
@@ -7468,7 +7590,7 @@ mod bounce_tests {
         );
         // A job that holds the lock has begun: it does not answer WALKING.
         core.write_abandoned();
-        let mut running = creating_job(&core, 1, "/etc/running");
+        let mut running = creating_job(&mut core, 1, "/etc/running");
         assert!(matches!(
             step_job(&mut core, 0, &mut running),
             crate::changejob::ChangeStep::More

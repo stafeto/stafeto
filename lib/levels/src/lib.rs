@@ -222,7 +222,7 @@ pub const POSIX: Row = row(
 /// The thread of the process service that closes the objects of images.
 pub const POSIX_REAPER: Row = row(
     "posix-reaper",
-    52,
+    32,
     52,
     0,
     None,

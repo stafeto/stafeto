@@ -1040,6 +1040,22 @@ fn crash_now() -> ! {
 }
 
 /// The disk service: the buffer of four cells and its INFO.
+/// The probe of a service that ends during its start: 5 s in, past the first looks of the clients.
+#[cfg(feature = "probe-end-once-in-start")]
+fn end_in_start() {
+    let until = rt::time::ticks_to_ns(rt::time::now()) + 5_000_000_000;
+    let armed = sys::channel_create(level()).and_then(|channel| {
+        let timer = sys::timer_create(&channel, level())?;
+        sys::timer_set(&timer, until)?;
+        while !rt::time::reached(until) {
+            sys::receive(&channel)?;
+        }
+        Ok(())
+    });
+    rt::println!("datafs: probe: this instance ends in its start ({armed:?})");
+    sys::process_exit(1);
+}
+
 fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
     // The record `datadisk` is optional: a machine without a data volume has none, and the service
     // answers every request with "not mounted". Init answers the CONNECT once the disk service is
@@ -1142,6 +1158,10 @@ extern "C" fn work(_: u64) -> ! {
     let began = rt::time::ticks_to_ns(rt::time::now());
     let mut disk = false;
     let mut tries = 0;
+    #[cfg(feature = "probe-end-once-in-start")]
+    if INSTANCE.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+        end_in_start();
+    }
     let volume = match connect_disk(&process) {
         Ok(found) => {
             disk = true;
@@ -1434,14 +1454,18 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 readcost::add(readcost::PRE_NOW, cost_a);
                 #[cfg(feature = "read-cost")]
                 let cost_v = readcost::now();
-                if job.kind == REQUEST && !proto_data::is_root(job.owner) {
-                    let owner = job.owner;
-                    datafs::vouching::before_job(
-                        server,
-                        owner,
-                        |index| notary.generation(index),
-                        || identities.get(owner).and_then(|copy| notary.vouch(copy)),
-                    );
+                if job.kind == REQUEST {
+                    let looked = datafs::vouching::looked_at(server, job.owner, request);
+                    for owner in looked.into_iter().flatten() {
+                        datafs::vouching::before_job(
+                            server,
+                            owner,
+                            |index| notary.generation(index),
+                            || identities.get(owner).and_then(|copy| notary.vouch(copy)),
+                        );
+                    }
+                    #[cfg(feature = "probe-place-lapse")]
+                    lapse_once(server, request);
                 }
                 #[cfg(feature = "read-cost")]
                 readcost::add(readcost::PRE_VOUCH, cost_v);
@@ -3166,5 +3190,26 @@ fn vouch_and_bind(
         }
         Err(Status::Unknown(code)) => status(code),
         Err(_) => status(p::INVALID),
+    }
+}
+
+/// The probe of `cargo xtask layer-posix write`: the binding of the session that holds the place of
+/// the first OPEN_INTO of a file named `w-lapse` goes, as when the process service gives no answer
+/// after a `setuid`.
+#[cfg(feature = "probe-place-lapse")]
+fn lapse_once(server: &mut Server, request: &[u8]) {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    let mut r = proto_wire::Reader::new(request);
+    let into = proto_wire::Header::read(&mut r).ok().filter(|header| {
+        proto_data::Method::from_number(header.method) == Some(proto_data::Method::OpenInto)
+    });
+    let Some(into) = into.and_then(|_| proto_data::read_open_into(r).ok()) else {
+        return;
+    };
+    if into.path.ends_with(b"/w-lapse")
+        && let Some(owner) = server.place_owner(into.handle)
+        && !DONE.swap(true, core::sync::atomic::Ordering::Relaxed)
+    {
+        server.unbind(owner);
     }
 }

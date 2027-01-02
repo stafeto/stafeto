@@ -422,8 +422,6 @@ impl Data {
 }
 
 impl Volume for Data {
-    type Pass = rt::handle::Handle<rt::handle::Any>;
-
     fn walk_waits(&mut self, wait: bool) {
         self.walk_waits.set(wait);
     }
@@ -432,6 +430,23 @@ impl Volume for Data {
         let buf = self.call(|w| p::open(path, flags, mode, w))?;
         let mut r = p::reply(&buf.bytes[..buf.len])?;
         r.u32()
+    }
+
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8], name: &[u8]) -> R<()> {
+        self.call(|w| {
+            p::open_into(
+                &p::OpenInto {
+                    handle: place,
+                    pid,
+                    flags,
+                    mode: 0,
+                    path,
+                    name,
+                },
+                w,
+            )
+        })
+        .map(drop)
     }
 
     fn open_numbered(&mut self, path: &[u8], flags: u32, mode: u32, ino: u64) -> R<u32> {
@@ -604,15 +619,5 @@ impl Volume for Data {
 
     fn load_cancel(&mut self) {
         crate::hasher::load_cancel()
-    }
-
-    /// The pass of a description the data thread took from the answer of an EXPORT.
-    fn adopt_pass(&mut self, raw: u64) -> Option<Self::Pass> {
-        (raw != 0).then(|| rt::handle::Handle::from_raw(abi::Handle(raw)))
-    }
-
-    fn export(&mut self, handle: u32) -> R<Self::Pass> {
-        let (mut reply, _) = self.exchange(|w| p::handle_call(Method::Export, handle, w))?;
-        reply.handles.take_any(0).map_err(|_| Status::BadSize)
     }
 }

@@ -535,6 +535,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-tty-control-steps", 71),
     ("posix-tty-steps", 57),
     ("relibc-hello", 27),
+    ("relibc-hello break", 20),
     ("smp-speedup", 40),
     ("core-probe", 40),
     ("core-probe breaks", 60),
@@ -542,9 +543,12 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("relibc-threads breaks", 75),
     ("sched-recipe", 40),
     ("sched-recipe break", 30),
+    ("sched-recipe signal", 40),
+    ("sched-recipe signal breaks", 60),
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
+    ("gles-probe reaper-break", 100),
     ("gles-probe teardown-trace", 60),
     ("deqp-smoke", 251),
     ("posix-files", 52),
@@ -727,9 +731,11 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("watch-slow", 20),
     ("watch-slow breaks", 40),
     ("ping-flood", 45),
-    ("user-flood", 159),
-    ("user-flood timer", 150),
-    ("user-flood breaks", 130),
+    ("user-flood", 187),
+    ("user-flood timer", 219),
+    ("user-flood breaks", 203),
+    ("user-flood ends", 100),
+    ("user-flood ends breaks", 104),
     ("never-policy", 12),
     ("never-policy breaks", 114),
     ("pkg-slot", 35),
@@ -749,6 +755,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-posix clone-share", 30),
     ("data-posix clone-share break", 30),
     ("data-posix write", 37),
+    ("data-posix write break", 23),
     ("data-posix cache-breaks", 192),
     ("data-fast", 95),
     ("data-fast breaks", 81),
@@ -765,6 +772,12 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-names-probe", 28),
     ("layer-names-probe steps", 18),
     ("layer-names-probe breaks", 79),
+    ("layer-slow-disk", 200),
+    ("layer-slow-disk late", 140),
+    ("layer-slow-disk never", 130),
+    ("layer-slow-disk restart", 95),
+    ("layer-slow-disk breaks", 270),
+    ("layer-slow-disk breaks restart", 85),
     ("layer-steps", 217),
     ("layer-steps walk", 111),
     ("layer-steps walk break posix-walking-no-retry", 90),
@@ -1131,11 +1144,13 @@ const HEAVY: [&str; 15] = [
 ///
 /// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
 /// sound one after it.
-const SOLO: [&str; 8] = [
+const SOLO: [&str; 10] = [
     // The shares of CPU 0 and the times of the guest: no guest beside them.
     "user-flood",
     "user-flood timer",
     "user-flood breaks",
+    "user-flood ends",
+    "user-flood ends breaks",
     "nvme-persist steps",
     "layer-cli",
     "layer-cli breaks",
@@ -1237,6 +1252,8 @@ const TIMING: &[&str] = &[
     "user-flood",
     "user-flood timer",
     "user-flood breaks",
+    "user-flood ends",
+    "user-flood ends breaks",
 ];
 
 /// The kind of a probe.
@@ -4358,6 +4375,8 @@ mod tests {
                 "user-flood",
                 "user-flood timer",
                 "user-flood breaks",
+                "user-flood ends",
+                "user-flood ends breaks",
             ]
         );
         // A step past its bound is the defect the step probes exist to catch.

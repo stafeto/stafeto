@@ -3,6 +3,7 @@
 
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
+mod aio_close;
 mod build_paths;
 mod lint_lists;
 mod loader_watch;
@@ -13,6 +14,7 @@ mod pi5;
 mod pi5_ssh;
 mod ramfs_room;
 mod reboot;
+mod sched_signal;
 mod screen_probe;
 mod step_line;
 
@@ -157,6 +159,7 @@ mod layer_probe;
 mod layer_reads;
 mod layer_restart;
 mod layer_seal;
+mod layer_slow_disk;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
@@ -711,7 +714,7 @@ const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-realtime-turns", "rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
 /// blocked, and the case that must say so.
-const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
+const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 5] = [
     (
         posix_thread_break_programs(&["break-suspend-late-handled", "rounds-rest"]),
         "break-suspend-late-handled",
@@ -731,6 +734,11 @@ const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
         posix_thread_break_programs(&["break-signalfd-late-restart", "rounds-rest"]),
         "break-signalfd-late-restart",
         "a read of a signalfd",
+    ),
+    (
+        posix_thread_break_programs(&["break-sigwait-late-signal", "rounds-rest"]),
+        "break-sigwait-late-signal",
+        "a sigwait",
     ),
 ];
 /// The programs of the stats break with other features of the probe.
@@ -1040,6 +1048,12 @@ const RELIBC_PROGRAMS: [ImageProgram; 7] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// The same with an open whose errno a helper replaces (`relibc-hello break`).
+const RELIBC_OPEN_BREAK_PROGRAMS: [ImageProgram; 7] = {
+    let mut programs = RELIBC_PROGRAMS;
+    programs[4].3 = &["break-open-cancel-errno"];
+    programs
+};
 /// The probe of POSIX processes (5b) and the services it needs, the loader
 /// and BusyBox with its applets, which the table of files names (5c): the
 /// probe's children are files of it.
@@ -4074,7 +4088,7 @@ commands:
             platform of EGL (the format, the handles, a second surface, a swap in a forked child,
             two threads), six frames swapped into a window of 160 by 160, QEMU's screenshot
             compared with the CRC the program prints at two of them
-  gles-probe [pbuffer|scene|steps|load [--hvf]|teardown-trace] the probe of the graphics of Mesa (ci runs it): the cube into a
+  gles-probe [pbuffer|scene|steps|load [--hvf]|teardown-trace|reaper-break] the probe of the graphics of Mesa (ci runs it): the cube into a
             pbuffer; then the scene (apps/wfc-demo --gles) that shows the cube of EGL and the field
             of 64 instanced cubes of OpenGL ES 3 in windows, with QEMU's screenshots compared with the
             CRCs the programs print and with the host's frame of the scene that turns the cube's
@@ -4616,7 +4630,7 @@ commands:
   layer-tamper [breaks] the check and the start from the MANIFEST of a sealed layer, on a disk the host changes between three boots: one byte of a file of the second layer (the check names the file, LIST shows the layer damaged, the root stays) and one byte of its MANIFEST (the start raises the root, STATUS says degraded, the names of that layer are gone and the layer below reads the same); with the argument breaks: the service whose check skips the sums, which the probe must catch
   layer-restart run the probe of the restarts of the layer service and the data file service (the layer service ends on an OPEN of /.die and after the data file service ended, both come back: the old session is dead, a description of the old instance answers STALE, a file the data file service holds is read on, a new session lists and reads as before); with the argument breaks: the layer service whose instances all carry one epoch, which the probe must fail
   layer-names-probe run the probe of the names of the layered root (a POSIX program of the root that speaks to the layer service directly: TakeRoot, SESSION, redirects of lower names, the pass of a file of the layer and its bytes, merged listings, marks of deletion, an opaque directory, the numbers of stat, EACCES for another user and EROFS) over a volume made offline, in QEMU; with the argument breaks: the same against the layer service built with each deliberate break, which it must catch; with the argument steps: under -icount on one CPU with the steps of the service told
-  data-posix run the C probe of the reading paths of /data in the POSIX layer (open, read, stat, readdir, chdir, fork, spawn and exec, permissions) over the data file service on a volume made offline, in QEMU; with an argument: write, cap, full, restart, throughput, fast (64 MiB through the window against the bounds of the plan, judged by counts of disk operations, flushes and jobs), fast-break (the fast probe on a service that flushes the disk after every 16th write, which the counts must catch), atomic (atomicity, lease, signals, fork, restart of the large calls), steps (the service's steps and the CPU time of its parts under -icount, on one CPU and on two), atomic-break FEATURE (the atomic probe on a service with a deliberate break, which it must catch), absent-break (the read probe on a process service that answers UNREGISTERED where it should say ABSENT: the first path of the root waits for a layer service the image does not have, which the probe must catch)
+  data-posix run the C probe of the reading paths of /data in the POSIX layer (open, read, stat, readdir, chdir, fork, spawn and exec, permissions) over the data file service on a volume made offline, in QEMU; with an argument: write, write break, cap, full, restart, throughput, fast (64 MiB through the window against the bounds of the plan, judged by counts of disk operations, flushes and jobs), fast-break (the fast probe on a service that flushes the disk after every 16th write, which the counts must catch), atomic (atomicity, lease, signals, fork, restart of the large calls), steps (the service's steps and the CPU time of its parts under -icount, on one CPU and on two), atomic-break FEATURE (the atomic probe on a service with a deliberate break, which it must catch), absent-break (the read probe on a process service that answers UNREGISTERED where it should say ABSENT: the first path of the root waits for a layer service the image does not have, which the probe must catch)
   posix-display run the C probe of the display service's session in fork, spawn and exec, and of the display piece of the map, in QEMU
   wfc-probe run the scene demo on OpenWF Composition (<WF/wfc.h>) in QEMU with the compositor: two scenes of three elements (a stretch, quarter turns, a flip, the filters none and faster, a global alpha and a mask) over the windows of two producers, and a third scene of the window of the first revision shown straight, committed in turn 100 times and each composed on request, QEMU's screenshot compared with the CRC of the host's reference (tools/wfc-ref), then the scene changed 100 times on an active context with every screenshot one of the two and both of them among the shots; then scene D (the bilinear filter: two stretches, a flip, a quarter turn) committed once, its screenshot compared and its frame time printed; the counters of the service (no frame failed, bands grow, scene C a frame shown straight) and the device's trace; then the steps of the compositor and the driver under -icount
   wfd-probe run the display demo on OpenWF Display (<WF/wfd.h>) in QEMU with the display driver alone: 100 frames bound to the primary pipeline in turn, each compared with the guest's CRC, the host's own and QEMU's screenshot, and the cursor moved 100 times (the device's trace); then the driver's steps under -icount
@@ -4636,6 +4650,7 @@ commands:
   posix-ipc run the C probe of message queues, semaphores and shared memory in QEMU
   posix-ipc-break-sem-lock the probe with relibc's lookup of a named semaphore under a lock, from a local clone: its handler row must fail
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
+  posix-ipc-break-aio FEATURE the probe with a break of relibc's close over queued aio requests, from a local clone: its row must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
   ctl-loop [break | kept | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
@@ -4689,7 +4704,7 @@ commands:
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
-  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; in every phase a thread at 40 keeps 60 % of its share beside spinning threads and the gap between feeds of the power service grows by the inverse at most (on HVF it keeps half of CPU 0 and 500 ms too); `user-flood timer` boots the lateness of a timer, the hung services and the allowance; `user-flood breaks` requires each deliberate break to fail its boot
+  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; in every phase a thread at 40 keeps 60 % of its share beside spinning threads and the gap between feeds of the power service grows by the inverse at most (on HVF it keeps half of CPU 0 and 500 ms too); `user-flood timer` boots the lateness of a timer, the hung services and the allowance; `user-flood ends` the end of an aborted exec beside the flood and the stop, `user-flood ends breaks` their breaks; `user-flood breaks` requires each deliberate break to fail its boot
   ping-flood    threads of one program on other CPUs send requests to init without a pause, on four CPUs: init answers no more than its allowance of them, every thread ends, and on HVF a thread on CPU 0 keeps its share; then the breaks of the allowance
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
@@ -4949,6 +4964,15 @@ fn main() {
             None => user_flood::run(&args[1..]),
             Some("breaks") => user_flood::breaks(),
             Some("timer") => user_flood::timer(),
+            Some("ends") => match args.get(2).map(String::as_str) {
+                None => user_flood::ends(),
+                Some("breaks") => user_flood::ends_breaks(),
+                Some(other) => Err(format!("user-flood ends: unknown argument {other:?}")),
+            },
+            Some("abort") => user_flood::abort_row(),
+            Some("abort-breaks") => user_flood::abort_breaks(),
+            Some("stop") => user_flood::stop_row(),
+            Some("stop-breaks") => user_flood::stop_breaks(),
             Some(other) => Err(format!("user-flood: unknown argument {other:?}")),
         },
         Some("watch-slow") => match args.get(1).map(String::as_str) {
@@ -5094,7 +5118,8 @@ fn main() {
         Some("relibc-hello") => match &args[1..] {
             [] => relibc_hello_probe(),
             [smp] if smp == "smp" => qemu::on_cpus(SMP_CPUS, relibc_hello_probe),
-            _ => Err("usage: relibc-hello [smp]".to_owned()),
+            [how] if how == "break" => relibc_hello_break(),
+            _ => Err("usage: relibc-hello [smp | break]".to_owned()),
         },
         Some("posix-files") if args.len() > 1 => libc_test::run_suite(&args[1..], true),
         Some("posix-files") => posix_files_probe(),
@@ -5199,6 +5224,7 @@ fn main() {
         Some("posix-ipc-steps") => posix_ipc_steps(),
         Some("posix-ipc-break-sem-lock") => posix_ipc_sem_lock_break(),
         Some("posix-ipc-break-fork-ended") => posix_ipc_fork_ended_break(),
+        Some("posix-ipc-break-aio") => aio_close::probe_break(&args[1..]),
         Some("posix-pty") => posix_pty_probe(),
         Some("posix-tty-control-steps") => posix_tty_control_steps(),
         Some("posix-pty-steps") => posix_pty_probe_in(true),
@@ -5237,7 +5263,9 @@ fn main() {
         Some("sched-recipe") => match &args[1..] {
             [] => sched_recipe(),
             [word] if word == "break" => sched_recipe_break(),
-            _ => Err("usage: cargo xtask sched-recipe [break]".into()),
+            [word] if word == "signal" => sched_signal::probe(),
+            [word, more] if word == "signal" && more == "breaks" => sched_signal::breaks(),
+            _ => Err("usage: cargo xtask sched-recipe [break | signal [breaks]]".into()),
         },
         Some("sched-load") => net_try::sched_load::command(&args[1..]),
         Some("core") => core_dump::command(&root(), &args[1..]),
@@ -5444,6 +5472,9 @@ fn main() {
         Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
+        Some("layer-slow-disk") => layer_slow_disk::command(
+            (args.len() > 1).then(|| args[1..].join(" ")).as_deref(),
+        ),
         Some("disk-delay") => match &args[1..] {
             [] => nginx_cache::delayed().and_then(|()| net_try::delayed_root()),
             [mode] if mode == "root" => net_try::delayed_root(),
@@ -5480,6 +5511,9 @@ fn main() {
             }),
             Some(_) => Err("input-probe [--hvf]".to_owned()),
         },
+        Some("posix-random") if args[1..] == ["crypt-break"] => {
+            entropy::random_crypt_break(&qemu::VIRT)
+        }
         Some("posix-random") => entropy::random_probe(&qemu::VIRT),
         Some("posix-random-steps") => entropy::random_steps(),
         Some("posix-random-restart") => entropy::random_restart(),
@@ -9877,6 +9911,7 @@ fn relibc_hello_probe() -> Result<(), String> {
         "relibc-hello: memory streams: short write ENOSPC, seek EINVAL, no descriptor",
         "relibc-hello: long transfers, O_SYNC, aio on threads",
         "relibc-hello: timers with a function in a thread",
+        "relibc-hello: opens beside ending threads keep their errno",
         &format!(
             "relibc-hello: cpus conf={0} online={0} mask={0} on=1",
             qemu::cpus()
@@ -9900,6 +9935,31 @@ fn relibc_hello_probe() -> Result<(), String> {
         "end_badly: hello.c:566: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
+    Ok(())
+}
+
+/// `cargo xtask relibc-hello break`: with the errno of a helper taken for the result of an open
+/// (`break-open-cancel-errno`), an open of a missing file beside ending threads answers another
+/// error than ENOENT, and the program ends at that row.
+fn relibc_hello_break() -> Result<(), String> {
+    relibc()?;
+    let kernel = probe_kernel(&RELIBC_OPEN_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-relibc-open.img",
+        &RELIBC_OPEN_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let ended = run.expect_seen(
+        "init: relibc-hello ended: exit code 58, not restarted",
+        BOOT_TIMEOUT,
+    );
+    let outcome = run.stop();
+    ended?;
+    qemu::expect_marker(&outcome, "relibc-hello: opens beside ending threads: ")?;
+    println!("relibc-hello break: caught");
     Ok(())
 }
 
@@ -10282,7 +10342,9 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
         &IPC_PROGRAMS
     };
     let output = posix_ipc_boot(programs, steps)?;
-    if std::env::var("STAFETO_RELIBC_PROBE_BREAK").is_ok_and(|f| f == SEM_LOCK_BREAK) {
+    if std::env::var("STAFETO_RELIBC_PROBE_BREAK")
+        .is_ok_and(|f| f == SEM_LOCK_BREAK || f.starts_with("break-aio-"))
+    {
         return Ok(output.lines);
     }
     qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
@@ -14112,7 +14174,11 @@ const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
 /// takes one page of its own data, 281.
-const SNAPSHOT_SHARED_CODE_PAGES: u64 = 281;
+/// It is 284, measured with `process-steps 4` and `7` against 280 before: each thread's place in
+/// the table of the handlers that wait for an open (`posix_abi::handlers::ROWS`, 8,840 bytes,
+/// #1864) and the table of the aio requests of relibc (4,096 bytes, #1882) are data of every
+/// program.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 284;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -16890,15 +16956,21 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-control-steps", posix_tty_control_steps),
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
+        job("relibc-hello break", relibc_hello_break),
         job("core-probe", core_probe),
         job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("sched-recipe", sched_recipe),
         job("sched-recipe break", sched_recipe_break),
+        job("sched-recipe signal", sched_signal::probe),
+        job("sched-recipe signal breaks", sched_signal::breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
+        job("gles-probe reaper-break", || {
+            gles_probe::reaper_break(&qemu::VIRT_1G)
+        }),
         job("gles-probe teardown-trace", || {
             gles_probe::teardown_trace(&qemu::VIRT_1G)
         }),
@@ -17431,6 +17503,23 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-probe reconnect breaks", data_probe::reconnect_breaks),
         job("data-probe walk", || data_probe::walk(false)),
         job("data-probe walk breaks", || data_probe::walk(true)),
+        // The layered image beside a data disk that fails or answers late (stafeto#1839).
+        job("layer-slow-disk", || layer_slow_disk::command(None)),
+        job("layer-slow-disk late", || {
+            layer_slow_disk::command(Some("late"))
+        }),
+        job("layer-slow-disk never", || {
+            layer_slow_disk::command(Some("never"))
+        }),
+        job("layer-slow-disk restart", || {
+            layer_slow_disk::command(Some("restart"))
+        }),
+        job("layer-slow-disk breaks", || {
+            layer_slow_disk::command(Some("breaks"))
+        }),
+        job("layer-slow-disk breaks restart", || {
+            layer_slow_disk::command(Some("breaks restart"))
+        }),
         // The service built to stop after a chosen sector of its series, the machine killed there and
         // started again on the same disk: every synced step is there and no file is torn.
         job("data-crash", || data_probe::crash(&[])),
@@ -17455,6 +17544,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // Each budget of the three services unbound, the cleanup at the budgeted level and init
         // that passes no `free`: a phase of the flood must fail its bound under each.
         job("user-flood breaks", user_flood::breaks),
+        // The end of an aborted exec beside the flood, and the stop.
+        job("user-flood ends", user_flood::ends),
+        job("user-flood ends breaks", user_flood::ends_breaks),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),
@@ -17490,6 +17582,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-posix write", || {
             data_posix::probe(data_posix::Mode::Write, &qemu::VIRT)
         }),
+        job("data-posix write break", || {
+            data_posix::write_break(&qemu::VIRT)
+        }),
         // The large calls on /data through the window: 64 MiB against the bounds of the plan, the
         // atomicity of a call, the lease, signals, fork and a restart in the middle of a call, and
         // the steps of the service under -icount.
@@ -17503,8 +17598,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             data_posix::probe(data_posix::Mode::Atomic, &qemu::VIRT)
         }),
         job("data-posix atomic-break", || {
-            let all = data_posix::BREAKS.map(|b| b.0).join(",");
-            data_posix::atomic_break(&all, &qemu::VIRT)
+            let [hold, end, kept, asked] = data_posix::BREAKS.map(|b| b.0);
+            data_posix::atomic_break(&[hold, end, kept].join(","), &qemu::VIRT)?;
+            data_posix::atomic_break(asked, &qemu::VIRT)
         }),
         job("data-posix walk", || data_posix::walk(false, &qemu::VIRT)),
         job("data-posix walk breaks", || {
@@ -22897,7 +22993,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-sigwait-late-signal,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
         "--target",
         PROGRAM_TARGET,
         "--",

@@ -87,6 +87,15 @@ pub fn pause_ms(ms: u64) {
     unsafe { nanosleep(&t, core::ptr::null_mut()) };
 }
 
+/// Whether a file of this name is there.
+pub fn exists(path: &core::ffi::CStr) -> bool {
+    unsafe extern "C" {
+        fn access(path: *const c_char, mode: c_int) -> c_int;
+    }
+    // SAFETY: the path ends with a zero byte; mode 0 asks for existence.
+    unsafe { access(path.as_ptr(), 0) == 0 }
+}
+
 /// Whether the process runs as the superuser.
 pub fn is_root() -> bool {
     // SAFETY: no arguments.

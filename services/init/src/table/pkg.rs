@@ -169,6 +169,7 @@ pub const BLK: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The bytes of the store of an image with no disk: 256 MiB, the object of the memory disk.
@@ -192,6 +193,8 @@ pub const MEMBLK: Record = Record {
     dma: &[],
     quiesce: &[],
     trusted: false,
+    // The store of the packages: without it `pkg` fails and the system goes on.
+    essential: false,
     ..BLK
 };
 
@@ -580,6 +583,7 @@ pub const BLK_PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The image of the disk probe: the PL011's driver, the disk service and
@@ -672,6 +676,7 @@ pub const DATAFS: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The budget of the layer service's loop (`serve`): 50 us of each 10 ms on CPU 0 (0.5 %), at 33
@@ -803,6 +808,7 @@ pub const LAYERD: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The data file service in the tables that have the clock service: it also connects to `clock`, whose
@@ -858,6 +864,7 @@ pub const DATA_PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The image of the data probe: the PL011's driver, the disk service, the data file service and the
@@ -878,14 +885,16 @@ pub const DATA_PROBE_TABLE: &[Record] = &[
 /// puts the SSH host key of the volume into `/etc/dropbear` and says READY, and keeps a new key on
 /// the volume. It is a service for init (READY and the heartbeat, one a second while it waits for
 /// the key of the boot script) and, with a volume, stays to keep the account files (`keep.rs`); with
-/// no volume it ends once it has said READY. It follows `datafs` in the table, its first
-/// request waits for the end of the start of `datafs`, the volume mounted or not, and it stands above
-/// the programs under a budget (`levels::DATAKEY`), so that a busy program cannot silence its
-/// heartbeat. Its start (the format of a blank volume may be what it waits
-/// for) is watched for 30 s.
+/// no volume it ends once it has said READY. It follows `datafs` in the table, registers before
+/// its first call, then asks STATS and beats once a second until `datafs` has ended its search for
+/// the volume (200 s at most), and it stands above the programs under a budget
+/// (`levels::DATAKEY`), so that a busy program cannot silence its heartbeat. The watch allows it
+/// 30 s without a heartbeat.
 pub const DATAKEY: Record = Record {
     name: "datakey",
     program: "datakey",
+    // Without it the SSH host key and the accounts are not kept over a restart.
+    essential: false,
     kind: Kind::Service(Watch {
         period_ns: 1000 * MS,
         deadline_ns: 30_000 * MS,
@@ -954,7 +963,12 @@ pub const DATAKEY_PROBE: Record = Record {
     quota: 64 * PAGE,
     handle_limit: 32,
     connects: &["ramfs", "datakey"],
-    waits: &[],
+    // The service registers before it looks for the volume, so the probe waits for its READY: the
+    // key of the volume is in the file service by then.
+    waits: &[Wait {
+        service: "datakey",
+        deadline_ms: 60_000,
+    }],
     ..DATA_PROBE
 };
 
@@ -1001,6 +1015,8 @@ pub const BLK_PROBE_NVME_TABLE: &[Record] = &[super::normal::TABLE[0], NVME_QEMU
 pub const PKGD: Record = Record {
     name: "pkgd",
     program: "pkgd",
+    // Without it `pkg` fails and the system goes on.
+    essential: false,
     kind: Kind::Service(Watch {
         period_ns: 250 * MS,
         deadline_ns: 1000 * MS,

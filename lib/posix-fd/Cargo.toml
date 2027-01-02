@@ -12,3 +12,10 @@ abi = { path = "../abi" }
 entries = { path = "../entries" }
 proto-fs = { path = "../../proto/fs" }
 proto-wire = { path = "../../proto/wire" }
+
+[features]
+# `break-open-number-replaced`: `dup2` onto a number an `open` under way holds takes it.
+break-open-number-replaced = []
+# `break-open-cancel-errno`: the errno of the helper that finishes the cancellation of an
+# `open` becomes its result, and the owner's is lost.
+break-open-cancel-errno = []

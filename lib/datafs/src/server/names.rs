@@ -78,6 +78,7 @@ impl Server {
                     &mut walk.entries,
                     &mut walk.bytes,
                     WALK_EACH,
+                    slot,
                     depth,
                 );
                 (w.count, w.status, w.pair)
@@ -530,6 +531,7 @@ impl Server {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn do_rename<D: Device>(
         &mut self,
         fs: &mut Fs<'_, D>,
@@ -538,6 +540,8 @@ impl Server {
         from: &[u8],
         to: &[u8],
         directory_required: bool,
+        // What the caller found at `to`, with no change to the directory of `to` since.
+        to_found: Option<Found>,
     ) -> Res<()> {
         if from == b"/" || to == b"/" {
             return Err(p::code(p::INVALID));
@@ -545,7 +549,10 @@ impl Server {
         visible(from, native)?;
         visible(to, native)?;
         let from_found = self.lookup(fs, caller, false, from)?;
-        let to_found = self.lookup(fs, caller, false, to)?;
+        let to_found = match to_found {
+            Some(found) => found,
+            None => self.lookup(fs, caller, false, to)?,
+        };
         let (from_parent, _) = split(from);
         let (to_parent, _) = split(to);
         let from_record = from_found.parent.ok_or_else(|| p::code(p::NO_ENTRY))?;
@@ -776,6 +783,15 @@ impl Server {
         let mut attr = entry.attr;
         change(&mut attr, self.now);
         volume(fs.setattr(path, ATTR_TYPE, &attr.to_bytes()))?;
+        // Who may pass this directory changed: the tables of the walks in steps hold its old
+        // record, and no walk may begin at or below it.
+        let passes = |a: &Attr| (a.mode, a.uid, a.gid);
+        if kind == Kind::Directory
+            && passes(&attr) != passes(&entry.attr)
+            && !cfg!(feature = "break-datafs-chain-stale-mode")
+        {
+            fs.forget_pairs_at(path);
+        }
         // The writes pending on the open node went into this commit (`fold_into`).
         if let Some(ni) = node {
             self.nodes[ni].wrote = false;

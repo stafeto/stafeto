@@ -205,7 +205,7 @@ The steps of the services are counted under -icount against a budget in CI, and 
 
 ## data-step
 
-A step of the data file service reads at most 256 blocks of the device (192 for a walk of a path), so on AWS gp3 a step is bound at 0.32 s.
+A step of a walk in the data file service reads at most 256 blocks of the device (192 for a walk of a path), so on AWS gp3 such a step is bound at 0.32 s.
 
 - Claimed in: [README.md](../README.md), "What works today"; [docs/data.md](data.md), "Remaining risks".
 - Probe (CI): `cargo xtask layer-steps`. Fails a step that reads more blocks than its row.

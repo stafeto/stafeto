@@ -18,8 +18,13 @@ bench = false
 # boot image was written (`cargo xtask data-crash`): that write is torn at
 # the sector, the line `datafs: crash point N` is printed, and nothing is written again.
 [features]
+# The first instance ends 5 s into its start, while the clients wait for the end of its search
+# (`cargo xtask layer-slow-disk restart`).
+probe-end-once-in-start = []
 break-datafs-clone-share = ["datafs/break-datafs-clone-share"]
 break-datafs-open-share = ["datafs/break-datafs-open-share"]
+break-datafs-place-unbound = ["datafs/break-datafs-place-unbound"]
+break-datafs-slot-unwalked = ["datafs/break-datafs-slot-unwalked"]
 steps = ["rt/step-stats", "count"]
 # `count`: the service says how many reads, writes and flushes the disk has had (`datafs: disk reads
 # R writes W flushes F cache meta H/L data H/L reads-of-littlefs C jobs J cpu-ns N`) when it has been
@@ -38,6 +43,8 @@ break-iostats-walk = ["datafs/break-iostats-walk"]
 # cache`): the sleep of a read of an EBS volume with the CPU free, whatever the disk service behind is. With
 # `count`, the line of the counters also says the cache hits and the CPU the worker used.
 probe-disk-delay = []
+# `cargo xtask layer-posix write`: the binding of one place goes before its OPEN_INTO.
+probe-place-lapse = []
 # `cargo xtask layer-posix lend-lock`: a MKDIR or a RENAME of a name with `lend-slow` in it takes 300 ms of the
 # worker's own time.
 probe-slow-change = []

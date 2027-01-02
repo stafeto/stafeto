@@ -135,6 +135,24 @@ break-datafs-walk-file-whole = []
 # the sync; `break-datafs-lapse-sync-dropped`: the failure of the sync at a lapse is dropped (the
 # host tests).
 break-datafs-unsynced-unsaid = []
+# `break-datafs-place-open`: an empty place (EMPTY) is a description like any other for every call.
+break-datafs-place-open = []
+# `break-datafs-place-pid`: OPEN_INTO fills the place of any process.
+break-datafs-place-pid = []
+# `break-datafs-place-unbound`: EMPTY and OPEN_INTO serve a session that nobody bound, and the
+# file is counted for the unnamed (`cargo xtask layer-posix clone-share break`).
+break-datafs-place-unbound = []
+# `break-datafs-place-share`: OPEN_INTO asks no share of files of the user that owns the place.
+break-datafs-place-share = []
+# `break-datafs-place-unlooked`: the binding of the session of the place is not looked at before
+# OPEN_INTO.
+break-datafs-place-unlooked = []
+# `break-datafs-into-unnamed`: OPEN_INTO leaves the file under the name it was opened by.
+break-datafs-into-unnamed = []
+# `break-datafs-into-unbraked`: an OPEN_INTO with a name goes past the brake of the walk for renames.
+break-datafs-into-unbraked = []
+# `break-datafs-into-replaces`: an OPEN_INTO takes a name that exists.
+break-datafs-into-replaces = []
 break-datafs-lapse-sync-dropped = []
 # `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
 break-datafs-copy-tail = []
@@ -219,6 +237,14 @@ break-datafs-mount-once = []
 # `break-datafs-walk-whole-tree` leaves the map of predecessors off, so that the removal of a
 # directory walks the whole list of pairs in one step.
 break-datafs-step-uncapped = []
+# The tables of the walks in steps (stafeto#1892, `tests_deep`): `break-datafs-slot-unwalked` lets
+# the table of a path that had no walk serve a lookup; `break-datafs-chain-stale-mode` leaves the
+# chains as they are when the mode or the owner of a directory changes.
+break-datafs-slot-unwalked = []
+break-datafs-chain-stale-mode = []
+# `break-datafs-hint-any-chain`: a lookup with the table of one walk begins at the deepest directory
+# of any chain.
+break-datafs-hint-any-chain = []
 break-datafs-walk-whole-tree = ["pred-map-off"]
 # `break-datafs-statfs-walks`: STATFS walks the whole volume inside its request when the window is
 # empty, as it did before the walk in steps (`tests_walk`, `cargo xtask data-probe fill`).

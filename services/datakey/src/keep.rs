@@ -319,7 +319,7 @@ pub struct Watch {
 /// volume. `volume`: the data service answered (the volume is mounted). Returns what the
 /// service must watch, or None when no account file was placed, and whether the walk of the volume
 /// still holds the home back (`make_home`).
-pub fn start(data: Option<&Data>, volume: bool) -> (Option<Watch>, Home) {
+pub fn start(data: Option<&Data>, volume: bool, late: bool) -> (Option<Watch>, Home) {
     let w = work();
     // The image's files: without a passwd file with root in it the service leaves the accounts
     // alone (a probe image, or a table with none).
@@ -418,7 +418,11 @@ pub fn start(data: Option<&Data>, volume: bool) -> (Option<Watch>, Home) {
             }
         }
     } else {
-        rt::println!("datakey: no data volume, the accounts are the image's and live in memory");
+        let why = match late {
+            false => "no data volume",
+            true => "the data volume was not ready in time",
+        };
+        rt::println!("datakey: {why}, the accounts are the image's and live in memory");
     }
     // Without a trusted /etc on the volume nothing is written there.
     let watch = etc_ok.then_some(Watch {

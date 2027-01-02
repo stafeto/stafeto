@@ -168,6 +168,8 @@ pub fn abandon_frames(_target: entries::Frame) {}
 /// The calling thread ends: no calls of parts in this build.
 pub fn abandon_thread() {}
 
+pub(crate) fn pay_debts() {}
+
 pub fn truncate(_handle: u32, _size: u64) -> Result<(), i32> {
     Err(EBADF)
 }
@@ -222,16 +224,6 @@ pub fn export(_handle: u32) -> Result<Handle<Channel>, i32> {
     Err(crate::constants::EOPNOTSUPP)
 }
 
-pub struct Opened {
-    pub synchronous: bool,
-    pub truncated: bool,
-}
-
-pub fn adopt(
-    _pass: Handle<Channel>,
-    _cloexec: bool,
-    _clofork: bool,
-    _opened: Option<Opened>,
-) -> Result<c_int, i32> {
+pub fn adopt(_pass: Handle<Channel>, _cloexec: bool, _clofork: bool) -> Result<c_int, i32> {
     Err(EBADF)
 }

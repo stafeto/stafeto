@@ -451,7 +451,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
     },
     Claim {
         id: "data-step",
-        claim: "A step of the data file service reads at most 256 blocks of the device (192 for a walk of a path), so on AWS gp3 a step is bound at 0.32 s.",
+        claim: "A step of a walk in the data file service reads at most 256 blocks of the device (192 for a walk of a path), so on AWS gp3 such a step is bound at 0.32 s.",
         probes: &[Probe {
             command: "cargo xtask layer-steps",
             ci: true,

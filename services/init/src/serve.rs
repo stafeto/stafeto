@@ -1058,8 +1058,14 @@ impl Init {
                 Some(gate) => gate.ended(name),
                 None => continue,
             };
-            if let Step::Start(why) = step {
-                self.release(waiter, why);
+            match step {
+                Step::Start(why) => self.release(waiter, why),
+                // A wait that was met may have brought the deadline of the gate nearer.
+                Step::Hold => {
+                    if let Some(gate) = self.entries[waiter].gate {
+                        self.set_deadline(waiter, gate.deadline());
+                    }
+                }
             }
         }
     }
@@ -2421,10 +2427,13 @@ impl Init {
     fn silent(&mut self, place: usize, at: u64, reading: Option<watch::Reading>) {
         let record = &table::table()[place];
         let never = record.restart == Restart::Never;
+        let essential = record.essential || cfg!(feature = "break-essential-ignored");
         let response = self.entries[place]
             .watch
             .as_mut()
-            .map_or(Response::Kill, |w| w.silence(table::IMAGE, never, at));
+            .map_or(Response::Kill, |w| {
+                w.silence(table::IMAGE, never, essential, at)
+            });
         // The start of the handling that the next window follows: the lines of a first silence
         // are long and take the port's time, so they are left out of it.
         let mut start = at;

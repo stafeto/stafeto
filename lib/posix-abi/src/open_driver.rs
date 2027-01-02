@@ -204,10 +204,13 @@ pub(crate) fn open(
                 })
                 .map(FinalPhase::Published)
             })();
-            if final_result.is_err() {
+            if let Err(errno) = &final_result {
                 // Deferred handlers encounter cleanup with its final claim already revoked.
+                // The record takes the errno: a handler or another thread may finish it.
                 let _ = crate::shared::with_files(|files| {
-                    files.begin_open_cancel(claim).map_err(crate::error)
+                    files
+                        .begin_failed_open_cancel(claim, *errno)
+                        .map_err(crate::error)
                 });
             }
             wake(token);
@@ -248,8 +251,11 @@ pub(crate) fn open(
         }
     })();
     if let Err(errno) = result {
-        let _ =
-            crate::shared::with_files(|files| files.begin_open_cancel(claim).map_err(crate::error));
+        let _ = crate::shared::with_files(|files| {
+            files
+                .begin_failed_open_cancel(claim, errno)
+                .map_err(crate::error)
+        });
         let canonical = fifo_cleanup(transport, token, recovery)
             && files.open_cancel_key_once(key(token)).is_ok();
         let completion = crate::shared::with_files(|files| {

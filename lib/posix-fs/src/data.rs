@@ -341,15 +341,13 @@ pub mod oflag {
     pub const SYNC: i32 = 1 << 25;
 }
 
-/// What an `open` of a path of the volume sends: the flags of the protocol, the mode with the
-/// creation mask applied, and whether the file is truncated by an open of its own first (an
-/// open for reading with O_TRUNC: the service truncates only through a description with write
-/// access, so the layer opens for writing with TRUNCATE, closes it, and opens for reading).
+/// What an `open` of a path of the volume sends: the flags of the protocol and the mode with the
+/// creation mask applied. An open for reading with O_TRUNC is one OPEN: the service asks the
+/// write right on the file, cuts it and gives a description that reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpenPlan {
     pub flags: u32,
     pub mode: u32,
-    pub truncate_first: bool,
 }
 
 /// Translates the flags of an `open` (and its mode and creation mask) into the plan of the
@@ -395,43 +393,15 @@ pub fn open_plan(flags: i32, mode: u32, umask: u32) -> Result<OpenPlan, i32> {
             asked |= p::EXCLUSIVE;
         }
     }
-    let mut truncate_first = false;
     if flags & o::TRUNC != 0 {
-        if writes {
-            asked |= p::TRUNCATE;
-        } else {
-            truncate_first = true;
-        }
+        asked |= p::TRUNCATE;
     }
     let mode = if creating {
         mode & p::MODE_MASK & !(umask & 0o777)
     } else {
         0
     };
-    Ok(OpenPlan {
-        flags: asked,
-        mode,
-        truncate_first,
-    })
-}
-
-/// The open that truncates for an open that only reads: the plan of its first request (write
-/// access, TRUNCATE, and the creation the caller asked for), which closes at once.
-pub fn truncating_open(plan: OpenPlan) -> OpenPlan {
-    OpenPlan {
-        flags: (plan.flags & (p::CREATE | p::EXCLUSIVE)) | p::WRITE | p::TRUNCATE,
-        mode: plan.mode,
-        truncate_first: false,
-    }
-}
-
-/// The reading open that follows it: no creation, no exclusion.
-pub fn reading_open(plan: OpenPlan) -> OpenPlan {
-    OpenPlan {
-        flags: plan.flags & !(p::CREATE | p::EXCLUSIVE),
-        mode: 0,
-        truncate_first: false,
-    }
+    Ok(OpenPlan { flags: asked, mode })
 }
 
 /// The bytes one WRITE message carries (`proto_data::MAX_WRITE`) and one PWRITE message: its
@@ -1031,11 +1001,12 @@ mod tests {
             (p::READ_ONLY, EROFS),
             (p::NO_WINDOW, EIO),
             (p::WALKING, EAGAIN),
+            (p::PLACE_LAPSED, EIO),
         ] {
             assert_eq!(errno_of(code), want, "{code}");
         }
         // Every code the protocol lists is in the table above, and a code it does not have is EIO.
-        assert_eq!(p::CODES.len(), 25);
+        assert_eq!(p::CODES.len(), 26);
         assert_eq!(errno_of(0), EIO);
         assert_eq!(errno_of(9999), EIO);
         assert_eq!(errno::EROFS, 30);
@@ -1255,7 +1226,6 @@ mod tests {
             p::WRITE | p::CREATE | p::EXCLUSIVE | p::TRUNCATE | p::APPEND | p::SYNC
         );
         assert_eq!(all.mode, 0o644, "the creation mask applies");
-        assert!(!all.truncate_first);
         // O_APPEND is kept for a description that writes: losing it would lose the atomic end.
         assert!(plan(o::RDWR | o::APPEND, 0, 0).flags & p::APPEND != 0);
         // And means nothing for one that only reads.
@@ -1288,20 +1258,11 @@ mod tests {
     }
 
     #[test]
-    fn truncation_with_reading_is_an_open_of_its_own_first() {
+    fn truncation_with_reading_is_one_open_that_cuts() {
         use oflag as o;
         let plan = open_plan(o::TRUNC | o::CREAT | o::EXCL, 0o600, 0).unwrap();
-        assert!(plan.truncate_first);
-        assert_eq!(plan.flags & p::TRUNCATE, 0);
-        let first = truncating_open(plan);
-        assert_eq!(
-            first.flags,
-            p::WRITE | p::TRUNCATE | p::CREATE | p::EXCLUSIVE
-        );
-        assert_eq!(first.mode, 0o600);
-        let second = reading_open(plan);
-        assert_eq!(second.flags, p::READ);
-        assert_eq!(second.mode, 0);
+        assert_eq!(plan.flags, p::READ | p::TRUNCATE | p::CREATE | p::EXCLUSIVE);
+        assert_eq!(plan.mode, 0o600);
     }
 
     #[test]

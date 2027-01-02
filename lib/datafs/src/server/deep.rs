@@ -13,6 +13,12 @@
 //! path of the job is walked the job runs as a job of a short path does: its walks begin at the
 //! deepest directory the chain knows and find the rest of the entries in the table.
 //!
+//! A lookup does not write the entries above the directory it begins at, so it reads a table only
+//! where the walk of that table made them: for the job that owns the chains while it is the job in
+//! hand, under a path that was walked, no deeper than the walk came (`deep_slot`, stafeto#1892). A
+//! change of the mode or the owner of a directory cuts the chains there (`write_changed`), so that
+//! no later job takes the record from before the change.
+//!
 //! One job at a time owns the chains (`Deep::job`): the jobs with a deep path that come while it
 //! walks wait in the queue (`Server::pick`), so the steps of two walks never undo each other.
 
@@ -31,6 +37,11 @@ pub(super) struct Deep {
     /// The paths whose walk is over (it reached the target, or failed: the job then fails the same
     /// way, cheaply, from what the walk entered).
     pub done: [bool; 2],
+    /// How deep the walk made for this job filled the table of each path. None for a path that has
+    /// had no walk: a short one of a job that has a deep one, or a walk that is not over.
+    pub reach: [Option<usize>; 2],
+    /// Whether the job that runs is the one that owns the chains.
+    pub in_hand: bool,
     /// The entries of the walk of each path, filled by the steps and kept for the job.
     pub walks: [PathWalk; 2],
 }
@@ -42,6 +53,8 @@ impl Deep {
             targets: [PathBuf::EMPTY; 2],
             n: 0,
             done: [false; 2],
+            reach: [None; 2],
+            in_hand: false,
             walks: [PathWalk::EMPTY, PathWalk::EMPTY],
         }
     }
@@ -113,6 +126,14 @@ impl Server {
                     jp.push(raw);
                 }
             }
+            Method::OpenInto => {
+                if let Ok(into) = p::read_open_into(r) {
+                    jp.push(into.path);
+                    if !into.name.is_empty() {
+                        jp.push(into.name);
+                    }
+                }
+            }
             Method::OpenNumbered => {
                 if let Ok((_, _, _, raw)) = p::read_open_numbered(r) {
                     jp.push(raw);
@@ -182,6 +203,7 @@ impl Server {
         request: &[u8],
         job: usize,
     ) -> Prewalk {
+        self.deep.in_hand = false;
         let jp = self.job_paths(owner, request);
         if !(0..jp.n).any(|i| components(jp.get(i)) > DEEP_COMPS) {
             return Prewalk::Run;
@@ -191,6 +213,7 @@ impl Server {
                 self.deep.job = Some(job);
                 self.deep.n = jp.n;
                 self.deep.done = [false; 2];
+                self.deep.reach = [None; 2];
                 for i in 0..jp.n {
                     let target = without_last(jp.get(i), 2);
                     self.deep.targets[i].set(target);
@@ -226,10 +249,17 @@ impl Server {
             if !(w.status.is_err() && fs.budget_spent()) {
                 // The walk reached its target or failed: it is over.
                 self.deep.done[i] = true;
+                // A walk that failed filled the entries it counted and no more.
+                self.deep.reach[i] = Some(if w.status.is_ok() {
+                    components(target.get())
+                } else {
+                    w.count.saturating_sub(1)
+                });
             }
             break;
         }
         if (0..self.deep.n).all(|i| self.deep.done[i]) {
+            self.deep.in_hand = true;
             Prewalk::Run
         } else {
             Prewalk::More
@@ -238,10 +268,12 @@ impl Server {
 
     /// The job `job` was answered: it gives the chains up.
     pub fn prewalk_end(&mut self, job: usize) {
+        self.deep.in_hand = false;
         if self.deep.job == Some(job) {
             self.deep.job = None;
             self.deep.n = 0;
             self.deep.done = [false; 2];
+            self.deep.reach = [None; 2];
         }
     }
 
@@ -250,14 +282,18 @@ impl Server {
         self.deep.job
     }
 
-    /// The table the walk for `path` filled, and the depth its entries reach, when the job that
-    /// runs owns walks and one of them is under `path`'s own: the lookup may begin at the deepest
-    /// directory the chains know, up to that depth.
+    /// The table the walk for `path` filled, and the depth its entries reach: a walk made for the
+    /// job in hand, under whose directory `path` is. The lookup may begin at the deepest directory
+    /// the chains know, up to that depth.
     pub(super) fn deep_slot(&self, path: &[u8]) -> Option<(usize, usize)> {
-        self.deep.job?;
+        if !self.deep.in_hand {
+            return None;
+        }
         (0..self.deep.n).find_map(|i| {
             let target = self.deep.targets[i].get();
-            (self.deep.done[i] && within(path, target)).then(|| (i, components(target)))
+            let unwalked = cfg!(feature = "break-datafs-slot-unwalked") && self.deep.done[i];
+            let reach = self.deep.reach[i].or_else(|| unwalked.then(|| components(target)))?;
+            within(path, target).then_some((i, reach))
         })
     }
 }
