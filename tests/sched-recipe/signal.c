@@ -1425,7 +1425,9 @@ static int held_fork_row(const char *row, int signal, int later) {
 
 /* The handler of SIGUSR2 runs in the holder with the held signal not yet delivered (the lower
  * number goes first, and its sa_mask holds the other back). */
+/* 1: pthread_exit; 2: the call of rt (recipe_end_thread), which gives nothing to join. */
 static volatile int usr2_exits;
+extern _Noreturn void recipe_end_thread(void);
 
 static volatile int block_twice, blocked_twice, release_kept;
 static volatile long long first_block_ms, second_block_ms;
@@ -1444,7 +1446,8 @@ static void on_usr2(int signal, siginfo_t *info, void *context) {
         while (!release_kept) sleep_ms(1);
         return;
     }
-    if (usr2_exits) pthread_exit(NULL);
+    if (usr2_exits == 1) pthread_exit(NULL);
+    if (usr2_exits == 2) recipe_end_thread();
     ucontext_t *interrupted = context;
     CHECK(sigaddset(&interrupted->uc_sigmask, held_signal) == 0);
     mask(SIG_BLOCK, held_signal);
@@ -1462,7 +1465,7 @@ static int held_leaves_row(const char *row, int exits) {
     send_value(SIGUSR2, 0);
     send_value(SIGRTMIN, 1);
     hold_end();
-    if (exits) CHECK(pthread_join(holder, NULL) == 0);
+    if (exits == 1) CHECK(pthread_join(holder, NULL) == 0);
     mask(SIG_UNBLOCK, SIGRTMIN);
     sleep_ms(20);
     int ok = held_got(row, 1, one);
@@ -2325,6 +2328,7 @@ static int run(const char *row) {
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
     if (strcmp(row, "held-later-usr1") == 0) return held_fork_row(row, SIGUSR1, 1);
     if (strcmp(row, "held-end") == 0) return held_leaves_row(row, 1);
+    if (strcmp(row, "held-past") == 0) return held_leaves_row(row, 2);
     if (strcmp(row, "held-block") == 0) return held_leaves_row(row, 0);
     if (strcmp(row, "held-exec") == 0) return held_exec_row();
     if (strcmp(row, "held-exec-self") == 0) return held_exec_self_row();
@@ -2405,7 +2409,7 @@ int signal_rows(int argc, char **argv) {
         "worker-chld", "cancel", "polled", "timer-sigwait", "timer-handler", "timer-signalfd", "itimer",
         "kill", "sigqueue", "pthread-kill", "nanosleep", "raise-self", "raise-other", "fork", "exec",
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
-        "held-fork", "held-later", "held-later-usr1", "held-end", "held-block", "held-exec", "held-ignored",
+        "held-fork", "held-later", "held-later-usr1", "held-end", "held-past", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
         "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie",
         "held-kept", "held-kept-anew", "held-aio",
