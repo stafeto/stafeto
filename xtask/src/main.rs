@@ -258,6 +258,7 @@ mod switch_gate;
 mod switch_response;
 mod switch_stamps;
 mod symbolize;
+mod timer_storm;
 mod tree_lock;
 mod untag;
 mod usb_input_probe;
@@ -5387,6 +5388,7 @@ fn main() {
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
         Some("console-flood") => console_flood::probe(),
+        Some("timer-storm") => timer_storm::probe(),
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("wake-latency") => wake_latency::check(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
