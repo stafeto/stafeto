@@ -190,7 +190,8 @@ pub(crate) fn released(
 ) -> Result<Result<(), FsError>, i32> {
     loop {
         let step = crate::shared::with_files(|files| {
-            if !files.releases().free() {
+            // A thread with no owner records nothing and needs no place.
+            if !files.releases().free() && owner().is_some() {
                 return Ok(None);
             }
             let release = take(files);
@@ -198,6 +199,14 @@ pub(crate) fn released(
             Ok(Some((files.transport(), release, begun)))
         })?;
         match step {
+            // With no record nobody else would send it: a release that a signal took
+            // back goes again.
+            Some((transport, release, None)) => loop {
+                match transport.release(release) {
+                    Err(FsError::Interrupted) => {}
+                    result => return Ok(result),
+                }
+            },
             Some((transport, release, begun)) => return Ok(send(transport, release, begun)),
             None => wait_for_place(),
         }
@@ -223,7 +232,12 @@ fn pay_one(own: bool) -> bool {
         let frame = crate::change::frame();
         let mut found = files.releases().claim(owner, frame);
         if found.is_some() {
-            ORPHANS.fetch_sub(1, Ordering::SeqCst);
+            let counted = ORPHANS
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                    count.checked_sub(1)
+                })
+                .is_ok();
+            debug_assert!(counted, "a record with no owner that nothing counted");
             // The claimed record is now one of this thread's sends, and `send` takes it off
             // the count: without this a send inside another takes the outer one off.
             if let Some(place) = place() {
@@ -239,6 +253,16 @@ fn pay_one(own: bool) -> bool {
     };
     let _ = send(transport, Some(target), Some((token, owner)));
     true
+}
+
+/// The probe of `cargo xtask layer-posix write`: the records with no owner in the high half and
+/// the taken places in the low half.
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_close_records() -> u64 {
+    let orphans = ORPHANS.load(Ordering::SeqCst) as u64;
+    let taken = crate::shared::with_files(|files| Ok(files.releases().taken()));
+    orphans << 32 | taken.unwrap_or(u32::MAX as usize) as u64
 }
 
 /// A file call begins: the records that a jump or an ended thread left go first, so that what

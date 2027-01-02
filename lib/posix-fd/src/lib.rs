@@ -621,6 +621,20 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
             core::ptr::addr_of_mut!((*destination).jobs).write(AtomicU32::new(0));
             core::ptr::addr_of_mut!((*destination).allocation_limit).write(Self::FDS as u32);
         }
+        // Every field is written above: a new one stops the build here.
+        let _ = |Self {
+                     entries: _,
+                     pages: _,
+                     occupied: _,
+                     holds: _,
+                     residents: _,
+                     closings: _,
+                     release_early: _,
+                     pins: _,
+                     pin_generations: _,
+                     jobs: _,
+                     allocation_limit: _,
+                 }: Self| {};
     }
 
     fn job_gone(&self) {
