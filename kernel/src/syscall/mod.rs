@@ -257,10 +257,25 @@ fn hold_cpu() -> ! {
 #[cfg(feature = "hold-cpu-probe")]
 static HOLD_ALSO: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// The hang of the call: 0 of this CPU alone, 1 with `OBJ` taken, 2 of CPU 2 as well.
+/// The hang the command line picked (`BootInfo::probe_hold`).
+#[cfg(feature = "hold-cpu-probe")]
+static BOOT_HOLD: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+#[cfg(feature = "hold-cpu-probe")]
+pub fn probe_hold_from_boot(how: u8) {
+    BOOT_HOLD.store(how, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The hang of the call: 0 of this CPU alone, 1 with `OBJ` taken, 2 of CPU 2 as well, 3 of
+/// this CPU with a reset call that never returns. A call with 0 takes the hang of the command
+/// line, so that one image serves every run on a board.
 #[cfg(feature = "hold-cpu-probe")]
 fn probe_hold(how: u64) -> ! {
     use core::sync::atomic::Ordering;
+    let how = match how {
+        0 => u64::from(BOOT_HOLD.load(Ordering::Relaxed)),
+        named => named,
+    };
     match how {
         1 => {
             let _section = crate::obj::lock();
@@ -270,6 +285,10 @@ fn probe_hold(how: u64) -> ! {
         2 => {
             HOLD_ALSO.store(1 << 2, Ordering::Release);
             crate::arch::gic::send_sgi(2, kcore::gic::SGI_ALIVE);
+            hold_cpu()
+        }
+        3 => {
+            crate::psci::stick();
             hold_cpu()
         }
         _ => hold_cpu(),

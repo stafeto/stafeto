@@ -15,6 +15,7 @@
 //! images and the kernels and starts no guest.
 
 use super::*;
+use std::path::Path;
 use std::time::Instant;
 
 /// The line of the watchdog's report of silent CPUs (kernel/src/watchdog.rs).
@@ -23,6 +24,10 @@ const SILENT: &str = "stafeto: watchdog: silent CPUs";
 /// reads once every CPU queues behind `OBJ`.
 const HOLDING: &str = "rp1: probe: holding the CPU";
 const FED: &str = "power: fed ";
+/// The kernel's line at the hang.
+const HELD: &str = "is held with interrupts masked";
+/// The start of the error of a row whose held CPU brought no reset.
+const NO_RESET: &str = "no reset after the hang";
 /// How long a run waits for the reset after the hang: the hang comes 10 s after the services
 /// started, and the reset a few feeds later.
 const WATCHED: Duration = Duration::from_secs(60);
@@ -35,13 +40,14 @@ const AFTER_OBJ: Duration = Duration::from_secs(12);
 const IN_FLIGHT: usize = 4;
 
 /// The images of the cases; they have the files of the board's image (`rootfs::twin`).
-pub const IMAGES: [&str; 6] = [
+pub const IMAGES: [&str; 7] = [
     "boot-cpu-held-driver.img",
     "boot-cpu-held-worker.img",
     "boot-cpu-held-shared.img",
     "boot-cpu-held-obj.img",
     "boot-cpu-held-two.img",
     "boot-cpu-held-healthy.img",
+    "boot-cpu-held-board.img",
 ];
 
 struct Case {
@@ -140,7 +146,11 @@ fn resets(
     let outcome = run.stop();
     let lines = outcome.lines;
     let report = lines.iter().find(|l| l.contains(SILENT));
-    reset.map_err(|e| format!("no reset with {cpus} CPUs: {e}"))?;
+    let held = lines.iter().any(|l| l.contains(HELD));
+    reset.map_err(|e| match held {
+        true => format!("{NO_RESET} with {cpus} CPUs: {e}"),
+        false => format!("the CPU was never held with {cpus} CPUs: {e}"),
+    })?;
     if let Some(named) = named {
         let wanted = format!("{SILENT}{named}");
         if !report.is_some_and(|l| l.contains(&wanted)) {
@@ -175,8 +185,10 @@ fn healthy(kernel: Variant, build_only: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The CPU is held with `OBJ` taken: the other CPUs queue behind it, and the power service
-/// stops feeding, so that the board's own watchdog ends it.
+/// The CPU is held with `OBJ` taken: the other CPUs queue behind it, and no reset of the
+/// kernel's watchdog comes. The feeds are counted by their lines on the console, which the
+/// hang silences too: this row does not prove that the power service stopped feeding. The run
+/// on the board does (the firmware's watchdog ends it).
 fn holds_obj(build_only: bool) -> Result<(), String> {
     let Some(mut run) = start(&OBJ, Variant::HoldCpuProbe, 2, build_only)? else {
         return Ok(());
@@ -202,8 +214,9 @@ fn holds_obj(build_only: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The PSCI call never returns: the report comes, no reset follows, and the power service
-/// stops feeding.
+/// The PSCI call never returns: the report comes and no reset follows. The feeds are counted
+/// by their lines, which stop with the console after the report: this row does not prove that
+/// the power service stopped feeding. The run on the board does.
 fn reset_call_stuck(build_only: bool) -> Result<(), String> {
     let Some(mut run) = start(&DRIVER, Variant::HoldCpuPsciHangs, 2, build_only)? else {
         return Ok(());
@@ -229,6 +242,9 @@ fn reset_call_stuck(build_only: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// With the 10 s period of these rows a feed comes every 2 s, and a virtual CPU that the
+/// host holds back for about 4 s is taken as held: on a busy host look for `silent CPUs`
+/// first.
 pub fn probes(build_only: bool) -> Result<(), String> {
     relibc()?;
     busybox_build()?;
@@ -250,30 +266,66 @@ pub fn breaks(build_only: bool) -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let caught = |what: &str, result: Result<(), String>| match result {
-        Err(e) => {
+    let caught = |what: &str, reason: &str, result: Result<(), String>| match result {
+        Err(e) if e.contains(reason) => {
             println!("cpu-held breaks: {what} is caught ({e})");
             Ok(())
         }
+        Err(e) => Err(format!("cpu-held breaks: {what} failed another way: {e}")),
         Ok(()) if build_only => Ok(()),
         Ok(()) => Err(format!("cpu-held breaks: {what} is not caught")),
     };
     caught(
         "break-watchdog-no-progress",
+        NO_RESET,
         resets(&DRIVER, Variant::HoldCpuNoProgress, 2, None, build_only),
     )?;
     caught(
         "break-watchdog-no-ask",
+        SILENT,
         healthy(Variant::HoldCpuNoAsk, build_only),
     )?;
     reset_call_stuck(build_only)
 }
 
+/// The seconds after which the power service of the board's images stops feeding the
+/// hardware watchdog: the end of a run whose kernel watchdog failed.
+const BOARD_LIMIT: u32 = 120;
+
+/// `cargo xtask cpu-held board DIR`: the files of the boots of the Raspberry Pi 5 in `DIR`,
+/// one kernel and one boot image for three runs, told apart by the command line: the driver
+/// on CPU 1 held (`stafeto-cmdline.txt`), held with `OBJ` taken (`-obj`), and held with a
+/// reset call that never returns (`-psci`). The services are those of the row of the driver,
+/// with the board's own table and watchdogs: no short period and no stand for the hardware.
+fn board(out: &Path) -> Result<(), String> {
+    pi5::set_limit(BOARD_LIMIT)?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let programs = pi5::rp1_service_programs(
+        &["table-pi5", "pi5-rp1-phy", "probe-rp1-cpu1", "watchdog"],
+        &["probe-stay", "probe-hold-cpu", "no-cycle"],
+    );
+    let programs: &'static [ImageProgram] = Box::leak(programs.into_boxed_slice());
+    let initrd = build_boot_image(IMAGES[6], programs, BOOT_PROFILE)?;
+    let kernel = build(Variant::Pi5HoldCpu)?;
+    let words = [("obj", "stafeto.hold=obj"), ("psci", "stafeto.hold=psci")];
+    pi5::write_boot_files(out, &kernel.image, &initrd, &words)?;
+    println!("cpu-held: board files in {}", out.display());
+    Ok(())
+}
+
 pub fn command(args: &[String]) -> Result<(), String> {
+    if let [word, out] = args
+        && word == "board"
+    {
+        return board(Path::new(out));
+    }
     let build_only = args.first().is_some_and(|a| a == "build");
     match &args[usize::from(build_only)..] {
         [] => probes(build_only),
         [which] if which == "breaks" => breaks(build_only),
-        _ => Err("cpu-held: [build] [breaks]".into()),
+        _ => Err("cpu-held: [build] [breaks] | board DIR".into()),
     }
 }
