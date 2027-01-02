@@ -41,7 +41,7 @@ mod loader_abort;
 /// made below the caller and raised to it. Bits 0 and 1 say that the kernel made the first and
 /// raised the second for 31, bits 2 and 3 for 3; -1 says that a call failed in another way.
 /// A thread of the ordinary level that the program makes by the system calls and that spins for
-/// 300 ms (stafeto#1937). It asks for FIFO first, at creation and at a change of policy: the
+/// a second (stafeto#1937). It asks for FIFO first, at creation and at a change of policy: the
 /// kernel refuses both to a process of the ordinary ceiling, and the thread spins round robin.
 /// Bit 0 says that a FIFO thread was made, bit 1 that a thread was changed to FIFO; -1 says that
 /// a call failed in another way.
@@ -51,7 +51,7 @@ extern "C" fn level_spin() -> i32 {
     use rt::abi::{Error, Policy};
     const BUFFERS: usize = 0x61_0000_0000;
     extern "C" fn spins(_: u64) -> ! {
-        let end = rt::time::now() + rt::time::frequency() * 3 / 10;
+        let end = rt::time::now() + rt::time::frequency();
         while rt::time::now() < end {}
         rt::sys::thread_exit()
     }
