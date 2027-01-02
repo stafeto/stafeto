@@ -1911,6 +1911,13 @@ static void jump_out(int sig) {
 /* The library calls the function set here once an open has recorded its empty place. */
 void stafeto_probe_place_hook(void (*hook)(void));
 void stafeto_probe_answered_hook(void (*hook)(void));
+void stafeto_probe_closing_hook(void (*hook)(void));
+/* A `close` that stands between its number and its CLOSE, so that the exec finds the openers
+ * there (#1953). */
+static void slow_close(void) {
+    struct timespec pause = {0, 20000000};
+    nanosleep(&pause, NULL);
+}
 
 /* One fork for each open under way: a handler armed for it. Signals that came during a fork would
  * otherwise fork again at the same place. */
@@ -2293,6 +2300,7 @@ static int exec_and_spawn_during_opens(void) {
         LP_CHECK(pid >= 0);
         if (pid == 0) {
             struct timespec pause = {0, 1000000 + i * 97000};
+            stafeto_probe_closing_hook(slow_close);
             if (start_openers() != 0) _exit(2);
             nanosleep(&pause, NULL);
             execve("/bin/layer-posix", argv, environ);

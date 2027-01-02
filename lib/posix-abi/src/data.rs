@@ -1566,6 +1566,26 @@ pub(crate) fn probe_open_answered() {
     }
 }
 
+/// The same between the number a `close` takes and the CLOSE it sends.
+#[cfg(feature = "probe-place-hook")]
+static CLOSING_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "probe-place-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_closing_hook(hook: Option<extern "C" fn()>) {
+    CLOSING_HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+#[cfg(feature = "probe-place-hook")]
+pub(crate) fn probe_closing() {
+    let hook = CLOSING_HOOK.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: a value other than 0 was stored from a function of this type.
+        let hook = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
+}
+
 #[cfg(feature = "probe-place-hook")]
 fn probe_place_recorded() {
     let hook = PLACE_HOOK.load(Ordering::Acquire);

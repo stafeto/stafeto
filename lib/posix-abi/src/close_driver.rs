@@ -173,6 +173,10 @@ fn operation(
             },
             Admission::Legacy(number, transport, release) => {
                 let data = matches!(release, Some(Target::Data(_)));
+                #[cfg(feature = "probe-place-hook")]
+                if release.is_some() {
+                    crate::data::probe_closing();
+                }
                 let released = match transport.release(release) {
                     // `dup2` cannot fail once the number names the new descriptor.
                     Err(_) if data && replacement.is_some() => Ok(()),
