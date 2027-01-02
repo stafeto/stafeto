@@ -175,6 +175,7 @@ const BREAKS: [Break; 19] = [
             "held-fork",
             "held-later",
             "held-end",
+            "held-past",
             "held-block",
             "held-exec",
             "held-timer",
