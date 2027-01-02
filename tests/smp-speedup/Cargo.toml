@@ -14,4 +14,9 @@ test = false
 bench = false
 
 [dependencies]
+posix-abi = { path = "../../lib/posix-abi", optional = true }
 posix-crt = { path = "../../lib/posix-crt" }
+
+[features]
+# Deliberate break (`cargo xtask smp-speedup break`): every thread on the CPU of its creator.
+break-threads-stay = ["dep:posix-abi", "posix-abi/break-threads-stay"]

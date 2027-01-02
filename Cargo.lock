@@ -2624,6 +2624,7 @@ dependencies = [
 name = "smp-speedup"
 version = "0.1.0"
 dependencies = [
+ "posix-abi",
  "posix-crt",
 ]
 
