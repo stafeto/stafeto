@@ -61,6 +61,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a changed file was taken",
     ),
     (
+        "cyw/break-no-country",
+        "up::tests::the_radio_starts_after_the_table_the_country_and_its_read_back",
+        "the radio was started without a country",
+    ),
+    (
         "cyw/break-cyw-forecast-only",
         "load::tests::an_upload_that_grows_slow_stops_at_the_piece_that_passes_the_limit",
         "the passed time was not looked at",

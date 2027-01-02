@@ -42,3 +42,5 @@ break-cyw-fault-shows-data = []
 break-cyw-slot-unchecked = []
 # The passed time of the upload is never looked at: the forecast of the first pieces alone.
 break-cyw-forecast-only = []
+# The radio is started with no country set.
+break-no-country = []
