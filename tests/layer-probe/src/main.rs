@@ -220,7 +220,10 @@ impl Probe {
         must!(self.notified(1, 2000), "no notification of the release");
         must!(self.mappings()? == before, "the mapping came back");
         rt::println!("layer-probe: 3 detach, open file, release and unmap ok");
-        // 4. big goes in and out three times while layer-user reads another layer.
+        // 4. big goes in and out three times while layer-user reads another layer. The memory of
+        // the first copy goes first: with big the quota holds one copy of `good`, which has the
+        // program `layer-user` in it and grows with the C library.
+        drop(good);
         let again = self.load("good")?;
         must!(
             matches!(self.attach(3, &again, true)?, LayerReply::Done { .. }),
@@ -321,7 +324,10 @@ impl Probe {
             WORK,
             Access::ReadWrite,
         )
-        .map_err(|_| "map")?;
+        .map_err(|e| {
+            rt::println!("layer-probe: the map answered {e:?}");
+            "map"
+        })?;
         let fd = self
             .files
             .open(path, READ_ONLY)
@@ -354,7 +360,10 @@ impl Probe {
             WORK,
             Access::ReadWrite,
         )
-        .map_err(|_| "map")?;
+        .map_err(|e| {
+            rt::println!("layer-probe: the map answered {e:?}");
+            "map"
+        })?;
         // SAFETY: the window is the mapping made above, which only this function uses.
         let out = unsafe { core::slice::from_raw_parts_mut(WORK as *mut u8, total) };
         let table = rootfs_big();

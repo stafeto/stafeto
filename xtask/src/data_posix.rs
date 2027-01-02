@@ -834,7 +834,7 @@ fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The pages of the probe's quota (`DATA_POSIX_QUOTA` of init's tables).
-const QUOTA_PAGES: u64 = 1152;
+const QUOTA_PAGES: u64 = 1280;
 
 /// The most a line of the probe says it uses, when that leaves less than a tenth of the quota: the next
 /// buffer would fail a row with a message of something else (stafeto#1791).
