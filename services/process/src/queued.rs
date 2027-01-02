@@ -16,23 +16,38 @@
 //! a page. The pool is the limit of the system: its end is EAGAIN as well.
 //! The occurrences of kill that wait for one receiver stay at
 //! SIGQUEUE_MAX - 1.
+//!
+//! An occurrence a thread held and gives back goes to the head of the queue
+//! (`push_front`): it is older than those queued. A receiver has at most
+//! RETURNED_MAX of these queued, and RETURNS places of the pool are for such
+//! occurrences alone. The service takes the receiver's word for what it gives
+//! back, so no sender counts it: its serial number is 0, which no sigqueue has.
 
 use crate::signals::Info;
 use proto_process::{RECORDS, SIGQUEUE_MAX};
 
-/// Occurrences the pool holds in all.
+/// Occurrences of senders the pool holds in all.
 pub const POOL: usize = 512;
+/// Places of the pool over those, for occurrences that come back from a thread alone
+/// (`push_front`).
+pub const RETURNS: usize = 64;
+/// The most returned occurrences that wait in the queue of one receiver.
+pub const RETURNED_MAX: usize = 32;
+const PLACES: usize = POOL + RETURNS;
 const NONE: u16 = u16::MAX;
 
 #[derive(Clone, Copy)]
 struct Entry {
     signal: u8,
+    /// It came back from a thread (`push_front`).
+    returned: bool,
     info: Info,
     next: u16,
 }
 
 const BLANK: Entry = Entry {
     signal: 0,
+    returned: false,
     info: Info {
         code: 0,
         pid: 0,
@@ -91,17 +106,27 @@ const NO_SENT: Sent = Sent {
     list: [NO_HELD; SIGQUEUE_MAX],
 };
 
+/// Whether the sender of the occurrence counts it: a sigqueue or the notice of an aio request that has its serial
+/// number.
+fn counted(info: Info) -> bool {
+    proto_process::by_queue(info.code) && info.status != 0
+}
+
 pub struct Queued {
-    entries: [Entry; POOL],
+    entries: [Entry; PLACES],
+    /// How many entries are in the lists.
+    used: u16,
     /// The first free entry; the free ones are linked by `next`.
     free: u16,
     /// The first and the last occurrence of each record, and how many.
     head: [u16; RECORDS],
     tail: [u16; RECORDS],
-    count: [u8; RECORDS],
+    count: [u16; RECORDS],
     /// How many of those did not come by sigqueue (they have a limit of
     /// their own at a receiver).
-    others: [u8; RECORDS],
+    others: [u16; RECORDS],
+    /// How many of those queued came back from a thread.
+    returned: [u8; RECORDS],
     /// What each process sent (index: the record, `pid % RECORDS`).
     sent: [Sent; RECORDS],
     /// The newest serial number `hold` was given (see `Held`).
@@ -129,8 +154,8 @@ impl Queued {
         // `count` are zero in `new`.
         unsafe {
             let entries = addr_of_mut!((*at).entries).cast::<Entry>();
-            for i in 0..POOL {
-                let next = if i + 1 < POOL { (i + 1) as u16 } else { NONE };
+            for i in 0..PLACES {
+                let next = if i + 1 < PLACES { (i + 1) as u16 } else { NONE };
                 entries.add(i).write(Entry { next, ..BLANK });
             }
             rt::bss::fill(addr_of_mut!((*at).head), NONE);
@@ -139,19 +164,21 @@ impl Queued {
     }
 
     pub const fn new() -> Self {
-        let mut entries = [BLANK; POOL];
+        let mut entries = [BLANK; PLACES];
         let mut i = 0;
-        while i < POOL {
-            entries[i].next = if i + 1 < POOL { (i + 1) as u16 } else { NONE };
+        while i < PLACES {
+            entries[i].next = if i + 1 < PLACES { (i + 1) as u16 } else { NONE };
             i += 1;
         }
         Self {
             entries,
             free: 0,
+            used: 0,
             head: [NONE; RECORDS],
             tail: [NONE; RECORDS],
             count: [0; RECORDS],
             others: [0; RECORDS],
+            returned: [0; RECORDS],
             sent: [NO_SENT; RECORDS],
             newest: 0,
             timer_mark: [0; 256],
@@ -169,33 +196,66 @@ impl Queued {
     /// sender).
     pub fn push(&mut self, record: usize, signal: u8, info: Info) -> bool {
         let by_sigqueue = proto_process::by_queue(info.code);
-        if self.free == NONE
+        if usize::from(self.used) >= POOL
             || (!by_sigqueue && usize::from(self.others[record]) >= SIGQUEUE_MAX - 1)
         {
             return false;
         }
-        let at = self.free;
-        self.free = self.entries[usize::from(at)].next;
-        self.entries[usize::from(at)] = Entry {
-            signal,
-            info,
-            next: NONE,
-        };
+        let at = self.fill(record, signal, info, false, NONE);
         match self.tail[record] {
             NONE => self.head[record] = at,
             last => self.entries[usize::from(last)].next = at,
         }
         self.tail[record] = at;
-        self.count[record] += 1;
-        if by_sigqueue {
+        if counted(info) {
             self.sent_of(info.pid).queued += 1;
-        } else {
-            self.others[record] += 1;
-        }
-        if info.code == proto_process::SI_TIMER {
-            self.timer_mark[(info.status as u32 & 0xFF) as usize] = info.status as u32;
         }
         true
+    }
+
+    /// Queues an occurrence that a thread gave back ahead of the others of the record; false
+    /// when the record has RETURNED_MAX of those queued, or every place of the pool is taken,
+    /// those for returns too. No sender counts it.
+    pub fn push_front(&mut self, record: usize, signal: u8, mut info: Info) -> bool {
+        let full = usize::from(self.returned[record]) >= RETURNED_MAX
+            && !cfg!(feature = "break-returns-unlimited");
+        if self.free == NONE || full {
+            return false;
+        }
+        if proto_process::by_queue(info.code) {
+            info.status = 0;
+        }
+        let head = self.head[record];
+        let at = self.fill(record, signal, info, true, head);
+        self.head[record] = at;
+        if head == NONE {
+            self.tail[record] = at;
+        }
+        true
+    }
+
+    /// Takes a free place for the occurrence, whose successor in the list is `next`, and counts
+    /// it at the receiver. A free place is there.
+    fn fill(&mut self, record: usize, signal: u8, info: Info, returned: bool, next: u16) -> u16 {
+        let at = self.free;
+        self.free = self.entries[usize::from(at)].next;
+        self.entries[usize::from(at)] = Entry {
+            signal,
+            returned,
+            info,
+            next,
+        };
+        self.used += 1;
+        self.returned[record] += u8::from(returned);
+        self.count[record] += 1;
+        if !proto_process::by_queue(info.code) {
+            self.others[record] += 1;
+        }
+        // Mark 0 is no timer's: its place would be that of a timer.
+        if info.code == proto_process::SI_TIMER && info.status != 0 {
+            self.timer_mark[(info.status as u32 & 0xFF) as usize] = info.status as u32;
+        }
+        at
     }
 
     /// Whether the occurrence of the timer with `mark` waits in the pool.
@@ -307,16 +367,17 @@ impl Queued {
             self.tail[record] = before;
         }
         let info = self.entries[usize::from(at)].info;
-        if proto_process::by_queue(info.code) {
+        self.returned[record] -= u8::from(self.entries[usize::from(at)].returned);
+        if counted(info) {
             // Only a sender that is still the process of its record counts.
             let row = &mut self.sent[(info.pid % RECORDS as u32) as usize];
             if row.pid == info.pid {
                 row.queued = row.queued.saturating_sub(1);
             }
-        } else {
+        } else if !proto_process::by_queue(info.code) {
             self.others[record] -= 1;
         }
-        if info.code == proto_process::SI_TIMER {
+        if info.code == proto_process::SI_TIMER && info.status != 0 {
             let slot = &mut self.timer_mark[(info.status as u32 & 0xFF) as usize];
             if *slot == info.status as u32 {
                 *slot = 0;
@@ -324,6 +385,7 @@ impl Queued {
         }
         self.entries[usize::from(at)].next = self.free;
         self.free = at;
+        self.used -= 1;
         self.count[record] -= 1;
     }
 }
@@ -337,9 +399,108 @@ mod tests {
             code: proto_process::SI_QUEUE,
             pid: 7,
             uid: 0,
-            status: 0,
+            // A sigqueue has its serial number.
+            status: 1,
             value,
         }
+    }
+
+    #[test]
+    fn a_returned_occurrence_goes_ahead_of_those_queued() {
+        let mut q = Queued::new();
+        assert!(q.push(3, 40, info(1)));
+        assert!(q.push_front(3, 40, info(2)));
+        assert!(q.push_front(4, 40, info(3)));
+        assert_eq!(q.take(3, 40).map(|i| i.value), Some(2));
+        assert_eq!(q.take(3, 40).map(|i| i.value), Some(1));
+        assert_eq!(q.take(4, 40).map(|i| i.value), Some(3));
+        // The head of an empty list is its tail too.
+        assert!(q.push_front(3, 40, info(4)));
+        assert!(q.push(3, 40, info(5)));
+        assert_eq!(q.take(3, 40).map(|i| i.value), Some(4));
+        assert_eq!(q.take(3, 40).map(|i| i.value), Some(5));
+        assert_eq!(q.len(3), 0);
+    }
+
+    #[test]
+    fn a_full_pool_has_places_for_returns_alone() {
+        let mut q = Queued::new();
+        for i in 0..POOL {
+            assert!(q.push(i % 8, 40, info(0)));
+        }
+        assert!(!q.push(9, 40, info(0)));
+        for record in 9..11 {
+            for _ in 0..RETURNS / 2 {
+                assert!(q.push_front(record, 40, info(0)));
+            }
+        }
+        assert!(!q.push_front(11, 40, info(0)));
+        q.clear(9);
+        assert!(q.push_front(11, 40, info(0)));
+    }
+
+    #[test]
+    fn a_receiver_has_a_limit_of_returned_occurrences() {
+        let mut q = Queued::new();
+        for _ in 0..RETURNED_MAX {
+            assert!(q.push_front(3, 40, info(0)));
+        }
+        assert!(!q.push_front(3, 40, info(0)));
+        // Another receiver and the senders go on.
+        assert!(q.push_front(4, 40, info(0)));
+        assert!(q.push(3, 40, info(0)));
+        assert!(q.take(3, 40).is_some());
+        assert!(q.push_front(3, 40, info(0)));
+        q.clear(3);
+        assert!(q.push_front(3, 40, info(0)));
+    }
+
+    #[test]
+    fn a_returned_occurrence_charges_no_sender() {
+        let mut q = Queued::new();
+        let mut sent = info(0);
+        sent.status = 5;
+        assert!(q.push(3, 40, sent));
+        assert!(q.push_front(3, 40, sent));
+        assert_eq!(q.outstanding(7, |_| false), 1);
+        assert_eq!(q.take(3, 40).map(|i| i.status), Some(0));
+        assert_eq!(q.outstanding(7, |_| false), 1);
+        assert_eq!(q.take(3, 40).map(|i| i.status), Some(5));
+        assert_eq!(q.outstanding(7, |_| false), 0);
+    }
+
+    #[test]
+    fn mark_0_leaves_the_mark_of_the_timer_in_place_0() {
+        let mut q = Queued::new();
+        let mut timer = info(0);
+        timer.code = proto_process::SI_TIMER;
+        timer.status = 0x100;
+        assert!(q.push(3, 40, timer));
+        timer.status = 0;
+        assert!(q.push_front(3, 40, timer));
+        assert!(q.timer_queued(0x100));
+        q.take(3, 40);
+        assert!(q.timer_queued(0x100));
+    }
+
+    #[test]
+    fn more_than_255_occurrences_of_kill_and_returns_are_counted() {
+        let mut q = Queued::new();
+        let mut kill = info(0);
+        kill.code = proto_process::SI_USER;
+        for i in 0..POOL {
+            assert!(q.push(3, 40, info(i as u64)));
+        }
+        assert_eq!(q.len(3), POOL);
+        q.clear(3);
+        for _ in 0..SIGQUEUE_MAX - 1 {
+            assert!(q.push(3, 40, kill));
+        }
+        for _ in 0..RETURNED_MAX {
+            assert!(q.push_front(3, 40, kill));
+        }
+        assert!(!q.push(3, 40, kill));
+        assert_eq!(q.len(3), SIGQUEUE_MAX - 1 + RETURNED_MAX);
     }
 
     #[test]

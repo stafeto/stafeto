@@ -253,6 +253,48 @@ pub(crate) fn return_signal(
     ask(&w).map(|_| ())
 }
 
+/// A copy of the session of the child `pid`, as its raw handle (the row held-zombie of
+/// sched-recipe signal).
+#[cfg(feature = "router-claim-hook")]
+pub(crate) fn child_session(pid: u32) -> Result<u64, i32> {
+    let mut w = Writer::new();
+    proto_wire::Header::new(proto_process::PROBE_CHILD_SESSION, proto_process::VERSION)
+        .write(&mut w)
+        .and_then(|()| w.u32(pid))
+        .map_err(|_| crate::constants::EIO)?;
+    let mut reply =
+        rt::sys::send(client().session(), w.as_bytes()).map_err(|_| crate::constants::EIO)?;
+    let session = reply
+        .handles
+        .take::<Channel>(0)
+        .map_err(|_| crate::constants::EIO)?;
+    let raw = session.raw().0;
+    // Kept open for the row, which has no later use for the number of the handle.
+    core::mem::forget(session);
+    Ok(raw)
+}
+
+/// A ReturnSignal of `signal` sent through `session`; whether the service took it.
+#[cfg(feature = "router-claim-hook")]
+pub(crate) fn return_through(session: u64, signal: u32) -> bool {
+    let Ok(mut w) = request(proto_process::Method::ReturnSignal, &[signal]) else {
+        return false;
+    };
+    // SI_QUEUE with no sender, status or value.
+    let sent = w
+        .u64(0)
+        .and_then(|()| w.u32(proto_process::SI_QUEUE as u32))
+        .and_then(|()| w.u32(0))
+        .and_then(|()| w.u32(0))
+        .and_then(|()| w.u32(0))
+        .and_then(|()| w.u64(0));
+    let session = rt::handle::Handle::<Channel>::borrowed(rt::abi::Handle(session));
+    let mut buffer = [0; rt::abi::MESSAGE_MAX];
+    sent.is_ok()
+        && rt::sys::send(&session, w.as_bytes())
+            .is_ok_and(|reply| proto_wire::Reader::new(reply.bytes(&mut buffer)).u32() == Ok(0))
+}
+
 /// Takes `session`, the process's identity session.
 ///
 /// # Safety
@@ -2272,18 +2314,25 @@ fn exec_selected<'s>(
     let block = crate::threads::own_block();
     // Step 1: every signal of the caller held, the others stopped.
     let mask = block.mask.swap(!0, Ordering::SeqCst);
-    if let Err(error) = crate::signals::prepare_exec_jobs() {
+    if let Err(error) = crate::signals::prepare_exec_signals() {
         block.mask.store(mask, Ordering::SeqCst);
+        crate::signals::route();
         crate::signals::deliver_now();
         return Err(error);
     }
-    let pending = block.pending.load(Ordering::SeqCst) & !proto_process::job::MASK;
-    let stopped = crate::signals::stop_others();
-    let result =
-        stopped.and_then(|()| exec_stopped(source, argv, envp, umask, mask, pending, Probe::None));
+    // A router on another CPU may have read the mask as it was and assigned a signal after
+    // that return: with the others stopped, it comes back for good.
+    let stopped =
+        crate::signals::stop_others().and_then(|()| crate::signals::prepare_exec_signals());
+    let result = stopped.and_then(|()| {
+        let pending = block.pending.load(Ordering::SeqCst) & !proto_process::job::MASK;
+        exec_stopped(source, argv, envp, umask, mask, pending, Probe::None)
+    });
     // Back from an exec that failed before step 4: all as it was.
     crate::signals::resume_others();
     block.mask.store(mask, Ordering::SeqCst);
+    // The signals returned for the exec leave the page again.
+    crate::signals::route();
     #[cfg(feature = "change-probe")]
     crate::signals::probe_exec_signal(1);
     crate::signals::deliver_now();

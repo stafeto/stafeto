@@ -606,6 +606,11 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/router-claim-hook",
     "posix-abi/break-router-handlers-open",
     "posix-abi/break-router-cpu",
+    "posix-process-service/break-return-standard-only",
+    "posix-process-service/break-returns-unlimited",
+    "posix-process-service/return-probe",
+    "posix-process-service/break-zombie-requests",
+    "posix-process-service/break-record-keeps-queue",
 ];
 
 #[cfg(test)]

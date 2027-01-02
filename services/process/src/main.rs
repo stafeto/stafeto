@@ -162,7 +162,8 @@ const TRACE_METHODS: [u16; proto_process::METHODS.len() + 1] = {
 #[cfg(any(
     feature = "tty-probe",
     feature = "image-probe",
-    feature = "lifetime-probe"
+    feature = "lifetime-probe",
+    feature = "return-probe"
 ))]
 const PROBE_METHODS: [u16; proto_process::METHODS.len()
     + if cfg!(feature = "tty-probe") { 2 } else { 0 }
@@ -171,7 +172,8 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
         1
     } else {
         0
-    }] = {
+    }
+    + if cfg!(feature = "return-probe") { 1 } else { 0 }] = {
     let mut methods = [0; proto_process::METHODS.len()
         + if cfg!(feature = "tty-probe") { 2 } else { 0 }
         + if cfg!(feature = "image-probe") { 3 } else { 0 }
@@ -179,7 +181,8 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
             1
         } else {
             0
-        }];
+        }
+        + if cfg!(feature = "return-probe") { 1 } else { 0 }];
     let mut i = 0;
     while i < proto_process::METHODS.len() {
         methods[i] = proto_process::METHODS[i];
@@ -203,6 +206,10 @@ const PROBE_METHODS: [u16; proto_process::METHODS.len()
             + if cfg!(feature = "tty-probe") { 2 } else { 0 }
             + if cfg!(feature = "image-probe") { 3 } else { 0 };
         methods[offset] = 0xfff0;
+    }
+    #[cfg(feature = "return-probe")]
+    {
+        methods[methods.len() - 1] = proto_process::PROBE_CHILD_SESSION;
     }
     methods
 };
@@ -1032,6 +1039,10 @@ impl Processes {
             create.ceiling,
             Join::Inherit,
         );
+        // A new record starts with nothing queued, whatever its index had.
+        if !cfg!(feature = "break-record-keeps-queue") {
+            self.queued.clear(index);
+        }
         if let Some(record) = self.records.get_mut(index) {
             #[cfg(feature = "trace")]
             {
@@ -2166,6 +2177,46 @@ impl Processes {
         posted
     }
 
+    /// The occurrence `info` of `signal`, no job signal, that a thread of the process of the
+    /// record in `target` gives back. It goes to the page; where the page has one of the signal
+    /// already, one of sigqueue or of a real-time signal waits at the head of the queue and may
+    /// come after that one. False when no place of the pool is left: the caller asks again.
+    fn take_back(&mut self, target: usize, signal: u8, mut info: Info) -> bool {
+        let Some(page) = self.pages.page(target) else {
+            return true;
+        };
+        // The receiver names what it gives back: a mark of another's timer is none, and no
+        // sender is charged for a sigqueue.
+        if info.code == SI_TIMER {
+            let owner = target as u8;
+            let mark = self.timers.own_mark(owner, info.status as u32);
+            info.status = mark as i32;
+            // A later signal of the timer waits: one is enough (XSH timer_settime).
+            if self.timer_waiting(page, signal, mark) {
+                self.timers.merge_returned(owner, mark);
+                return true;
+            }
+        } else if by_queue(info.code) {
+            info.status = 0;
+        }
+        let by_sigqueue = by_queue(info.code) || signal >= REALTIME_MIN;
+        match signals::return_signal(page, signal, 0, info) {
+            Some(Posted::Pending) => self.request_router(target),
+            Some(Posted::Merged) if by_sigqueue => {
+                if !self.queued.push_front(target, signal, info) {
+                    return false;
+                }
+                page.more.fetch_or(signals::bit(signal), Ordering::SeqCst);
+                // The page may have been emptied meanwhile: nobody would ask for it.
+                if page.pending.load(Ordering::SeqCst) & signals::bit(signal) == 0 {
+                    self.promote(target, signal);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// Whether the occurrence `held` of the process `sender` is still on the
     /// page of its receiver: the bit is set and the information is that
     /// occurrence's (a sigqueue of that sender with that serial number).
@@ -2188,10 +2239,11 @@ impl Processes {
     /// the timer) or queued behind.
     fn timer_waiting(&self, page: &Page, signal: u8, mark: u32) -> bool {
         let slot = &page.info[usize::from(signal - 1)];
-        (page.pending.load(Ordering::Acquire) & signals::bit(signal) != 0
+        // Mark 0 is no timer's.
+        let on_page = page.pending.load(Ordering::Acquire) & signals::bit(signal) != 0
             && slot.code.load(Ordering::Acquire) == SI_TIMER
-            && slot.status.load(Ordering::Acquire) as u32 == mark)
-            || self.queued.timer_queued(mark)
+            && slot.status.load(Ordering::Acquire) as u32 == mark;
+        mark != 0 && (on_page || self.queued.timer_queued(mark))
     }
 
     /// The occurrence `info` of sigqueue is on the page of the record
@@ -2222,7 +2274,7 @@ impl Processes {
             && let Some(info) = self.queued.take(target, signal)
             && signals::post(page, signal, info) == Posted::Pending
         {
-            if by_queue(info.code) {
+            if by_queue(info.code) && info.status != 0 {
                 // It moved from the queue to the page: still waiting for its
                 // sender.
                 self.hold_on_page(target, signal, info);
@@ -2304,7 +2356,8 @@ impl Processes {
             if waiting >= proto_process::SIGQUEUE_MAX {
                 return Delivery::Again;
             }
-            self.sigqueue_serial = self.sigqueue_serial.wrapping_add(1);
+            // Serial 0 is that of no sigqueue: a returned one has it.
+            self.sigqueue_serial = self.sigqueue_serial.wrapping_add(1).max(1);
             info.status = self.sigqueue_serial as i32;
         }
         match self.signal(target, signal, info) {
@@ -4028,6 +4081,9 @@ impl Processes {
             create.ceiling,
             join,
         );
+        if !cfg!(feature = "break-record-keeps-queue") {
+            self.queued.clear(child);
+        }
         self.rejoin.born(child);
         if let Some(record) = self.records.get_mut(child) {
             #[cfg(feature = "trace")]
@@ -5300,6 +5356,32 @@ impl Processes {
     /// Method::Budget: in 0.5.0 every operation is refused, so that no
     /// program binds, unbinds or reports on a budget of its own
     /// (`posix_process_service::budget`).
+    /// A copy of the session of a child of `index`, for a row that keeps it past the child's end
+    /// (sched-recipe signal, held-zombie).
+    #[cfg(feature = "return-probe")]
+    fn child_session(&mut self, index: usize, r: &mut Request<'_>) -> Answer {
+        let mut body = r.body();
+        let (Ok(pid), Ok(())) = (body.u32(), body.finish()) else {
+            return Answer::Status(Status::BadSize);
+        };
+        let child = self.records.find_pid(pid).filter(|&child| {
+            self.records
+                .get(child)
+                .is_some_and(|record| record.parent_index == Some(index as u16))
+        });
+        let Some(label) = child.and_then(|child| self.records.session_label(child)) else {
+            return refuse(proto_process::PERMISSION);
+        };
+        let rights = Rights::SEND | Rights::TRANSFER;
+        let Ok(copy) = sys::handle_label(&self.channel, rights, label, self.level) else {
+            return Answer::Status(Status::Kernel(abi::Error::NoMemory));
+        };
+        let _ = r.reply().u32(0);
+        let mut out = Outgoing::new();
+        let _ = out.push(copy.erase());
+        Answer::Reply(out)
+    }
+
     fn budget(&mut self, r: &mut Request<'_>) -> Answer {
         use posix_process_service::budget::{Reply, answer};
         let mut body = r.body();
@@ -5330,7 +5412,8 @@ impl Service<0> for Processes {
         #[cfg(any(
             feature = "tty-probe",
             feature = "image-probe",
-            feature = "lifetime-probe"
+            feature = "lifetime-probe",
+            feature = "return-probe"
         ))]
         {
             &PROBE_METHODS
@@ -5340,7 +5423,8 @@ impl Service<0> for Processes {
             not(any(
                 feature = "tty-probe",
                 feature = "image-probe",
-                feature = "lifetime-probe"
+                feature = "lifetime-probe",
+                feature = "return-probe"
             ))
         ))]
         {
@@ -5350,6 +5434,7 @@ impl Service<0> for Processes {
             feature = "tty-probe",
             feature = "image-probe",
             feature = "lifetime-probe",
+            feature = "return-probe",
             feature = "trace"
         )))]
         {
@@ -5424,7 +5509,9 @@ impl Service<0> for Processes {
         if loaders_own.map(|m| m as u16).contains(&method) {
             return refuse(proto_process::PERMISSION);
         }
-        let Some(index) = self.records.find(r.label()) else {
+        // A zombie's session asks for nothing: its parent waits for it, and /proc reads it,
+        // through sessions of their own.
+        let Some(index) = self.records.find_running(r.label()) else {
             return refuse(proto_process::UNREGISTERED);
         };
         #[cfg(feature = "lifetime-probe")]
@@ -5461,6 +5548,10 @@ impl Service<0> for Processes {
         #[cfg(feature = "trace")]
         if method == proto_process::SERIALS {
             return self.serials(index, r);
+        }
+        #[cfg(feature = "return-probe")]
+        if method == proto_process::PROBE_CHILD_SESSION {
+            return self.child_session(index, r);
         }
         if method == Method::WaitTake as u16 {
             return self.wait_take(index, s, r);

@@ -466,6 +466,15 @@ impl<P> Records<P> {
         Some(r.label.raw_at(r.image))
     }
 
+    /// `find`, and none for a zombie: the process is gone, and a session of it that another
+    /// process still holds speaks for nobody. Its record goes to another process after the
+    /// parent's wait, with what was queued for it.
+    pub fn find_running(&self, label: u64) -> Option<usize> {
+        let index = self.find(label)?;
+        let zombie = matches!(self.get(index)?.state, State::Zombie(_));
+        (!zombie || cfg!(feature = "break-zombie-requests")).then_some(index)
+    }
+
     /// The index of the record whose session has `label`, if it lives.
     pub fn find(&self, label: u64) -> Option<usize> {
         self.named(label, Place::Work)
@@ -1781,6 +1790,21 @@ mod tests {
 
     fn state(t: &Records<u32>, label: Label) -> Option<State> {
         t.find(label.raw()).map(|i| t.get(i).unwrap().state)
+    }
+
+    #[test]
+    fn a_zombie_answers_to_no_request_of_its_session() {
+        let mut t = Records::<u32>::new();
+        let parent = add(&mut t).unwrap();
+        let gone = child(&mut t, parent);
+        let index = usize::from(gone.index);
+        assert_eq!(t.find_running(gone.raw()), Some(index));
+        assert!(matches!(
+            end(&mut t, gone, End::Exited(0)).0,
+            Exit::Zombie { .. }
+        ));
+        assert_eq!(t.find(gone.raw()), Some(index));
+        assert_eq!(t.find_running(gone.raw()), None);
     }
 
     #[test]
