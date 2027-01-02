@@ -35,7 +35,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::net_wget::capture;
+use crate::net_wget::{capture, capture_line};
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, Variant, build,
     build_boot_image, busybox_build, nano_build, net, probe_kernel, qemu, relibc, symbolize,
@@ -63,6 +63,28 @@ const SECRETS: [&str; 4] = [
     "test-only-session-value",
     "local-metadata-value",
 ];
+
+/// The command that plants a secret in a file, and the marker `capture` types it with.
+const PLANT: (&str, &str) = ("echo test-only-signer-value > /tmp/planted", "p2");
+
+/// The command that searches the files of the guest for `secret`.
+fn search(secret: &str) -> String {
+    format!("grep -rl {secret} /etc /tmp /home /var /run /root /usr 2>/dev/null")
+}
+
+/// The marker of the searches for the other secrets.
+const SEARCH_MARKER: &str = "p5";
+
+/// The lines the probe types that hold a secret of the fake.
+fn typed_with_secrets() -> Vec<String> {
+    std::iter::once(capture_line(PLANT.0, PLANT.1))
+        .chain(
+            SECRETS[1..]
+                .iter()
+                .map(|s| capture_line(&search(s), SEARCH_MARKER)),
+        )
+        .collect()
+}
 
 /// The user data of the instance of the second boot: a script with the block in the middle.
 const USER_DATA_ON: &str = "#!/bin/sh\necho hello\n#stafeto-cloudwatch\nlogs /stafeto/test\nmetrics 10\nspans /stafeto/spans\n#end\necho after\n";
@@ -642,11 +664,53 @@ fn finish(
     Ok(())
 }
 
-/// The first line of the console that holds a secret of the fake. The lines of the commands the
-/// probe types (the planted file and the searches) hold the strings and are not the guest's.
+/// The first line of the console that holds a secret of the fake outside the echo of a command
+/// the probe typed (`typed_with_secrets`). The echo is compared byte for byte with those
+/// commands, because another program can cut it at any place and the shell wraps a long one:
+/// - its head stands behind a prompt, as far as it agrees with a command;
+/// - after a head that stopped short, the rest of that command can end a later line, or the
+///   same one behind the other program's text.
+///
+/// A secret is excused only when the whole of it lies in such a piece.
 fn leaked(lines: &[String]) -> Option<&String> {
-    lines.iter().find(|l| {
-        !l.contains("planted") && !l.contains("grep ") && SECRETS.iter().any(|s| l.contains(s))
+    let typed = typed_with_secrets();
+    // For each command, the longest head that stopped short of its end.
+    let mut cut: Vec<Option<usize>> = vec![None; typed.len()];
+    lines.iter().find(|line| {
+        let text = line.as_bytes();
+        let mut echo: Vec<(usize, usize)> = Vec::new();
+        for (at, prompt) in line.match_indices("# ") {
+            let start = at + prompt.len();
+            for (typed_line, cut) in typed.iter().zip(&mut cut) {
+                let head = text[start..]
+                    .iter()
+                    .zip(typed_line.as_bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                echo.push((start, start + head));
+                if head < typed_line.len() {
+                    *cut = Some(cut.map_or(head, |c| c.max(head)));
+                }
+            }
+        }
+        for (typed_line, cut) in typed.iter().zip(&cut) {
+            let tail = text
+                .iter()
+                .rev()
+                .zip(typed_line.as_bytes().iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            if cut.is_some_and(|head| tail >= typed_line.len() - head) {
+                echo.push((text.len() - tail, text.len()));
+            }
+        }
+        SECRETS.iter().any(|secret| {
+            line.match_indices(secret).any(|(at, _)| {
+                !echo
+                    .iter()
+                    .any(|&(from, to)| from <= at && at + secret.len() <= to)
+            })
+        })
     })
 }
 
@@ -1386,12 +1450,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         return Err("the program has arguments besides its name".into());
     }
     at("the arguments of the process are its name alone, set by init's record");
-    capture(
-        run,
-        "echo test-only-signer-value > /tmp/planted",
-        "p2",
-        STEP_WITHIN,
-    )?;
+    capture(run, PLANT.0, PLANT.1, STEP_WITHIN)?;
     let found = capture(
         run,
         "grep -rl test-only-signer /etc /tmp /home /var /run /root /usr 2>/dev/null",
@@ -1406,12 +1465,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     }
     capture(run, "rm /tmp/planted", "p4", STEP_WITHIN)?;
     for s in &SECRETS[1..] {
-        let none = capture(
-            run,
-            &format!("grep -rl {s} /etc /tmp /home /var /run /root /usr 2>/dev/null"),
-            "p5",
-            STEP_WITHIN,
-        )?;
+        let none = capture(run, &search(s), SEARCH_MARKER, STEP_WITHIN)?;
         if none.iter().any(|l| l.starts_with('/')) {
             return Err(format!("{s} is in a file: {none:?}"));
         }
@@ -1555,16 +1609,81 @@ mod tests {
 
     #[test]
     fn a_secret_on_the_console_is_found_and_the_typed_commands_are_not() {
-        let clean = lines(&[
-            "cwrelay: on, logs yes",
-            "# echo test-only-signer-value > /tmp/planted",
-        ]);
-        assert_eq!(leaked(&clean), None);
-        let grep = lines(&["# grep -rl TESTONLYIDENTIFIER /etc"]);
-        assert_eq!(leaked(&grep), None);
+        for typed_line in typed_with_secrets() {
+            let clean = lines(&["cwrelay: on, logs yes", &format!("/ # {typed_line}")]);
+            assert_eq!(leaked(&clean), None, "{typed_line}");
+        }
         for s in SECRETS {
             let bad = lines(&["ok", &format!("cwrelay: role {s}")]);
             assert_eq!(leaked(&bad), Some(&bad[1]), "{s}");
+        }
+    }
+
+    /// The lines of a run on GitHub: a line of the stand-in cut the echo.
+    #[test]
+    fn the_cut_echo_of_a_run_is_not_a_leak() {
+        let log = lines(&[
+            "/ # echo begin-p2; echo test-only-signer-value > /tmp/plante",
+            "relay-probe: tick 20",
+            "/ # echo begin-p2; echo test-only-signer-value > /tmp/planted; echo end-p2",
+        ]);
+        assert_eq!(leaked(&log), None);
+    }
+
+    #[test]
+    fn an_echo_cut_at_any_place_is_not_a_leak() {
+        let program = "relay-probe: tick 20";
+        for typed_line in typed_with_secrets() {
+            for at in 0..=typed_line.len() {
+                let (head, rest) = typed_line.split_at(at);
+                // Painted again; the rest on a line of its own; all on one line.
+                for log in [
+                    lines(&[
+                        &format!("/ # {head}"),
+                        program,
+                        &format!("/ # {typed_line}"),
+                    ]),
+                    lines(&[
+                        &format!("/ # {head}{program}"),
+                        &format!("/ # {typed_line}"),
+                    ]),
+                    lines(&[&format!("/ # {head}"), program, rest]),
+                    lines(&[&format!("/ # {head}{program}{rest}")]),
+                ] {
+                    assert_eq!(leaked(&log), None, "cut at {at}: {log:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_in_a_line_of_a_program_is_found_beside_the_words_of_the_commands() {
+        for s in SECRETS {
+            for line in [
+                format!("cwrelay: grep {s}"),
+                format!("cwrelay: planted {s}"),
+                format!("# grep -rl {s} /etc"),
+                format!("cwrelay: {s} > /tmp/planted"),
+            ] {
+                let bad = lines(&[&line]);
+                assert_eq!(leaked(&bad), Some(&bad[0]), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_behind_a_cut_echo_is_found() {
+        for typed_line in typed_with_secrets() {
+            for s in SECRETS {
+                for at in 0..=typed_line.len() {
+                    let head = &typed_line[..at];
+                    let line = format!("/ # {head}cwrelay: role {s}");
+                    let bad = lines(&[&line]);
+                    assert_eq!(leaked(&bad), Some(&bad[0]), "cut at {at}: {line}");
+                    let bad = lines(&[&format!("/ # {head}"), &format!("cwrelay: role {s}")]);
+                    assert_eq!(leaked(&bad), Some(&bad[1]), "cut at {at}: {s}");
+                }
+            }
         }
     }
 
