@@ -2239,6 +2239,48 @@ pub fn ready(parent: &Handle<Channel>) -> Result<(), Status> {
     }
 }
 
+/// Waits while `held` says so, for a service that has registered and whose first call to another
+/// one would be held until that one finished its start: a look and a heartbeat to init each
+/// `step_ns`, for `cap_ns` at most, on a timer at `level`. False when the cap passed and `held`
+/// still said so. Without a timer it does not wait.
+pub fn beat_while(
+    parent: &Handle<Channel>,
+    level: u8,
+    step_ns: u64,
+    cap_ns: u64,
+    mut held: impl FnMut() -> bool,
+) -> bool {
+    if !held() {
+        return true;
+    }
+    let Ok(channel) = sys::channel_create(level) else {
+        return true;
+    };
+    let Ok(timer) = sys::timer_create(&channel, level) else {
+        return true;
+    };
+    let began = time::ticks_to_ns(time::now());
+    loop {
+        // A heartbeat that is refused or interrupted is made up by the next one.
+        let _ = sys::send(parent, &Method::Heartbeat.header().bytes());
+        if time::ticks_to_ns(time::now()).saturating_sub(began) >= cap_ns {
+            return false;
+        }
+        let until = time::ticks_to_ns(time::now()).saturating_add(step_ns);
+        if sys::timer_set(&timer, until).is_err() {
+            return true;
+        }
+        while !time::reached(until) {
+            if sys::receive(&channel).is_err() {
+                return true;
+            }
+        }
+        if !held() {
+            return true;
+        }
+    }
+}
+
 /// CONNECT through `parent`, the program's connection to init
 /// (Startup::parent): a session with the service `name` (spec 13.4), a
 /// handle with SEND, TRANSFER and a label of its own. Init answers once

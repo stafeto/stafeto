@@ -12,6 +12,9 @@ test = true
 bench = false
 
 [features]
+# Deliberate breakage (`cargo xtask relibc-hello break`): the errno of a helper becomes the
+# result of an `open`.
+break-open-cancel-errno = ["posix-fd/break-open-cancel-errno"]
 # Deliberate breakage (cargo test -p posix-fs --features break-session-swept-once): a call looks at
 # its session on its first pass only.
 break-session-swept-once = []

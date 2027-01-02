@@ -112,6 +112,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bthci"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "budget-hog"
 version = "0.1.0"
 dependencies = [
@@ -1720,6 +1727,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "bootimg",
+ "levels",
  "posix-clock",
  "posix-credentials",
  "proto-clock",
@@ -2125,6 +2133,13 @@ name = "proto-uart"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "proto-wire",
+]
+
+[[package]]
+name = "proto-v3d"
+version = "0.1.0"
+dependencies = [
  "proto-wire",
 ]
 
@@ -2789,6 +2804,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "uart16550"
+version = "0.1.0"
+
+[[package]]
 name = "uc-probe"
 version = "0.1.0"
 dependencies = [
@@ -2903,6 +2922,7 @@ dependencies = [
  "proto-clock",
  "proto-entropy",
  "proto-process",
+ "proto-wire",
  "rt",
 ]
 

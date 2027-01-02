@@ -176,6 +176,10 @@ pub fn initial(label: u64) -> Binding {
 /// refused to a session that is not a native client after this check). STATS gives counts of the
 /// whole volume to every session.
 pub const fn needs_binding(method: Method) -> bool {
+    // Deliberate break (`break-datafs-place-unbound`): a session that nobody bound takes a place.
+    if cfg!(feature = "break-datafs-place-unbound") && matches!(method, Method::Empty) {
+        return false;
+    }
     !matches!(
         method,
         Method::Bind
@@ -199,6 +203,8 @@ pub const fn needs_binding(method: Method) -> bool {
             | Method::PreadInto
             | Method::Release
             | Method::Stats
+            // The exec that drops the empty places may come with the binding gone.
+            | Method::DropEmpty
     )
 }
 
@@ -299,6 +305,7 @@ mod tests {
                     | Method::PreadInto
                     | Method::Release
                     | Method::Stats
+                    | Method::DropEmpty
             );
             assert_eq!(needs_binding(m), !free, "{m:?}");
         }

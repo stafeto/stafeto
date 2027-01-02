@@ -13,5 +13,9 @@ name = "relibc-hello"
 test = false
 bench = false
 
+[features]
+# Deliberate breakage (`cargo xtask relibc-hello break`).
+break-open-cancel-errno = ["posix-crt/break-open-cancel-errno"]
+
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt" }

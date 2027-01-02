@@ -106,6 +106,7 @@ pub const INPUT: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The display service as the images that take keys have it: its session
@@ -155,6 +156,7 @@ const PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// A program the table gives no connection to the input service (role

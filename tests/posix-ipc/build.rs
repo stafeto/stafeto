@@ -15,6 +15,8 @@ fn run(cmd: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=ipc.c");
+    println!("cargo:rerun-if-changed=aio_close.c");
+    println!("cargo:rerun-if-changed=aio_queue.c");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_C_TOOL_DIR");
     let manifest =

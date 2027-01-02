@@ -137,6 +137,7 @@ pub const CONSOLE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The walk of bus 0 (tests/pci-walk): one window over the whole ECAM of

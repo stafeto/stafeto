@@ -8,6 +8,7 @@
 # and `3` are half the 716 s of the two as one unit in run 51914789573. Those of the parts of
 # `net-ntp breaks` and of `break-rest-load` are of probes 51931369831 and 51931354933; those of
 # `break-renewal` are those of `break-rest-load`.
+# That of `host: v3d driver` is of probe 53229296428.
 # The rows of `net-cwrelay on`, `metrics` and `restart`, whose boots changed since, are estimates
 # from the development machine until a full run measures them.
 # The row of `busybox-tests` is a warm run on the development machine until a full run measures it.
@@ -552,3 +553,4 @@
 240	data-probe walk
 345	data-probe walk breaks
 27	kernel: busybox-tests
+84	host: v3d driver

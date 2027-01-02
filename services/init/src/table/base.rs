@@ -52,6 +52,10 @@ pub const PKGD_READY_MS: u32 = 30_000;
 /// `2026-11-28-layered-fs-c4-aws-2.md` (t4g.small, 8,192 names, three boots) gives 3,068 ms at most,
 /// so 3 times it is 9.2 s and the value is the floor of 30 s.
 pub const LAYERD_READY_MS: u32 = 30_000;
+/// How long the launcher of the shell waits at most for the services that start after the search
+/// for the data volume (stafeto#1839): that search may pass 120 s, and the services give up at
+/// 200 s.
+pub const VOLUME_WAIT_MS: u32 = 210_000;
 
 /// The launcher of the games table with the network service too, under the
 /// larger of the two quotas of a command.

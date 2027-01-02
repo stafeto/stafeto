@@ -31,6 +31,7 @@ pub mod mem;
 pub mod reads;
 pub mod roots;
 pub mod server;
+pub mod start;
 pub mod stop;
 pub mod tally;
 #[cfg(test)]
@@ -45,6 +46,8 @@ mod tests_ctz;
 mod tests_cut;
 #[cfg(test)]
 mod tests_data_cache;
+#[cfg(test)]
+mod tests_deep;
 #[cfg(test)]
 mod tests_entry_attr;
 #[cfg(test)]
@@ -63,6 +66,8 @@ mod tests_open;
 mod tests_owed;
 #[cfg(test)]
 mod tests_perm;
+#[cfg(test)]
+mod tests_place;
 #[cfg(test)]
 mod tests_pred;
 #[cfg(test)]

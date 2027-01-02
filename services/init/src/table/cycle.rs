@@ -49,6 +49,7 @@ const fn service(name: &'static str, connects: &'static [&'static str]) -> Recor
         band_calls: None,
         mac_alias: None,
         ssh_key: false,
+        essential: true,
     }
 }
 

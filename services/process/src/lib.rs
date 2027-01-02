@@ -20,6 +20,7 @@ pub mod image_probe;
 pub mod images;
 pub mod listing;
 pub mod loaders;
+pub mod orders;
 pub mod placing;
 pub mod queue;
 pub mod queued;

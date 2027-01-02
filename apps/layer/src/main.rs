@@ -56,7 +56,10 @@ fn run(args: &[String]) -> i32 {
     let service = match Service::open(command.verb()) {
         Ok(s) => s,
         Err(Open::Absent | Open::NoStore) => {
-            sys::err(faults::NO_SERVICE);
+            sys::err(match sys::exists(faults::LATE_VOLUME_MARK) {
+                true => faults::LATE_VOLUME,
+                false => faults::NO_SERVICE,
+            });
             return EXIT_REFUSED;
         }
         Err(Open::NoRoot) => {

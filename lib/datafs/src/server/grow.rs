@@ -70,6 +70,8 @@ impl Server {
         job: usize,
         stopping: bool,
     ) -> Growth {
+        // A growth runs outside `handle`: a job that walked in steps reads its tables here too.
+        self.deep.in_hand = self.deep.job == Some(job);
         if self.grow_refuses(owner, request, job) {
             return Growth::Refused(p::code(p::WALKING));
         }
@@ -226,10 +228,22 @@ impl Server {
             return false;
         }
         let mut r = Reader::new(request);
-        let open = Header::read(&mut r)
-            .is_ok_and(|h| h.version == p::VERSION && h.method == Method::Open.number());
+        let Ok(header) = Header::read(&mut r) else {
+            return false;
+        };
+        // The layer service opens for a program with OPEN_INTO, a place of the program's own, and
+        // with OPEN with `FOR_PROGRAM`, a pass for it.
         const OF_A_PROGRAM: u32 = p::TRUNCATE | p::FOR_PROGRAM;
-        if !open || !p::read_open(r).is_ok_and(|(f, _, _)| f & OF_A_PROGRAM == OF_A_PROGRAM) {
+        let cuts = match Method::from_number(header.method) {
+            Some(Method::Open) => {
+                p::read_open(r).is_ok_and(|(f, _, _)| f & OF_A_PROGRAM == OF_A_PROGRAM)
+            }
+            Some(Method::OpenInto) => {
+                p::read_open_into(r).is_ok_and(|into| into.flags & p::TRUNCATE != 0)
+            }
+            _ => false,
+        };
+        if header.version != p::VERSION || !cuts {
             return false;
         }
         self.flush_of(owner, request)

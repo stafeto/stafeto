@@ -110,6 +110,9 @@ break-watch-never-silent = []
 break-no-pause-bound = []
 # The planted fault of the probe `never-policy`: a silent service that is never restarted is killed on every image.
 break-never-policy = []
+# Deliberate breakage (cargo xtask never-policy-breaks): a record that is not essential is kept
+# and resets the machine like an essential one.
+break-essential-ignored = []
 # The probe of the policy of a service that is never restarted on the AWS image (xtask never-policy): the
 # reset comes after 3 s of silence. Never in an image that ships.
 never-policy-probe = []
@@ -163,6 +166,8 @@ break-init-allowance-four = []
 # image of the Raspberry Pi 5 on QEMU with the flood program and its victim.
 pi5-user-timer = ["pi5-user-flood"]
 pi5-user-flood = []
+# The program of the flood ends an exec of its own under a flood (xtask user-flood timer).
+pi5-user-abort = ["pi5-user-flood"]
 # The probe of the policy for a silent service on the image kind of AWS (xtask never-policy).
 table-never-policy = []
 table-cycle = []
@@ -221,6 +226,7 @@ table-shutdown = []
 # The probe of the stop handlers of the file service and the process service (xtask nvme-persist
 # stop-handlers): the same machine with POSIX programs and a file written just before the stop.
 table-stop-handlers = []
+table-stop-count = []
 # The probe of the power button (the ci job `power button`): the PL011's driver and the service `power` on the kernel booted
 # with no firmware, where QEMU `virt` wires `system_powerdown` to pin 3 of the PL061.
 table-power-button = []
@@ -366,6 +372,8 @@ table-posix-procs = []
 # The probe of the `free` level of a record at its descendants, in the table of
 # `table-posix-procs` (`cargo xtask posix-procs free`).
 procs-free = []
+# The table of `posix-procs levels`: with `procs-free`, the record at level 33 and ceiling 34.
+procs-levels = ["procs-free"]
 # `cargo xtask posix-procs users`: the table of the probe with a pool past the 256 records of the
 # process service and the argument `users` (#719).
 procs-users = []

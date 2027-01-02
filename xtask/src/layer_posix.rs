@@ -140,7 +140,7 @@ const PASSED_REREAD: &str = "layer-posix: reread checks passed";
 
 /// The checks of the write phase (`cargo xtask layer-posix write`): the changes of names on the
 /// layer, in the order the probe runs them.
-pub const WRITE_CHECKS: [&str; 14] = [
+pub const WRITE_CHECKS: [&str; 28] = [
     "a file is created and written",
     "a file of the layer is rewritten",
     "directories are made and removed",
@@ -155,6 +155,20 @@ pub const WRITE_CHECKS: [&str; 14] = [
     "a program of the lower set is not written",
     "changes against descriptions",
     "the mode of a directory of the layer by its description",
+    "two users hold files of the layer up to their limits",
+    "a create or a cut refused at a limit makes no file",
+    "a jump out of an open loses no number and no place",
+    "a fork inside an open opens in both processes",
+    "an exec or a spawn during an open takes no place of it",
+    "an open goes on through a change of the user",
+    "a fork inside a create makes no second open of it",
+    "a fork inside a cut cuts once",
+    "a jump out of an open of the data volume loses no description",
+    "a fork inside a create on the data volume makes no second open of it",
+    "a fork inside a cut on the data volume cuts once",
+    "an openat against a directory of the layer cuts a lower file",
+    "many processes of one user open up to their share",
+    "an open goes on through a lapsed binding",
 ];
 
 /// The checks of the second boot of the write probe, on the disk the first one left.
@@ -166,10 +180,10 @@ pub const REREAD_CHECKS: [&str; 5] = [
     "the numbers go on and the owners are kept",
 ];
 
-/// The breaks of the layer service the write probe must catch: the feature, the phase whose probe
+/// The breaks of the layer service and of the C library (`break-posix-`) the write probe must catch: the feature, the phase whose probe
 /// must fail (the second boot reads what the first left) and the check that must be one of the
 /// failures.
-pub const WRITE_BREAKS: [(&str, bool, &str); 2] = [
+pub const WRITE_BREAKS: [(&str, bool, &str); 8] = [
     // The sticky bit of a directory is not looked at by a removal or a rename.
     ("break-layerd-sticky", false, "a sticky directory is kept"),
     // The mark of the deletion of a lower name is not written to the volume: the index hides the
@@ -178,6 +192,36 @@ pub const WRITE_BREAKS: [(&str, bool, &str); 2] = [
         "break-layerd-no-mark",
         true,
         "the names deleted stay deleted",
+    ),
+    (
+        "break-layerd-place-late",
+        false,
+        "a create or a cut refused at a limit makes no file",
+    ),
+    (
+        "break-posix-place-unowed",
+        false,
+        "a jump out of an open loses no number and no place",
+    ),
+    (
+        "break-posix-open-forked",
+        false,
+        "a fork inside an open opens in both processes",
+    ),
+    (
+        "break-posix-exec-places",
+        false,
+        "an exec or a spawn during an open takes no place of it",
+    ),
+    (
+        "break-posix-lapsed-final",
+        false,
+        "an open goes on through a lapsed binding",
+    ),
+    (
+        "break-posix-open-unheld",
+        false,
+        "a fork inside a create makes no second open of it",
     ),
 ];
 
@@ -1121,6 +1165,8 @@ pub fn boot_breaks(machine: &qemu::Machine) -> Result<(), String> {
 
 const WRITE_PROBE: &[&str] = &["phase-write"];
 const REREAD_PROBE: &[&str] = &["phase-reread"];
+/// The data file service of the changes: the binding of one place goes (`probe-place-lapse`).
+const WRITE_DATAFS: &[&str] = &["probe-place-lapse"];
 
 /// The write probe: the changes of names on the layer in one boot, and a second boot on the same disk
 /// that reads what the first left (the names, the marks, the opaque directory, the links, the
@@ -1131,6 +1177,7 @@ pub fn write(machine: &qemu::Machine) -> Result<(), String> {
         machine,
         Build {
             probe: WRITE_PROBE,
+            datafs: WRITE_DATAFS,
             ..Build::default()
         },
         &disk,
@@ -1163,16 +1210,23 @@ pub fn write(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The builds of the first boot (the changes) and of the second (the names they left) with the
-/// break `feature` of the layer service.
+/// break `feature` of the layer service, or of the probe's C library.
 fn write_break_builds(feature: &'static str) -> (Build, Build) {
-    let layerd: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
-    let build = |probe| Build {
+    let one: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+    let library = feature.starts_with("break-posix-");
+    let write: &'static [&'static str] = if library {
+        Box::leak(vec![WRITE_PROBE[0], feature].into_boxed_slice())
+    } else {
+        WRITE_PROBE
+    };
+    let build = |probe, datafs| Build {
         probe,
-        layerd,
+        datafs,
+        layerd: if library { &[] } else { one },
         light: true,
         ..Build::default()
     };
-    (build(WRITE_PROBE), build(REREAD_PROBE))
+    (build(write, WRITE_DATAFS), build(REREAD_PROBE, &[]))
 }
 
 /// The image programs of every build of the breaks that build light, in the order of the
@@ -1811,12 +1865,14 @@ fn clone_share_boot(
     machine: &qemu::Machine,
     probe: &'static [&'static str],
     layerd: &'static [&'static str],
+    datafs: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
     let (output, seconds) = boot_with(
         machine,
         Build {
             probe,
             layerd,
+            datafs,
             ..Build::default()
         },
         &new_disk()?,
@@ -1832,7 +1888,7 @@ fn clone_share_boot(
 /// `layer-posix clone-share`: a user that takes every session the layer service gives it, by
 /// CLONE and by SESSION, leaves the superuser and another user their forks (#1837).
 pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = clone_share_boot(machine, &["phase-cloneshare"], &[])?;
+    let (output, seconds) = clone_share_boot(machine, &["phase-cloneshare"], &[], &[])?;
     if !output.lines.iter().any(|l| l.contains(PASSED_CLONE_SHARE)) {
         return Err(format!(
             "layer-posix clone-share: a check failed; last lines: {:?}",
@@ -1847,12 +1903,14 @@ pub fn clone_share(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// `layer-posix clone-share break`: with no share of a user (`break-layerd-clone-share`) the
-/// superuser's fork beside the clones fails.
+/// superuser's fork beside the clones fails, and with a place of an unbound session filled
+/// (`break-datafs-place-unbound`) its open beside the users' files fails.
 pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
     let (output, seconds) = clone_share_boot(
         machine,
         &["phase-cloneshare"],
         &["break-layerd-clone-share"],
+        &[],
     )?;
     for half in ["clones", "sessions"] {
         let line = format!("beside the {half} a fork of the superuser: errno ");
@@ -1868,10 +1926,17 @@ pub fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
         }
     }
     println!("layer-posix clone-share break: caught in {seconds} s");
-    // With no BIND before ADOPT the users' forked children share the part of the unnamed
-    // (`break-adopt-unbound`).
-    let (output, seconds) =
-        clone_share_boot(machine, &["phase-cloneshare", "break-adopt-unbound"], &[])?;
+    // A forked child's session with the data file service is a clone nobody bound. The EMPTY of
+    // its first open answers NOT_BOUND, the layer binds and asks again, and the file is counted
+    // for the child's user; OPEN_INTO answers PLACE_LAPSED for a place of an unbound session.
+    // With neither (`break-datafs-place-unbound`) the users' forked children share the part of
+    // the unnamed.
+    let (output, seconds) = clone_share_boot(
+        machine,
+        &["phase-cloneshare"],
+        &[],
+        &["break-datafs-place-unbound"],
+    )?;
     let refused = output
         .lines
         .iter()
@@ -2984,8 +3049,11 @@ pub const COPY_BREAKS: [(&str, &[&str]); 4] = [
 /// The copies of the whole run: the files of the checks that copy (nine of the probe, the two of two
 /// signals and the two files of the renames), and the five writes and the two renames of a program
 /// that begin a copy the worker refuses. The link of a rename is copied in the job: no copy of the table.
+/// The cut of a lower file takes a place to read its first bytes and makes no file: that place
+/// counts as dropped.
 const COPIES_RESERVED: u32 = 19;
-const COPIES_MADE_VISIBLE: u32 = 12;
+const COPIES_MADE_VISIBLE: u32 = 11;
+const COPIES_DROPPED: u32 = 1;
 const COPIES_FAILED: u32 = 7;
 
 const COPY_PROBE: &[&str] = &["phase-copy"];
@@ -3195,10 +3263,15 @@ pub fn read_copy_counts(lines: &[String]) -> Result<(), String> {
         ));
     }
     let last = copy_counts(lines, lines.len()).ok_or("the layer service said nothing of copies")?;
-    if last != [COPIES_RESERVED, COPIES_MADE_VISIBLE, 0, COPIES_FAILED] {
+    let due = [
+        COPIES_RESERVED,
+        COPIES_MADE_VISIBLE,
+        COPIES_DROPPED,
+        COPIES_FAILED,
+    ];
+    if last != due {
         return Err(format!(
-            "the copies at the end are {last:?} (reserved, made visible, dropped, failed), {:?} were due",
-            [COPIES_RESERVED, COPIES_MADE_VISIBLE, 0, COPIES_FAILED]
+            "the copies at the end are {last:?} (reserved, made visible, dropped, failed), {due:?} were due"
         ));
     }
     Ok(())
@@ -5121,7 +5194,10 @@ mod tests {
                 &WRITE_CHECKS
             };
             assert!(checks.contains(&check), "{feature}");
-            assert!(feature.starts_with("break-layerd-"));
+            assert!(
+                feature.starts_with("break-layerd-") || feature.starts_with("break-posix-"),
+                "{feature}"
+            );
         }
     }
 
@@ -5177,7 +5253,12 @@ mod tests {
 
     #[test]
     fn the_counts_of_the_copies_say_a_read_made_none_and_two_writers_made_one() {
-        let last = [COPIES_RESERVED, COPIES_MADE_VISIBLE, 0, COPIES_FAILED];
+        let last = [
+            COPIES_RESERVED,
+            COPIES_MADE_VISIBLE,
+            COPIES_DROPPED,
+            COPIES_FAILED,
+        ];
         assert_eq!(read_copy_counts(&copy_lines([3, 3], [4, 5], last)), Ok(()));
         // A read that reserved a copy, and two writers that reserved two, fail it.
         let err = read_copy_counts(&copy_lines([4, 0], [4, 5], last)).unwrap_err();

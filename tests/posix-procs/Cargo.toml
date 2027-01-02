@@ -43,6 +43,8 @@ change-steps = ["stages", "posix-abi/change-probe"]
 names-probe = ["stages", "posix-abi/change-probe"]
 break-fork-late-ask = ["posix-abi/break-fork-late-ask"]
 break-start-wait = ["posix-abi/break-start-wait"]
+# Deliberate break (`cargo xtask posix-procs levels-break`): posix-abi/break-router-low.
+break-router-low = ["dep:posix-abi", "posix-abi/break-router-low"]
 break-delivery-send-defers = ["posix-abi/break-delivery-send-defers"]
 break-fork-lock-call = ["posix-abi/break-fork-lock-call"]
 break-proc-cwd = ["posix-abi/break-proc-fchdir", "posix-abi/break-proc-dot-dot"]

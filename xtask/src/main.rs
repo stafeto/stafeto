@@ -3,6 +3,7 @@
 
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
+mod aio_close;
 mod build_paths;
 mod lint_lists;
 mod loader_watch;
@@ -13,6 +14,7 @@ mod pi5;
 mod pi5_ssh;
 mod ramfs_room;
 mod reboot;
+mod sched_signal;
 mod screen_probe;
 mod step_line;
 
@@ -66,6 +68,7 @@ mod wfd_lock_tests;
 mod abi_fingerprint;
 mod abi_numbers;
 mod armed;
+mod ash_dialog;
 mod aws;
 mod aws_otel;
 mod base_image;
@@ -156,6 +159,7 @@ mod layer_probe;
 mod layer_reads;
 mod layer_restart;
 mod layer_seal;
+mod layer_slow_disk;
 mod layer_steps;
 mod layer_tamper;
 mod layer_time;
@@ -710,7 +714,7 @@ const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-realtime-turns", "rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
 /// blocked, and the case that must say so.
-const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
+const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 6] = [
     (
         posix_thread_break_programs(&["break-suspend-late-handled", "rounds-rest"]),
         "break-suspend-late-handled",
@@ -730,6 +734,16 @@ const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
         posix_thread_break_programs(&["break-signalfd-late-restart", "rounds-rest"]),
         "break-signalfd-late-restart",
         "a read of a signalfd",
+    ),
+    (
+        posix_thread_break_programs(&["break-sigwait-late-signal", "rounds-rest"]),
+        "break-sigwait-late-signal",
+        "a sigwait",
+    ),
+    (
+        posix_thread_break_programs(&["break-router-handlers-open", "rounds-rest"]),
+        "break-router-handlers-open",
+        "the routing thread",
     ),
 ];
 /// The programs of the stats break with other features of the probe.
@@ -1039,6 +1053,12 @@ const RELIBC_PROGRAMS: [ImageProgram; 7] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// The same with an open whose errno a helper replaces (`relibc-hello break`).
+const RELIBC_OPEN_BREAK_PROGRAMS: [ImageProgram; 7] = {
+    let mut programs = RELIBC_PROGRAMS;
+    programs[4].3 = &["break-open-cancel-errno"];
+    programs
+};
 /// The probe of POSIX processes (5b) and the services it needs, the loader
 /// and BusyBox with its applets, which the table of files names (5c): the
 /// probe's children are files of it.
@@ -1259,6 +1279,24 @@ const POSIX_PLACES_BIND_BREAK_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[0].3 = &["table-posix-procs", "procs-free"];
+    programs
+};
+/// `posix-procs levels`: a record at level 33 signals children at that level.
+const POSIX_LEVELS_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-levels"];
+    programs
+};
+/// `posix-procs levels-break`: a process service that names the level of its target.
+const POSIX_LEVELS_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_LEVELS_PROGRAMS;
+    programs[3].3 = &["break-level-of-target"];
+    programs
+};
+/// `posix-procs levels-break`: a probe whose routing thread stands low.
+const POSIX_LEVELS_ROUTER_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_LEVELS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-router-low"];
     programs
 };
 /// `posix-procs users`: the probe's users case on a pool that holds more bare children of fork
@@ -3999,6 +4037,8 @@ commands:
             --fresh-store makes it new
   kani      check the kcore proofs on the host (see docs/kani.md)
   interleave  check two-CPU protocols and their controls with Loom (docs/verification.md)
+  v3d-test  build Mesa's v3d driver for the host and run it against a stub of the graphics
+            service (tools/build-mesa.py --v3d-test; Linux arm64 and macOS)
   rta       compute service response times by image and CPU (docs/levels.md)
   evidence [--check]  write docs/evidence.md, each real-time claim beside its probe, number
             and deliberate break; --check fails when the page or a row is stale
@@ -4109,7 +4149,7 @@ commands:
             platform of EGL (the format, the handles, a second surface, a swap in a forked child,
             two threads), six frames swapped into a window of 160 by 160, QEMU's screenshot
             compared with the CRC the program prints at two of them
-  gles-probe [pbuffer|scene|steps|load [--hvf]|teardown-trace] the probe of the graphics of Mesa (ci runs it): the cube into a
+  gles-probe [pbuffer|scene|steps|load [--hvf]|teardown-trace|reaper-break] the probe of the graphics of Mesa (ci runs it): the cube into a
             pbuffer; then the scene (apps/wfc-demo --gles) that shows the cube of EGL and the field
             of 64 instanced cubes of OpenGL ES 3 in windows, with QEMU's screenshots compared with the
             CRCs the programs print and with the host's frame of the scene that turns the cube's
@@ -4158,6 +4198,7 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs levels       signals to a process above the level of the services (levels-break)
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
   posix-procs clock-break  the probe whose process clock stands still: the check of the
@@ -4171,7 +4212,7 @@ commands:
                            section, under a fork
   posix-procs cwd-break    the probe on a layer that takes no directory of /proc for
                            fchdir and no .. out of one (must be caught)
-  posix-procs glob-break   relibc's glob that reads the directories above a pattern, needs
+  posix-procs glob-break   relibc's glob reading above a pattern, and matching as before, needs
                            STAFETO_RELIBC_LOCAL (must be caught)
   posix-procs users        the share of one user of the process service beside the
                            superuser, on a pool past its records (2 GiB)
@@ -4651,7 +4692,7 @@ commands:
   layer-tamper [breaks] the check and the start from the MANIFEST of a sealed layer, on a disk the host changes between three boots: one byte of a file of the second layer (the check names the file, LIST shows the layer damaged, the root stays) and one byte of its MANIFEST (the start raises the root, STATUS says degraded, the names of that layer are gone and the layer below reads the same); with the argument breaks: the service whose check skips the sums, which the probe must catch
   layer-restart run the probe of the restarts of the layer service and the data file service (the layer service ends on an OPEN of /.die and after the data file service ended, both come back: the old session is dead, a description of the old instance answers STALE, a file the data file service holds is read on, a new session lists and reads as before); with the argument breaks: the layer service whose instances all carry one epoch, which the probe must fail
   layer-names-probe run the probe of the names of the layered root (a POSIX program of the root that speaks to the layer service directly: TakeRoot, SESSION, redirects of lower names, the pass of a file of the layer and its bytes, merged listings, marks of deletion, an opaque directory, the numbers of stat, EACCES for another user and EROFS) over a volume made offline, in QEMU; with the argument breaks: the same against the layer service built with each deliberate break, which it must catch; with the argument steps: under -icount on one CPU with the steps of the service told
-  data-posix run the C probe of the reading paths of /data in the POSIX layer (open, read, stat, readdir, chdir, fork, spawn and exec, permissions) over the data file service on a volume made offline, in QEMU; with an argument: write, cap, full, restart, throughput, fast (64 MiB through the window against the bounds of the plan, judged by counts of disk operations, flushes and jobs), fast-break (the fast probe on a service that flushes the disk after every 16th write, which the counts must catch), atomic (atomicity, lease, signals, fork, restart of the large calls), steps (the service's steps and the CPU time of its parts under -icount, on one CPU and on two), atomic-break FEATURE (the atomic probe on a service with a deliberate break, which it must catch), absent-break (the read probe on a process service that answers UNREGISTERED where it should say ABSENT: the first path of the root waits for a layer service the image does not have, which the probe must catch)
+  data-posix run the C probe of the reading paths of /data in the POSIX layer (open, read, stat, readdir, chdir, fork, spawn and exec, permissions) over the data file service on a volume made offline, in QEMU; with an argument: write, write break, cap, full, restart, throughput, fast (64 MiB through the window against the bounds of the plan, judged by counts of disk operations, flushes and jobs), fast-break (the fast probe on a service that flushes the disk after every 16th write, which the counts must catch), atomic (atomicity, lease, signals, fork, restart of the large calls), steps (the service's steps and the CPU time of its parts under -icount, on one CPU and on two), atomic-break FEATURE (the atomic probe on a service with a deliberate break, which it must catch), absent-break (the read probe on a process service that answers UNREGISTERED where it should say ABSENT: the first path of the root waits for a layer service the image does not have, which the probe must catch)
   posix-display run the C probe of the display service's session in fork, spawn and exec, and of the display piece of the map, in QEMU
   wfc-probe run the scene demo on OpenWF Composition (<WF/wfc.h>) in QEMU with the compositor: two scenes of three elements (a stretch, quarter turns, a flip, the filters none and faster, a global alpha and a mask) over the windows of two producers, and a third scene of the window of the first revision shown straight, committed in turn 100 times and each composed on request, QEMU's screenshot compared with the CRC of the host's reference (tools/wfc-ref), then the scene changed 100 times on an active context with every screenshot one of the two and both of them among the shots; then scene D (the bilinear filter: two stretches, a flip, a quarter turn) committed once, its screenshot compared and its frame time printed; the counters of the service (no frame failed, bands grow, scene C a frame shown straight) and the device's trace; then the steps of the compositor and the driver under -icount
   wfd-probe run the display demo on OpenWF Display (<WF/wfd.h>) in QEMU with the display driver alone: 100 frames bound to the primary pipeline in turn, each compared with the guest's CRC, the host's own and QEMU's screenshot, and the cursor moved 100 times (the device's trace); then the driver's steps under -icount
@@ -4671,6 +4712,7 @@ commands:
   posix-ipc run the C probe of message queues, semaphores and shared memory in QEMU
   posix-ipc-break-sem-lock the probe with relibc's lookup of a named semaphore under a lock, from a local clone: its handler row must fail
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
+  posix-ipc-break-aio FEATURE the probe with a break of relibc's close over queued aio requests, from a local clone: its row must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
   ctl-loop [break | kept | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
@@ -4724,7 +4766,7 @@ commands:
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
-  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; in every phase a thread at 40 keeps 60 % of its share beside spinning threads and the gap between feeds of the power service grows by the inverse at most (on HVF it keeps half of CPU 0 and 500 ms too); `user-flood timer` boots the lateness of a timer, the hung services and the allowance; `user-flood breaks` requires each deliberate break to fail its boot
+  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; in every phase a thread at 40 keeps 60 % of its share beside spinning threads and the gap between feeds of the power service grows by the inverse at most (on HVF it keeps half of CPU 0 and 500 ms too); `user-flood timer` boots the lateness of a timer, the hung services and the allowance; `user-flood ends` the end of an aborted exec beside the flood and the stop, `user-flood ends breaks` their breaks; `user-flood breaks` requires each deliberate break to fail its boot
   ping-flood    threads of one program on other CPUs send requests to init without a pause, on four CPUs: init answers no more than its allowance of them, every thread ends, and on HVF a thread on CPU 0 keeps its share; then the breaks of the allowance
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
@@ -4901,6 +4943,9 @@ fn main() {
         Some("kani") => kani(),
         Some("fuzz") => fuzz(&args[1..]),
         Some("interleave") => run_cmd(&mut build_script(root().join("tools/interleave.py"))),
+        Some("v3d-test") => {
+            run_cmd(build_script(root().join("tools/build-mesa.py")).arg("--v3d-test"))
+        }
         Some("rta") => rta::run(),
         Some("evidence") => evidence::command(&args[1..]),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
@@ -4984,6 +5029,15 @@ fn main() {
             None => user_flood::run(&args[1..]),
             Some("breaks") => user_flood::breaks(),
             Some("timer") => user_flood::timer(),
+            Some("ends") => match args.get(2).map(String::as_str) {
+                None => user_flood::ends(),
+                Some("breaks") => user_flood::ends_breaks(),
+                Some(other) => Err(format!("user-flood ends: unknown argument {other:?}")),
+            },
+            Some("abort") => user_flood::abort_row(),
+            Some("abort-breaks") => user_flood::abort_breaks(),
+            Some("stop") => user_flood::stop_row(),
+            Some("stop-breaks") => user_flood::stop_breaks(),
             Some(other) => Err(format!("user-flood: unknown argument {other:?}")),
         },
         Some("watch-slow") => match args.get(1).map(String::as_str) {
@@ -5129,7 +5183,8 @@ fn main() {
         Some("relibc-hello") => match &args[1..] {
             [] => relibc_hello_probe(),
             [smp] if smp == "smp" => qemu::on_cpus(SMP_CPUS, relibc_hello_probe),
-            _ => Err("usage: relibc-hello [smp]".to_owned()),
+            [how] if how == "break" => relibc_hello_break(),
+            _ => Err("usage: relibc-hello [smp | break]".to_owned()),
         },
         Some("posix-files") if args.len() > 1 => libc_test::run_suite(&args[1..], true),
         Some("posix-files") => posix_files_probe(),
@@ -5204,6 +5259,12 @@ fn main() {
                 if args[1..] == ["fork-lock-break"] {
                     return posix_procs_fork_lock_break(machine);
                 }
+                if args[1..] == ["levels"] {
+                    return posix_procs_levels(machine, false);
+                }
+                if args[1..] == ["levels-break"] {
+                    return posix_procs_levels(machine, true);
+                }
                 if args[1..] == ["free"] {
                     return posix_procs_free(machine);
                 }
@@ -5234,6 +5295,7 @@ fn main() {
         Some("posix-ipc-steps") => posix_ipc_steps(),
         Some("posix-ipc-break-sem-lock") => posix_ipc_sem_lock_break(),
         Some("posix-ipc-break-fork-ended") => posix_ipc_fork_ended_break(),
+        Some("posix-ipc-break-aio") => aio_close::probe_break(&args[1..]),
         Some("posix-pty") => posix_pty_probe(),
         Some("posix-tty-control-steps") => posix_tty_control_steps(),
         Some("posix-pty-steps") => posix_pty_probe_in(true),
@@ -5272,7 +5334,9 @@ fn main() {
         Some("sched-recipe") => match &args[1..] {
             [] => sched_recipe(),
             [word] if word == "break" => sched_recipe_break(),
-            _ => Err("usage: cargo xtask sched-recipe [break]".into()),
+            [word] if word == "signal" => sched_signal::probe(),
+            [word, more] if word == "signal" && more == "breaks" => sched_signal::breaks(),
+            _ => Err("usage: cargo xtask sched-recipe [break | signal [breaks]]".into()),
         },
         Some("sched-load") => net_try::sched_load::command(&args[1..]),
         Some("core") => core_dump::command(&root(), &args[1..]),
@@ -5328,7 +5392,7 @@ fn main() {
         Some("ramfs-room") => ramfs_room::ramfs_room(args.get(1).is_some_and(|a| a == "break")),
         Some("bash-shell-exit") => bash_dialog::bash_shell_exit(),
         Some("bash-dialog") => bash_dialog::bash_dialog(),
-        Some("ash-dialog") => ash_dialog(),
+        Some("ash-dialog") => ash_dialog::ash_dialog(),
         Some("libc-test") => libc_test::run(&args[1..]),
         Some("busybox-tests") => busybox_tests::run(&args[1..]),
         Some("image") => base_image::command(&args[1..]),
@@ -5479,6 +5543,9 @@ fn main() {
         Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
+        Some("layer-slow-disk") => layer_slow_disk::command(
+            (args.len() > 1).then(|| args[1..].join(" ")).as_deref(),
+        ),
         Some("disk-delay") => match &args[1..] {
             [] => nginx_cache::delayed().and_then(|()| net_try::delayed_root()),
             [mode] if mode == "root" => net_try::delayed_root(),
@@ -5515,6 +5582,9 @@ fn main() {
             }),
             Some(_) => Err("input-probe [--hvf]".to_owned()),
         },
+        Some("posix-random") if args[1..] == ["crypt-break"] => {
+            entropy::random_crypt_break(&qemu::VIRT)
+        }
         Some("posix-random") => entropy::random_probe(&qemu::VIRT),
         Some("posix-random-steps") => entropy::random_steps(),
         Some("posix-random-restart") => entropy::random_restart(),
@@ -5738,12 +5808,13 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         ],
     ),
     ("vpn", &["vpn_userdata"]),
+    ("bt", &["bt_h4", "bt_hcd"]),
     ("debug", &["gdb_session"]),
     ("usb", &["usb_descriptors", "hid_reports", "usb_session"]),
     ("screen", &["textscreen"]),
 ];
 
-/// The longest input of a target of the sets `formats`, `vpn`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn`, `bt`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -5765,11 +5836,14 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "hid_reports" => 4096,
         "usb_session" => 1024,
         "textscreen" => 4096,
+        "bt_h4" => 4096,
+        // Above the 128 KiB of the place of a firmware file, so that the refusal is reached.
+        "bt_hcd" => 132 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `bt`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -5787,13 +5861,21 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-usb-short-report", "hid_reports"),
     ("break-xhci-slot-reused-early", "usb_session"),
     ("break-text-split", "textscreen"),
+    ("break-bt-length", "bt_h4"),
+    ("break-bt-vendor-open", "bt_h4"),
+    ("break-bt-hcd-tail", "bt_hcd"),
+    ("break-bt-gap", "bt_h4"),
+    ("break-bt-deadline", "bt_h4"),
+    ("break-bt-credit-wait", "bt_h4"),
+    ("break-bt-scan-address", "bt_h4"),
+    ("break-bt-sum", "bt_hcd"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats`, `vpn`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn`, `bt`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -7657,6 +7739,7 @@ fn write_shared_boot_image(
     extra: Vec<rootfs::RootFile>,
 ) -> Result<PathBuf, String> {
     debug_image::keep_to_the_debug_image(name, programs)?;
+    sched_signal::keep_return_probe_to_the_signal_rows(name, programs)?;
     if let Some(program) = without_entropy(&root(), programs)? {
         return Err(format!(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"
@@ -8895,7 +8978,10 @@ fn posix_thread_handler_breaks() -> Result<(), String> {
             Some("init: posix-abi-probe ended"),
             &kernel.elf,
         )?;
-        let said = format!("a handler before the block of {case} was forgotten");
+        let said = match *case {
+            "the routing thread" => "a handler ran inside the making of the routing thread".into(),
+            _ => format!("a handler before the block of {case} was forgotten"),
+        };
         if !output.lines.iter().any(|l| l.contains(&said))
             || output
                 .lines
@@ -8969,8 +9055,7 @@ fn stock_thread_boot(
             &output,
             "priority-probe: alone at main's level, at the ceiling above main from the second thread, no helper thread",
         )?;
-        qemu::expect_marker(&output, "posix-process: adoption refusals ok")?;
-        native_scopes::check_ended_routers(&output.lines, 1)
+        qemu::expect_marker(&output, "posix-process: adoption refusals ok")
     });
     if vz {
         vz::stop_hint(checked)?;
@@ -8997,8 +9082,7 @@ fn native_scope_probe(vz: bool) -> Result<(), String> {
     const ENDED: &str = "init: posix-procs ended: exit code 0, not restarted";
     let output = run_until(cmd, boot_timeout(), Some(ENDED), &kernel.elf)?;
     let checked = qemu::expect_stopped_on(&output, ENDED)
-        .and_then(|()| native_scopes::check_markers(&output.lines))
-        .and_then(|()| native_scopes::check_ended_routers(&output.lines, 1));
+        .and_then(|()| native_scopes::check_markers(&output.lines));
     if vz { vz::stop_hint(checked) } else { checked }
 }
 
@@ -9956,6 +10040,7 @@ fn relibc_hello_probe() -> Result<(), String> {
         "relibc-hello: memory streams: short write ENOSPC, seek EINVAL, no descriptor",
         "relibc-hello: long transfers, O_SYNC, aio on threads",
         "relibc-hello: timers with a function in a thread",
+        "relibc-hello: opens beside ending threads keep their errno",
         &format!(
             "relibc-hello: cpus conf={0} online={0} mask={0} on=1",
             qemu::cpus()
@@ -9979,6 +10064,31 @@ fn relibc_hello_probe() -> Result<(), String> {
         "end_badly: hello.c:566: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
+    Ok(())
+}
+
+/// `cargo xtask relibc-hello break`: with the errno of a helper taken for the result of an open
+/// (`break-open-cancel-errno`), an open of a missing file beside ending threads answers another
+/// error than ENOENT, and the program ends at that row.
+fn relibc_hello_break() -> Result<(), String> {
+    relibc()?;
+    let kernel = probe_kernel(&RELIBC_OPEN_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-relibc-open.img",
+        &RELIBC_OPEN_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let ended = run.expect_seen(
+        "init: relibc-hello ended: exit code 58, not restarted",
+        BOOT_TIMEOUT,
+    );
+    let outcome = run.stop();
+    ended?;
+    qemu::expect_marker(&outcome, "relibc-hello: opens beside ending threads: ")?;
+    println!("relibc-hello break: caught");
     Ok(())
 }
 
@@ -10361,7 +10471,9 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
         &IPC_PROGRAMS
     };
     let output = posix_ipc_boot(programs, steps)?;
-    if std::env::var("STAFETO_RELIBC_PROBE_BREAK").is_ok_and(|f| f == SEM_LOCK_BREAK) {
+    if std::env::var("STAFETO_RELIBC_PROBE_BREAK")
+        .is_ok_and(|f| f == SEM_LOCK_BREAK || f.starts_with("break-aio-"))
+    {
         return Ok(output.lines);
     }
     qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
@@ -12220,25 +12332,34 @@ fn posix_procs_glob(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask posix-procs glob-break`: relibc's glob reads the directory above every component
-/// (`break-glob-reads-parents`, a local clone, #1870), and a user's pattern below a directory of
-/// mode 0711 matches nothing.
+/// `cargo xtask posix-procs glob-break`, with a local clone of relibc, built with both breaks of
+/// glob: a run of xtask builds the probe once. `break-glob-reads-parents`: glob reads the directory
+/// above every component (#1870), and a user's pattern below a directory of mode 0711 matches
+/// nothing. `break-glob-old-matching` (#1876): a trailing slash, the pattern `/`, a leading period
+/// and a pattern without a match are each answered as before. Each line below comes of one of them.
 fn posix_procs_glob_break(machine: &qemu::Machine) -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
         return Err("posix-procs glob-break needs STAFETO_RELIBC_LOCAL".to_owned());
     }
+    let features = "break-glob-reads-parents,break-glob-old-matching";
     // SAFETY: xtask is single-threaded here; the child builds read the variable.
-    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-glob-reads-parents") };
+    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", features) };
     let caught = posix_procs_share_caught(
         machine,
         &POSIX_GLOB_PROGRAMS,
         "boot-posix-glob.img",
-        &["posix-procs: glob of /tmp/g/search/open/*.txt, flags 0, gave "],
+        &[
+            "posix-procs: glob of /tmp/g/search/open/*.txt, flags 0, gave ",
+            "posix-procs: glob of /tmp/g/shapes/*/, flags 0, gave ",
+            "posix-procs: glob of /, flags 0, gave ",
+            "posix-procs: glob of /tmp/g/shapes/?hidden, flags 0, gave ",
+            "posix-procs: glob of /tmp/g/shapes/zz*, flags 0x1, gave ",
+        ],
     );
     // SAFETY: as above.
     unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
     caught?;
-    println!("posix-procs glob-break: break-glob-reads-parents is caught");
+    println!("posix-procs glob-break: {features} are caught");
     Ok(())
 }
 
@@ -12383,6 +12504,110 @@ fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed
         .map(|_| println!("posix-procs deferred-stop-break: break-delivery-send-defers is caught"))
+}
+
+/// `cargo xtask posix-procs levels` (stafeto#1895): SIGSTOP, SIGCONT and SIGKILL to a process
+/// above the level of the services happen, on two CPUs, with the budget of the process service
+/// left and spent. `broken`: a process
+/// service that names the level of its target loses them.
+fn posix_procs_levels(machine: &qemu::Machine, broken: bool) -> Result<(), String> {
+    if !broken {
+        return posix_procs_levels_run(machine, LevelsRun::Whole);
+    }
+    posix_procs_levels_run(machine, LevelsRun::NamedTarget)?;
+    posix_procs_levels_run(machine, LevelsRun::LowRouter)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LevelsRun {
+    Whole,
+    NamedTarget,
+    LowRouter,
+}
+
+fn posix_procs_levels_run(machine: &qemu::Machine, which: LevelsRun) -> Result<(), String> {
+    const WHOLE: &str =
+        "of 5 rounds, lost stop 0, ran when stopped 0, lost continue 0, lost kill 0, no SIGCHLD 0";
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let (name, programs) = match which {
+        LevelsRun::Whole => ("boot-posix-procs-levels.img", &POSIX_LEVELS_PROGRAMS),
+        LevelsRun::NamedTarget => (
+            "boot-posix-procs-levels-break.img",
+            &POSIX_LEVELS_BREAK_PROGRAMS,
+        ),
+        LevelsRun::LowRouter => (
+            "boot-posix-procs-levels-router.img",
+            &POSIX_LEVELS_ROUTER_PROGRAMS,
+        ),
+    };
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let mut run = qemu::on_cpus(2, || {
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        qemu::Run::start(cmd, qemu::Input::Null)
+    })?;
+    let done = run.expect_line(
+        "the end of the rounds",
+        |line| line == "posix-procs: levels: done",
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    let said: Vec<&String> = outcome
+        .lines
+        .iter()
+        .filter(|l| l.contains(": of 5 rounds, "))
+        .collect();
+    for line in outcome
+        .lines
+        .iter()
+        .filter(|l| l.contains("posix-procs: levels:"))
+    {
+        println!("{line}");
+    }
+    done?;
+    // Five cases, each with the budget left and spent, every thread of them on its CPU.
+    let spinners = !outcome
+        .lines
+        .iter()
+        .any(|l| l.contains("levels: no spinner"));
+    let placed = !outcome
+        .lines
+        .iter()
+        .any(|l| l.contains("levels: wrong CPU"));
+    let whole = said.len() == 10 && said.iter().all(|l| l.ends_with(WHOLE)) && spinners && placed;
+    // With the budget spent the break loses a stop, a continue and a kill, in one case or
+    // another: which cases lose them depends on when the budget comes back, and a child whose
+    // signals were lost may keep a later one from starting. One slow report alone is not a
+    // catch, which takes all three.
+    let lost = |line: &str, what: &str| {
+        line.split(what)
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .and_then(|value| value.parse::<i32>().ok())
+            .is_some_and(|count| count > 0)
+    };
+    let spent: Vec<_> = said.iter().filter(|l| l.contains("budget spent")).collect();
+    let refused = spent.len() == 5
+        && ["lost stop ", "lost continue ", "lost kill "]
+            .iter()
+            .all(|what| spent.iter().any(|l| lost(l, what)));
+    // The routing thread under the spinner of the case `under0` loses its SIGCHLDs.
+    let unheard = said
+        .iter()
+        .any(|l| l.contains(": under0: ") && !l.ends_with(", no SIGCHLD 0"));
+    match which {
+        LevelsRun::Whole if !whole => Err("posix-procs levels: a signal was lost".to_owned()),
+        LevelsRun::NamedTarget if !refused => {
+            Err("posix-procs levels: the break was not caught".to_owned())
+        }
+        LevelsRun::LowRouter if !unheard => {
+            Err("posix-procs levels: the break of the routing thread was not caught".to_owned())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
@@ -14191,7 +14416,11 @@ const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
 /// takes one page of its own data, 281.
-const SNAPSHOT_SHARED_CODE_PAGES: u64 = 281;
+/// It is 284, measured with `process-steps 4` and `7` against 280 before: each thread's place in
+/// the table of the handlers that wait for an open (`posix_abi::handlers::ROWS`, 8,840 bytes,
+/// #1864) and the table of the aio requests of relibc (4,096 bytes, #1882) are data of every
+/// program.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 284;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -15905,638 +16134,6 @@ fn packages_command(mode: Option<&str>) -> Result<(), String> {
     }
 }
 
-fn ash_dialog() -> Result<(), String> {
-    relibc()?;
-    busybox_build()?;
-    nano_build()?;
-    bash_build()?;
-    let kernel = probe_kernel(shell_programs())?;
-    clock_probe::date_images_back()?;
-    let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
-    image_has_notices(&image)?;
-    notices::image_has_package_notices(&image, "boot-ash-dialog.img", "busybox")?;
-    notices::image_has_package_notices(&image, "boot-ash-dialog.img", "bash")?;
-    packages::check()?;
-    packages::table("boot-ash-dialog.img", &image)?;
-    // What `ls -l` shows of the files of /bin: the mode, the links and the
-    // size of the ELF file of the program the file holds (rootfs.rs).
-    let elf_size = |program: &str| -> Result<String, String> {
-        let elf = private_elf(&image, program);
-        let meta = std::fs::metadata(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
-        Ok(meta.len().to_string())
-    };
-    let busybox = elf_size("busybox-probe")?;
-    // BusyBox is one file; ash, sh and the utilities are symbolic links to
-    // it (rootfs.rs), each as long as its target name.
-    let link = |name: &'static str| ("lrwxrwxrwx", "1".to_string(), name, "7".to_string());
-    let bin_listing = [
-        link("ash"),
-        // Two more links: /libexec/login-probe and /libexec/crypt-probe are names of the same file.
-        ("-rwxr-xr-x", "3".to_string(), "busybox", busybox.clone()),
-        ("-rwxr-xr-x", "1".to_string(), "bash", elf_size("bash")?),
-        link("cat"),
-        link("head"),
-        ("-rwxr-xr-x", "1".to_string(), "htop", elf_size("htop")?),
-        link("ls"),
-        link("mktemp"),
-        ("-rwxr-xr-x", "1".to_string(), "nano", elf_size("nano")?),
-        link("nc"),
-        ("-rwxr-xr-x", "1".to_string(), "ncdu", elf_size("ncdu")?),
-        link("sh"),
-        link("sleep"),
-        link("timeout"),
-        link("wc"),
-    ];
-    // The entries of /bin: the table of the image lists them (rootfs.rs).
-    let bin_count = rootfs::bin_entries().to_string();
-    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS);
-    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
-    let talked = (|| {
-        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo interactive-ready")?;
-        run.expect("echo interactive-ready", DIALOG_STEP)?;
-        run.expect_line(
-            "interactive-ready",
-            |line| line == "interactive-ready",
-            DIALOG_STEP,
-        )?;
-        run.expect("# ", DIALOG_STEP)?;
-        // Each builtin produces an observed result. The numeric false cases
-        // also check exit status, and command bypasses the function named echo.
-        let builtin_cases: &[(&str, &[&str])] = &[
-            ("echo arithmetic:$((6 * 7))", &["arithmetic:42"]),
-            (
-                "test 7 -eq 7; echo test-true:$?; test 7 -eq 8; echo test-false:$?",
-                &["test-true:0", "test-false:1"],
-            ),
-            (
-                "[ word = word ]; echo bracket-true:$?; [ word = other ]; echo bracket-false:$?",
-                &["bracket-true:0", "bracket-false:1"],
-            ),
-            (
-                "printf 'formatted:%04d:%s\\n' 7 word",
-                &["formatted:0007:word"],
-            ),
-            (
-                "set -- -a -b value; while getopts 'ab:' opt; do echo option:$opt:$OPTARG; done; echo option-index:$OPTIND",
-                &["option:a:", "option:b:value", "option-index:4"],
-            ),
-            ("alias hello='echo alias-ready'", &[]),
-            ("hello", &["alias-ready"]),
-            (
-                "unalias hello; command -v hello >/dev/null; echo unalias:$?",
-                &["unalias:127"],
-            ),
-            (
-                "echo() { printf 'function:%s\\n' \"$1\"; }; echo called; command echo bypassed; unset -f echo",
-                &["function:called", "bypassed"],
-            ),
-            ("command -v printf", &["printf"]),
-            // The time zones come from the TZif files of /usr/share/zoneinfo
-            // (UTC needs no file) and from POSIX rules in TZ; 2200000000 is
-            // after the last transition of the files, which the rule in their
-            // footer gives.
-            (
-                "for z in UTC Europe/Berlin Asia/Kolkata Australia/Sydney; do TZ=$z date -d @1700000000 '+%Y-%m-%d %H:%M:%S %Z'; done",
-                &[
-                    "2023-11-14 22:13:20 UTC",
-                    "2023-11-14 23:13:20 CET",
-                    "2023-11-15 03:43:20 IST",
-                    "2023-11-15 09:13:20 AEDT",
-                ],
-            ),
-            (
-                "TZ=Europe/Berlin date -d @1720000000 '+%H:%M:%S %Z'; TZ=Australia/Sydney date -d @1720000000 '+%H:%M:%S %Z'; TZ=America/Los_Angeles date -d @1720000000 '+%H:%M:%S %Z %z'",
-                &["11:46:40 CEST", "19:46:40 AEST", "02:46:40 PDT -0700"],
-            ),
-            (
-                "TZ=Europe/Berlin date -d @2200000000 '+%Y-%m-%d %H:%M:%S %Z'; TZ=America/New_York date -d @2200000000 '+%H:%M:%S %Z'",
-                &["2039-09-19 01:06:40 CEST", "19:06:40 EDT"],
-            ),
-            (
-                "TZ=EST5EDT date -d @1720000000 '+%H:%M:%S %Z'; TZ=XYZ-3 date -d @1720000000 '+%H:%M:%S %Z'; TZ=Nowhere/Land date -d @1720000000 '+%H:%M:%S %Z'",
-                &["05:46:40 EDT", "12:46:40 XYZ", "09:46:40 UTC"],
-            ),
-        ];
-        for (command, expected) in builtin_cases {
-            run.send(command)?;
-            for expected_line in *expected {
-                run.expect_line(expected_line, |line| line == *expected_line, DIALOG_STEP)?;
-            }
-            run.expect("# ", DIALOG_STEP)?;
-        }
-        // The line editor of the shell erases the "x" on screen (backspace
-        // and clear to the end of the line) and ash gets "echo abc".
-        run.send("echo abx\x7fc")?;
-        run.expect("echo abx\x08\x1b[Jc", DIALOG_STEP)?;
-        run.expect_line("abc", |line| line == "abc", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        line_editing(&mut run)?;
-        // The name of the terminal is the layer's to resolve (5f): the
-        // shell opens /dev/console for a redirection, and a file of /bin
-        // that the shell forks and execs writes to the descriptor it
-        // inherits (the terminal moves through exec).
-        run.send("echo console >/dev/console")?;
-        run.expect("echo console >/dev/console", DIALOG_STEP)?;
-        run.expect_line("console", |line| line == "console", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("/bin/ls -1 /etc >/dev/console")?;
-        run.expect("/bin/ls -1 /etc >/dev/console", DIALOG_STEP)?;
-        run.expect_line("motd", |line| line == "motd", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // The first goal of 5f: INTR at the console reaches the shell's
-        // foreground group, the shell's session's (its getty made it): the
-        // command ends by SIGINT and the shell, which catches it, goes on.
-        run.send("echo sleeping; sleep 100")?;
-        run.expect_line("sleeping", |line| line == "sleeping", DIALOG_STEP)?;
-        std::thread::sleep(Duration::from_secs(2));
-        run.type_raw(b"\x03")?;
-        run.expect("^C", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo $?")?;
-        run.expect_line("130", |line| line == "130", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo stopping; sleep 100")?;
-        run.expect_line("stopping", |line| line == "stopping", DIALOG_STEP)?;
-        std::thread::sleep(Duration::from_secs(1));
-        run.type_raw(b"\x1a")?;
-        run.expect("^Z", DIALOG_STEP)?;
-        run.expect("Stopped", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("jobs")?;
-        run.expect("Stopped", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("bg")?;
-        run.expect("sleep 100", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("fg")?;
-        run.expect("sleep 100", DIALOG_STEP)?;
-        std::thread::sleep(Duration::from_millis(500));
-        run.type_raw(b"\x03")?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo $?")?;
-        run.expect_line("130", |line| line == "130", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls -1 /")?;
-        run.expect("ls -1 /", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls -1 /etc")?;
-        run.expect("ls -1 /etc", DIALOG_STEP)?;
-        run.expect_line("motd", |line| line == "motd", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls -la")?;
-        run.expect("ls -la", DIALOG_STEP)?;
-        // The directories show as such: st_mode of a directory.
-        run.expect("dr-xr-xr-x", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // The time of the host in `date`, the time of the build on the files.
-        clock_probe::check(&mut run, &image)?;
-        // The files of the boot image's table: the modes and the sizes of
-        // the ELF files, the links to BusyBox with their targets, one
-        // command each.
-        for (mode, links, name, size) in &bin_listing {
-            let command = format!("ls -l /bin/{name}");
-            run.send(&command)?;
-            run.expect(&command, DIALOG_STEP)?;
-            let tail = if mode.starts_with('l') {
-                format!("/bin/{name} -> busybox")
-            } else {
-                format!("/bin/{name}")
-            };
-            run.expect_line(
-                name,
-                |line| {
-                    let words: Vec<_> = line.split_whitespace().collect();
-                    line.starts_with(mode)
-                        && words.get(1).copied() == Some(links.as_str())
-                        && words.contains(&size.as_str())
-                        && line.ends_with(&tail)
-                },
-                DIALOG_STEP,
-            )?;
-            run.expect("# ", DIALOG_STEP)?;
-        }
-        // The service and the test program are in /libexec, set-user-ID
-        // service of another owner among them.
-        let service = "ls -l /libexec/ramfs";
-        run.send(service)?;
-        run.expect(service, DIALOG_STEP)?;
-        let ramfs_size = elf_size("ramfs")?;
-        run.expect_line(
-            "/libexec/ramfs",
-            |line| {
-                line.starts_with("-rwsr-x---")
-                    && line.split_whitespace().any(|word| word == ramfs_size)
-                    && line.ends_with("/libexec/ramfs")
-            },
-            DIALOG_STEP,
-        )?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls --help")?;
-        run.expect("ls --help", DIALOG_STEP)?;
-        run.expect("Usage: ls", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("le /?")?;
-        run.expect("le /?", DIALOG_STEP)?;
-        run.expect("ash: le: not found", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // A command with a path is no applet: ash forks for it (5d) and
-        // the child execs the file. A file that is missing ends the child
-        // with 127 and the shell goes on.
-        run.send("/bin/x")?;
-        run.expect("/bin/x", DIALOG_STEP)?;
-        run.expect("ash: /bin/x: not found", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo $?")?;
-        run.expect("echo $?", DIALOG_STEP)?;
-        run.expect_line("127", |line| line == "127", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // External programs: fork and exec of a file of /bin, alone, in a
-        // list and with a status.
-        run.send("/bin/ls -la")?;
-        run.expect("/bin/ls -la", DIALOG_STEP)?;
-        run.expect("dr-xr-xr-x", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("/bin/ls -1 /etc")?;
-        run.expect("/bin/ls -1 /etc", DIALOG_STEP)?;
-        run.expect_line("motd", |line| line == "motd", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo hi && ls -1 /etc")?;
-        run.expect("echo hi && ls -1 /etc", DIALOG_STEP)?;
-        run.expect_line("hi", |line| line == "hi", DIALOG_STEP)?;
-        run.expect_line("motd", |line| line == "motd", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo hi && /bin/ls -1 /etc")?;
-        run.expect("echo hi && /bin/ls -1 /etc", DIALOG_STEP)?;
-        run.expect_line("hi", |line| line == "hi", DIALOG_STEP)?;
-        run.expect_line("motd", |line| line == "motd", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("/bin/ash -c 'exit 3'")?;
-        run.expect("/bin/ash -c 'exit 3'", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo $?")?;
-        run.expect("echo $?", DIALOG_STEP)?;
-        run.expect_line("3", |line| line == "3", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("/bin/ash -c '/bin/ash -c \"exit 4\"; echo inner $?'")?;
-        run.expect_line("inner 4", |line| line == "inner 4", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls /missing")?;
-        run.expect("ls /missing", DIALOG_STEP)?;
-        run.expect("No such file or directory", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo $?")?;
-        run.expect("echo $?", DIALOG_STEP)?;
-        run.expect_line("1", |line| line == "1", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo after-ls")?;
-        run.expect("echo after-ls", DIALOG_STEP)?;
-        run.expect_line("after-ls", |line| line == "after-ls", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("cd etc")?;
-        run.expect("cd etc", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("pwd")?;
-        run.expect("pwd", DIALOG_STEP)?;
-        run.expect_line("/etc", |line| line == "/etc", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls -la")?;
-        run.expect("ls -la", DIALOG_STEP)?;
-        run.expect("motd", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("cd ..")?;
-        run.expect("cd ..", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls tmp")?;
-        run.expect("ls tmp", DIALOG_STEP)?;
-        run.expect("probe", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls /etc")?;
-        run.expect("ls /etc", DIALOG_STEP)?;
-        run.expect("motd", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("cd /missing")?;
-        run.expect("cd /missing", DIALOG_STEP)?;
-        run.expect("No such file or directory", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo after-cd-error")?;
-        run.expect("echo after-cd-error", DIALOG_STEP)?;
-        run.expect_line(
-            "after-cd-error",
-            |line| line == "after-cd-error",
-            DIALOG_STEP,
-        )?;
-        run.expect("# ", DIALOG_STEP)?;
-        // Pipelines (5e): each side a child of the shell, the ends of the
-        // pipe service's pipes as its standard streams.
-        run.send("ls /etc | cat")?;
-        run.expect("ls /etc | cat", DIALOG_STEP)?;
-        run.expect_line("motd", |line| line == "motd", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo hello | cat | cat")?;
-        run.expect("echo hello | cat | cat", DIALOG_STEP)?;
-        run.expect_line("hello", |line| line == "hello", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // The shell of `system` and `popen` is in the image: /bin/sh runs a
-        // command of its own and reads one from a pipe.
-        run.send("/bin/sh -c 'echo shell-ran $0 $((6*7))'")?;
-        run.expect_line("sh ran", |line| line == "shell-ran ash 42", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo 'echo piped-sh' | /bin/sh")?;
-        run.expect_line("sh from a pipe", |line| line == "piped-sh", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("ls /bin | wc -l")?;
-        run.expect("ls /bin | wc -l", DIALOG_STEP)?;
-        run.expect_line(
-            "the count of /bin",
-            |line| line.trim() == bin_count,
-            DIALOG_STEP,
-        )?;
-        run.expect("# ", DIALOG_STEP)?;
-        // The utilities of XCU: each of the 112 answers `command -v`,
-        // 28 names a line.
-        for names in XCU_UTILITIES.chunks(28) {
-            let command = format!(
-                "n=0; for u in {}; do command -v $u >/dev/null && n=$((n+1)); done; echo found:$n",
-                names.join(" ")
-            );
-            run.send(&command)?;
-            let missing = names.iter().filter(|n| XCU_MISSING.contains(n)).count();
-            let expected = format!("found:{}", names.len() - missing);
-            run.expect_line(&expected, |line| line == expected, DIALOG_STEP)?;
-            run.expect("# ", DIALOG_STEP)?;
-        }
-        // What the utilities do.
-        for (command, lines) in UTILITY_DIALOG {
-            dialog_command(&mut run, command, lines)?;
-        }
-        // ps: the process service lists a background sleep with its
-        // parent, the shell, and no longer once it is gone.
-        run.send("/bin/sleep 100 & echo pids:$$:$!")?;
-        let pids = run.expect_line("pids", |line| line.starts_with("pids:"), DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        let mut pids = pids.trim().split(':').skip(1);
-        let (shell, child) = (
-            pids.next().ok_or("no shell pid")?.to_string(),
-            pids.next().ok_or("no child pid")?.to_string(),
-        );
-        // The child execs the program a moment after the fork.
-        dialog_command(&mut run, "sleep 2", &[])?;
-        run.send("ps -o pid,ppid,comm")?;
-        run.expect_line(
-            "the header of ps",
-            |line| line.split_whitespace().collect::<Vec<_>>() == ["PID", "PPID", "COMMAND"],
-            DIALOG_STEP,
-        )?;
-        run.expect_line(
-            "sleep in ps",
-            |line| {
-                line.split_whitespace().collect::<Vec<_>>()
-                    == [child.as_str(), shell.as_str(), "sleep"]
-            },
-            DIALOG_STEP,
-        )?;
-        run.expect("# ", DIALOG_STEP)?;
-        dialog_command(&mut run, "ps -o comm | grep -c '^sleep$'", &["=1"])?;
-        dialog_command(&mut run, "ps | head -1", &["~PID"])?;
-        dialog_command(
-            &mut run,
-            "ps -o pid,stat | awk -v p=$! '$1==p {print $2}'",
-            // A sleeping process runs no ticks: its state is S.
-            &["S"],
-        )?;
-        dialog_command(
-            &mut run,
-            "kill $!; wait $!; ps -o pid | awk -v p=$! '$1==p' | wc -l",
-            &["=0"],
-        )?;
-        // nice sets the nice value, which `ps` shows (/proc/<pid>/stat).
-        dialog_command(
-            &mut run,
-            "nice -n 5 /bin/sleep 100 & sleep 1; ps -o pid,nice | awk -v p=$! '$1==p {print $2}'; kill $!; wait $!",
-            &["=5"],
-        )?;
-        // The directory of /proc with a slash lists as without, and the
-        // directory of a process lists its three files.
-        dialog_command(&mut run, "ls -1 /proc/ | grep -cx uptime", &["=1"])?;
-        dialog_command(
-            &mut run,
-            "ls -1 /proc/$$ | sort | tr '\\n' ' '; echo",
-            &["~cmdline stat statm status task"],
-        )?;
-        // The threads of a process: its main thread is the one entry of
-        // task, whose number is the PID, and its status counts it.
-        dialog_command(
-            &mut run,
-            "ls -1 /proc/$$/task | grep -cx $$; awk '$1==\"Threads:\" {print $2}' /proc/$$/status; awk '{print $1}' /proc/$$/task/$$/stat | grep -cx $$",
-            &["1", "1", "1"],
-        )?;
-        dialog_command(
-            &mut run,
-            "ls /proc/999999; echo missing $?",
-            &["~missing 1"],
-        )?;
-        // Behind the names are the applets: of the 112 names, ten are
-        // builtins of the shell and `sh` is the shell's second name, and the
-        // other 101 are applets BusyBox lists, less the ones it lacks.
-        run.send("busybox --list >/tmp/applets; : >/tmp/want")?;
-        run.expect("# ", DIALOG_STEP)?;
-        for names in XCU_UTILITIES.chunks(28) {
-            run.send(&format!("printf '%s\\n' {} >>/tmp/want", names.join(" ")))?;
-            run.expect("# ", DIALOG_STEP)?;
-        }
-        run.send("grep -cxF -f /tmp/want /tmp/applets")?;
-        let applets = (101 - XCU_MISSING.len()).to_string();
-        run.expect_line("applets", |line| line == applets, DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // Time and sockets: sleep and timeout, and nc over the
-        // loopback of the socket service, a server in the background and a
-        // client that sends it a line.
-        run.send("sleep 1; echo slept $?")?;
-        run.expect_line("slept 0", |line| line == "slept 0", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("timeout 5 /bin/ls /bin/nc; echo in-time-status $?")?;
-        run.expect_line("in-time", |line| line == "/bin/nc", DIALOG_STEP)?;
-        run.expect_line(
-            "in-time-status 0",
-            |line| line == "in-time-status 0",
-            DIALOG_STEP,
-        )?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("timeout 1 /bin/sleep 30; echo cut-short $?")?;
-        run.expect_line("cut-short 143", |line| line == "cut-short 143", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("nc -l -p 4040 > /tmp/nc.out & sleep 1; echo hello-nc | nc 127.0.0.1 4040; wait; cat /tmp/nc.out")?;
-        run.expect_line("nc line", |line| line == "hello-nc", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // A writer that writes nothing and outlasts its reader's start: the
-        // reader sits in `read` on the empty pipe when the last end of the
-        // writer closes, and that end wakes it.
-        run.send("(/bin/ls /bin > /dev/null) | cat; echo piped $?")?;
-        run.expect_line("piped 0", |line| line == "piped 0", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("/bin/ls /nope | /bin/cat; echo status $?")?;
-        run.expect_line("status 0", |line| line == "status 0", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // A job in the background reads /dev/null; `wait` returns when it
-        // ends and gives its status.
-        run.send("/bin/ls -1 /etc & wait")?;
-        run.expect("/bin/ls -1 /etc & wait", DIALOG_STEP)?;
-        let mut accounts = vec!["motd", "passwd", "group", "shadow"];
-        while !accounts.is_empty() {
-            let name = run.expect_line(
-                "a remaining /etc account file",
-                |line| accounts.contains(&line),
-                DIALOG_STEP,
-            )?;
-            accounts.retain(|account| *account != name);
-        }
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("echo job-ended & wait; echo wait $?")?;
-        run.expect_line("job-ended", |line| line == "job-ended", DIALOG_STEP)?;
-        run.expect_line("wait 0", |line| line == "wait 0", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // Whatever a command writes to /dev/null is gone, and its input
-        // from there is at the end.
-        run.send("echo lost > /dev/null && echo gone; echo more >> /dev/null && echo gone-too")?;
-        run.expect_line("gone", |line| line == "gone", DIALOG_STEP)?;
-        run.expect_line("gone-too", |line| line == "gone-too", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("cat < /dev/null; echo null $?")?;
-        run.expect_line("null 0", |line| line == "null 0", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // The random devices (5e'): character devices by `ls -l`, read
-        // through pipelines by the children of the shell (the layer of
-        // each serves the bytes from its own generator), a write taken.
-        for name in ["null", "random", "urandom"] {
-            let command = format!("ls -l /dev/{name}");
-            run.send(&command)?;
-            run.expect(&command, DIALOG_STEP)?;
-            run.expect_line(
-                name,
-                |line| {
-                    line.starts_with("crw-rw-rw-")
-                        && line.split_whitespace().last() == Some(format!("/dev/{name}").as_str())
-                },
-                DIALOG_STEP,
-            )?;
-            run.expect("# ", DIALOG_STEP)?;
-        }
-        run.send("head -c 4096 /dev/urandom | wc -c")?;
-        run.expect("head -c 4096 /dev/urandom | wc -c", DIALOG_STEP)?;
-        run.expect_line("4096 bytes", |line| line.trim() == "4096", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("head -c 100 /dev/random | wc -c")?;
-        run.expect("head -c 100 /dev/random | wc -c", DIALOG_STEP)?;
-        run.expect_line("100 bytes", |line| line.trim() == "100", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // The writer never ends: the reader's exit closes the pipe.
-        run.send("cat /dev/urandom | head -c 100 | wc -c")?;
-        run.expect("cat /dev/urandom | head -c 100 | wc -c", DIALOG_STEP)?;
-        run.expect_line("100 bytes by cat", |line| line.trim() == "100", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // The lines of #1234: a writer with large writes whose reader ends is ended by SIGPIPE
-        // (status 141) and says nothing.
-        dialog_command(
-            &mut run,
-            "(dd if=/dev/zero bs=4096 count=1000; echo dd:$? >&2) | head -c 1000 >/dev/null",
-            &["=dd:141"],
-        )?;
-        dialog_command(
-            &mut run,
-            "(cat /dev/zero; echo cat:$? >&2) | head -c 65536 >/dev/null",
-            &["=cat:141"],
-        )?;
-        run.send("echo lost > /dev/urandom && echo taken")?;
-        run.expect_line("taken", |line| line == "taken", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // ash's $RANDOM is a generator of the shell (seeded with the
-        // process number and the time); a seed given repeats it.
-        run.send(
-            "a=$RANDOM; b=$RANDOM; case $a in $b) echo same-random;; *) echo differ-random;; esac",
-        )?;
-        run.expect_line("differ-random", |line| line == "differ-random", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send("RANDOM=7; a=$RANDOM; RANDOM=7; b=$RANDOM; case $a in $b) echo repeats;; *) echo no-repeat;; esac")?;
-        run.expect_line("repeats", |line| line == "repeats", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        // mktemp creates an exclusive file with a name from the generator.
-        run.send("mktemp /tmp/dialog.XXXXXX; echo mktemp $?")?;
-        let temporary = run.expect_line(
-            "temporary file name",
-            |line| {
-                line.strip_prefix("/tmp/dialog.").is_some_and(|suffix| {
-                    suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                })
-            },
-            DIALOG_STEP,
-        )?;
-        run.expect_line("mktemp 0", |line| line == "mktemp 0", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
-        run.send(&format!("/bin/ls {temporary}; echo temporary-file $?"))?;
-        run.expect_line(
-            "created temporary file",
-            |line| line == temporary,
-            DIALOG_STEP,
-        )?;
-        run.expect_line(
-            "temporary-file 0",
-            |line| line == "temporary-file 0",
-            DIALOG_STEP,
-        )?;
-        run.expect("# ", DIALOG_STEP)?;
-        // Every search through PATH tries each directory in turn, and the
-        // images of the failed attempts go back to the pool of the process
-        // service: 40 searches with three misses each end as the first did.
-        run.send("saved=$PATH; PATH=/miss1:/miss2:/miss3:$saved; i=0; while [ $i -lt 40 ]; do uname > /dev/null || break; i=$((i+1)); done; PATH=$saved; echo path-misses $i")?;
-        run.expect_line(
-            "path-misses 40",
-            |line| line == "path-misses 40",
-            DIALOG_STEP,
-        )?;
-        run.expect("# ", DIALOG_STEP)?;
-        window_and_top(&mut run)?;
-        // Ctrl-D on an empty line ends the shell.
-        run.type_raw(b"\x04")?;
-        run.expect(
-            "init: busybox-probe ended: exit code 0, not restarted",
-            DIALOG_STEP,
-        )
-    })();
-    let output = run.stop();
-    symbolize::backtrace(&output.lines, &kernel.elf);
-    talked?;
-    if output.lines.iter().any(|line| {
-        line.contains("process fault:")
-            || line.contains("KERNEL PANIC")
-            || line.contains("out of memory")
-            || line.contains("I/O error")
-    }) {
-        return Err("ash dialog faulted".into());
-    }
-    if !["etc", "tmp"]
-        .iter()
-        .all(|entry| output.lines.iter().any(|line| line == entry))
-    {
-        return Err("ash root listing is incomplete".into());
-    }
-    if !["etc", "tmp"].iter().all(|entry| {
-        output
-            .lines
-            .iter()
-            .any(|line| line.starts_with('d') && line.ends_with(entry))
-    }) {
-        return Err("ash long listing is incomplete".into());
-    }
-    let elf = private_elf(&image, "busybox-probe");
-    // Information only: a program's size has no bound, the kernel's has.
-    let text = text_size(&elf)?;
-    println!("BusyBox ash interactive guest dialog passed; .text {text} bytes");
-    Ok(())
-}
-
 /// The kinds of the lines of the terminal service (tag 5), by the
 /// numbers of proto_tty::Method.
 const TTY_STEP_KINDS: [(usize, &str); 18] = [
@@ -16969,15 +16566,21 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-control-steps", posix_tty_control_steps),
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
+        job("relibc-hello break", relibc_hello_break),
         job("core-probe", core_probe),
         job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("sched-recipe", sched_recipe),
         job("sched-recipe break", sched_recipe_break),
+        job("sched-recipe signal", sched_signal::probe),
+        job("sched-recipe signal breaks", sched_signal::breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
+        job("gles-probe reaper-break", || {
+            gles_probe::reaper_break(&qemu::VIRT_1G)
+        }),
         job("gles-probe teardown-trace", || {
             gles_probe::teardown_trace(&qemu::VIRT_1G)
         }),
@@ -17019,6 +16622,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_procs_clock_break(&qemu::VIRT)
         }),
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
+        job("posix-procs levels", || {
+            posix_procs_levels(&qemu::VIRT, false)
+        }),
+        job("posix-procs levels-break", || {
+            posix_procs_levels(&qemu::VIRT, true)
+        }),
         job("posix-procs fork-stop-break", || {
             posix_procs_fork_stop_break(&qemu::VIRT)
         }),
@@ -17118,7 +16727,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // BusyBox on relibc guards the C surface (5a').
         job("busybox", busybox_probe),
         job("ash", ash_probe),
-        job("ash-dialog", ash_dialog),
+        job("ash-dialog", ash_dialog::ash_dialog),
         job("nano-dialog", nano_dialog::nano_dialog),
         job("htop-dialog", htop_dialog::htop_dialog),
         job("cpus-dialog smp 1", || cpus_dialog::cpus_dialog(1)),
@@ -17508,6 +17117,29 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-probe reconnect breaks", data_probe::reconnect_breaks),
         job("data-probe walk", || data_probe::walk(false)),
         job("data-probe walk breaks", || data_probe::walk(true)),
+        // The layered image beside a data disk that fails or answers late (stafeto#1839).
+        job("layer-slow-disk", || layer_slow_disk::command(None)),
+        job("layer-slow-disk late", || {
+            layer_slow_disk::command(Some("late"))
+        }),
+        job("layer-slow-disk never", || {
+            layer_slow_disk::command(Some("never"))
+        }),
+        job("layer-slow-disk restart", || {
+            layer_slow_disk::command(Some("restart"))
+        }),
+        job("layer-slow-disk limit", || {
+            layer_slow_disk::command(Some("limit"))
+        }),
+        job("layer-slow-disk limit breaks", || {
+            layer_slow_disk::command(Some("limit breaks"))
+        }),
+        job("layer-slow-disk breaks", || {
+            layer_slow_disk::command(Some("breaks"))
+        }),
+        job("layer-slow-disk breaks restart", || {
+            layer_slow_disk::command(Some("breaks restart"))
+        }),
         // The service built to stop after a chosen sector of its series, the machine killed there and
         // started again on the same disk: every synced step is there and no file is torn.
         job("data-crash", || data_probe::crash(&[])),
@@ -17532,6 +17164,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // Each budget of the three services unbound, the cleanup at the budgeted level and init
         // that passes no `free`: a phase of the flood must fail its bound under each.
         job("user-flood breaks", user_flood::breaks),
+        // The end of an aborted exec beside the flood, and the stop.
+        job("user-flood ends", user_flood::ends),
+        job("user-flood ends breaks", user_flood::ends_breaks),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),
@@ -17567,6 +17202,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-posix write", || {
             data_posix::probe(data_posix::Mode::Write, &qemu::VIRT)
         }),
+        job("data-posix write break", || {
+            data_posix::write_break(&qemu::VIRT)
+        }),
         // The large calls on /data through the window: 64 MiB against the bounds of the plan, the
         // atomicity of a call, the lease, signals, fork and a restart in the middle of a call, and
         // the steps of the service under -icount.
@@ -17580,8 +17218,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             data_posix::probe(data_posix::Mode::Atomic, &qemu::VIRT)
         }),
         job("data-posix atomic-break", || {
-            let all = data_posix::BREAKS.map(|b| b.0).join(",");
-            data_posix::atomic_break(&all, &qemu::VIRT)
+            let [hold, end, kept, asked] = data_posix::BREAKS.map(|b| b.0);
+            data_posix::atomic_break(&[hold, end, kept].join(","), &qemu::VIRT)?;
+            data_posix::atomic_break(asked, &qemu::VIRT)
         }),
         job("data-posix walk", || data_posix::walk(false, &qemu::VIRT)),
         job("data-posix walk breaks", || {
@@ -18407,6 +18046,10 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "keymap",
         "--package",
+        "uart16550",
+        "--package",
+        "bthci",
+        "--package",
         "traced",
         "--package",
         "abi",
@@ -18534,6 +18177,8 @@ fn host_tests() -> Result<(), String> {
         "entropy",
         "--package",
         "proto-gpu",
+        "--package",
+        "proto-v3d",
         "--package",
         "wfd",
         "--package",
@@ -22418,6 +22063,10 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "pbw",
         "--package",
+        "uart16550",
+        "--package",
+        "bthci",
+        "--package",
         "abi",
         "--package",
         "bootimg",
@@ -22517,6 +22166,8 @@ fn ci_lints() -> Result<(), String> {
         "posix-random",
         "--package",
         "proto-gpu",
+        "--package",
+        "proto-v3d",
         "--package",
         "wfd",
         "--package",
@@ -22984,7 +22635,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-sigwait-late-signal,break-router-handlers-open,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
         "--target",
         PROGRAM_TARGET,
         "--",

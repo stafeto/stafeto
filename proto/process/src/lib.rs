@@ -750,6 +750,10 @@ pub mod account_op {
     pub const FORK_BASE: u32 = 6;
 }
 
+/// Bit of the signal u32 of `Method::Queue`: the notice of an aio request, whose code is
+/// SI_ASYNCIO. To the caller's own process alone.
+pub const QUEUE_ASYNCIO: u32 = 0x100;
+
 /// SIGQUEUE_MAX: the occurrences sent by sigqueue that wait for one process
 /// at a time (on its page and queued behind), at most.
 pub const SIGQUEUE_MAX: usize = 32;
@@ -885,7 +889,10 @@ pub const PROBE_BASE: u16 = 0xfff0;
 /// the groups of a session.
 pub const PROBE_NEWBORN: u16 = 0xfff1;
 pub const PROBE_GROUPS: u16 = 0xfff2;
+/// The signal probe's method: a copy of a child's session (feature `return-probe`).
+pub const PROBE_CHILD_SESSION: u16 = 0xfff3;
 const _: () = assert!(PROBE_NEWBORN >= PROBE_BASE && PROBE_GROUPS >= PROBE_BASE);
+const _: () = assert!(PROBE_CHILD_SESSION >= PROBE_BASE);
 const _: () = {
     let mut i = 0;
     while i < METHODS.len() {
@@ -1672,6 +1679,19 @@ pub const SI_QUEUE: i32 = -1;
 /// The code of a signal a timer sent (SI_TIMER of relibc's signal.h on
 /// stafeto: Linux's -2, apart from the codes of SIGCHLD).
 pub const SI_TIMER: i32 = -2;
+/// The code of the notice of an aio request (SI_ASYNCIO of relibc's signal.h). It is queued,
+/// counted and carried as a signal of sigqueue is.
+pub const SI_ASYNCIO: i32 = -4;
+
+/// Whether a signal of `code` was queued by `Method::Queue`.
+pub const fn by_queue(code: i32) -> bool {
+    code == SI_QUEUE || code == SI_ASYNCIO
+}
+
+/// Whether the information of a signal of `code` carries a value.
+pub const fn carries_value(code: i32) -> bool {
+    by_queue(code) || code == SI_TIMER
+}
 /// The code of a signal of the terminal (INTR, QUIT, SUSP): Linux's SI_KERNEL.
 pub const SI_KERNEL: i32 = 0x80;
 pub const CLD_EXITED: i32 = 1;

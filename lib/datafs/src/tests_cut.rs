@@ -220,6 +220,64 @@ fn a_cut_at_every_sector_of_a_move_of_an_open_file_leaves_the_old_name_or_the_ne
     }
 }
 
+/// OPEN_INTO with a name: the file is open in the place and takes the name in one job.
+#[test]
+fn a_cut_at_every_sector_of_a_named_open_into_a_place_leaves_the_old_name_or_the_new() {
+    const ROOT: u64 = p::SERVICE | 1;
+    let dir = |files: &[(&str, Vec<u8>)]| {
+        let mut t = tree(files);
+        t.insert("/w".to_string(), Node::Dir);
+        t
+    };
+    let s = Scenario {
+        name: "a named open into a place",
+        setup: |t| {
+            t.server
+                .bind_new(A, crate::tests_perm::user(1000, 100, &[]))
+                .unwrap();
+            t.call(ROOT, |w| p::mkdir(b"/w", 0o755, w)).unwrap();
+            let h = t.put(ROOT, b"/w/1", &source());
+            t.call(ROOT, |w| p::handle_call(p::Method::Close, h, w))
+                .unwrap();
+            word(
+                &t.call(A, |w| p::header_only(p::Method::Empty, w)).unwrap(),
+                0,
+            )
+        },
+        action: |t, h| {
+            let request = p::OpenInto {
+                handle: h,
+                pid: crate::tests_perm::user(1000, 100, &[]).pid,
+                flags: p::READ | p::WRITE | p::CREATE,
+                mode: 0o644,
+                path: b"/w/1",
+                name: b"/f",
+            };
+            let _ = t.call(ROOT, |w| p::open_into(&request, w));
+        },
+        allowed: vec![dir(&[("/w/1", source())]), dir(&[("/f", source())])],
+    };
+    let (whole, _, total) = run(&s, None, Survive::All);
+    assert_eq!(whole, s.allowed[1], "the run without a cut");
+    assert!(total >= 2, "{total} sectors");
+    for cut in 0..total {
+        for survive in [
+            Survive::None,
+            Survive::All,
+            Survive::Random(cut * 2 + 1),
+            Survive::Prefix(cut as usize % 5),
+        ] {
+            let (found, done, _) = run(&s, Some(cut), survive);
+            assert!(
+                s.allowed.contains(&found),
+                "cut {cut} {survive:?}: the tree is {:?}",
+                outline(&found)
+            );
+            assert_eq!(done.failed, 0);
+        }
+    }
+}
+
 /// Where the names of a move between two directories stand.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Layout {

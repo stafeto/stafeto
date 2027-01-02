@@ -181,31 +181,109 @@ enum Opened {
     Status(u32),
 }
 
-fn open(s: &Handle<Channel>, flags: u32, path: &str) -> Opened {
-    let mut w = Writer::new();
-    if n::write_open(flags, path.as_bytes(), &mut w).is_err() {
-        return Opened::Status(u32::MAX);
+/// The probe's session with the data file service, where the places of its opens are; 0 for none.
+static PLACES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The session of `PLACES`, taken when there is none, and bound.
+fn places() -> Option<Handle<Channel>> {
+    use core::sync::atomic::Ordering;
+    let kept = PLACES.load(Ordering::Acquire);
+    if kept != 0 {
+        return Some(Handle::from_raw(rt::abi::Handle(kept)));
     }
-    let Some(mut a) = call(s, w.as_bytes(), rt::handle::Outgoing::new()) else {
-        return Opened::Status(u32::MAX);
-    };
-    match OpenAnswer::read(a.all()) {
-        Ok(OpenAnswer::Redirect(r)) => {
-            let mut p = [0u8; 512];
-            p[..r.path.len()].copy_from_slice(r.path);
-            Opened::Redirect {
-                target: r.target,
-                path: p,
-                len: r.path.len(),
+    let root = take_root(proto_process::ROOT_DATA)?;
+    let data = session(&root, p::Method::Session.header())?;
+    call(&data, &p::Method::Bind.header().bytes(), [identity()?])?;
+    let raw = data.into_raw();
+    PLACES.store(raw.0, Ordering::Release);
+    Some(Handle::from_raw(raw))
+}
+
+/// A request in the session of `PLACES`; the session is given up when no reply comes, so that the
+/// next open takes one of the service's next instance. A request the service has no job for is
+/// sent again after a millisecond, as the C library sends it.
+fn in_places(request: &[u8]) -> Option<Answer> {
+    let busy = proto_wire::Status::Kernel(rt::abi::Error::WouldBlock).code();
+    let mut lost = 0;
+    while lost < 2 {
+        let data = core::mem::ManuallyDrop::new(places()?);
+        match call(&data, request, rt::handle::Outgoing::new()) {
+            Some(answer) if answer.status() == busy => {
+                // SAFETY: usleep takes a number and touches no memory of the program.
+                unsafe { usleep(1_000) };
+            }
+            Some(answer) => return Some(answer),
+            None => {
+                lost += 1;
+                PLACES.store(0, core::sync::atomic::Ordering::Release);
             }
         }
-        Ok(OpenAnswer::Pass) => match a.reply.handles.take_any(0) {
-            Ok(h) => Opened::Pass(h),
-            Err(_) => Opened::Status(u32::MAX - 1),
-        },
-        Ok(OpenAnswer::Directory { handle }) => Opened::Directory(handle),
-        Err(_) => Opened::Status(a.status()),
     }
+    None
+}
+
+/// OPEN_PLACE as the C library sends it: with no place, then with an empty one for a file of the
+/// layer. The file opened into the place comes back as a pass of it (EXPORT, then CLOSE).
+fn open(s: &Handle<Channel>, flags: u32, path: &str) -> Opened {
+    let mut place = None;
+    let opened = loop {
+        let mut w = Writer::new();
+        if n::write_open_place(place, flags, path.as_bytes(), &mut w).is_err() {
+            break Opened::Status(u32::MAX);
+        }
+        let Some(mut a) = call(s, w.as_bytes(), rt::handle::Outgoing::new()) else {
+            break Opened::Status(u32::MAX);
+        };
+        break match OpenAnswer::read(a.all()) {
+            Ok(OpenAnswer::Redirect(r)) => {
+                let mut p = [0u8; 512];
+                p[..r.path.len()].copy_from_slice(r.path);
+                Opened::Redirect {
+                    target: r.target,
+                    path: p,
+                    len: r.path.len(),
+                }
+            }
+            Ok(OpenAnswer::Pass) => match a.reply.handles.take_any(0) {
+                Ok(h) => Opened::Pass(h),
+                Err(_) => Opened::Status(u32::MAX - 1),
+            },
+            Ok(OpenAnswer::Directory { handle }) => Opened::Directory(handle),
+            Ok(OpenAnswer::NeedPlace) if place.is_none() => {
+                let empty = in_places(&p::Method::Empty.header().bytes())
+                    .and_then(|a| p::reply(a.all()).ok()?.u32().ok());
+                match empty {
+                    Some(handle) => {
+                        place = Some(handle);
+                        continue;
+                    }
+                    None => Opened::Status(u32::MAX - 2),
+                }
+            }
+            Ok(OpenAnswer::Placed) => {
+                let pass = place.and_then(|handle| {
+                    let mut w = Writer::new();
+                    p::handle_call(p::Method::Export, handle, &mut w).ok()?;
+                    let mut a = in_places(w.as_bytes())?;
+                    a.reply.handles.take_any(0).ok()
+                });
+                match pass {
+                    Some(pass) => Opened::Pass(pass),
+                    None => Opened::Status(u32::MAX - 3),
+                }
+            }
+            Ok(_) => Opened::Status(u32::MAX - 4),
+            Err(_) => Opened::Status(a.status()),
+        };
+    };
+    // The place goes, filled or empty: the pass keeps its own reference.
+    if let Some(handle) = place {
+        let mut w = Writer::new();
+        if p::handle_call(p::Method::Close, handle, &mut w).is_ok() {
+            let _ = in_places(w.as_bytes());
+        }
+    }
+    opened
 }
 
 fn stat(s: &Handle<Channel>, path: &str) -> Result<proto_fs::NodeInfo, u32> {

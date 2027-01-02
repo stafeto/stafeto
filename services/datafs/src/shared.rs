@@ -115,6 +115,8 @@ pub static WALK_PENDING: AtomicBool = AtomicBool::new(false);
 pub static BOOST: datafs::watch::Raise = datafs::watch::Raise::new();
 /// True until the worker has opened the volume or given up.
 pub static STARTING: AtomicBool = AtomicBool::new(true);
+/// Whose the held jobs are while the start goes on (`datafs::start`).
+pub static START: datafs::start::Gate = datafs::start::Gate::new();
 /// The volume is mounted: requests may be served.
 pub static READY: AtomicBool = AtomicBool::new(false);
 

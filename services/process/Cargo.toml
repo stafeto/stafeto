@@ -29,6 +29,22 @@ debug = []
 # Deliberate break of `reboot` and `poweroff` (xtask `reboot break`): a signal to PID 1 from any
 # user stops the system.
 break-stop-any-user = []
+break-level-of-target = []
+# Deliberate break of ReturnSignal: the signals past 31 are refused, as before stafeto#1893; a
+# thread that gives a real-time signal back panics then (xtask sched-recipe signal breaks, the
+# rows held-*).
+break-return-standard-only = []
+# Probe: a process is given a copy of its child's session (the row held-zombie).
+return-probe = []
+# Deliberate break: a zombie's session is answered as a live one's, so the row held-zombie returns
+# a signal through it (xtask sched-recipe signal breaks).
+break-zombie-requests = []
+# Deliberate break: a new record keeps what was queued under its index. It is seen only beside the
+# first one, which is what puts something there, so it turns it on.
+break-record-keeps-queue = ["break-zombie-requests"]
+# Deliberate break: a receiver has any number of returned occurrences queued, so the rows forged
+# and held-again see no limit (xtask sched-recipe signal breaks).
+break-returns-unlimited = []
 # Deliberate breaks of the rules of DEBUG, each caught by a host test of `debug` (xtask
 # debug-rule-breaks): a caller of another UID, a target above the caller, a target between
 # two images, a program init started, a second session of one caller and a fifth caller pass.
@@ -48,6 +64,26 @@ break-fsize-finite = ["proto-process/break-fsize-finite"]
 trace = []
 # Deliberate breakage of SERIALS (xtask otel-live breaks): the method answers UNKNOWN_METHOD.
 break-serials-off = ["trace"]
+# Deliberate break (`cargo xtask gles-probe`): the reaper closes an image object at the level of
+# the process whose end freed it (stafeto#1860).
+break-reaper-level-by-process = []
+# Deliberate breaks of the wait for the pages of an ended process (host tests of `reaping`,
+# xtask debug-rule-breaks): an object no end waits for is not named, or only an object that was
+# given for the end waits.
+break-reaper-number-zero = []
+break-reaper-wait-exit-only = []
+break-reaper-end-joins-nothing = []
+break-reaper-no-higher = []
+break-reaper-keeps-taken = []
+# Deliberate breaks of the end of an aborted exec (xtask user-flood abort-breaks).
+break-abort-no-kill = []
+break-abort-kill-at-level = []
+# The probe of a stop with an end the service has not heard of (xtask user-flood stop): during a
+# stop it leaves the notices of ended processes alone. The breaks: the count of the stop line is
+# taken from the records, and SIGKILL follows SIGTERM with no wait.
+probe-stop-unheard = []
+break-stop-count-records = []
+break-stop-no-wait = []
 # The refusals of ADOPT and ADOPTED that only the service can reach: the
 # adopter sends them to init first and says how they went (xtask
 # posix-threads).
@@ -111,6 +147,7 @@ proto-wire = { path = "../../proto/wire" }
 proto-init = { path = "../../proto/init" }
 proto-entropy = { path = "../../proto/entropy" }
 posix-credentials = { path = "../../lib/posix-credentials" }
+levels = { path = "../../lib/levels" }
 
 # The program alone runs on stafeto: the host tests of the library build
 # without rt.

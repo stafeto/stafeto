@@ -127,4 +127,9 @@ impl Server {
     pub(crate) fn test_own_chains(&mut self, job: Option<usize>) {
         self.deep.job = job;
     }
+
+    /// The table a lookup of `path` would read its entries from, and how deep, for the tests.
+    pub(crate) fn test_slot(&self, path: &[u8]) -> Option<(usize, usize)> {
+        self.deep_slot(path)
+    }
 }

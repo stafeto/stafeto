@@ -490,6 +490,26 @@ impl Timers {
         if slot < SLOTS { self.id(slot) } else { 0 }
     }
 
+    /// `mark` if it is that of a timer of `owner`, else 0. A receiver that gives a signal back
+    /// names the mark itself.
+    pub fn own_mark(&self, owner: u8, mark: u32) -> u32 {
+        self.find(owner, mark).map_or(0, |_| mark)
+    }
+
+    /// The signal of the timer `mark` of `owner`, taken and given back, merges with a later one
+    /// of the timer that waits: the expiry it told of and its overruns join the overrun of
+    /// that one.
+    pub fn merge_returned(&mut self, owner: u8, mark: u32) {
+        if let Some(slot) = self.find(owner, mark) {
+            let s = &mut self.slots[slot];
+            s.overrun = s
+                .overrun
+                .saturating_add(s.last)
+                .saturating_add(1)
+                .min(DELAYTIMER_MAX);
+        }
+    }
+
     /// The signal the timer in `slot` sends (0: none).
     pub fn signal_of(&self, slot: usize) -> u8 {
         self.slots[slot].signal
@@ -596,6 +616,30 @@ mod tests {
         );
         assert_eq!(t.earliest(both(0)).0, None);
         assert_eq!(t.get(3, id, both(200 * MS)).unwrap(), Setting::default());
+    }
+
+    #[test]
+    fn a_returned_mark_is_that_of_a_timer_of_the_receiver_alone() {
+        let mut t = Timers::new();
+        let id = t.create(3, 40, 1, false).unwrap();
+        assert_eq!(t.own_mark(3, id), id);
+        assert_eq!(t.own_mark(4, id), 0);
+        assert_eq!(t.own_mark(3, id + 0x100), 0);
+        assert_eq!(t.own_mark(3, 0), 0);
+    }
+
+    #[test]
+    fn a_returned_signal_that_merges_joins_the_overrun() {
+        let mut t = Timers::new();
+        let id = t.create(3, 40, 1, false).unwrap();
+        let slot = (id & 0xFF) as usize;
+        // Three expiries in the signal that was taken, two in the one that waits now.
+        t.account(slot, 3, false, false);
+        t.account(slot, 2, false, false);
+        t.merge_returned(3, id);
+        assert_eq!(t.overrun(3, id, false).unwrap(), 4);
+        t.merge_returned(4, id);
+        assert_eq!(t.overrun(3, id, false).unwrap(), 4);
     }
 
     #[test]

@@ -124,6 +124,7 @@ pub const RNG: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The driver on VZ.
@@ -227,6 +228,7 @@ pub const ENTROPY: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// The probe: seeds that wait for the first bytes, a seed and the seeds at
@@ -269,6 +271,7 @@ const PROBE: Record = Record {
     band_calls: None,
     mac_alias: None,
     ssh_key: false,
+    essential: true,
 };
 
 /// A second client of the service: its key differs from the first's; on

@@ -368,6 +368,11 @@ fn parse_ipv4(text: &str) -> Option<[u8; 4]> {
     ])
 }
 
+/// The line `capture` types for `command`.
+pub(crate) fn capture_line(command: &str, marker: &str) -> String {
+    format!("echo begin-{marker}; {command}; echo end-{marker}")
+}
+
 /// Sends `command` between two marker lines and gives the lines between them
 /// (the output of the command), waiting up to `within` for the end.
 pub(crate) fn capture(
@@ -378,7 +383,7 @@ pub(crate) fn capture(
 ) -> Result<Vec<String>, String> {
     let begin = format!("begin-{marker}");
     let end = format!("end-{marker}");
-    run.send(&format!("echo {begin}; {command}; echo {end}"))?;
+    run.send(&capture_line(command, marker))?;
     run.expect_line(&end, |l| l.trim() == end, within)?;
     let text = run.text();
     let first = text

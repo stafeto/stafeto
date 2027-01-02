@@ -530,7 +530,11 @@ pub struct Fs<'a, D: Device> {
     budget: Option<u32>,
     /// Whether the last call stopped at the end of its budget.
     budget_spent: bool,
-    /// The deepest directory a walk of `path_attrs_chain` may begin at.
+    /// The device reads of the last step of a walk in steps (`walk_chain`).
+    walk_used: u32,
+    /// The chain a walk of `path_attrs_chain` may take its hint from, and the deepest directory it
+    /// may begin at.
+    chain_slot: usize,
     chain_limit: usize,
     /// The count of relocations of pairs (`lfs->relocations`) the chains were made under: a chain is
     /// right only while the count is the same, since a commit that relocates a directory's pair
@@ -569,6 +573,10 @@ pub struct Fs<'a, D: Device> {
     live_prep: bool,
     last_restarts: [u32; 3],
 }
+
+/// The reads a look through a directory of one pair takes: a step of the walk with less of its
+/// budget left begins no other directory (`Fs::walk_chain`).
+const LOOK_SLACK: u32 = 4;
 
 /// A device that lets `left` reads through and fails the next: the budget of a step.
 struct Limited<'x> {
@@ -641,6 +649,8 @@ impl<'a, D: Device> Fs<'a, D> {
             chains: [Chain::EMPTY, Chain::EMPTY],
             budget: None,
             budget_spent: false,
+            walk_used: 0,
+            chain_slot: 0,
             chain_limit: 0,
             chains_at: 0,
             #[cfg(test)]
@@ -732,6 +742,11 @@ impl<'a, D: Device> Fs<'a, D> {
         self.budget
     }
 
+    /// The device reads of the last step of a walk in steps (`walk_chain`).
+    pub fn walk_used(&self) -> u32 {
+        self.walk_used
+    }
+
     /// Whether a call stopped at the end of the budget since it was set.
     pub fn budget_spent(&self) -> bool {
         self.budget_spent
@@ -740,6 +755,16 @@ impl<'a, D: Device> Fs<'a, D> {
     /// Gives littlefs the hints for the next path calls: for each of `paths` (in the order of the
     /// calls) the deepest directory the chains know, at most `limit` deep. Clear them after the call.
     fn hints(&mut self, paths: &[&[u8]], limit: impl Fn(usize) -> usize) -> Option<usize> {
+        self.hints_from(None, paths, limit)
+    }
+
+    /// `hints` from the chain `only`, when one is named, or from the deepest of all.
+    fn hints_from(
+        &mut self,
+        only: Option<usize>,
+        paths: &[&[u8]],
+        limit: impl Fn(usize) -> usize,
+    ) -> Option<usize> {
         self.unhint();
         self.check_relocations();
         let mut first = None;
@@ -751,7 +776,9 @@ impl<'a, D: Device> Fs<'a, D> {
             let best = self
                 .chains
                 .iter()
-                .filter_map(|c| c.hint(path, limit(comps)))
+                .enumerate()
+                .filter(|(i, _)| only.is_none_or(|only| only == *i))
+                .filter_map(|(_, c)| c.hint(path, limit(comps)))
                 .max_by_key(|h| h.0);
             let Some((depth, pair)) = best else {
                 continue;
@@ -812,6 +839,16 @@ impl<'a, D: Device> Fs<'a, D> {
     pub fn clear_chains(&mut self) {
         for c in &mut self.chains {
             c.clear();
+        }
+    }
+
+    /// No walk begins at the directory `path` or below it, for a directory whose record changed in
+    /// a way a walk that begins below it would not see. `/` forgets every chain.
+    pub(crate) fn forget_pairs_at(&mut self, path: &[u8]) {
+        if path == b"/" {
+            self.clear_chains();
+        } else {
+            self.cut_chains(path);
         }
     }
 
@@ -2021,10 +2058,13 @@ impl<D: Device> Fs<'_, D> {
         (w.count, w.status, w.pair)
     }
 
-    /// `path_attrs_pair` that may begin at the deepest directory of the path a chain knows (at
-    /// least two components from the end, so that the entry of the parent is walked): the places of
-    /// `entries` and `bytes` before `start` are not written, and the caller has them from the
-    /// walk that made the chain.
+    /// `path_attrs_pair` that may begin at the deepest directory of the path the chain `slot` knows
+    /// (at least two components from the end, so that the entry of the parent is walked): the
+    /// places of `entries` and `bytes` before `start` are not written, and the caller has them from
+    /// the walk that made that chain. No other chain gives the beginning: a change of a directory
+    /// between two walks cuts both, and the later walk learns it again with its new record in its
+    /// own table only.
+    #[allow(clippy::too_many_arguments)]
     pub fn path_attrs_chain(
         &mut self,
         path: &[u8],
@@ -2032,18 +2072,24 @@ impl<D: Device> Fs<'_, D> {
         entries: &mut [PathEntry],
         bytes: &mut [u8],
         each: usize,
+        slot: usize,
         max_depth: usize,
     ) -> Walked {
+        self.chain_slot = slot;
         self.chain_limit = max_depth;
         self.path_walk(path, attr, entries, bytes, each, true, None)
     }
 
     /// One step of the walk toward the directory `target` that fills the chain `slot`: it begins at
-    /// the deepest directory the chain knows and reads at most `budget` blocks from the device. The
-    /// places of `entries` before `start` are the caller's from the steps before. The step is over
-    /// when `status` is Ok (the chain holds the pair of every directory of `target`), when the walk
-    /// stopped at the end of its budget (`budget_spent`: the chain holds what it entered) or when the
-    /// walk failed (a missing name, a file in the path).
+    /// the deepest directory the chain knows and looks through one directory after another while
+    /// fewer than `budget` blocks came from the device. The budget is read between directories
+    /// only, and the first is always looked through, so every step ends further down: a look that
+    /// stopped within a directory would begin it again, and one wider than the cache of metadata
+    /// blocks would never end (stafeto#1894). A step reads `budget` blocks and one look at the
+    /// most. The places of `entries` before `start` are the caller's from the steps before. The
+    /// step is over when `status` is Ok (the chain holds the pair of every directory of `target`),
+    /// when the walk stopped at the end of its budget (`budget_spent`: the chain holds what it
+    /// entered) or when the walk failed (a missing name, a file in the path).
     #[allow(clippy::too_many_arguments)]
     pub fn walk_chain(
         &mut self,
@@ -2057,11 +2103,45 @@ impl<D: Device> Fs<'_, D> {
     ) -> Walked {
         self.check_relocations();
         self.chains[slot].aim(target);
-        self.set_budget(Some(budget));
+        if cfg!(feature = "break-datafs-walk-cut-inside") {
+            self.set_budget(Some(budget));
+            let w = self.path_walk(target, attr, entries, bytes, each, false, Some(slot));
+            // The budget is over; whether the walk ran into it stays to be read (`budget_spent`).
+            self.budget = None;
+            return w;
+        }
+        // The whole path in one call when the cache holds all of it: no read is let through.
+        self.set_budget(Some(0));
         let w = self.path_walk(target, attr, entries, bytes, each, false, Some(slot));
-        // The budget is over; whether the walk ran into it stays to be read (`budget_spent`).
         self.budget = None;
-        w
+        if !self.budget_spent {
+            self.walk_used = 0;
+            return w;
+        }
+        self.budget_spent = false;
+        let comps = components(target);
+        // One directory more at each turn, from the deepest the chain knows.
+        let mut depth = self.chains[slot].known().max(1).min(comps);
+        let mut used = 0;
+        loop {
+            let len = prefix_len(target, depth).unwrap_or(target.len());
+            let prefix = if depth == 0 { target } else { &target[..len] };
+            // The budget only counts here: no read of the look fails.
+            self.set_budget(Some(u32::MAX));
+            let mut w = self.path_walk(prefix, attr, entries, bytes, each, false, Some(slot));
+            used += u32::MAX - self.budget.take().unwrap_or(u32::MAX);
+            self.budget_spent = false;
+            self.walk_used = used;
+            if w.status.is_err() || depth >= comps {
+                return w;
+            }
+            if used.saturating_add(LOOK_SLACK) > budget {
+                self.budget_spent = true;
+                w.status = Err(Error::Io);
+                return w;
+            }
+            depth += 1;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2104,7 +2184,8 @@ impl<D: Device> Fs<'_, D> {
             depth.map_or(0, |d| d + 1)
         } else if chain_hint {
             let limit = self.chain_limit;
-            self.hints(&[path], |c| c.saturating_sub(2).min(limit))
+            let only = (!cfg!(feature = "break-datafs-hint-any-chain")).then_some(self.chain_slot);
+            self.hints_from(only, &[path], |c| c.saturating_sub(2).min(limit))
                 .map_or(0, |d| d + 1)
         } else {
             self.unhint();

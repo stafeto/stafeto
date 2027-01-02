@@ -46,6 +46,8 @@ pub enum Error {
     TooManyOpenFiles,
     InvalidArgument,
     Io,
+    /// The number is taken by an `open` under way (`Table::take_number`): `dup2` and `dup3` onto it.
+    Busy,
     /// The number lies in the page `k` of entries, which the table does not
     /// have yet: the caller maps a page, gives it to `add_page`, and asks again.
     NeedPage(usize),
@@ -201,7 +203,23 @@ enum EntryState<T> {
     Empty,
     Pending(usize),
     Closing(CloseToken),
+    /// Taken by an `open` under way whose backend is not known yet: `mark` is the caller's word
+    /// about the frame of that open.
+    Held {
+        owner: OwnerToken,
+        mark: u64,
+        /// The empty place the open has at a service (`Table::set_place`), which whoever gives
+        /// the number up closes.
+        place: Option<u32>,
+    },
     Open(Entry<T>),
+}
+
+/// A number an `open` under way has taken (`Table::take_number`), with the generation of its entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TakenNumber {
+    pub fd: u32,
+    generation: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -248,6 +266,8 @@ enum Phase<T, R> {
         recovery: R,
         entry: Option<EntryToken>,
         backend: Option<T>,
+        /// The errno the open of the owner failed with; 0 when no owner gave one.
+        errno: i32,
     },
 }
 
@@ -321,6 +341,7 @@ impl<T: Copy, R: Copy> OpenRecord<T, R> {
                 recovery,
                 entry: None,
                 backend: None,
+                errno: 0,
             },
             Phase::Reserved {
                 recovery, entry, ..
@@ -328,6 +349,7 @@ impl<T: Copy, R: Copy> OpenRecord<T, R> {
                 recovery,
                 entry: Some(entry),
                 backend: None,
+                errno: 0,
             },
             Phase::Committed {
                 recovery,
@@ -338,6 +360,7 @@ impl<T: Copy, R: Copy> OpenRecord<T, R> {
                 recovery,
                 entry: Some(entry),
                 backend: Some(backend),
+                errno: 0,
             },
             phase => phase,
         };
@@ -618,6 +641,20 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
                 )
             })
             .count()
+    }
+
+    /// The threads that the records of jobs name: owners, and the helpers of
+    /// opens.
+    pub fn job_owners(&self) -> impl Iterator<Item = OwnerToken> + '_ {
+        self.residents
+            .iter()
+            .flat_map(|slot| match slot.held {
+                Held::Open(record) => [record.owner, record.claimant],
+                Held::Scalar(record) => [record.owner(), None],
+                Held::Control(record) => [record.owner(), None],
+                _ => [None, None],
+            })
+            .flatten()
     }
 
     /// The places that records owned by `owner` take: the operations of one
@@ -1125,6 +1162,143 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
         None
     }
 
+    /// Takes the lowest free number for an `open` that has no backend yet. The number answers
+    /// `BadFileDescriptor` to every call but `dup2` and `dup3` onto it (`Busy`), no other call
+    /// takes it, and it is no part of the snapshot of `fork` or `exec`. Nothing waits for it.
+    pub fn take_number(&mut self, owner: OwnerToken, mark: u64) -> Result<TakenNumber, Error> {
+        if self.allocation_limit == 0 {
+            return Err(Error::TooManyOpenFiles);
+        }
+        let fd = self.vacant(0)?;
+        let Some(slot) = self.slot_mut(fd) else {
+            return Err(Error::Io);
+        };
+        let generation = slot.generation.checked_add(1).ok_or(Error::Io)?;
+        slot.generation = generation;
+        self.set_state(
+            fd,
+            EntryState::Held {
+                owner,
+                mark,
+                place: None,
+            },
+        );
+        Ok(TakenNumber { fd, generation })
+    }
+
+    /// Whether the number is still the open's: a jump, the end of the thread and `fork` give it
+    /// up.
+    pub fn holds(&self, held: TakenNumber) -> bool {
+        matches!(self.slot(held.fd), Some(slot)
+            if slot.generation == held.generation && matches!(slot.state, EntryState::Held { .. }))
+    }
+
+    /// The place recorded at the held number; None with no place, or when the number is given up.
+    pub fn held_place(&self, held: TakenNumber) -> Option<u32> {
+        match self.slot(held.fd) {
+            Some(EntrySlot {
+                generation,
+                state: EntryState::Held { place, .. },
+            }) if *generation == held.generation => *place,
+            _ => None,
+        }
+    }
+
+    /// Records the place of the held number, or takes it away, and gives the one it had.
+    /// `BadFileDescriptor` when the number is given up: the place is the caller's to close.
+    pub fn set_place(
+        &mut self,
+        held: TakenNumber,
+        place: Option<u32>,
+    ) -> Result<Option<u32>, Error> {
+        match self.slot_mut(held.fd) {
+            Some(EntrySlot {
+                generation,
+                state: EntryState::Held { place: kept, .. },
+            }) if *generation == held.generation => Ok(core::mem::replace(kept, place)),
+            _ => Err(Error::BadFileDescriptor),
+        }
+    }
+
+    /// The place of one held number, taken from its record: what an `exec` closes. None when no
+    /// held number has one.
+    pub fn take_held_place(&mut self) -> Option<u32> {
+        let mut from = 0;
+        while let Some(fd) = self.next_used(from) {
+            from = fd + 1;
+            if let Some(EntrySlot {
+                state: EntryState::Held { place, .. },
+                ..
+            }) = self.slot_mut(fd)
+                && place.is_some()
+            {
+                return place.take();
+            }
+            if from as usize >= Self::FDS {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The held number becomes the descriptor of `backend`, whatever the limit is by now.
+    /// `BadFileDescriptor` when the number was given up meanwhile (a `fork` inside a handler).
+    pub fn publish_number(
+        &mut self,
+        held: TakenNumber,
+        backend: T,
+        flags: Flags,
+    ) -> Result<u32, Error> {
+        if !self.holds(held) {
+            return Err(Error::BadFileDescriptor);
+        }
+        self.install(held.fd, backend, flags)?;
+        Ok(held.fd)
+    }
+
+    /// Gives the held number back and the place it had, which is the caller's to close; nothing
+    /// when the number was given up already.
+    pub fn drop_number(&mut self, held: TakenNumber) -> Option<u32> {
+        let place = self.held_place(held);
+        if self.holds(held) {
+            self.set_state(held.fd, EntryState::Empty);
+        }
+        place
+    }
+
+    /// Gives back every number `owner` holds whose mark `left` answers for: the frames a jump or
+    /// the end of a thread leaves behind. How many; `lost` gets the place of each that had one.
+    pub fn drop_numbers_left(
+        &mut self,
+        owner: OwnerToken,
+        left: impl Fn(u64) -> bool,
+        mut lost: impl FnMut(u32),
+    ) -> usize {
+        let mut freed = 0;
+        let mut from = 0;
+        while let Some(fd) = self.next_used(from) {
+            from = fd + 1;
+            if let Some(EntryState::Held {
+                owner: holder,
+                mark,
+                place,
+            }) = self.slot(fd).map(|s| s.state)
+                && holder == owner
+                && left(mark)
+            {
+                if let Some(place) = place {
+                    lost(place);
+                }
+                self.set_state(fd, EntryState::Empty);
+                freed += 1;
+            }
+            if from as usize >= Self::FDS {
+                break;
+            }
+        }
+        freed
+    }
+
     pub fn close(&mut self, fd: u32) -> Result<Option<T>, Error> {
         let backend = self.get(fd)?;
         self.set_state(fd, EntryState::Empty);
@@ -1214,6 +1388,13 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
         }
         if self.closing(target).is_some() {
             return Err(Error::Io);
+        }
+        if matches!(
+            self.slot(target).map(|s| s.state),
+            Some(EntryState::Held { .. })
+        ) && !cfg!(feature = "break-open-number-replaced")
+        {
+            return Err(Error::Busy);
         }
         let old = self.entry(target).ok();
         // A page that is not there yet is asked for before any change.
@@ -1541,16 +1722,43 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
         Ok(record.snapshot())
     }
 
+    /// `begin_cancel` of an open that failed with `errno`. The record keeps the first such
+    /// errno, and it is the result of the open whoever finishes the cancellation: another
+    /// thread may finish it for a live owner (a handler of the owner, a thread that waits for
+    /// the number, a thread that ends).
+    pub fn begin_failed_cancel(
+        &mut self,
+        claim: ClaimToken,
+        errno: i32,
+    ) -> Result<OpenSnapshot<R>, Error> {
+        let mut record = self.claimed(claim)?;
+        record.cancel();
+        if let Phase::Canceling { errno: kept, .. } = &mut record.phase
+            && *kept == 0
+        {
+            *kept = errno;
+        }
+        self.save(claim.open, record);
+        Ok(record.snapshot())
+    }
+
     /// Complete an idempotent exact cancellation after its remote confirmation.
     /// The returned value is a staged snapshot. The canonical remote outcome
     /// establishes whether a backend reference remains owned. The caller
-    /// releases only a separately proven, still-owned reference.
+    /// releases only a separately proven, still-owned reference. `errno` is the result of the
+    /// open when the record holds none of its owner's (`begin_failed_cancel`).
     pub fn finish_cancel(&mut self, token: OpenToken, errno: i32) -> Result<Option<T>, Error> {
         if errno <= 0 {
             return Err(Error::InvalidArgument);
         }
         let mut record = self.record(token)?;
-        let Phase::Canceling { entry, backend, .. } = record.phase else {
+        let Phase::Canceling {
+            entry,
+            backend,
+            errno: owners,
+            ..
+        } = record.phase
+        else {
             return Err(Error::BadFileDescriptor);
         };
         if let Some(entry) = entry {
@@ -1562,7 +1770,8 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
         if record.owner.is_none() {
             self.free_open(token);
         } else {
-            record.phase = Phase::Failed(errno);
+            let kept = owners != 0 && !cfg!(feature = "break-open-cancel-errno");
+            record.phase = Phase::Failed(if kept { owners } else { errno });
             self.save(token, record);
         }
         Ok(backend)
@@ -1626,6 +1835,7 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
                 recovery,
                 entry: None,
                 backend: Some(backend),
+                errno: 0,
             };
             self.save(token, record);
             return Ok(Abandoned::Recover {
@@ -1678,7 +1888,7 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
                 left &= left - 1;
                 if matches!(
                     self.slot(fd).map(|s| s.state),
-                    Some(EntryState::Pending(_) | EntryState::Closing(_))
+                    Some(EntryState::Pending(_) | EntryState::Closing(_) | EntryState::Held { .. })
                 ) {
                     self.set_state(fd, EntryState::Empty);
                 }
@@ -2088,6 +2298,91 @@ mod tests {
             panic!("an acquired claim")
         };
         token
+    }
+
+    #[test]
+    fn a_held_number_is_taken_and_names_nothing() {
+        let mut table = Table::<u32, 8>::default();
+        let owner = OwnerToken::new(7).unwrap();
+        let first = table.insert(10, Flags::default()).unwrap();
+        let held = table.take_number(owner, 5).unwrap();
+        assert_eq!(held.fd, 1);
+        assert_eq!(table.get(held.fd), Err(Error::BadFileDescriptor));
+        assert_eq!(table.close(held.fd), Err(Error::BadFileDescriptor));
+        assert_eq!(
+            table.dup2(first, held.fd),
+            Err(Error::Busy),
+            "the number is the open's"
+        );
+        assert_eq!(table.insert(11, Flags::default()), Ok(2));
+        assert_eq!(table.open().count(), 2);
+        assert_eq!(table.publish_number(held, 12, Flags::default()), Ok(1));
+        assert_eq!(table.get(1), Ok(12));
+    }
+
+    #[test]
+    fn the_place_of_a_held_number_goes_with_whoever_gives_the_number_up() {
+        let mut table = Table::<u32, 8>::default();
+        let owner = OwnerToken::new(7).unwrap();
+        let first = table.take_number(owner, 5).unwrap();
+        assert_eq!(table.set_place(first, Some(100)), Ok(None));
+        assert_eq!(table.held_place(first), Some(100));
+        assert_eq!(table.set_place(first, Some(101)), Ok(Some(100)));
+        let second = table.take_number(owner, 3).unwrap();
+        table.set_place(second, Some(102)).unwrap();
+        let mut lost = [0; 2];
+        let mut n = 0;
+        assert_eq!(
+            table.drop_numbers_left(
+                owner,
+                |mark| mark < 4,
+                |place| {
+                    lost[n] = place;
+                    n += 1;
+                }
+            ),
+            1
+        );
+        assert_eq!(lost, [102, 0]);
+        assert_eq!(table.drop_number(second), None, "given up already");
+        assert_eq!(table.take_held_place(), Some(101));
+        assert_eq!(table.take_held_place(), None);
+        table.set_place(first, Some(103)).unwrap();
+        table.discard_open_after_fork();
+        assert_eq!(table.drop_number(first), None, "the child has no place");
+        assert_eq!(
+            table.set_place(first, Some(104)),
+            Err(Error::BadFileDescriptor)
+        );
+    }
+
+    #[test]
+    fn a_held_number_given_up_is_not_published() {
+        let mut table = Table::<u32, 8>::default();
+        let (me, other) = (OwnerToken::new(7).unwrap(), OwnerToken::new(8).unwrap());
+        let held = table.take_number(me, 5).unwrap();
+        let theirs = table.take_number(other, 5).unwrap();
+        // A jump: the frames below the target go, the others stay.
+        assert_eq!(table.drop_numbers_left(me, |mark| mark < 5, |_| {}), 0);
+        assert_eq!(table.drop_numbers_left(me, |mark| mark <= 5, |_| {}), 1);
+        assert_eq!(
+            table.publish_number(held, 1, Flags::default()),
+            Err(Error::BadFileDescriptor)
+        );
+        // The child of a fork holds nothing.
+        table.discard_open_after_fork();
+        assert_eq!(
+            table.publish_number(theirs, 2, Flags::default()),
+            Err(Error::BadFileDescriptor)
+        );
+        // A number held again is another lifetime.
+        let again = table.take_number(me, 1).unwrap();
+        assert_eq!(again.fd, held.fd);
+        assert_eq!(table.drop_number(held), None);
+        assert_eq!(
+            table.publish_number(again, 3, Flags::default()),
+            Ok(again.fd)
+        );
     }
 
     #[test]
@@ -2704,6 +2999,95 @@ mod tests {
         );
         assert_eq!(table.entry_token(entry.fd), Ok(fresh));
         assert_eq!(table.get(entry.fd), Ok(40));
+    }
+
+    /// An open of owner 1 with its number reserved, and with a backend reference when
+    /// `committed`, whose cancellation its owner began with `errno` 2.
+    fn failing(committed: bool) -> (Table<u32, 2, u64>, OpenToken, ClaimToken) {
+        let mut table = Table::<u32, 2, u64>::default();
+        let (open, claim) = table.begin_open(owner(1), 70).unwrap();
+        table.reserve_open(claim, 0, Flags::default()).unwrap();
+        if committed {
+            table.stage_committed(claim, 10).unwrap();
+        }
+        table.begin_failed_cancel(claim, 2).unwrap();
+        (table, open, claim)
+    }
+
+    /// The owner reads the result and the number is free for one open.
+    fn ended_with(table: &mut Table<u32, 2, u64>, open: OpenToken, errno: i32) {
+        assert_eq!(
+            table.open_snapshot(open).unwrap().completion,
+            Some(Completion::Failed(errno))
+        );
+        assert!(table.finish_cancel(open, 5).is_err(), "finished once");
+        table.ack_open(open, owner(1)).unwrap();
+        assert!(table.open_snapshot(open).is_err());
+        let (_, claim) = table.begin_open(owner(2), 71).unwrap();
+        assert_eq!(
+            table.reserve_open(claim, 0, Flags::default()).unwrap().fd,
+            0
+        );
+    }
+
+    /// A handler of the owner, a waiter of any priority or an ending thread finishes the
+    /// cancellation while the owner is live: it does not wait for the owner, and the owner's
+    /// errno stands. A late success comes back once.
+    #[test]
+    fn a_helper_finishes_for_a_live_owner_and_the_owners_errno_stands() {
+        for committed in [false, true] {
+            let (mut table, open, claim) = failing(committed);
+            assert!(matches!(
+                table.claim_open(open, owner(3)),
+                Ok(Claim::Canceling(_))
+            ));
+            assert_eq!(
+                table.finish_cancel(open, 5),
+                Ok(committed.then_some(10)),
+                "committed {committed}"
+            );
+            // The owner comes back and begins again on its error path: nothing changes.
+            let _ = table.begin_failed_cancel(claim, 9);
+            ended_with(&mut table, open, 2);
+        }
+    }
+
+    #[test]
+    fn the_first_errno_of_the_owner_is_the_one_kept() {
+        let (mut table, open, claim) = failing(false);
+        let _ = table.begin_failed_cancel(claim, 9);
+        let _ = table.begin_cancel(claim);
+        assert_eq!(table.finish_cancel(open, 2), Ok(None));
+        ended_with(&mut table, open, 2);
+    }
+
+    /// The owner ends before anyone finishes: the record is an orphan, and one helper frees it.
+    #[test]
+    fn a_helper_frees_the_record_of_an_ended_owner_once() {
+        for committed in [false, true] {
+            let (mut table, open, _) = failing(committed);
+            assert!(matches!(
+                table.abandon_open(open),
+                Ok(Abandoned::Recover { .. })
+            ));
+            assert_eq!(table.finish_cancel(open, 5), Ok(committed.then_some(10)));
+            assert!(table.finish_cancel(open, 5).is_err());
+            assert!(table.open_snapshot(open).is_err());
+            let (_, claim) = table.begin_open(owner(2), 71).unwrap();
+            assert_eq!(
+                table.reserve_open(claim, 0, Flags::default()).unwrap().fd,
+                0
+            );
+        }
+    }
+
+    /// A fork child has no owner to wait for and no record to finish.
+    #[test]
+    fn a_fork_child_finds_no_record_to_cancel() {
+        let (mut table, open, _) = failing(true);
+        table.discard_open_after_fork();
+        assert!(table.finish_cancel(open, 5).is_err());
+        assert!(table.open_snapshot(open).is_err());
     }
 
     #[test]

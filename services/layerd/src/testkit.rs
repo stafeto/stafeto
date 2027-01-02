@@ -33,6 +33,10 @@ pub struct FakeVolume {
     pub nodes: BTreeMap<Vec<u8>, Node>,
     next_ino: u64,
     handles: BTreeMap<u32, (Vec<u8>, usize)>,
+    /// The empty places of the clients (`place`), and what `open_into` filled them with.
+    places: std::collections::BTreeSet<u32>,
+    pub filled: BTreeMap<u32, u32>,
+    next_place: u32,
     next_handle: u32,
     /// The entries one batch of a listing holds.
     pub batch: usize,
@@ -68,6 +72,8 @@ pub struct FakeVolume {
     /// The next call of this name (`unlink`, `truncate`, ...) answers WALKING once, while the caller
     /// asked for no wait.
     pub walking_at: Option<&'static str>,
+    /// The place and the path of each OPEN_INTO asked, answered or not.
+    pub fills: std::vec::Vec<(u32, std::vec::Vec<u8>)>,
     /// The next call of this name is refused with this status, once.
     pub refuse_at: Option<(&'static str, Status)>,
     no_wait: bool,
@@ -197,6 +203,25 @@ impl FakeVolume {
         } else {
             Ok(())
         }
+    }
+
+    /// An empty place of a client, as EMPTY of the data file service gives it.
+    pub fn place(&mut self) -> u32 {
+        self.next_place += 1;
+        self.places.insert(self.next_place);
+        self.next_place
+    }
+
+    /// A client closes the description it holds: no call of the layer service.
+    pub fn drop_handle(&mut self, handle: u32) {
+        self.handles.remove(&handle);
+        self.writing.remove(&handle);
+    }
+
+    /// The path of the file behind a handle, which a test reads as the pass of it.
+    pub fn export(&mut self, handle: u32) -> R<Vec<u8>> {
+        let (path, _) = self.handles.get(&handle).ok_or(st(d::BAD_HANDLE))?;
+        Ok(path.clone())
     }
 
     fn open_at(&mut self, path: &[u8], flags: u32, mode: u32, ino: Option<u64>) -> R<u32> {
@@ -384,8 +409,6 @@ impl FakeVolume {
 }
 
 impl Volume for FakeVolume {
-    type Pass = Vec<u8>;
-
     fn walk_waits(&mut self, wait: bool) {
         self.no_wait = !wait;
     }
@@ -412,6 +435,36 @@ impl Volume for FakeVolume {
         }
         self.check("open")?;
         self.open_at(path, flags, mode, None)
+    }
+
+    fn open_into(&mut self, place: u32, pid: u32, flags: u32, path: &[u8], name: &[u8]) -> R<()> {
+        self.gate(std::format!(
+            "open_into {place} {pid} {path:?} {flags} {name:?}"
+        ))?;
+        if flags & d::TRUNCATE != 0 && self.walking_for > 0 && self.no_wait {
+            self.calls.push("open_into".into());
+            self.walking_for -= 1;
+            return Err(st(d::WALKING));
+        }
+        self.fills.push((place, path.to_vec()));
+        self.check("open_into")?;
+        if !self.places.contains(&place) {
+            return Err(st(d::BAD_HANDLE));
+        }
+        if !name.is_empty() && self.nodes.contains_key(name) {
+            return Err(st(d::EXISTS));
+        }
+        let handle = self.open_at(path, flags, 0, None)?;
+        if !name.is_empty() {
+            let node = self.nodes.remove(path).ok_or(st(d::NO_ENTRY))?;
+            self.nodes.insert(name.to_vec(), node);
+            if let Some(h) = self.handles.get_mut(&handle) {
+                h.0 = name.to_vec();
+            }
+        }
+        self.places.remove(&place);
+        self.filled.insert(place, handle);
+        Ok(())
     }
 
     fn open_numbered(&mut self, path: &[u8], flags: u32, mode: u32, ino: u64) -> R<u32> {
@@ -755,13 +808,6 @@ impl Volume for FakeVolume {
 
     fn load_root_opaque(&self) -> bool {
         self.opaque.as_ref().is_some_and(|o| o.root)
-    }
-
-    fn export(&mut self, handle: u32) -> R<Vec<u8>> {
-        self.gate(std::format!("export {handle}"))?;
-        self.check("export")?;
-        let (path, _) = self.handles.get(&handle).ok_or(st(d::BAD_HANDLE))?;
-        Ok(path.clone())
     }
 }
 

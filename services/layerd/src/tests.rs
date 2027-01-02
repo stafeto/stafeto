@@ -7,10 +7,9 @@ use crate::composition::Composition;
 use crate::identity::{Vouched, vouched_from};
 use crate::index::Index;
 use crate::listing;
-use crate::names::{Client, Core, Done, State};
+use crate::names::{Asks, Client, Core, Done, State};
 use crate::scan::Scan;
 use crate::testkit::{FakeLower, FakeVolume};
-use crate::volume::R;
 use proto_data as d;
 use proto_fs as f;
 use proto_fs::names::{self as n, OpenAnswer, UPPER_INO_TAG};
@@ -119,6 +118,92 @@ fn who(uid: u32) -> Vouched {
     vouched_from(&crate::identity::tests_who(uid)).unwrap()
 }
 
+/// What an open of a client ends with.
+pub enum As {
+    Written,
+    /// A file opened into the client's place: its path on the volume.
+    Pass(Vec<u8>),
+}
+
+/// An open as a client of the data file service makes it: OPEN_PLACE with no place, then with one
+/// when the file asks for it. A file that opened into the place answers as `As::Pass` with the
+/// fake's pass of that description, which the tests read as the file's path.
+pub(crate) fn as_client(
+    core: &mut Core<'_, FakeVolume, FakeLower>,
+    c: &Client<'_>,
+    flags: u32,
+    path: &[u8],
+    w: &mut Writer,
+) -> Result<As, Status> {
+    let mut first = Writer::new();
+    let mut done = core.open_place(c, None, flags, path, &mut first)?;
+    let mut place = None;
+    if matches!(done, Done::Written)
+        && OpenAnswer::read(first.as_bytes()) == Ok(OpenAnswer::NeedPlace)
+    {
+        place = Some(core.volume.place());
+        first = Writer::new();
+        done = core.open_place(c, place, flags, path, &mut first)?;
+    }
+    assert!(
+        matches!(done, Done::Written),
+        "the open ends in its request"
+    );
+    let Some(place) =
+        place.filter(|_| OpenAnswer::read(first.as_bytes()) == Ok(OpenAnswer::Placed))
+    else {
+        w.bytes(first.as_bytes())?;
+        return Ok(As::Written);
+    };
+    let handle = core.volume.filled[&place];
+    let pass = core.volume.export(handle)?;
+    // The client closes it again: a test holds no writer open.
+    core.volume.drop_handle(handle);
+    OpenAnswer::Pass.write(w)?;
+    Ok(As::Pass(pass))
+}
+
+#[test]
+fn a_file_of_the_upper_layer_opens_into_a_place_and_gives_no_pass() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    let v = who(0);
+    let c = Client { owner: 40, who: &v };
+    let form = |core: &mut Core<'_, FakeVolume, FakeLower>, place, flags| {
+        let mut w = Writer::new();
+        let done = core
+            .open_place(&c, place, flags, b"/etc/own.conf", &mut w)
+            .unwrap();
+        assert!(matches!(done, Done::Written));
+        let bytes = w.as_bytes().to_vec();
+        OpenAnswer::read(&bytes)
+            .map(|a| std::format!("{a:?}"))
+            .unwrap()
+    };
+    // OPEN: no file of the upper layer opens by it, and nothing is opened on the volume.
+    let mut w = Writer::new();
+    assert_eq!(
+        core.open(&c, f::READ_ONLY, b"/etc/own.conf", &mut w).err(),
+        Some(st(f::NOT_SUPPORTED))
+    );
+    let opens = core.volume.opens.len();
+    assert_eq!(form(&mut core, None, f::READ_ONLY), "NeedPlace");
+    assert_eq!(
+        core.volume.opens.len(),
+        opens,
+        "nothing is opened with no place"
+    );
+    let place = core.volume.place();
+    assert_eq!(form(&mut core, Some(place), f::READ_ONLY), "Placed");
+    // The place is filled now, and so is no empty place of the caller.
+    assert_eq!(form(&mut core, Some(place), f::READ_ONLY), "Gone");
+    let place = core.volume.place();
+    core.volume.refuse_at = Some(("open_into", Status::Unknown(d::PLACE_LAPSED)));
+    assert_eq!(form(&mut core, Some(place), f::READ_ONLY), "Lapsed");
+    assert_eq!(form(&mut core, Some(place), f::READ_ONLY), "Placed");
+}
+
 fn open(
     core: &mut Core<'_, FakeVolume, FakeLower>,
     uid: u32,
@@ -131,13 +216,12 @@ fn open(
         who: &v,
     };
     let mut w = Writer::new();
-    let done = core.open(&c, flags, path.as_bytes(), &mut w)?;
+    let done = as_client(core, &c, flags, path.as_bytes(), &mut w)?;
     Ok((
         w.as_bytes().to_vec(),
         match done {
-            Done::Written => None,
-            Done::Pass(p) => Some(p),
-            Done::Continue(_) => unreachable!("an open runs its calls to the end"),
+            As::Written => None,
+            As::Pass(p) => Some(p),
         },
     ))
 }
@@ -513,7 +597,7 @@ fn a_name_of_the_lower_set_is_a_redirect_to_the_ram_service_with_the_whole_path(
 }
 
 #[test]
-fn a_file_of_the_layer_of_the_user_is_a_pass_after_the_check_of_the_right_to_read() {
+fn a_file_of_the_layer_of_the_user_opens_after_the_check_of_the_right_to_read() {
     let mut world = World::new();
     let mut core = world.core(volume());
     ready(&mut core);
@@ -531,8 +615,8 @@ fn a_file_of_the_layer_of_the_user_is_a_pass_after_the_check_of_the_right_to_rea
         open(&mut core, 1001, f::READ_ONLY, "/etc/own.conf").err(),
         Some(st(f::ACCESS_DENIED))
     );
-    // The description opened for the pass is closed again: the service holds none.
-    assert_eq!(core.volume.calls_of("export"), 2);
+    // The two that opened filled a place each; the service holds no description of its own.
+    assert_eq!(core.volume.calls_of("open_into"), 2);
     assert_eq!(
         core.volume.calls_of("open") - core.volume.calls_of("close"),
         0
@@ -1238,9 +1322,18 @@ fn a_long_path_walked_in_steps_comes_to_the_answer_of_the_walk_in_one_piece() {
             );
             let mut once = Writer::new();
             let mut stepped = Writer::new();
-            let a = core.open(&c, f::READ_ONLY, path.as_bytes(), &mut once);
-            let mut b = core.open_walked(&c, f::READ_ONLY, Some(walked), true, b"", &mut stepped);
-            // The calls to the volume go on one at a time: three of them for a file.
+            let (here, there) = (core.volume.place(), core.volume.place());
+            let a = core.open_place(&c, Some(here), f::READ_ONLY, path.as_bytes(), &mut once);
+            let mut b = core.open_walked(
+                &c,
+                Asks::Place(Some(there)),
+                f::READ_ONLY,
+                Some(walked),
+                true,
+                b"",
+                &mut stepped,
+            );
+            // The calls to the volume go on one at a time: two of them for a file.
             let mut calls = 0;
             while let Ok(Done::Continue(cont)) = b {
                 b = core.open_continue(&c, cont, &mut stepped);
@@ -1249,18 +1342,12 @@ fn a_long_path_walked_in_steps_comes_to_the_answer_of_the_walk_in_one_piece() {
                     calls += 1;
                 }
             }
-            assert!(calls == 0 || calls == 3, "{path}: {calls} calls");
+            assert!(calls == 0 || calls == 2, "{path}: {calls} calls");
             assert_eq!(a.as_ref().err(), b.as_ref().err(), "{path} as {uid}");
             // (The handle of a description of a directory is the next place, so it differs.)
             if !path.ends_with('/') {
                 assert_eq!(once.as_bytes(), stepped.as_bytes(), "{path} as {uid}");
             }
-            // The pass of the file (the fake volume's is its path on the volume) is the same.
-            let pass = |r: &R<Done<Vec<u8>>>| match r {
-                Ok(Done::Pass(p)) => Some(p.clone()),
-                _ => None,
-            };
-            assert_eq!(pass(&a), pass(&b), "{path} as {uid}");
             let mut once = Writer::new();
             let mut stepped = Writer::new();
             let mut pw = crate::names::Prewalk::new(path.as_bytes(), false, true);
@@ -1754,15 +1841,25 @@ mod posted_reads {
         let c = Client { owner: 40, who: &v };
         let walked = core.walk(&c, b"/etc/own.conf", false, true);
         let mut w = Writer::new();
-        let mut done = core.open_walked(&c, f::READ_ONLY, Some(walked), true, b"", &mut w);
+        let place = core.volume.place();
+        let mut done = core.open_walked(
+            &c,
+            Asks::Place(Some(place)),
+            f::READ_ONLY,
+            Some(walked),
+            true,
+            b"",
+            &mut w,
+        );
         let mut phases = Vec::new();
         while let Ok(Done::Continue(cont)) = done {
             done = core.open_continue(&c, cont, &mut w);
             phases.push(core.take_waiting());
         }
-        assert!(matches!(done, Ok(Done::Pass(_))));
-        // STAT, OPEN, EXPORT, each asked twice: the first asking waits.
-        assert_eq!(phases.len(), 6);
+        assert!(matches!(done, Ok(Done::Written)));
+        assert_eq!(OpenAnswer::read(w.as_bytes()), Ok(OpenAnswer::Placed));
+        // STAT and OPEN_INTO, each asked twice: the first asking waits.
+        assert_eq!(phases.len(), 4);
         assert!(phases.chunks(2).all(|p| p[0] && !p[1]));
     }
 
@@ -1958,60 +2055,12 @@ mod orders_of_owners {
     }
 
     /// A core that posts over the fake volume (which answers the posting calls at once).
+    #[cfg(not(feature = "test-wait"))]
     fn core_with_posting(world: &mut World) -> Core<'_, FakeVolume, FakeLower> {
         let mut core = world.core(volume());
         ready(&mut core);
         core.posting = true;
         core
-    }
-
-    /// A description opened, in the phase that has it (the Export phase), and the next call of
-    /// the step is the pass.
-    fn opened_to_export(core: &mut Core<'_, FakeVolume, FakeLower>) -> crate::names::OpenCont {
-        let v = who(0);
-        let c = Client { owner: 40, who: &v };
-        let walked = core.walk(&c, b"/etc/own.conf", false, true);
-        let mut w = Writer::new();
-        let Ok(Done::Continue(mut cont)) =
-            core.open_walked(&c, f::READ_ONLY, Some(walked), true, b"", &mut w)
-        else {
-            panic!("an open of a name of the layer goes on");
-        };
-        for _ in 0..2 {
-            let Ok(Done::Continue(next)) = core.open_continue(&c, cont, &mut w) else {
-                panic!("the phase is done");
-            };
-            cont = next;
-        }
-        cont
-    }
-
-    // The steps are driven by hand with the volume answering at once.
-    #[cfg(not(feature = "test-wait"))]
-    #[test]
-    fn the_closes_that_wait_for_a_place_are_at_most_the_jobs_and_go_out_when_a_place_is_free() {
-        let mut world = World::new();
-        let mut core = core_with_posting(&mut world);
-        let mut held = Vec::new();
-        for _ in 0..crate::orders::JOBS + 1 {
-            held.push(opened_to_export(&mut core));
-        }
-        let before = core.volume.calls.iter().filter(|c| *c == "close").count();
-        // Every place is busy: the closes wait in the list, which holds `JOBS` of them at most.
-        core.volume.close_busy = 100;
-        core.in_job = true;
-        for cont in held {
-            core.open_abandon(cont);
-        }
-        assert_eq!(core.pending_closes(), crate::orders::JOBS);
-        // Still busy: they stay. Free: they go out, and the list is empty.
-        assert!(core.drain_closes());
-        assert_eq!(core.pending_closes(), crate::orders::JOBS);
-        core.volume.close_busy = 0;
-        assert!(!core.drain_closes());
-        assert_eq!(core.pending_closes(), 0);
-        let after = core.volume.calls.iter().filter(|c| *c == "close").count();
-        assert_eq!(after - before, crate::orders::JOBS);
     }
 
     // The steps are driven by hand with the volume answering at once.
@@ -2025,13 +2074,20 @@ mod orders_of_owners {
         let c = Client { owner: 40, who: &v };
         let walked = core.walk(&c, b"/etc/own.conf", false, true);
         let mut w = Writer::new();
-        let Ok(Done::Continue(mut cont)) =
-            core.open_walked(&c, f::WRITE_ONLY, Some(walked), true, b"", &mut w)
-        else {
+        let place = core.volume.place();
+        let Ok(Done::Continue(mut cont)) = core.open_walked(
+            &c,
+            Asks::Place(Some(place)),
+            f::WRITE_ONLY,
+            Some(walked),
+            true,
+            b"",
+            &mut w,
+        ) else {
             panic!("an open for writing of a name of the layer goes on");
         };
-        // The rights are read (STAT), the OPEN is to be asked next: from here a FREEZE is BUSY, and
-        // so are a ROLLBACK and a REMOVE, while the pass is not given.
+        // The rights are read (STAT), OPEN_INTO is to be asked next: from here a FREEZE is BUSY, and
+        // so are a ROLLBACK and a REMOVE, while the file is not open.
         let Ok(Done::Continue(next)) = core.open_continue(&c, cont, &mut w) else {
             panic!("the first phase is done");
         };
@@ -2042,15 +2098,10 @@ mod orders_of_owners {
             core.rollback_start(&l::Selector::Number(0)).err(),
             Some(l::BUSY)
         );
-        let Ok(Done::Continue(next)) = core.open_continue(&c, cont, &mut w) else {
-            panic!("the second phase is done");
-        };
-        cont = next;
-        assert_eq!(core.freeze_start(b"n").err(), Some(l::BUSY));
-        // The pass is given: the description is the program's, and the freeze counts it as a writer.
+        // The file is open: the description is the client's, and the freeze counts it as a writer.
         assert!(matches!(
             core.open_continue(&c, cont, &mut w),
-            Ok(Done::Pass(_))
+            Ok(Done::Written)
         ));
         assert_eq!(core.open_writers, 0);
         assert!(core.freeze_start(b"n").is_ok());
@@ -2066,9 +2117,16 @@ mod orders_of_owners {
         let c = Client { owner: 40, who: &v };
         let walked = core.walk(&c, b"/etc/own.conf", false, true);
         let mut w = Writer::new();
-        let Ok(Done::Continue(cont)) =
-            core.open_walked(&c, f::WRITE_ONLY, Some(walked), true, b"", &mut w)
-        else {
+        let place = core.volume.place();
+        let Ok(Done::Continue(cont)) = core.open_walked(
+            &c,
+            Asks::Place(Some(place)),
+            f::WRITE_ONLY,
+            Some(walked),
+            true,
+            b"",
+            &mut w,
+        ) else {
             panic!("goes on");
         };
         let Ok(Done::Continue(cont)) = core.open_continue(&c, cont, &mut w) else {

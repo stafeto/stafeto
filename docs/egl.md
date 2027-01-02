@@ -14,6 +14,12 @@ This page describes the platform of EGL for stafeto, the part of Mesa that
 `ports/mesa/stafeto/platform_stafeto.c` adds. The rest (the configurations
 softpipe offers, the extensions, GLES 2.0, 3.0 and 3.1) is Mesa's own.
 
+The driver of the GPU of the Raspberry Pi 5 (Mesa's v3d, tested on the host
+alone so far) keeps its buffers in cached memory and maintains the caches
+itself, at each job and at each map. A program that writes unsynchronized into a
+cache line which a running job writes can spoil the result
+(`GL_MAP_UNSYNCHRONIZED_BIT`).
+
 ## Functions and extensions
 
 The functions are those of Mesa's EGL 1.5 (`<EGL/egl.h>`) over the platform
@@ -377,15 +383,16 @@ its ceiling less one (the ceiling is 29). A record of the tables that runs the c
 directly (the pbuffer and window probes) has priority 28 and ceiling 29. The process
 service ends such a process at its base level, so only the stages that stop its threads and
 children rise to the ceiling, and the pages of its image are released by the service's
-reaper thread at that level, never inside a step of the service's loop. `cargo xtask
+reaper thread at level 32, never inside a step of the service's loop. `cargo xtask
 gles-probe load` judges the cube at that level under -icount: no late frame of a paced
 client beside it when none is late alone, none over two periods, a wake-up at most 2000 us
 longer, no wait of the swap interval that ran out and none over two periods.
 
 The rule of the level: a client that draws on the processor runs at 28, with the
-ceiling 29, below the interactive clients at 30 and 31, and the image of the
-process (its code, tens of megabytes with Mesa) is released at that level too.
-The level is the whole separation: a time budget (a sporadic server) cannot be
+ceiling 29, below the interactive clients at 30 and 31. The image of the process
+(its code, tens of megabytes with Mesa) is released at level 32, so the release
+holds the clients at 30 and 31 on that CPU for its time.
+While it draws, the level is the whole separation: a time budget (a sporadic server) cannot be
 given to a POSIX thread yet (`SCHED_SPORADIC` is refused with `EINVAL` or `ENOTSUP`, and budgets
 belong to the services of init's tables), so a client of this kind that runs
 for a long time shares the processor only through its level.

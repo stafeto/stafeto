@@ -252,6 +252,7 @@ mod tests {
             band_calls: None,
             mac_alias: None,
             ssh_key: false,
+            essential: true,
         }
     }
 

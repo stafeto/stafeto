@@ -250,6 +250,7 @@ command disk-delay ARGS
 command event-suites
 command gles-window
 command kit-probe break-tls-gap
+command posix-ipc-break-aio
 command posix-ipc-break-sem-lock
 command layer-steps nocopy ARGS
 command libc-test
@@ -321,3 +322,6 @@ feature xtask/break-tail-open
 feature xtask/break-tail-short
 feature xtask/break-tail-switch
 feature xtask/break-tail-timer
+
+[unrun] its break is a feature of relibc, which takes a local clone (STAFETO_RELIBC_LOCAL) that ci refuses (issue 1843)
+command posix-random ARGS

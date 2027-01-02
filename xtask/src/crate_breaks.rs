@@ -8,6 +8,52 @@ use super::caught;
 
 /// The feature as `crate/feature`, the test and the words, the rows of a crate together.
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
+    // bthci
+    (
+        "bthci/break-bt-credit-wait",
+        "command::tests::a_chip_with_no_credit_has_a_deadline",
+        "no end of the wait for a credit",
+    ),
+    (
+        "bthci/break-bt-deadline",
+        "command::tests::a_command_waits_for_its_answer",
+        "the wait has no end",
+    ),
+    (
+        "bthci/break-bt-gap",
+        "h4::tests::silence_inside_a_packet_ends_the_stream",
+        "the silence was let pass",
+    ),
+    (
+        "bthci/break-bt-scan-address",
+        "filter::tests::a_scan_uses_the_random_address_and_a_window_within_its_interval",
+        "a scan with the address type 0",
+    ),
+    (
+        "bthci/break-bt-status",
+        "command::tests::a_status_answers_and_a_stranger_is_a_fault",
+        "a status passed for the end of a command",
+    ),
+    (
+        "bthci/break-bt-sum",
+        "hcd::tests::a_file_with_a_changed_byte_has_a_sum_nobody_knows",
+        "an unknown sum was taken",
+    ),
+    (
+        "bthci/break-bt-hcd-tail",
+        "hcd::tests::nothing_but_zeros_follows_the_start",
+        "a tail after the start was taken",
+    ),
+    (
+        "bthci/break-bt-length",
+        "h4::tests::data_past_the_limit_of_the_host_is_refused",
+        "ACL past the limit was taken",
+    ),
+    (
+        "bthci/break-bt-vendor-open",
+        "filter::tests::the_commands_of_the_vendor_are_closed_to_a_client",
+        "the vendor command 0xfc18 is open",
+    ),
     // compositor
     (
         "compositor/break-link-raises",
@@ -261,6 +307,36 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "layerd/break-layerd-move-walk-failed",
         "change_tests::walk_hold_tests::the_move_of_a_squash_that_meets_the_walk_holds_the_squash_and_does_not_fail_it",
         "assertion failed: matches!(step, crate::ops::SquashStep::Wait)",
+    ),
+    (
+        "datafs/break-datafs-slot-unwalked",
+        "tests_deep::a_short_path_is_checked_against_the_directories_on_it",
+        "a file was moved past a directory of mode 0700",
+    ),
+    (
+        "datafs/break-datafs-walk-cut-inside",
+        "tests_reads::a_walk_through_a_directory_wider_than_the_cache_ends",
+        "the walk does not end",
+    ),
+    (
+        "datafs/break-datafs-walk-deep-only",
+        "tests_reads::a_short_path_through_wide_directories_is_walked_in_steps",
+        "0 steps",
+    ),
+    (
+        "datafs/break-datafs-walk-turn-kept",
+        "tests_reads::a_short_path_through_wide_directories_is_walked_in_steps",
+        "the job ran in the turn of its walk",
+    ),
+    (
+        "datafs/break-datafs-hint-any-chain",
+        "tests_deep::a_directory_opened_between_the_walks_of_a_job_is_open_for_both_paths",
+        "left: Err(1217)",
+    ),
+    (
+        "datafs/break-datafs-chain-stale-mode",
+        "tests_deep::a_directory_closed_after_a_deep_job_is_closed_for_the_next_one",
+        "right: Err(1217)",
     ),
     (
         "datafs/break-datafs-walk-waiter-unlent",
@@ -590,6 +666,51 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "datafs/break-datafs-unsynced-unsaid",
         "tests_lease::a_part_of_a_synced_call_says_that_its_bytes_await_the_sync",
         "the layer is told",
+    ),
+    (
+        "posix-fd/break-open-number-replaced",
+        "tests::a_held_number_is_taken_and_names_nothing",
+        "the number is the open's",
+    ),
+    (
+        "posix-fd/break-open-cancel-errno",
+        "tests::a_helper_finishes_for_a_live_owner_and_the_owners_errno_stands",
+        "Failed(5)",
+    ),
+    (
+        "datafs/break-datafs-place-open",
+        "tests_place::an_empty_place_takes_close_alone",
+        "an empty place names nothing",
+    ),
+    (
+        "datafs/break-datafs-place-pid",
+        "tests_place::only_a_client_of_the_service_fills_the_place_of_the_process_it_names",
+        "the place of another process",
+    ),
+    (
+        "datafs/break-datafs-place-unlooked",
+        "tests_place::an_open_into_looks_at_the_session_of_the_place_first",
+        "the session of the place",
+    ),
+    (
+        "datafs/break-datafs-into-unnamed",
+        "tests_place::an_open_into_gives_the_file_its_name_in_the_same_job",
+        "the file took its name",
+    ),
+    (
+        "datafs/break-datafs-into-unbraked",
+        "tests_place::a_steady_stream_of_named_opens_into_places_does_not_keep_the_walk_from_ending",
+        "the walk never ends",
+    ),
+    (
+        "datafs/break-datafs-into-replaces",
+        "tests_place::a_place_takes_no_name_that_exists",
+        "the name is taken",
+    ),
+    (
+        "datafs/break-datafs-place-share",
+        "tests_place::the_share_of_files_is_asked_when_a_place_is_filled",
+        "the share of files",
     ),
     (
         "datafs/break-datafs-lapse-sync-dropped",
@@ -972,6 +1093,22 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "pkgd/break-record-moved",
         "format_pins_tests::the_bytes_of_each_format_are_the_pinned_ones",
         "the table of the store moved",
+    ),
+    // uart16550
+    (
+        "uart16550/break-uart-line-forgotten",
+        "tests::an_error_seen_by_a_send_is_not_forgotten",
+        "the overrun was forgotten",
+    ),
+    (
+        "uart16550/break-uart-false-timeout",
+        "tests::a_timeout_with_nothing_received_ends",
+        "the line of the empty timeout stays up",
+    ),
+    (
+        "uart16550/break-uart-no-afe",
+        "tests::a_late_service_loses_no_byte",
+        "left: Err(Line)",
     ),
     // vpn-userdata
     (

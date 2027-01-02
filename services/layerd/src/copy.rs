@@ -49,12 +49,46 @@ pub const ELF: [u8; 4] = *b"\x7fELF";
 /// The longest path of a lower file (a path of `proto_fs`).
 pub const PATH: usize = proto_fs::MAX_PATH;
 
+/// The lower files that a check (`Kind::Empty`) found to be no program. The lower set does not
+/// change while the service runs; a number that falls out is checked again.
+pub struct Checked {
+    inos: [Option<u64>; PLACES],
+    next: usize,
+}
+
+impl Default for Checked {
+    fn default() -> Checked {
+        Checked::new()
+    }
+}
+
+impl Checked {
+    pub const fn new() -> Checked {
+        Checked {
+            inos: [None; PLACES],
+            next: 0,
+        }
+    }
+
+    pub fn note(&mut self, ino: u64) {
+        if !self.has(ino) {
+            self.inos[self.next] = Some(ino);
+            self.next = (self.next + 1) % PLACES;
+        }
+    }
+
+    pub fn has(&self, ino: u64) -> bool {
+        self.inos.contains(&Some(ino))
+    }
+}
+
 /// What a copy copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// The whole file.
     Whole,
-    /// No bytes: a file with the attributes of the lower one (the open with a cut).
+    /// No bytes and no file: the check of a lower file before an open with a cut, that it is no
+    /// program (the open then makes the empty file itself, `changejob`).
     Empty,
 }
 
@@ -547,6 +581,16 @@ impl Table {
             .then(|| (&p.path[..usize::from(p.len)], p.stat, p.code, p.made))
     }
 
+    /// The number of the lower file of a check that ended with no fault.
+    pub fn checked(&self, place: u8, generation: u32) -> Option<u64> {
+        let p = self.places.get(usize::from(place))?;
+        (p.state == State::Finished
+            && p.generation == generation
+            && p.kind == Kind::Empty
+            && p.code == 0)
+            .then_some(p.stat.ino)
+    }
+
     /// The copy is over (made visible, dropped or failed): its outcome stays for WAIT, and the
     /// waiters are answered with it. `code` is 0 or the failure.
     pub fn over(&mut self, place: u8, generation: u32, code: u32, dropped: bool) {
@@ -978,6 +1022,11 @@ impl Copier {
                     }
                 };
                 run.lower = Some(fd);
+                if run.order.kind == Kind::Empty {
+                    run.lower = None;
+                    Self::close_source(&run.order, fd, bulk);
+                    return Ok(true);
+                }
                 let (work, wl) = target(&run.order);
                 // The number of the copy is the lower file's (the break: one of the counter).
                 let ino = if cfg!(feature = "break-layerd-copy-counter-ino") {
@@ -990,10 +1039,6 @@ impl Copier {
                 run.made = true;
                 if crate::cut::armed(crate::cut::WORK_MADE) {
                     bulk.cut(crate::cut::WORK_MADE);
-                }
-                if run.order.kind == Kind::Empty {
-                    run.phase = Phase::Finish;
-                    return Ok(false);
                 }
                 // The first cell goes on from the piece the check read, which is in the cell
                 // still: no second read of it (a frozen file has no check: the cell is read).
@@ -1478,27 +1523,20 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_copy_is_an_empty_file_with_the_attributes_of_the_lower_one() {
+    fn a_check_before_a_cut_reads_the_first_bytes_and_makes_no_file() {
         let (mut v, mut l) = world();
-        l.file("/etc/log", 51)
-            .bytes("/etc/log", &bytes(100_000, 2))
-            .attr("/etc/log", 0o640, 3, 4)
-            .times_of("/etc/log", 9, 10);
+        l.file("/etc/log", 51).bytes("/etc/log", &bytes(100_000, 2));
         let mut t = Table::new();
         let o = order(&mut t, &l, "/etc/log", Kind::Empty);
         let mut b = FakeBulk::new(&mut v, &mut l);
         let mut c = Copier::new();
         c.add(o);
         let (ends, turns) = run(&mut c, &mut b, 1);
-        assert_eq!((ends[0].code, turns), (0, 2));
+        assert_eq!((ends[0].code, turns), (0, 1));
         assert!(b.writes.is_empty());
+        assert!(!ends[0].made);
         let (w, n) = o.work();
-        let node = &b.volume.nodes[&w[..n]];
-        assert!(node.data.is_empty());
-        assert_eq!(
-            (node.ino, node.uid, node.gid, node.mode, node.times),
-            (51, 3, 4, 0o640, (9, 10))
-        );
+        assert!(!b.volume.nodes.contains_key(&w[..n]));
     }
 
     #[test]

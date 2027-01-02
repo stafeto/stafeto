@@ -28,10 +28,13 @@ fn point() -> Option<&'static AtomicU64> {
 
 /// Whether cancellation was asked for and is enabled.
 pub fn requested() -> bool {
-    flags().is_some_and(|flags| {
-        flags.load(Ordering::SeqCst) & (flag::CANCEL_PENDING | flag::CANCEL_DISABLED)
-            == flag::CANCEL_PENDING
-    })
+    flags().is_some_and(requested_by)
+}
+
+/// `requested` for the calling thread, whose word of flags the caller holds.
+pub(crate) fn requested_by(flags: &core::sync::atomic::AtomicU32) -> bool {
+    flags.load(Ordering::SeqCst) & (flag::CANCEL_PENDING | flag::CANCEL_DISABLED)
+        == flag::CANCEL_PENDING
 }
 
 /// Stack-owned prior state for an interrupted caller's cancellation window.
