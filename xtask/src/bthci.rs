@@ -77,7 +77,7 @@ fn run(
     let image = build_boot_image(image, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    // The services stand on CPU 2.
+    // `radio-power` stands on CPU 2.
     cmd.args(["-smp", "4"]);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
     let done = run.expect(want, STEP).map(drop);
@@ -97,7 +97,7 @@ fn probe() -> Result<(), String> {
         (
             ANSWERS_IMAGE,
             Chip::Answers,
-            &["manufacturer 305", "subversion 0x6119", LOW],
+            &["manufacturer 15,", "subversion 0x6119", LOW],
         ),
         (
             SILENT_IMAGE,
@@ -139,11 +139,14 @@ fn broken() -> Result<(), String> {
     if !lines.iter().any(|l| l.contains("bthci: FAILED: no answer")) {
         return Err("bthci break: the start did not fail as the row makes it".into());
     }
-    match done.and_then(|()| judge(BREAK_IMAGE, &lines, &[LOW])) {
-        Err(why) => {
-            println!("bthci break: break-bt-kept is caught: {why}");
+    done?;
+    // Init's watchdog kills the driver that holds its session, and `BT_ON` falls only then.
+    let killed = lines.iter().position(|l| l.contains(KILLED));
+    match killed {
+        Some(at) if lines[at..].iter().any(|l| l.contains(LOW)) => {
+            println!("bthci break: break-bt-kept is caught: BT_ON stayed up until the watchdog");
             Ok(())
         }
-        Ok(()) => Err("bthci break: break-bt-kept was not caught".into()),
+        _ => Err("bthci break: break-bt-kept was not caught".into()),
     }
 }

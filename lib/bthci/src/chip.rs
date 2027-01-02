@@ -77,8 +77,9 @@ impl Chip {
         let status = if self.kind == Kind::Refuses { 0x0c } else { 0 };
         let mut params: Vec<u8> = [status].into();
         if opcode == crate::filter::READ_LOCAL_VERSION {
-            // HCI 5.0, revision 0, LMP 5.0, Cypress, the BCM4345C0.
-            params.extend([9, 0, 0, 9, 0x31, 0x01, 0x19, 0x61]);
+            // What the chip of the board answers before any firmware: HCI and LMP version 7,
+            // revision 0, maker 15 (Broadcom), subversion 0x6119 (BCM4345C0).
+            params.extend([7, 0, 0, 7, 0x0f, 0x00, 0x19, 0x61]);
         }
         let mut event: Vec<u8> = [EVENT, COMPLETE, 3 + params.len() as u8, 1, low, high].into();
         event.extend(params);

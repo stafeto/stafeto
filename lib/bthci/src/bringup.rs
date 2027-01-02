@@ -528,7 +528,7 @@ mod tests {
     fn a_chip_that_answers_ends_well_with_its_version() {
         let mut run = run(Kind::Answers);
         assert_eq!(run.done, Some(true), "{:?}", run.lines);
-        assert!(run.said("manufacturer 305"), "{:?}", run.lines);
+        assert!(run.said("manufacturer 15,"), "{:?}", run.lines);
         assert!(run.said("subversion 0x6119"));
         assert!(!run.rts_early, "RTS was up before BT_ON");
         assert!(run.off(), "the port was left on");
