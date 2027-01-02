@@ -122,7 +122,7 @@ V3D_DRIVER = Path("src") / "gallium" / "drivers" / "v3d"
 V3D_FILES = {
     **{name: V3D_DRIVER / "stafeto" / name
        for name in ("meson.build", "stub.c", "stub.h", "test.c", "v3d_stafeto.c",
-                    "v3d_stafeto.h", "v3d_stafeto_wire.h")},
+                    "v3d_stafeto.h", "v3d_stafeto_cache.h", "v3d_stafeto_wire.h")},
     "v3d_fence.c": V3D_DRIVER / "v3d_fence.c",
     "v3d_stafeto_drm.h": Path("src") / "broadcom" / "common" / "v3d_stafeto_drm.h",
 }
@@ -157,6 +157,11 @@ V3D_BREAKS = {
     "full_refused": "full_queue_waits",
     "pool_munmap": "pool_stays_mapped",
     "early_reuse": "reset_keeps_ranges",
+    "no_clean": "caches_before_the_job",
+    "clean_mapped_only": "reused_range_is_cleaned",
+    "no_invalidate": "results_are_read_back",
+    "fence_no_invalidate": "results_are_read_back",
+    "query_slots": "query_counts_survive",
 }
 V3D_TEST = V3D_DRIVER.relative_to("src") / "stafeto" / "v3d_stafeto_test"
 # The Python packages the generators of Mesa import, and meson for a host

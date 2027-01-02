@@ -35,10 +35,21 @@
 #define CONNECTIONS 8
 #define DEPTH_MAX 32
 
+#define LINE 64
+
+/* A memory object: `map` is what the program reads and writes (its cache),
+ * `memory` what the GPU does, and `seen` what the two last agreed on, so that
+ * a line the program wrote since is `map` other than `seen`. */
+struct stub_object {
+   uint8_t *map, *memory, *seen;
+   size_t size;
+};
+
 struct stub_pool {
    bool used;
    uint32_t address, purpose;
    uint64_t length;
+   struct stub_object *object;
 };
 
 struct connection {
@@ -63,6 +74,7 @@ struct stub {
    bool automatic, dead, refuse_pools;
    size_t quota;
    uint32_t next_address;
+   struct stub_object objects[CONNECTIONS * V3DW_POOLS];
    struct stub_counts counts;
 };
 
@@ -199,7 +211,8 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
       if (purpose > V3DW_PURPOSE_OVERFLOW || length == 0 || length % 4096 ||
           length > V3DW_POOL_MAX || object->size < length)
          return status_reply(r, V3DW_INVALID);
-      *p = (struct stub_pool){ true, stub->next_address, purpose, length };
+      *p = (struct stub_pool){ true, stub->next_address, purpose, length,
+                               &stub->objects[object->handle] };
       stub->next_address += length;
       stub->counts.pool_adds++;
       stub->counts.overflow_adds += purpose == V3DW_PURPOSE_OVERFLOW;
@@ -238,6 +251,11 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
          stub->counts.fulls++;
          return status_reply(r, V3DW_FULL);
       }
+      for (int i = 0; i < V3DW_POOLS; i++) {
+         const struct stub_object *o = c->pools[i].used ? c->pools[i].object : NULL;
+         for (size_t at = 0; o && at < o->size; at += LINE)
+            stub->counts.dirty_at_submit += memcmp(o->map + at, o->seen + at, LINE) != 0;
+      }
       c->job = s;
       c->last++;
       if (c->hang_next) {
@@ -275,15 +293,27 @@ static bool
 stub_object_create(void *ctx, size_t size, struct v3d_stafeto_object *out)
 {
    struct connection *c = ctx;
-   if (size > c->stub->quota)
+   struct stub *stub = c->stub;
+   if (size > stub->quota)
       return false;
+   unsigned n = 0;
+   while (n < CONNECTIONS * V3DW_POOLS && stub->objects[n].map)
+      n++;
+   if (n == CONNECTIONS * V3DW_POOLS)
+      return false;
+   struct stub_object *o = &stub->objects[n];
    void *map = NULL;
    /* Page-aligned, so that a test can ask the system whether it is mapped. */
    if (posix_memalign(&map, 65536, size))
       return false;
+   /* The program sees zeroes; memory holds what was there before until the
+    * zeroes are cleaned out of the cache. */
    memset(map, 0, size);
-   c->stub->quota -= size;
-   *out = (struct v3d_stafeto_object){ .map = map, .size = size };
+   *o = (struct stub_object){ map, malloc(size), malloc(size), size };
+   memset(o->memory, 0xaa, size);
+   memset(o->seen, 0xaa, size);
+   stub->quota -= size;
+   *out = (struct v3d_stafeto_object){ .map = map, .handle = n, .size = size };
    return true;
 }
 
@@ -291,9 +321,76 @@ static void
 stub_object_destroy(void *ctx, struct v3d_stafeto_object *object)
 {
    struct connection *c = ctx;
-   c->stub->quota += object->size;
-   free(object->map);
+   struct stub_object *o = &c->stub->objects[object->handle];
+   c->stub->quota += o->size;
+   free(o->map);
+   free(o->memory);
+   free(o->seen);
+   memset(o, 0, sizeof(*o));
    object->map = NULL;
+}
+
+static void
+maintain(struct connection *c, void *start, size_t len, bool invalidate)
+{
+   for (unsigned n = 0; n < CONNECTIONS * V3DW_POOLS; n++) {
+      struct stub_object *o = &c->stub->objects[n];
+      if (!o->map || (uint8_t *)start < o->map || (uint8_t *)start >= o->map + o->size)
+         continue;
+      size_t first = ((uint8_t *)start - o->map) / LINE * LINE;
+      size_t end = (uint8_t *)start - o->map + len;
+      for (size_t at = first; at < end && at < o->size; at += LINE) {
+         if (memcmp(o->map + at, o->seen + at, LINE) != 0) {
+            c->stub->counts.clobbered += memcmp(o->memory + at, o->seen + at, LINE) != 0;
+            memcpy(o->memory + at, o->map + at, LINE);
+            memcpy(o->seen + at, o->map + at, LINE);
+         }
+         if (invalidate) {
+            memcpy(o->map + at, o->memory + at, LINE);
+            memcpy(o->seen + at, o->memory + at, LINE);
+         }
+      }
+      return;
+   }
+   c->stub->counts.bad_requests++;
+}
+
+static void
+stub_clean(void *ctx, void *start, size_t len)
+{
+   maintain(ctx, start, len, false);
+}
+
+static void
+stub_clean_invalidate(void *ctx, void *start, size_t len)
+{
+   maintain(ctx, start, len, true);
+}
+
+static struct stub_pool *
+pool_at(struct stub *stub, unsigned n, uint32_t address)
+{
+   for (int i = 0; i < V3DW_POOLS; i++) {
+      struct stub_pool *p = &stub->connections[n].pools[i];
+      if (p->used && address >= p->address && address < p->address + p->length)
+         return p;
+   }
+   abort();
+}
+
+void
+stub_gpu_write(struct stub *stub, unsigned n, uint32_t address,
+               const void *bytes, size_t len)
+{
+   struct stub_pool *p = pool_at(stub, n, address);
+   memcpy(p->object->memory + (address - p->address), bytes, len);
+}
+
+const uint8_t *
+stub_memory(struct stub *stub, unsigned n, uint32_t address)
+{
+   struct stub_pool *p = pool_at(stub, n, address);
+   return p->object->memory + (address - p->address);
 }
 
 struct v3d_stafeto_transport
@@ -307,6 +404,8 @@ stub_connect(struct stub *stub)
       .call = stub_call,
       .object_create = stub_object_create,
       .object_destroy = stub_object_destroy,
+      .cache_clean = stub_clean,
+      .cache_clean_invalidate = stub_clean_invalidate,
    };
 }
 

@@ -29,6 +29,7 @@ changes = [
   "ports/mesa/patches/0006-v3d-stafeto-system-calls.patch",
   "ports/mesa/patches/0007-v3d-stafeto-fence-and-tfu.patch",
   "ports/mesa/patches/0008-v3d-stafeto-build.patch",
+  "ports/mesa/patches/0009-v3d-stafeto-cacheable-pools.patch",
 ]
 build = "tools/build-mesa.py"
 files = []

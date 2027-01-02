@@ -181,7 +181,8 @@ class PatchTests(unittest.TestCase):
              "0003-c11-threads-from-the-c-library.patch",
              "0004-softpipe-texture-caches-on-first-use.patch",
              "0005-egl-platform-stafeto.patch", "0006-v3d-stafeto-system-calls.patch",
-             "0007-v3d-stafeto-fence-and-tfu.patch", "0008-v3d-stafeto-build.patch"])
+             "0007-v3d-stafeto-fence-and-tfu.patch", "0008-v3d-stafeto-build.patch",
+             "0009-v3d-stafeto-cacheable-pools.patch"])
         for name in names:
             self.assertRegex(name, r"^\d{4}-[a-z0-9-]+\.patch$")
 
@@ -218,7 +219,7 @@ class PatchTests(unittest.TestCase):
         # The archive that ships has softpipe alone: the patches of v3d touch
         # only files that driver never compiles, so it is built as before.
         v3d = [name for name in touched if name[:4] >= "0006"]
-        self.assertEqual(len(v3d), 3)
+        self.assertEqual(len(v3d), 4)
         for name in v3d:
             for path in touched[name]:
                 self.assertTrue(path.startswith("src/gallium/drivers/v3d/")
@@ -845,8 +846,8 @@ class V3dTests(unittest.TestCase):
 
     def test_each_break_names_a_test_and_is_read_by_the_layer(self):
         tests = (builder.V3D_PORT / "test.c").read_text()
-        code = (builder.V3D_PORT / "v3d_stafeto.c").read_text() + (
-            ROOT / "ports/mesa/patches/0006-v3d-stafeto-system-calls.patch").read_text()
+        code = (builder.V3D_PORT / "v3d_stafeto.c").read_text() + "".join(
+            p.read_text() for p in builder.patches() if "v3d" in p.name)
         for name, test in builder.V3D_BREAKS.items():
             self.assertIn(f'{{ "{test}", test_{test} }}', tests)
             self.assertIn(f"V3D_STAFETO_BREAK_{name.upper()}", code)

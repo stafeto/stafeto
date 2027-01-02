@@ -15,6 +15,10 @@ struct stub_counts {
    unsigned fulls;     /* answered FULL */
    unsigned pool_adds, overflow_adds, pool_drops;
    unsigned bad_requests; /* a message of a wrong size, an address in no pool */
+   /* Lines the processor wrote that were still in its cache at a SUBMIT. */
+   unsigned dirty_at_submit;
+   /* Writes of the processor's cache over bytes the GPU wrote. */
+   unsigned clobbered;
 };
 
 struct stub;
@@ -42,6 +46,13 @@ void stub_refuse_pools(struct stub *stub, bool refuse);
 /* The bytes of memory objects the program may still make. */
 void stub_set_quota(struct stub *stub, size_t bytes);
 void stub_set_overflow_peak(struct stub *stub, unsigned n, uint64_t peak);
+/* The stub models the caches: each memory object has, beside the bytes the
+ * program sees (its map, the cache), the bytes of memory the GPU sees. They
+ * meet by the maintenance of the transport alone. These two are the GPU's
+ * accesses, at an address of the connection `n`. */
+void stub_gpu_write(struct stub *stub, unsigned n, uint32_t address,
+                    const void *bytes, size_t len);
+const uint8_t *stub_memory(struct stub *stub, unsigned n, uint32_t address);
 struct stub_counts stub_counts_of(const struct stub *stub);
 /* The last accepted job. */
 struct v3dw_submit stub_last_job(const struct stub *stub, unsigned n);

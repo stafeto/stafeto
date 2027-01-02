@@ -22,11 +22,13 @@
 #include "util/u_draw_quad.h"
 #include "util/u_inlines.h"
 #include "util/u_simple_shaders.h"
+#include "util/u_upload_mgr.h"
 
 #include "v3d/v3d_context.h"
 #include "v3d/v3d_screen.h"
 
 #include "stub.h"
+#include "v3d_stafeto_cache.h"
 
 static const char *sample_path;
 static bool update_sample;
@@ -476,6 +478,156 @@ test_command_list_refused(void)
    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 }
 
+/* A buffer past the driver's cache of freed ones: its range goes back. */
+static void
+forget(struct pipe_resource **resource)
+{
+   v3d_resource(*resource)->bo->private = false;
+   pipe_resource_reference(resource, NULL);
+}
+
+static void
+draw_and_finish(struct program *p)
+{
+   struct pipe_fence_handle *fence = draw(p);
+   CHECK(finish(p, &fence, OS_TIMEOUT_INFINITE));
+}
+
+static void
+set_target(struct program *p, struct pipe_resource *target)
+{
+   struct pipe_framebuffer_state fb = { .width = 64, .height = 64, .nr_cbufs = 1 };
+   fb.cbufs[0].format = PIPE_FORMAT_R8G8B8A8_UNORM;
+   fb.cbufs[0].texture = target;
+   cso_set_framebuffer(p->cso, &fb);
+}
+
+/* Everything the processor wrote is in memory when a job goes: the pools as
+ * the kernel zeroed them, the lists, the shaders and the vertices. */
+static void
+test_caches_before_the_job(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   CHECK(!p.screen->caps.buffer_map_persistent_coherent);
+   draw_and_finish(&p);
+   draw_and_finish(&p);
+   CHECK(stub_counts_of(stub).dirty_at_submit == 0);
+   CHECK(stub_counts_of(stub).clobbered == 0);
+   const struct v3dw_submit job = stub_last_job(stub, 0);
+   const uint8_t *list = stub_memory(stub, 0, job.rcl_start);
+   bool any = false;
+   for (uint32_t i = 0; i < job.rcl_end - job.rcl_start; i++)
+      any |= list[i] != 0 && list[i] != 0xaa;
+   CHECK(any);
+   program_close(&p);
+   /* The real maintenance runs where the test does. */
+   static char bytes[200];
+   v3d_stafeto_cache_clean(bytes + 1, sizeof(bytes) - 1);
+   v3d_stafeto_cache_clean_invalidate(bytes, sizeof(bytes));
+}
+
+/* A buffer the processor wrote is freed, and its range comes back as a render
+ * target the processor never maps: the dirty lines go before the job. */
+static void
+test_reused_range_is_cleaned(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   struct pipe_resource *first = texture(p.screen, 64, 64);
+   set_target(&p, first);
+   struct v3d_bo *bo = v3d_resource(first)->bo;
+   memset(v3d_bo_map(bo), 0x55, bo->size);
+   draw_and_finish(&p);
+   const uint32_t address = bo->offset;
+   memset(v3d_bo_map(bo), 0x66, bo->size);
+   set_target(&p, p.target);
+   forget(&first);
+   struct pipe_resource *second = texture(p.screen, 64, 64);
+   CHECK(v3d_resource(second)->bo->offset == address);
+   set_target(&p, second);
+   draw_and_finish(&p);
+   CHECK(stub_counts_of(stub).dirty_at_submit == 0);
+   for (uint32_t i = 0; i < 4096; i++)
+      CHECK(stub_memory(stub, 0, address)[i] == 0);
+   set_target(&p, p.target);
+   pipe_resource_reference(&second, NULL);
+   program_close(&p);
+}
+
+/* What a job wrote is what the processor reads after the wait, though it had
+ * the buffer in its cache before. */
+static void
+test_results_are_read_back(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   struct v3d_bo *bo = v3d_resource(p.target)->bo;
+   draw_and_finish(&p);
+   const uint8_t *map = v3d_bo_map(bo);
+   CHECK(map[0] == 0);
+   struct pipe_fence_handle *fence = draw(&p);
+   const uint32_t pattern = 0x04030201;
+   stub_gpu_write(stub, 0, bo->offset, &pattern, sizeof(pattern));
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   map = v3d_bo_map(bo);
+   CHECK(memcmp(map, &pattern, sizeof(pattern)) == 0);
+   /* The same after a fence alone, through the map the driver holds. */
+   fence = draw(&p);
+   const uint32_t later = 0x08070605;
+   stub_gpu_write(stub, 0, bo->offset, &later, sizeof(later));
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   CHECK(memcmp(v3d_bo_map_unsynchronized(bo), &later, sizeof(later)) == 0);
+   CHECK(stub_counts_of(stub).clobbered == 0);
+   program_close(&p);
+}
+
+/* A query begun again takes the next slot of its buffer, and the processor
+ * zeroes it while the job of the first round may still count into the slot
+ * before: the two have lines of their own. The primitive counters have theirs
+ * in the uploader's buffer. */
+static void
+test_query_counts_survive(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   struct v3d_context *v3d = v3d_context(p.pipe);
+   struct pipe_query *q = p.pipe->create_query(p.pipe, PIPE_QUERY_OCCLUSION_COUNTER, 0);
+   CHECK(p.pipe->begin_query(p.pipe, q));
+   const uint32_t first = v3d->current_oq->offset + v3d->current_oq_offset;
+   struct pipe_fence_handle *fence = draw(&p);
+   CHECK(p.pipe->end_query(p.pipe, q));
+   CHECK(p.pipe->begin_query(p.pipe, q));
+   const uint32_t second = v3d->current_oq->offset + v3d->current_oq_offset;
+   CHECK(first / V3D_STAFETO_LINE != second / V3D_STAFETO_LINE);
+   const uint32_t before = 99, count = 1234;
+   stub_gpu_write(stub, 0, first, &before, sizeof(before));
+   p.screen->fence_reference(p.screen, &fence, NULL);
+   fence = draw(&p);
+   stub_gpu_write(stub, 0, second, &count, sizeof(count));
+   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+   CHECK(p.pipe->end_query(p.pipe, q));
+   union pipe_query_result result = { 0 };
+   CHECK(p.pipe->get_query_result(p.pipe, q, true, &result));
+   CHECK(result.u64 == count);
+   CHECK(stub_counts_of(stub).clobbered == 0);
+   p.pipe->destroy_query(p.pipe, q);
+
+   v3d_ensure_prim_counts_allocated(v3d);
+   struct pipe_resource *next = NULL;
+   unsigned offset;
+   const uint32_t word = 0;
+   u_upload_data_ref(v3d->uploader, 0, sizeof(word), 4, &word, &offset, &next);
+   CHECK(v3d->prim_counts_offset % V3D_STAFETO_LINE == 0);
+   CHECK(next != v3d->prim_counts || offset >= v3d->prim_counts_offset + V3D_STAFETO_LINE);
+   pipe_resource_reference(&next, NULL);
+   program_close(&p);
+}
+
 static const struct {
    const char *name;
    void (*run)(void);
@@ -491,6 +643,10 @@ static const struct {
    { "quota_used_up", test_quota_used_up },
    { "pool_refused", test_pool_refused },
    { "command_list_refused", test_command_list_refused },
+   { "caches_before_the_job", test_caches_before_the_job },
+   { "reused_range_is_cleaned", test_reused_range_is_cleaned },
+   { "results_are_read_back", test_results_are_read_back },
+   { "query_counts_survive", test_query_counts_survive },
 };
 
 int

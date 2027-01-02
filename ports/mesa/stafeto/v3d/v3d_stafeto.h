@@ -32,6 +32,11 @@ struct v3d_stafeto_transport {
     * or mappings are used up. */
    bool (*object_create)(void *ctx, size_t size, struct v3d_stafeto_object *out);
    void (*object_destroy)(void *ctx, struct v3d_stafeto_object *object);
+   /* The maintenance of the caches over a range of an object's map: what the
+    * processor wrote goes to memory, and for the second the lines are also
+    * forgotten. NULL takes those of v3d_stafeto_cache.h. */
+   void (*cache_clean)(void *ctx, void *start, size_t len);
+   void (*cache_clean_invalidate)(void *ctx, void *start, size_t len);
 };
 
 /* Opens a session of the service and makes the driver's screen over it; NULL

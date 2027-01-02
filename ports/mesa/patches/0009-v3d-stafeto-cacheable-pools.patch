@@ -1,0 +1,74 @@
+v3d: on stafeto the buffers are cacheable memory (V3D_STAFETO): no persistent
+or coherent map is offered, and what the processor writes while a job runs
+keeps a line of the cache apart from what the job writes (occlusion query
+slots, primitive counters).
+
+SPDX-License-Identifier: MIT
+Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+diff --git a/src/gallium/drivers/v3d/v3d_context.c b/src/gallium/drivers/v3d/v3d_context.c
+index e7006fe..400a75a 100644
+--- a/src/gallium/drivers/v3d/v3d_context.c
++++ b/src/gallium/drivers/v3d/v3d_context.c
+@@ -234,9 +234,17 @@ v3d_ensure_prim_counts_allocated(struct v3d_context *ctx)
+                 return;
+ 
+         /* Init all 7 counters and 1 padding to 0 */
++#ifdef V3D_STAFETO
++        /* The processor writes the uploader's buffer beside the counters
++         * while a job writes them: a line of the cache of their own. */
++        uint32_t zeroes[16] = { 0 };
++        u_upload_data_ref(ctx->uploader,
++                      0, sizeof(zeroes), 64, zeroes,
++#else
+         uint32_t zeroes[8] = { 0 };
+         u_upload_data_ref(ctx->uploader,
+                       0, sizeof(zeroes), 32, zeroes,
++#endif
+                       &ctx->prim_counts_offset,
+                       &ctx->prim_counts);
+ }
+diff --git a/src/gallium/drivers/v3d/v3d_query_pipe.c b/src/gallium/drivers/v3d/v3d_query_pipe.c
+index ccb708c..6b78388 100644
+--- a/src/gallium/drivers/v3d/v3d_query_pipe.c
++++ b/src/gallium/drivers/v3d/v3d_query_pipe.c
+@@ -34,13 +34,23 @@
+  */
+ 
+ #include "v3d_query.h"
++#ifdef V3D_STAFETO
++/* The lower layer and its deliberate breaks. */
++#include "broadcom/common/v3d_util.h"
++#endif
+ 
+ /* Occlusion counters come in groups of 16 at consecutive 4-byte addresses,
+  * each group aligned to 1024 bytes.
+  */
+ #define V3D_OQ_BO_SIZE          4096
+ #define V3D_OQ_GROUP_SIZE       1024
++#if defined(V3D_STAFETO) && !defined(V3D_STAFETO_BREAK_QUERY_SLOTS)
++/* The processor zeroes a slot while a job counts into the one before it, and
++ * the two may not share a line of the cache: one slot in each group. */
++#define V3D_OQ_PER_GROUP        1
++#else
+ #define V3D_OQ_PER_GROUP        16
++#endif
+ #define V3D_OQ_SLOTS            ((V3D_OQ_BO_SIZE / V3D_OQ_GROUP_SIZE) * \
+                                  V3D_OQ_PER_GROUP)
+ 
+diff --git a/src/gallium/drivers/v3d/v3d_screen.c b/src/gallium/drivers/v3d/v3d_screen.c
+index b4e30be..6400660 100644
+--- a/src/gallium/drivers/v3d/v3d_screen.c
++++ b/src/gallium/drivers/v3d/v3d_screen.c
+@@ -296,6 +296,11 @@ v3d_init_screen_caps(struct v3d_screen *screen)
+         caps->texture_transfer_modes = PIPE_TEXTURE_TRANSFER_BLIT;
+ 
+         caps->compute = screen->has_csd;
++#ifdef V3D_STAFETO
++        /* The buffers are cacheable and the caches are seen to at a submit
++         * and after a wait, so no map can stay open across either. */
++        caps->buffer_map_persistent_coherent = false;
++#endif
+ 
+         caps->generate_mipmap = v3d_has_feature(screen, DRM_V3D_PARAM_SUPPORTS_TFU);
+ 
