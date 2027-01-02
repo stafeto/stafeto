@@ -1013,6 +1013,7 @@ impl<P: Platform> Sd<P> {
             size: SECTOR as u16,
             blocks: r.count,
             read,
+            auto_stop: r.count > 1,
         });
         cmd.timeout = r.try_deadline.saturating_sub(now);
         self.step = Step::Transfer;

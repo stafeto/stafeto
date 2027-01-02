@@ -24,26 +24,48 @@
 //! owner of one has no way to the engine, so a `card::Sd` sends the commands of a memory card
 //! alone, and with it the promise of `WriteBlocks` holds.
 //!
-//! What an owner can do compiles:
+//! The pinned stable compiler does not check the error code of a `compile_fail` test: any
+//! error passes it. Each one therefore stands beside a twin that compiles and differs from it in
+//! the private name alone.
+//!
+//! The engine is a private module:
 //!
 //! ```
-//! fn free<P: sdhci::Platform>(sd: &sdhci::card::Sd<P>) -> bool {
-//!     sd.is_free()
+//! use sdhci::regs as _;
+//! ```
+//!
+//! ```compile_fail,E0603
+//! use sdhci::engine as _;
+//! ```
+//!
+//! Its types are not given out at the root of the crate either:
+//!
+//! ```
+//! use sdhci::Sd as _;
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use sdhci::Engine as _;
+//! ```
+//!
+//! ```
+//! use sdhci::Wake as _;
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use sdhci::Cmd as _;
+//! ```
+//!
+//! A driver does not give its engine out:
+//!
+//! ```
+//! fn part<P: sdhci::Platform>(sd: &sdhci::card::Sd<P>) {
+//!     let _ = &sd.info();
 //! }
 //! ```
 //!
-//! The engine and its commands cannot be named, and a driver does not give its engine out:
-//!
-//! ```compile_fail,E0603
-//! use sdhci::engine::Engine;
-//! ```
-//!
-//! ```compile_fail,E0603
-//! use sdhci::engine::Cmd;
-//! ```
-//!
 //! ```compile_fail,E0616
-//! fn engine<P: sdhci::Platform>(sd: &sdhci::card::Sd<P>) {
+//! fn part<P: sdhci::Platform>(sd: &sdhci::card::Sd<P>) {
 //!     let _ = &sd.engine;
 //! }
 //! ```

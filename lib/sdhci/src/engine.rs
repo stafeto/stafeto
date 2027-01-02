@@ -98,6 +98,9 @@ pub(crate) struct Data {
     pub(crate) size: u16,
     pub(crate) blocks: u16,
     pub(crate) read: bool,
+    /// The controller sends the stop itself after the last block (Auto CMD12, 2.2.5). A memory
+    /// card takes it; an SDIO card does not. Set by the owner, for several blocks only.
+    pub(crate) auto_stop: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -404,6 +407,7 @@ impl<P: Platform> Engine<P> {
             size,
             blocks: 1,
             read: true,
+            auto_stop: false,
         });
         cmd.timeout = timeout;
         self.send(cmd);
@@ -512,7 +516,10 @@ impl<P: Platform> Engine<P> {
                 mode |= MODE_READ;
             }
             if data.blocks > 1 {
-                mode |= MODE_MULTI | MODE_COUNT | MODE_AUTO_CMD12;
+                mode |= MODE_MULTI | MODE_COUNT;
+            }
+            if data.auto_stop {
+                mode |= MODE_AUTO_CMD12;
             }
         }
         self.p.write32(ARGUMENT, cmd.arg);
@@ -678,7 +685,7 @@ impl<P: Platform> Engine<P> {
                     // status repeats its error bits: a controller of version 3.00 leaves
                     // them to the driver.
                     if let Some(data) = cmd.data
-                        && data.blocks > 1
+                        && data.auto_stop
                     {
                         fault = protocol.stopped(response[3], data.read);
                     }

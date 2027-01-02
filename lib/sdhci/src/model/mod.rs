@@ -211,6 +211,8 @@ struct State {
     /// A block the device wrote into the uncached page: its place and bytes.
     scratch: Option<(usize, Vec<u8>)>,
     commands: Vec<u8>,
+    /// The data commands that asked the controller to send the stop itself.
+    auto_stopped: Vec<u8>,
     writes: Vec<(u32, u32)>,
     window: Option<(u32, u32)>,
     log: Vec<String>,
@@ -292,6 +294,7 @@ impl Model {
                 descriptors: [0; 16],
                 scratch: None,
                 commands: Vec::new(),
+                auto_stopped: Vec::new(),
                 writes: Vec::new(),
                 window: None,
                 log: Vec::new(),
@@ -430,6 +433,11 @@ impl Model {
     /// The indexes of the commands so far.
     pub fn commands(&self) -> Vec<u8> {
         self.state.borrow().commands.clone()
+    }
+
+    /// The data commands so far that asked for Auto CMD12.
+    pub fn auto_stopped(&self) -> Vec<u8> {
+        self.state.borrow().auto_stopped.clone()
     }
 
     pub fn log_lines(&self) -> Vec<String> {
@@ -837,6 +845,9 @@ impl State {
                 count > 1,
                 "the stop of CMD{index}"
             );
+            if mode & MODE_AUTO_CMD12 != 0 {
+                self.auto_stopped.push(index);
+            }
             let target = self.dma_target();
             let bytes = match (&answer.payload, target) {
                 (Some(Payload::Write(_)), Some((pa, len))) => self.device_read(pa, len),

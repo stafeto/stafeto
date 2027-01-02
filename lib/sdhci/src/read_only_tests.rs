@@ -70,6 +70,7 @@ fn a_command_that_writes_does_not_reach_the_card() {
         size: SECTOR as u16,
         blocks: 1,
         read: false,
+        auto_stop: false,
     };
     let mut upside_down = Cmd::new(18, 0, Response::R1);
     upside_down.data = Some(data);
