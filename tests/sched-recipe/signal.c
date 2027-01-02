@@ -42,8 +42,8 @@
  * a handler that interrupts its open of a FIFO. past-atexit-*: the handlers of exit(0) that the
  * end of the last thread runs open and remove a file. past-full*: threads that ended inside opens
  * hold all the places of jobs, and an open waits for none of them. past-dead-reader: a FIFO reader
- * that ended takes no writer. past-dup-*: dup2 onto the number that an open of the calling thread
- * holds answers without a wait.
+ * that ended takes no writer. past-dup-*: close, dup2 onto and from the number that an open of the
+ * calling thread holds answer without a wait.
  *
  * On two CPUs: the six ways with the receiver on each CPU; high-router (the
  * receiver on a free CPU, a higher thread on a busy one, made first);
@@ -2170,22 +2170,29 @@ static void past_alarm_in(void (*handler)(int)) {
     CHECK(setitimer(ITIMER_REAL, &once, NULL) == 0);
 }
 
-static volatile int past_duped, past_dup_errno;
+static volatile int past_duped, past_dup_errno, past_closed, past_close_errno, past_copied,
+    past_copy_errno;
 
 static void past_dup_on_the_open(int signal) {
     (void)signal;
     past_duped = dup2(0, past_number);
     past_dup_errno = errno;
+    past_closed = close(past_number);
+    past_close_errno = errno;
+    past_copied = dup2(past_number, 50);
+    past_copy_errno = errno;
 }
 
 /* A handler asks for the number that the open it interrupted holds: the wait would be for the
- * thread itself. */
+ * thread itself. The number is not open yet for close and as the source of a dup. */
 static void past_dup_handler_body(void) {
     past_make_fifo();
     past_find_number();
     past_alarm_in(past_dup_on_the_open);
     CHECK(open(PAST_FIFO, O_RDONLY) == -1 && errno == EINTR);
     CHECK(past_duped == -1 && past_dup_errno == EBUSY);
+    CHECK(past_closed == -1 && past_close_errno == EBADF);
+    CHECK(past_copied == -1 && past_copy_errno == EBADF);
     past_armed = 1;
     pthread_exit(NULL);
 }

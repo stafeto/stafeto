@@ -501,8 +501,8 @@ pub(crate) fn wait_pending(token: OpenToken) -> Result<(), i32> {
     };
     if let Some(owner) = snapshot.owner {
         // The open of the calling thread itself cannot go on while it waits: a
-        // handler inside it, a jump out of it. The number is busy, as it is for
-        // another system's `dup2` onto a number that an open reserved.
+        // handler inside it, a jump out of it. EBUSY here tells the caller so; it
+        // answers by the part the number plays in its call.
         // The deliberate break `break-own-open-waited`: it waits.
         if !cfg!(feature = "break-own-open-waited")
             && snapshot.phase != OpenPhase::Canceling
