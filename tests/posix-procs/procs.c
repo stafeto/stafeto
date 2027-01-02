@@ -4175,6 +4175,10 @@ static void reap(const char *what, pid_t pid, int code, int signal);
 static int spawn_file(pid_t *pid, const char *path, char *const argv[], char *const envp[],
                       const posix_spawnattr_t *attr);
 
+static int level_locks_role(void);
+static int level_cost_role(void);
+static int level_waits_role(void);
+
 static int levelask_role(void) { _exit(64 + level_by_syscall()); }
 
 /* Starts `path` in role `name` with `attr` and gives the status it ends with. */
@@ -4872,6 +4876,9 @@ static int role(const char *name) {
     if (strcmp(name, "levelcall") == 0) return levelcall_role();
     if (strcmp(name, "levelask") == 0) return levelask_role();
     if (strcmp(name, "levelset") == 0) return levelset_role();
+    if (strcmp(name, "levellocks") == 0) return level_locks_role();
+    if (strcmp(name, "levelcost") == 0) return level_cost_role();
+    if (strcmp(name, "levelwaits") == 0) return level_waits_role();
 #if !CHANGE_STEPS
     if (strcmp(name, "timers") == 0) return timers_role();
     if (strcmp(name, "timers-exec") == 0) return timers_exec_role();
@@ -7314,6 +7321,7 @@ static void two_crowds(void) {
 #endif
 
 #include "free.c"
+#include "levellocks.c"
 
 int main(int argc, char **argv) {
 #if NATIVE_SCOPES_LAUNCHER
@@ -7333,6 +7341,7 @@ int main(int argc, char **argv) {
         return failures != 0;
     }
     if (argc > 1 && strcmp(argv[1], "free") == 0) return free_record();
+    if (argc > 1 && strcmp(argv[1], "locks") == 0) return level_locks_record();
 #if !CHANGE_STEPS
     if (argc > 1 && strcmp(argv[1], "levels") == 0) return levels_record();
     if (argc > 1 && strcmp(argv[1], "levels-child") == 0) return levels_child(argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL,

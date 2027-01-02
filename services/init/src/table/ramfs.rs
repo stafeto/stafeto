@@ -749,6 +749,8 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
             b"posix-procs\0free\0"
         } else if cfg!(feature = "procs-users") {
             b"posix-procs\0users\0"
+        } else if cfg!(feature = "procs-locks") {
+            b"posix-procs\0locks\0"
         } else {
             b"posix-procs\0"
         },

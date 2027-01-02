@@ -366,6 +366,8 @@ procs-free = []
 procs-levels = ["procs-free"]
 # `posix-procs free`: the same record run for a user other than root, as `cwrelay` is (#1937).
 procs-free-user = ["procs-free"]
+# `posix-procs locks`: the locks of the C library at the ceiling of a user (#1937).
+procs-locks = []
 # `cargo xtask posix-procs users`: the table of the probe with a pool past the 256 records of the
 # process service and the argument `users` (#719).
 procs-users = []

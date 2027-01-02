@@ -17,6 +17,7 @@ fn main() {
     println!("cargo:rerun-if-changed=procs.c");
     println!("cargo:rerun-if-changed=globs.c");
     println!("cargo:rerun-if-changed=free.c");
+    println!("cargo:rerun-if-changed=levellocks.c");
     println!("cargo:rerun-if-changed=math.c");
     println!("cargo:rerun-if-changed=fifo.c");
     println!("cargo:rerun-if-changed=park.c");
