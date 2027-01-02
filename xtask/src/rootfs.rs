@@ -2645,6 +2645,7 @@ pub const IMAGES: &[&str] = &[
     "boot-sched-signal-every.img",
     "boot-sched-signal-cancel.img",
     "boot-sched-signal-set.img",
+    "boot-sched-signal-jump.img",
     "boot-posix-procs.img",
     "boot-posix-procs-cwd.img",
     "boot-posix-procs-kept.img",
@@ -3597,6 +3598,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-sched-signal-every.img"
         | "boot-sched-signal-cancel.img"
         | "boot-sched-signal-set.img"
+        | "boot-sched-signal-jump.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
         | "boot-posix-lock-rules.img"
@@ -5153,6 +5155,7 @@ mod tests {
                 "boot-sched-signal-every.img" => &crate::sched_signal::EVERY_DELIVERY_PROGRAMS,
                 "boot-sched-signal-cancel.img" => &crate::sched_signal::CANCEL_PROGRAMS,
                 "boot-sched-signal-set.img" => &crate::sched_signal::SET_PROGRAMS,
+                "boot-sched-signal-jump.img" => &crate::sched_signal::JUMP_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-glob.img" => &crate::POSIX_GLOB_PROGRAMS,

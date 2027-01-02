@@ -137,7 +137,7 @@ pub(crate) fn trim(target: Frame) {
             z: (word & 1) as u8,
             sp: word & !1,
         };
-        if !nested(frame, target) {
+        if !nested(frame, target) && !cfg!(feature = "break-jump-leaves-every-handler") {
             return;
         }
         row.depth.store(depth as u32 - 1, Ordering::Relaxed);

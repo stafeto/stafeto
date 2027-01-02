@@ -298,6 +298,8 @@ break-route-every-delivery = []
 break-cancel-leaves-signal = []
 # The same command: a sigwait goes on with the set of a poll that a handler made inside it.
 break-sigwait-set-lost = []
+# The same command: a long jump takes off the handler it stays inside.
+break-jump-leaves-every-handler = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

@@ -35,3 +35,5 @@ break-route-every-delivery = ["posix-abi/break-route-every-delivery"]
 break-cancel-leaves-signal = ["posix-abi/break-cancel-leaves-signal"]
 # The same command: posix-abi/break-sigwait-set-lost.
 break-sigwait-set-lost = ["posix-abi/break-sigwait-set-lost"]
+# The same command: posix-abi/break-jump-leaves-every-handler.
+break-jump-leaves-every-handler = ["posix-abi/break-jump-leaves-every-handler"]

@@ -31,6 +31,9 @@ pub(crate) const CANCEL_PROGRAMS: [ImageProgram; 10] =
 pub(crate) const SET_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-sigwait-set-lost"]);
 
+pub(crate) const JUMP_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-jump-leaves-every-handler"]);
+
 /// A break with its image and the rows that must fail with it.
 struct Break {
     name: &'static str,
@@ -39,7 +42,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 5] = [
+const BREAKS: [Break; 6] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -69,6 +72,12 @@ const BREAKS: [Break; 5] = [
         image: "boot-sched-signal-set.img",
         programs: &SET_PROGRAMS,
         caught: &["polled"],
+    },
+    Break {
+        name: "break-jump-leaves-every-handler",
+        image: "boot-sched-signal-jump.img",
+        programs: &JUMP_PROGRAMS,
+        caught: &["handler-jump"],
     },
 ];
 

@@ -592,6 +592,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-route-every-delivery",
     "posix-abi/break-cancel-leaves-signal",
     "posix-abi/break-sigwait-set-lost",
+    "posix-abi/break-jump-leaves-every-handler",
 ];
 
 #[cfg(test)]
