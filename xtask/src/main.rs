@@ -2475,9 +2475,9 @@ const CRASH_DECISIONS: [&str; 5] = [
     "broken: 5 failures in 60 s",
 ];
 /// The lines init prints when its watchdog finds a service silent (spec
-/// 13.4, 16.2), in their order: `mute`, which never registers, killed from
+/// 13.4, 16.2), in their order: `mute`, which never registers, with a kill from
 /// one above its ceiling of 30 four times and then broken, and `silent`,
-/// killed from one above its ceiling of 32 and restarted.
+/// with a kill from one above its ceiling of 32 and restarted.
 const SILENT_KILLED: [&str; 6] = [
     "init: mute went silent, kill asked from level 31; restarts in 100 ms",
     "init: mute went silent, kill asked from level 31; restarts in 200 ms",

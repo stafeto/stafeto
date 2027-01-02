@@ -567,7 +567,7 @@ fn steps_break_kill(run: &mut qemu::Run) -> Result<(), String> {
     let fired = |lines: &[String]| {
         lines
             .iter()
-            .any(|l| l.starts_with("init: net went silent, killed"))
+            .any(|l| l.starts_with("init: net went silent, kill asked"))
     };
     let deadline = Instant::now() + Duration::from_secs(60);
     while !fired(run.lines()) {
