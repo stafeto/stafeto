@@ -13357,6 +13357,73 @@ const RAM_STEP_MAX: u64 = TERM_B;
 /// 11,853, ExecStart 9,875, ForkStart 10,850, the longest portion 13,580.
 const PORTION_MAX: u64 = TERM_B * 8 / 10;
 
+/// The steps of the expired timers beside a filled table (stafeto#1944): the
+/// case (`Timers::fill_table`), the signals a step of it sends and what it is.
+const FILLED_STEPS: [(u32, u64, &str); 6] = [
+    (0x1021, 4, "three due records of 33 places beside idle ones"),
+    (0x3021, 4, "four due records of 33 places beside idle ones"),
+    (0x1221, 4, "root's records and others due together"),
+    (0x9021, 4, "calendar timers"),
+    (0x5021, 1, "job-control signals"),
+    (0x1001, 4, "four due records with none left"),
+];
+
+/// The longest step of each case of FILLED_STEPS is no longer than the pace
+/// allows, and one of its steps did what the case is for.
+fn check_filled_steps(lines: &[String]) -> Result<(), String> {
+    const MOST: u64 = 15_625;
+    // The lines of one run of the probe follow each other: the first step of a
+    // run is longer than none, so a new run starts where the ticks fall.
+    let mut runs: Vec<(u32, u64, u64)> = Vec::new();
+    let mut last = (0, 0);
+    for rest in lines
+        .iter()
+        .filter_map(|l| l.split_once("posix: filled step: case "))
+        .map(|(_, rest)| rest)
+    {
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let number = |at: usize| words.get(at).and_then(|w| w.parse::<u64>().ok());
+        let case = words
+            .first()
+            .and_then(|w| u32::from_str_radix(w.trim_end_matches(','), 16).ok());
+        let (Some(case), Some(signals), Some(ticks)) = (case, number(1), number(5)) else {
+            return Err(format!("process-steps: a filled step reads {rest:?}"));
+        };
+        match runs.last_mut() {
+            Some(run) if last.0 == case && ticks > last.1 => {
+                run.1 = run.1.max(signals);
+                run.2 = run.2.max(ticks);
+            }
+            _ => runs.push((case, signals, ticks)),
+        }
+        last = (case, ticks);
+    }
+    if runs.len() != FILLED_STEPS.len() {
+        return Err(format!(
+            "process-steps: {} runs with a filled table, {} expected",
+            runs.len(),
+            FILLED_STEPS.len()
+        ));
+    }
+    let mut over = Vec::new();
+    for ((case, signals, ticks), (want, sent, what)) in runs.into_iter().zip(FILLED_STEPS) {
+        println!("posix: the longest step with {what} took {ticks} ticks");
+        if case != want || signals != sent {
+            over.push(format!(
+                "{what}: case {case:x} with {signals} signals a step"
+            ));
+        }
+        if ticks > MOST {
+            over.push(format!("{what}: {ticks} ticks, {MOST} at most"));
+        }
+    }
+    if over.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("process-steps: {}", over.join("; ")))
+    }
+}
+
 /// The room the process-steps number of a step keeps over the largest
 /// measured step, in ticks: 1,200 is the noise the experts saw between
 /// builds, rounded up.
@@ -14557,6 +14624,7 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
         "posix-procs: resource and descriptor exec steps ok",
     )?;
     qemu::expect_marker(&outcome, "posix-procs: timer steps ok")?;
+    check_filled_steps(&outcome.lines)?;
     qemu::expect_marker(&outcome, "posix-procs: shared memory steps ok")?;
     qemu::expect_marker(&outcome, "posix-procs: shared waiters steps ok")?;
     check_share_waiters(&outcome.lines)?;

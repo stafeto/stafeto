@@ -276,6 +276,36 @@ static STEPS: [[core::sync::atomic::AtomicU64; 4]; 2048] =
 #[cfg(feature = "cpu-report")]
 static KEPT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
+/// The case the steps probe asked a filled table for (`Timers::fill_table`), 0 when
+/// none; the longest step of the expired timers since that; and what the
+/// longest step so far did, for the line to print.
+#[cfg(feature = "steps")]
+static FILLED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "steps")]
+static LONGEST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "steps")]
+static STEP_CASE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "steps")]
+static STEP_TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "steps")]
+static STEP_SIGNALS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "steps")]
+static STEP_ARMED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "steps")]
+fn print_filled_step() {
+    let case = STEP_CASE.swap(0, Ordering::Relaxed);
+    if case == 0 {
+        return;
+    }
+    rt::println!(
+        "posix: filled step: case {case:x}, {} signals, {} armed, {} ticks",
+        STEP_SIGNALS.load(Ordering::Relaxed),
+        STEP_ARMED.load(Ordering::Relaxed),
+        STEP_TICKS.load(Ordering::Relaxed),
+    );
+}
+
 /// The real user of the record `owner`, whose timers the pace of `Timers` judges; a record that
 /// is gone counts as a user other than root.
 fn real_uid<P>(records: &Records<P>, owner: u8) -> u32 {
@@ -2896,6 +2926,12 @@ impl Processes {
         let now = self.timer_times();
         let mut budget = timers::EXPIRY_BUDGET;
         let mut taken = 0;
+        // The steps probe: the ticks of a step beside a filled table, from
+        // before its walk.
+        #[cfg(feature = "steps")]
+        let armed = self.timers.armed_count();
+        #[cfg(feature = "steps")]
+        let began = self.loop_ticks();
         let mut pass = self.timers.pass(now);
         #[cfg(feature = "cpu-report")]
         let root_due = pass.list[..pass.count]
@@ -2928,6 +2964,20 @@ impl Processes {
         let looks = self.timers.nearest_after(&mut pass, taken, now);
         let nearest = self.timer_instant_of(looks);
         self.timer_arm(nearest);
+        #[cfg(feature = "steps")]
+        {
+            // The processor time of the loop: what preempts it does not count.
+            let case = FILLED.load(Ordering::Relaxed);
+            let took = self.loop_ticks() - began;
+            if case != 0 && LONGEST.fetch_max(took, Ordering::Relaxed) < took {
+                STEP_SIGNALS.store(signals.min(taken), Ordering::Relaxed);
+                STEP_ARMED.store(armed, Ordering::Relaxed);
+                STEP_TICKS.store(took, Ordering::Relaxed);
+                STEP_CASE.store(case, Ordering::Relaxed);
+                // Printed once the step has been sampled.
+                rt::service::step_after(print_filled_step);
+            }
+        }
         #[cfg(feature = "cpu-report")]
         {
             self.keep_step(now.mono, taken, root_due);
@@ -2967,6 +3017,15 @@ impl Processes {
             if root_due == due || began > due + 3_000_000 {
                 break;
             }
+        }
+    }
+
+    /// The processor time of the loop, in ticks.
+    #[cfg(feature = "steps")]
+    fn loop_ticks(&self) -> u64 {
+        match self.loop_thread.as_ref().map(sys::thread_times) {
+            Some(Ok((ran, _))) => ran,
+            _ => 0,
         }
     }
 
@@ -3077,6 +3136,14 @@ impl Processes {
                 #[cfg(feature = "cpu-report")]
                 if before.is_ok() && operation == op::SET && self.timers.asks_for_steps(owner, id) {
                     self.report_steps(interval);
+                }
+                #[cfg(feature = "steps")]
+                if before.is_ok()
+                    && operation == op::SET
+                    && let Some(case) = self.timers.fill_table(owner, id)
+                {
+                    FILLED.store(case, Ordering::Relaxed);
+                    LONGEST.store(0, Ordering::Relaxed);
                 }
                 match before {
                     Ok(before) => {

@@ -519,6 +519,148 @@ impl Timers {
             .is_some_and(|slot| self.slots[slot].value as u32 == 0x57EC_0000)
     }
 
+    /// For the steps probe only: the armed places.
+    #[cfg(feature = "steps")]
+    pub fn armed_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.used && s.armed).count()
+    }
+
+    /// For the steps probe only. A timer of `owner` whose value carries FILL
+    /// asks for a table beside the step that is to come: the records whose
+    /// timers are due OFFSET before this one are those of the step, and the
+    /// places added are theirs. In the low bits of the value: the places of
+    /// each such record of a user other than root (with 33 the alarm is one,
+    /// unless the timers are of the calendar), in bits 8 to 11 how many of
+    /// them stay root's with their own timer alone, and in bit 12 whether every
+    /// other record up to IDLE gets an armed alarm of a user other than root,
+    /// far from due. A value of FILL alone takes the added places away. A call
+    /// adds or takes away at most PORTION places, so that it stays a step of the
+    /// service; the case asked for.
+    #[cfg(feature = "steps")]
+    pub fn fill_table(&mut self, owner: u8, id: u32) -> Option<u32> {
+        const FILL: u64 = 0x57E9_0000;
+        const OFFSET: u64 = 100_000_000_000;
+        const PORTION: usize = 4;
+        /// The records of users other than root armed in a case with idle ones,
+        /// the due ones among them: a user holds at most 160 processes and the
+        /// last 48 records are kept for root.
+        const IDLE: usize = 208;
+        /// The value of an added place.
+        const ADDED: u64 = 0x57E8_0000;
+        /// The user of an added record.
+        const USER: u32 = 1000;
+        let asking = self.slots[self.find(owner, id)?];
+        if asking.value & !0xFFFF != FILL {
+            return None;
+        }
+        let case = (asking.value & 0xFFFF) as u32;
+        let mut done = 0;
+        if case == 0 {
+            for slot in 0..PLACES {
+                if done < PORTION && self.slots[slot].used && self.slots[slot].value == ADDED {
+                    let record = self.slots[slot].owner;
+                    self.slots[slot] = FREE;
+                    self.index(slot, record);
+                    self.classify(record, 0);
+                    done += 1;
+                }
+            }
+            return Some(case);
+        }
+        let per = (case & 0xFF) as usize;
+        let root = ((case >> 8) & 0xF) as usize;
+        let idle = case & 0x1000 != 0;
+        // The places of the step: one of each record due at its instant.
+        let mut due: [Option<Slot>; EXPIRY_BUDGET] = [None; EXPIRY_BUDGET];
+        let mut records = 0;
+        for s in &self.slots[..SLOTS] {
+            let of_step = s.used
+                && s.armed
+                && s.owner != owner
+                && s.value != ADDED
+                && s.real == asking.real
+                && s.deadline + OFFSET == asking.deadline;
+            if of_step && records < EXPIRY_BUDGET {
+                due[records] = Some(*s);
+                records += 1;
+            }
+        }
+        let added = |record: u8, deadline: u64, signal: u8, real: bool| Slot {
+            used: true,
+            armed: true,
+            owner: record,
+            signal,
+            real,
+            deadline,
+            value: ADDED,
+            ..FREE
+        };
+        for own in due.into_iter().flatten().skip(root) {
+            let record = own.owner;
+            self.classify(record, USER);
+            let mut held = self.slots[..SLOTS]
+                .iter()
+                .filter(|s| s.used && s.owner == record)
+                .count();
+            while held < per.min(PER_PROCESS) && done < PORTION {
+                let Some(slot) = self.slots[..SLOTS].iter().position(|s| !s.used) else {
+                    break;
+                };
+                self.slots[slot] = added(record, own.deadline, own.signal, own.real);
+                self.index(slot, record);
+                held += 1;
+                done += 1;
+            }
+            let alarm = SLOTS + usize::from(record);
+            if per > PER_PROCESS && !own.real && !self.slots[alarm].used && done < PORTION {
+                self.slots[alarm] = added(record, own.deadline, own.signal, false);
+                self.slots[alarm].alarm = true;
+                self.index(alarm, record);
+                done += 1;
+            }
+        }
+        let mut armed = if idle {
+            self.present[OTHERS]
+                .iter()
+                .map(|w| w.count_ones() as usize)
+                .sum()
+        } else {
+            0
+        };
+        let mut looks = self.slots[..SLOTS]
+            .iter()
+            .any(|s| s.used && s.value == ADDED && s.real);
+        for record in 0..=u8::MAX {
+            if !idle || armed >= IDLE || done >= PORTION {
+                break;
+            }
+            if bit(&self.present[ROOT], record) || bit(&self.present[OTHERS], record) {
+                continue;
+            }
+            self.classify(record, USER);
+            let alarm = SLOTS + usize::from(record);
+            self.slots[alarm] = added(record, asking.deadline, 0, false);
+            // Far from due on either scale.
+            self.slots[alarm].deadline = HORIZON;
+            self.slots[alarm].alarm = true;
+            self.index(alarm, record);
+            armed += 1;
+            done += 1;
+            // One look on the calendar, as anyone can keep there: a step then
+            // turns it into an instant of the kernel's scale.
+            if !asking.real
+                && !looks
+                && let Some(slot) = self.slots[..SLOTS].iter().position(|s| !s.used)
+            {
+                self.slots[slot] = added(record, HORIZON, 0, true);
+                self.index(slot, record);
+                done += 1;
+                looks = true;
+            }
+        }
+        Some(case)
+    }
+
     /// The id of the timer in `slot`: its generation above 8 bits of place.
     fn id(&self, slot: usize) -> u32 {
         self.generation[slot] << 8 | slot as u32
