@@ -19,13 +19,19 @@ pub const CHIP_WORD: u32 = 0x1526_4345;
 
 /// The bytes of one piece of the upload; a heartbeat goes between two.
 pub const PIECE: usize = 2048;
-/// The part of the upload that is timed, and the longest the whole of it may take by that time.
+/// The part of the upload that is timed for a forecast, and the longest the whole of it may
+/// take, by that forecast and by the clock at each piece.
 const TIMED: usize = 4096;
 pub const UPLOAD_MAX_NS: u64 = 20_000_000_000;
 
 /// The clock register of function 1 and its bits.
 const CLOCK_CSR: u32 = 0x1000E;
 const PULL_UP: u32 = 0x1000F;
+/// The sleep register of function 1, there from revision 12 of the bus's core on, and the bit
+/// that keeps the chip awake.
+const SLEEP_CSR: u32 = 0x1001F;
+const KEEP_AWAKE: u8 = 0x01;
+const SLEEP_CSR_REVISION: u8 = 12;
 const FORCE_ALP: u8 = 0x01;
 const ALP_REQUEST: u8 = 0x08;
 const HT_REQUEST: u8 = 0x10;
@@ -72,6 +78,8 @@ pub struct Gate {
     pub vector: bool,
     /// The enable of the second function.
     pub function2: bool,
+    /// The one value the sleep register may be given.
+    pub keep_awake: Option<u8>,
 }
 
 /// The card and the machine the load runs on.
@@ -116,7 +124,8 @@ pub enum Failure<E> {
     Cores(erom::Error),
     /// The firmware and the settings do not fit the memory together.
     Room,
-    /// The first pieces say the upload takes this long, past [`UPLOAD_MAX_NS`].
+    /// The upload takes this long, past [`UPLOAD_MAX_NS`]: the forecast of the first pieces,
+    /// or the time that has passed.
     Slow {
         ms: u64,
     },
@@ -148,6 +157,8 @@ pub struct Report {
 struct Load<'a, T: Target> {
     t: &'a mut T,
     gate: Gate,
+    /// When the upload began.
+    from: u64,
 }
 
 impl<T: Target> Load<'_, T> {
@@ -273,8 +284,29 @@ impl<T: Target> Load<'_, T> {
                 return Ok(Some((offset + differs) as u32));
             }
             timed(self, offset + piece.len())?;
+            let passed = self.t.now_ns() - self.from;
+            if passed > UPLOAD_MAX_NS && !cfg!(feature = "break-cyw-forecast-only") {
+                return Err(Failure::Slow {
+                    ms: passed / 1_000_000,
+                });
+            }
         }
         Ok(None)
+    }
+
+    /// Reads and tells the sleep register, and sets its one bit when it is clear.
+    fn keep_awake(&mut self) -> Result<(), Failure<T::Error>> {
+        let found = self.t.register(1, SLEEP_CSR, None)?;
+        self.t
+            .say(format_args!("wlan: the sleep register reads {found:#04x}"));
+        if found & KEEP_AWAKE == 0 {
+            self.gate.keep_awake = Some(found | KEEP_AWAKE);
+            self.t.open(&self.gate);
+            self.t.register(1, SLEEP_CSR, Some(found | KEEP_AWAKE))?;
+            self.gate.keep_awake = None;
+            self.t.open(&self.gate);
+        }
+        Ok(())
     }
 
     fn run(
@@ -323,6 +355,9 @@ impl<T: Target> Load<'_, T> {
         self.open(arm.base + erom::CR4_BANK_INDEX);
         self.open(bus.base + INT_STATUS);
         self.open(bus.base + TO_CHIP_MAILBOX_DATA);
+        if bus.revision >= SLEEP_CSR_REVISION {
+            self.keep_awake()?;
+        }
         // The processor stops and stays in reset's reach, and the radio is held.
         let halted = self.word(arm.wrapper + IOCTL)? & CPU_HALT;
         self.reset(&arm, halted, CPU_HALT, CPU_HALT)?;
@@ -359,7 +394,8 @@ impl<T: Target> Load<'_, T> {
         self.gate.memory = (erom::MEMORY_BASE, size);
         self.t.open(&self.gate);
         let total = firmware.len() + settings.len();
-        let start = self.t.now_ns();
+        self.from = self.t.now_ns();
+        let start = self.from;
         let differs = self.copy(erom::MEMORY_BASE, firmware, |l, done| {
             if report.first_ns == 0 && done >= TIMED {
                 report.first_ns = (l.t.now_ns() - start).max(1);
@@ -423,6 +459,7 @@ pub fn load<T: Target>(
     Load {
         t: target,
         gate: Gate::default(),
+        from: 0,
     }
     .run(firmware, settings, report)
 }

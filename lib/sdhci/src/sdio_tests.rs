@@ -357,6 +357,25 @@ fn extended(write: bool, function: u32, block: u32, rising: u32, address: u32, c
 }
 
 #[test]
+fn the_sleep_register_takes_the_opened_value_alone() {
+    let write = |value: u32| (1 << 31) | (1 << 28) | (0x1001F << 9) | value;
+    let open = Open {
+        keep_awake: Some(3),
+        ..Open::default()
+    };
+    assert!(may_write(write(3), &open));
+    assert!(
+        !may_write(write(1), &open),
+        "another value of the sleep register"
+    );
+    assert!(
+        !may_write(write(3), &Open::default()),
+        "an unopened write of the sleep register"
+    );
+    assert!(may_write(write(3) & !(1 << 31), &open));
+}
+
+#[test]
 fn the_gate_lets_no_other_transfer_through() {
     let m = raised();
     let mut d = Sdio::new(&m, MACHINE);
@@ -370,6 +389,7 @@ fn the_gate_lets_no_other_transfer_through() {
         registers: [0; REGISTERS],
         vector: true,
         function2: false,
+        keep_awake: None,
     };
     rules.open.registers[0] = 0x18_1408;
     let sent = m.commands().len();

@@ -828,7 +828,14 @@ pub fn wlan_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = radio_programs().to_vec();
-        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-wlan"]);
+        // The driver drives a controller of a radio on a board nobody may be watching: init
+        // arms the kernel's watchdog.
+        programs[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pi5", "pi5-wlan", "watchdog"],
+        );
         programs.push(("wlan", "wlan", WLAN_STACK_SIZE, &[]));
         programs
     })
@@ -1263,6 +1270,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         build_boot_image(IMAGE, programs(), BOOT_PROFILE)?
     };
+    if with_wlan {
+        crate::armed::require(&initrd)?;
+    }
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     for (from, name) in [(&kernel.image, KERNEL_NAME), (&initrd, INITRD_NAME)] {
         std::fs::copy(from, out.join(name))

@@ -92,6 +92,8 @@ break-sdio-memory-open = []
 break-sdio-vector-long = []
 # The gate lets function 2 be enabled before the owner opened it.
 break-sdio-function2-open = []
+# The gate lets any value into the sleep register of function 1.
+break-sdio-awake-open = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

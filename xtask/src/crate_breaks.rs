@@ -61,6 +61,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a changed file was taken",
     ),
     (
+        "cyw/break-cyw-forecast-only",
+        "load::tests::an_upload_that_grows_slow_stops_at_the_piece_that_passes_the_limit",
+        "the passed time was not looked at",
+    ),
+    (
         "cyw/break-cyw-no-verify",
         "load::tests::a_byte_the_memory_did_not_keep_stops_the_load_before_the_start",
         "a load that had to fail",
@@ -1086,6 +1091,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-sdio-function2-open",
         "sdio::tests::the_reset_vector_and_function_2_pass_as_opened",
         "function 2 was enabled early",
+    ),
+    (
+        "sdhci/break-sdio-awake-open",
+        "sdio::tests::the_sleep_register_takes_the_opened_value_alone",
+        "another value of the sleep register",
     ),
     (
         "sdhci/break-sdio-window-open",

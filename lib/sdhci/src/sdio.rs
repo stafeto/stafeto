@@ -70,6 +70,8 @@ const TUPLE_END: u8 = 0xFF;
 
 /// The window of the backplane in function 1, three bytes of its address.
 const WINDOW_LOW: u32 = 0x1000A;
+/// The sleep register of function 1.
+const SLEEP_CSR: u32 = 0x1001F;
 const CHIP_BASE: u32 = 0x1800_0000;
 /// Set in an address of function 1 for an access of 4 bytes of the backplane.
 const ACCESS_4: u32 = 0x8000;
@@ -254,6 +256,8 @@ pub struct Open {
     pub vector: bool,
     /// The enable of function 2 beside function 1.
     pub function2: bool,
+    /// The one value the sleep register of function 1 may be given.
+    pub keep_awake: Option<u8>,
 }
 
 impl Open {
@@ -302,7 +306,12 @@ fn may_write(arg: u32, open: &Open) -> bool {
             address == CCCR_ENABLE
                 && (arg as u8 == FUNCTION_1 || second && arg as u8 == FUNCTION_1 | FUNCTION_2)
         }
-        1 => (WINDOW_LOW..WINDOW_LOW + 6).contains(&address),
+        1 => {
+            (WINDOW_LOW..WINDOW_LOW + 6).contains(&address)
+                || address == SLEEP_CSR
+                    && (open.keep_awake == Some(arg as u8)
+                        || cfg!(feature = "break-sdio-awake-open"))
+        }
         _ => false,
     }
 }

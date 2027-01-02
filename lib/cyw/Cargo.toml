@@ -40,3 +40,5 @@ break-cyw-function2-early = []
 break-cyw-fault-shows-data = []
 # A file of the slot is taken with no look at its sum.
 break-cyw-slot-unchecked = []
+# The passed time of the upload is never looked at: the forecast of the first pieces alone.
+break-cyw-forecast-only = []

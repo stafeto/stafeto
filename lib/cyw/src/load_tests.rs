@@ -29,7 +29,9 @@ fn list() -> Vec<u32> {
         (CORE_SDIO, SDIO_BASE, SDIO_WRAPPER),
         (CORE_ARM_CR4, ARM_BASE, ARM_WRAPPER),
     ] {
-        words.extend([u32::from(id) << 8 | 1, 1 << 14 | 1]);
+        // The bus's core of a revision that has the sleep register.
+        let revision = if id == CORE_SDIO { 21 << 24 } else { 0 };
+        words.extend([u32::from(id) << 8 | 1, revision | 1 << 14 | 1]);
         words.extend([base | 5, wrapper | 2 << 6 | 5]);
     }
     words.push(0xf);
@@ -45,12 +47,17 @@ struct Faults {
     no_alp: bool,
     no_ht: bool,
     no_function2: bool,
+    /// The keep-awake bit of the sleep register reads clear.
+    asleep: bool,
+    /// Each write takes this long once the first 4 KiB are in the memory.
+    late_write_ns: u64,
 }
 
 struct Model {
     memory: BTreeMap<u32, u8>,
     registers: BTreeMap<u32, u32>,
     gate: Gate,
+    awake_writes: Vec<u8>,
     csr: u8,
     enabled: u8,
     released: bool,
@@ -74,6 +81,7 @@ impl Model {
             memory: BTreeMap::new(),
             registers,
             gate: Gate::default(),
+            awake_writes: Vec::new(),
             csr: 0,
             enabled: FUNCTION_1,
             released: false,
@@ -144,6 +152,9 @@ impl Target for Model {
 
     fn write(&mut self, address: u32, data: &[u8]) -> Result<(), ()> {
         self.transfer(address, data.len());
+        if self.memory.len() >= TIMED {
+            self.now += self.faults.late_write_ns;
+        }
         self.writes += 1;
         let (base, size) = self.gate.memory;
         let in_memory = address >= base
@@ -173,6 +184,14 @@ impl Target for Model {
     fn register(&mut self, function: u32, address: u32, value: Option<u8>) -> Result<u8, ()> {
         self.now += 1_000;
         match (function, address) {
+            (1, SLEEP_CSR) => {
+                if let Some(value) = value {
+                    assert_eq!(self.gate.keep_awake, Some(value), "an unopened write");
+                    self.faults.asleep = value & KEEP_AWAKE == 0;
+                    self.awake_writes.push(value);
+                }
+                Ok(u8::from(!self.faults.asleep) | 0x02)
+            }
             (1, CLOCK_CSR) => {
                 if let Some(value) = value {
                     self.csr = value;
@@ -282,7 +301,9 @@ fn the_firmware_and_the_settings_are_written_and_the_chip_is_started() {
     assert_eq!(model.register_of(RADIO_WRAPPER + RESET_CTL), RESET);
     assert_eq!(model.enabled, FUNCTION_1 | FUNCTION_2);
     assert!(report.released.is_some() && report.first_ns != 0);
-    assert_eq!(model.said.len(), 1, "{:?}", model.said);
+    assert_eq!(model.said.len(), 2, "{:?}", model.said);
+    assert!(model.said[0].ends_with("reads 0x03"), "{:?}", model.said);
+    assert!(model.awake_writes.is_empty(), "an awake chip was written");
     assert!(
         model.longest_silence < 100_000_000,
         "{}",
@@ -343,6 +364,28 @@ fn an_upload_that_would_take_too_long_stops_after_its_first_pieces() {
         "{failure:?}"
     );
     assert!(model.memory.len() <= TIMED, "{}", model.memory.len());
+}
+
+#[test]
+fn an_upload_that_grows_slow_stops_at_the_piece_that_passes_the_limit() {
+    // The first 4 KiB are fast; each piece after them takes 5 s.
+    let (failure, report, model) = fails(|f| f.late_write_ns = 5_000_000_000);
+    assert!(
+        matches!(failure, Failure::Slow { ms } if ms > 20_000 && ms < 30_000),
+        "the passed time was not looked at: {failure:?}"
+    );
+    assert!(report.released.is_none() && model.memory.len() < 20_000);
+}
+
+#[test]
+fn a_chip_that_may_sleep_is_told_to_stay_awake_by_one_bit() {
+    let mut model = Model::new();
+    model.faults.asleep = true;
+    let (result, _) = run(&mut model);
+    assert_eq!(result, Ok(()), "{:?}", model.said);
+    assert!(model.said[0].ends_with("reads 0x02"), "{:?}", model.said);
+    assert_eq!(model.awake_writes, [0x03]);
+    assert_eq!(model.gate.keep_awake, None);
 }
 
 #[test]
