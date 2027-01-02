@@ -333,6 +333,7 @@ const BREAK_FAMILIES: &[Family] = &[
             "net-vpn-data b",
             "net-vpn-data break",
             "late-connect",
+            "nginx-probe spread",
             "nginx-probe cache",
             "never-policy",
         ],

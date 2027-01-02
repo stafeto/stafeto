@@ -647,6 +647,7 @@ lane 0: fast-layer
 lane 0: fast-nginx
 lane 0: fast-nginx-crash
 lane 0: fast-nginx-steps
+lane 0: nginx-probe spread
 lane 0: nginx-probe cache
 lane 0: nginx-probe cache files
 lane 0: nginx-probe cache break

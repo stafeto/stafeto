@@ -4613,6 +4613,7 @@ commands:
             the shared buffer, a reload by SIGHUP under requests, SIGQUIT, the
             variant with EPOLLEXCLUSIVE; no [alert], [emerg] or [crit] line; with
             `steps` the network service counts its steps (TCG only)
+  nginx-probe spread            on four CPUs the four workers stand on four different CPUs
   nginx-probe cache [break] [MACHINE] nginx serves a page of 4,188 bytes from the data volume
             (boot-nginx-cache.img, 600 us a read of the disk): fewer than 0.01 reads of the
             disk for a request once the cache of file data blocks of the data file service is
@@ -18138,6 +18139,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the warm-up fewer than 0.01 reads of the disk for a request (the cache of file data blocks
         // of the data file service), the same page from the RAM files as the row of reference. With
         // the service built to leave the cache unused the probe must see 2 or more reads a request.
+        // The four workers of nginx stand on four CPUs of four.
+        job("nginx-probe spread", || {
+            nginx_probe::command(&["spread".to_owned()])
+        }),
         job("nginx-probe cache", || nginx_cache::command(&[])),
         job("nginx-probe cache files", || {
             nginx_cache::command(&["files".to_owned()])

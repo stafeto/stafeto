@@ -15,6 +15,8 @@
 //!    and HTTP/2.
 //! 1. `nginx -c /etc/nginx/nginx.conf &`: the console shows `using the
 //!    "epoll" event method` and four `start worker process` lines.
+//!    `cargo xtask nginx-probe spread` boots the image on four CPUs, starts nginx and requires
+//!    the four workers on four different CPUs, by the `processor` field of `/proc/<pid>/stat`.
 //!    The workers are placed by the process service (`place`, docs/smp.md) on
 //!    the least busy CPUs of the shell's mask. A pin made after `fork`, nginx's
 //!    `worker_cpu_affinity` (`sched_setaffinity` in the worker), only records
@@ -1924,7 +1926,10 @@ fn h2load(port: u16) -> Result<(), String> {
 /// `cargo xtask nginx-probe [steps] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     if args == ["burst"] || args == ["burst", "break"] {
-        return run_probe(&qemu::VIRT, false, Some(args.len() == 2));
+        return run_probe(&qemu::VIRT, false, Some(args.len() == 2), false);
+    }
+    if args == ["spread"] {
+        return qemu::on_cpus(SPREAD_CPUS, || run_probe(&qemu::VIRT, false, None, true));
     }
     if args.first().map(String::as_str) == Some("cache") {
         return crate::nginx_cache::command(&args[1..]);
@@ -1957,7 +1962,41 @@ pub fn booted() -> bool {
 }
 
 pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String> {
-    run_probe(machine, steps, None)
+    run_probe(machine, steps, None, false)
+}
+
+/// The CPUs of `nginx-probe spread`: as many as nginx's settings name workers.
+const SPREAD_CPUS: usize = WORKERS;
+
+/// `nginx-probe spread`: on `SPREAD_CPUS` CPUs the four workers of one master stand on four
+/// different CPUs, by the `processor` field of `/proc/<pid>/stat`.
+fn workers_spread(run: &mut qemu::Run) -> Result<(), String> {
+    start(run, "/etc/nginx/nginx.conf")?;
+    let (_, workers) = master_and_workers(&nginx_processes(run, "spread")?)?;
+    let mut cpus = Vec::new();
+    for pid in &workers {
+        let lines = crate::net_tls::capture(
+            run,
+            &format!("cut -d' ' -f39 /proc/{pid}/stat"),
+            &format!("cpu{pid}"),
+            DIALOG_STEP,
+        )?;
+        let cpu = lines
+            .iter()
+            .find_map(|l| l.trim().parse::<usize>().ok())
+            .ok_or_else(|| format!("no CPU of worker {pid}: {lines:?}"))?;
+        cpus.push(cpu);
+    }
+    println!("nginx-probe: workers {workers:?} stand on CPUs {cpus:?}");
+    let mut distinct = cpus.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    if distinct.len() != WORKERS {
+        return Err(format!(
+            "nginx-probe spread: {WORKERS} workers on {SPREAD_CPUS} CPUs stand on {cpus:?}"
+        ));
+    }
+    quit(run, "spread-quit")
 }
 
 fn burst(run: &mut qemu::Run) -> Result<(), String> {
@@ -1999,8 +2038,10 @@ fn run_probe(
     machine: &'static qemu::Machine,
     steps: bool,
     burst_break: Option<bool>,
+    spread: bool,
 ) -> Result<(), String> {
-    let burst_only = burst_break.is_some();
+    // A short run of its own, with no filters of the scan and none of the steps.
+    let short = burst_break.is_some() || spread;
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
     }
@@ -2060,7 +2101,7 @@ fn run_probe(
     // The filters of step 4h (the steps image measures under -icount and
     // has no such step).
     let tap_paths = crate::scan_replay::paths(&tls.dir);
-    if !steps && !burst_only {
+    if !steps && !short {
         cmd.args(crate::scan_replay::qemu_args(&tap_paths));
     }
     if steps {
@@ -2070,7 +2111,7 @@ fn run_probe(
     BOOTED.store(true, Ordering::SeqCst);
     // Connected at once and read all the run: QEMU reports each frame it
     // cannot send to a filter's chardev that has no client.
-    let tap = if steps || burst_only {
+    let tap = if steps || short {
         None
     } else {
         match crate::scan_replay::Tap::connect(&tap_paths) {
@@ -2089,7 +2130,10 @@ fn run_probe(
         run.expect("# ", DIALOG_STEP)?;
         run.send("S=ok")?;
         run.expect("# ", DIALOG_STEP)?;
-        if burst_only {
+        if spread {
+            return workers_spread(&mut run);
+        }
+        if short {
             return burst(&mut run);
         }
         // 0.
