@@ -561,8 +561,8 @@ why = "walks the levels 1-63 that have timers"
 
 [[loop]]
 function = "<kernel::mm::aspace::AddressSpace>::destroy"
-key = "3c2b89d417d4121a956a81bcd66b9589"
-review = "kernel/src/mm/aspace.rs:609 kernel/src/mm/aspace.rs:526 | call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;call:<kernel::mm::aspace::SpaceRelease>::collect;cmp:0x1;cmp:0x1;cmp:0xfff;guard:cmp:0x1;guard:tbz:0x0;sub:0x1;sub:12"
+key = "2ca7588bb2f61db68e59f968186b145d"
+review = "kernel/src/mm/aspace.rs:611 kernel/src/mm/aspace.rs:528 | call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;call:<kernel::mm::aspace::SpaceRelease>::collect;cmp:0x1;cmp:0x1;cmp:0xfff;guard:cmp:0x1;guard:tbz:0x0;sub:0x1;sub:12"
 basis = "reason"
 bound = 4
 why = "for a space that was never given to a process or has no mappings (the stage Space of the teardown has given the rest back): its root table and the few tables of the first mapping, one table a step; a bound of the callers, which the loop does not show"
@@ -785,23 +785,23 @@ why = "the loop of `Clock::ns_to_ticks` (lib/abi/src/time.rs), which steps the e
 
 [[loop]]
 function = "karch::gic::mask"
-key = "bb595950086a072f686068d3eabce228"
-review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:91 karch/src/gic.rs:415 | guard:cmp:0x1f;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x1f"
+key = "0928a659a5c9170860571f38226fd614"
+review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:91 karch/src/gic.rs:453 | guard:cmp:0x1f;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x1f"
 basis = "reason"
 bound = 1
 why = "polls the register that says the write is done: the write is done at the first look; the count of 10^6 looks is the guard of a failure, which stops the kernel"
 
 [[loop]]
 function = "karch::gic::mask"
-key = "22f7b1c4b21032a08aa8e6cc482ded7a"
-review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:91 karch/src/gic.rs:416 | guard:cmp:0x1f;guard:cmp:0x20;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x3"
+key = "51478e5c819ff226cf11458c8ca35c38"
+review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:91 karch/src/gic.rs:454 | guard:cmp:0x1f;guard:cmp:0x20;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x3"
 basis = "reason"
 bound = 1
 why = "polls the register that says the write is done: the write is done at the first look; the count of 10^6 looks is the guard of a failure, which stops the kernel"
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "c7ccb3e0a5eb5fc621769c71f80a1c78"
+key = "526ebed59db1ef9aed09b1330b95a0e8"
 review = "kernel/src/console.rs:336 kernel/src/console.rs:312 | cmp:0xa;guard:cmp:0x1;post:ldrb:#0x1;tbnz:0x5;tbnz:0x5"
 basis = "reason"
 bound = 64
@@ -809,7 +809,7 @@ why = "debug_write takes at most 64 bytes (eight words of x2-x9); a longer text 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "6beea6f7144cce5f833521d887b22d6e"
+key = "f6de47c0f1ac57b0fc21a8299621cb0b"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:138 kernel/src/console.rs:146 kernel/src/console.rs:166 kernel/src/console.rs:283 kernel/src/console.rs:338 kernel/src/console.rs:312 | guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5"
 basis = "reason"
 bound = 1
@@ -817,7 +817,7 @@ why = "waits for room in the transmit FIFO of the UART, a device's time (QEMU's 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "6beea6f7144cce5f833521d887b22d6e:2"
+key = "f6de47c0f1ac57b0fc21a8299621cb0b:2"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:138 kernel/src/console.rs:146 kernel/src/console.rs:166 kernel/src/console.rs:283 kernel/src/console.rs:340 kernel/src/console.rs:312 | guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5"
 basis = "reason"
 bound = 1
@@ -1288,7 +1288,7 @@ why = "one step reads at most 512 entries of a table (SpaceRelease::collect)"
 
 [[loop]]
 function = "<kcore::asid::AsidAllocator>::release"
-key = "24bd82164abd2ecba907e7fd9a933902"
+key = "8f0b3a5d16ff52f83c0eb3c01a087f2e"
 review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:348 core/src/iter/adapters/filter.rs:98 kcore/src/asid.rs:365 | guard:cmp:0x21;guard:cmp:16;init:add:3;post:ldr:#0x8"
 basis = "MAX_CPUS"
 bound = 32
@@ -1344,8 +1344,8 @@ why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for 
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "8faea03788133c822561c265018b2378"
-review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/process/teardown.rs:873 kernel/src/process/teardown.rs:466 kernel/src/cleanup.rs:438 | add:0x8;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;cmp:0x30;cmp:0xfff;guard:cmn:0x2;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x9;guard:cmp:0xb;guard:tbz:0x7;sub:0x1;sub:0x1;sub:12"
+key = "31beeb9dcb7e562e0dc88aaf7a1657ac"
+review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/process/teardown.rs:873 kernel/src/process/teardown.rs:466 kernel/src/cleanup.rs:442 | add:0x8;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;cmp:0x30;cmp:0xfff;guard:cmn:0x2;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x9;guard:cmp:0xb;guard:tbz:0x7;sub:0x1;sub:0x1;sub:12"
 basis = "FRAMES_PER_SECTION + 1"
 bound = 7
 why = "the frames of one portion that go back to the allocator: FRAMES_PER_SECTION = 6 (memory::clean, the stage Shell)"
@@ -1422,7 +1422,7 @@ why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEV
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-key = "82781bd571018cb1cd0286892331d0c4"
+key = "ef9d564d27bcafd6492f8e0e9a0e5c05"
 review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 kernel/src/arch/its.rs:1004 | add:0x1;add:0x1;add:0x90;cmp:0x20;tbnz:0x7"
 basis = "POLLS + 1"
 bound = 33
@@ -1654,8 +1654,8 @@ why = "a loop of the release of a list of pages (pagelist.rs:227): FRAMES_PER_SE
 
 [[loop]]
 function = "kernel::memory::place"
-key = "f5c162ad61f0b3d5d22b8c508bf127e4"
-review = "kcore/src/quota.rs:53 kernel/src/mm/phys.rs:200 kernel/src/memory.rs:839 | add:0x1;add:12;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc;cmn:0x1;cmn:12;cmp:0x5;cmp:0x8;guard:cmn:0x1;guard:cmn:12;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x4;init:add:0x1, lsl #12;init:add:3;post:stp:#0x10;post:str:#0x8;sub:0x1;subs:0x2;tbnz:0x0;tbnz:0x4;tbz:0x0;tst:0x8"
+key = "ac00a0ea21999ee91ddca4bf237afe41"
+review = "kcore/src/quota.rs:53 kernel/src/mm/phys.rs:200 kernel/src/memory.rs:856 | add:0x1;add:12;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc;cmn:0x1;cmn:12;cmp:0x5;cmp:0x8;guard:cmn:0x1;guard:cmn:12;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x4;init:add:0x1, lsl #12;init:add:3;post:stp:#0x10;post:str:#0x8;sub:0x1;subs:0x2;tbnz:0x0;tbnz:0x4;tbz:0x0;tst:0x8"
 basis = "reason"
 bound = 3
 why = "the frames a lazy page takes: the page and the root and a leaf of its list (memory::place)"
@@ -1790,7 +1790,7 @@ why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, t
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-key = "c9c5f60c80eaae0c10f77bebd71b13c5"
+key = "ca794a6bf31679411013e8c664263d52"
 review = "core/src/slice/iter/macros.rs:0 kernel/src/testpoint.rs:240 kernel/src/process/maps.rs:497 | add:0x1;add:0x1;cmp:0x10;cmp:0x10;cmp:0x18;cmp:0x20;cmp:0x28;cmp:0x30;cmp:0x38;cmp:0x8;cmp:0x8;guard:cmp:0x10;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x7f;guard:tbnz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;post:ldr:#0x8;subs:0x8;subs:0x8"
 basis = "EXEC_PORTION"
 bound = 8
@@ -1878,7 +1878,7 @@ why = "cleanup.rs:232 repeats the same owner check as lift under OBJ, at most on
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "0b1eae4f7bfbdd73b4454a90b89a34d9"
+key = "59ae9284c42fe9a5779af127462d4b45"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:334 | add:0x1;cmp:0x20;cmp:0x20;guard:cmp:0x1;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1894,7 +1894,7 @@ why = "ping_all filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "54bd1f437c4202e7d2a5ed88bbf6f8b6"
+key = "09977a33ab38bd033df5c57d55a1396d"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:325 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x20;cmp:0x20;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1910,8 +1910,8 @@ why = "SGI_PING filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "9671a48cd2983d73b1104094e17538bc"
-review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:366 kernel/src/smp.rs:342 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x1f;guard:cmp:0x1;guard:cmp:0x1f;guard:cmp:0x2;guard:cmp:0x2"
+key = "bfe77cf1964b251d19fb42f6ee67d8ff"
+review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:377 kernel/src/smp.rs:342 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x1f;guard:cmp:0x1;guard:cmp:0x1f;guard:cmp:0x2;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
 why = "ping_all visits the other CPUs: the range has at most MAX_CPUS = 32 entries"
@@ -1991,7 +1991,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "f696ea03ed97bda042f589538b4d4301"
+key = "3e27240b30acca1f2b3152f2df031092"
 review = "kernel/src/console.rs:328 kernel/src/console.rs:312 | adds:4;adds:4;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0xa;guard:cmp:0x1;post:ldrb:#0x1;tbnz:0x5;tbnz:0x5;tbz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:328"
 path = "DebugWrite (28)"
@@ -1999,7 +1999,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "3c5bffcca17e0f5707f10fa62f83b218"
+key = "5ff6b840fea657a70f8d5f48bbd05ec5"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:171 kernel/src/console.rs:189 kernel/src/console.rs:295 kcore/src/console.rs:36 kernel/src/console.rs:295 kernel/src/console.rs:330 kernel/src/console.rs:312 | cmp:0x1;guard:adds:4;guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:330"
 path = "DebugWrite (28)"
@@ -2007,7 +2007,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "3c5bffcca17e0f5707f10fa62f83b218:2"
+key = "5ff6b840fea657a70f8d5f48bbd05ec5:2"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:171 kernel/src/console.rs:189 kernel/src/console.rs:295 kcore/src/console.rs:36 kernel/src/console.rs:295 kernel/src/console.rs:332 kernel/src/console.rs:312 | cmp:0x1;guard:adds:4;guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:332"
 path = "DebugWrite (28)"
@@ -2278,3 +2278,67 @@ bound = 15
 why = "the bytes after the last whole word: at most 15"
 
 # Open loops, OBJ first. The path is one witness; these rows grant no bound.
+
+[[loop]]
+function = "karch::gic::send_sgi_v3_list"
+key = "39c9b46d0ed3c55c6876a28aa25153f3"
+review = "karch/src/gic.rs:418 | post:ldr:#0x8;subs:0x8"
+basis = "MAX_CPUS"
+bound = 32
+why = "one write of ICC_SGI1R_EL1 for each CPU asked for a sign of life: at most MAX_CPUS = 32"
+
+[[loop]]
+function = "kernel::watchdog::after_feed"
+key = "358a079226c81b6203349dcdd9b76ca2"
+review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/adapters/map.rs:107 karch/src/gic.rs:374 kernel/src/arch/gic.rs:45 kernel/src/watchdog.rs:114 | add:0x1;add:0x1;cmp:0x20;cmp:0x20;cmp:0x20;tbz:0x0"
+basis = "MAX_CPUS"
+bound = 32
+why = "the blocks of the CPUs asked for a sign of life, one for a CPU: at most MAX_CPUS = 32 bits"
+
+[[loop]]
+function = "kernel::watchdog::after_feed"
+key = "8389cadec5cc16d9e8a1dae4722db180"
+review = "core/src/iter/adapters/filter.rs:79 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/map.rs:128 karch/src/gic.rs:368 kernel/src/arch/gic.rs:45 kernel/src/watchdog.rs:114 | add:0x1;cmp:0x20;tbz:0x0"
+basis = "MAX_CPUS"
+bound = 32
+why = "the list of the GICv2 targets, one CPU of the ask a step: at most MAX_CPUS = 32 bits"
+
+[[loop]]
+function = "kernel::watchdog::after_feed"
+key = "d57a70e82707944fbd3ae70eb3887487"
+review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/adapters/map.rs:107 karch/src/gic.rs:374 kernel/src/arch/gic.rs:45 kernel/src/watchdog.rs:114 | add:0x1;guard:cmp:0x20;tbz:0x0"
+basis = "MAX_CPUS"
+bound = 32
+why = "the scan of the 32 bits of the mask of the CPUs asked: MAX_CPUS = 32"
+
+[[loop]]
+function = "kernel::watchdog::feed"
+key = "7c8fc0d7f76342aa6491a7f313d2f765"
+review = "kcore/src/watchdog.rs:281 core/src/iter/adapters/filter.rs:79 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/filter.rs:165 kcore/src/watchdog.rs:283 kcore/src/watchdog.rs:298 kernel/src/watchdog.rs:94 kernel/src/watchdog.rs:60 | add:0x1;add:0x40;cmp:0x20;guard:cmp:0x0;guard:cmp:0x2;guard:tst:0x40"
+basis = "MAX_CPUS"
+bound = 32
+why = "the word of each CPU of the machine is read once (Alive::unstamped): at most MAX_CPUS = 32"
+
+[[loop]]
+function = "kernel::watchdog::feed"
+key = "e0069cb9dc6b206b9c06be8e150a3cd0"
+review = "kcore/src/watchdog.rs:281 core/src/iter/adapters/filter.rs:79 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/filter.rs:165 kcore/src/watchdog.rs:283 kcore/src/watchdog.rs:309 kernel/src/watchdog.rs:94 kernel/src/watchdog.rs:60 | add:0x1;add:0x40;cmp:0x20;guard:cmp:0x0;guard:cmp:0x2;guard:tst:0x40"
+basis = "MAX_CPUS"
+bound = 32
+why = "the word of each CPU of the machine is read once (Alive::unstamped): at most MAX_CPUS = 32"
+
+[[loop]]
+function = "kernel::watchdog::feed"
+key = "878fd70dd84d90e6dd4ee09089245682"
+review = "lib/abi/src/time.rs:58 lib/abi/src/time.rs:88 lib/abi/src/time.rs:98 kcore/src/time.rs:40 kernel/src/watchdog.rs:93 kernel/src/watchdog.rs:60 | add:0x1;cmn:0x1;cmp:0x0;guard:cmp:0x0;guard:cmp:0x2;guard:tst:0x40;init:movk:0x3b9a, lsl #16;init:movk:0x3b9a, lsl #16;tst:0x40"
+basis = "reason"
+bound = 64
+why = "the loop of `Clock::ns_to_ticks` (lib/abi/src/time.rs), which steps the estimate up to the first tick that is not before the time: at most three steps for counters up to 1 GHz; 64 with room"
+
+[[loop]]
+function = "kernel::watchdog::report_silent"
+key = "8c992d7533c1734ef549dd6f9111ec53"
+review = "core/src/sync/atomic.rs:3993 core/src/sync/atomic.rs:3051 kernel/src/ktest/calls/watchdog.rs:29 kernel/src/testpoint.rs:208 kernel/src/watchdog.rs:136 | cmn:0x1"
+basis = "MAX_CPUS"
+bound = 32
+why = "the test kernel alone (testpoint::watchdog_fired): the compare and swap that records the first CPU retries only when another CPU wrote the word: at most MAX_CPUS = 32"

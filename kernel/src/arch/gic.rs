@@ -40,6 +40,11 @@ pub fn send_sgi(target: usize, intid: u32) {
     karch::gic::send_sgi(cpu::block(target), intid);
 }
 
+/// Sends SGI `intid` to the CPUs of `cpus`, one bit for a CPU, each of which is up.
+pub fn send_sgi_to(cpus: u32, intid: u32) {
+    karch::gic::send_sgi_to(cpus, |c| cpu::block(c), intid);
+}
+
 /// Whether the SGI `ack` came from CPU `sender` (karch::gic::sgi_from).
 pub fn sgi_from(ack: &Ack, sender: usize) -> bool {
     karch::gic::sgi_from(ack, cpu::block(sender))

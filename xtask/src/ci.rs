@@ -983,6 +983,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("watchdog probe", 30),
     ("watchdog breaks", 90),
     ("watchdog breaks kernel", 90),
+    ("cpu held", 150),
+    ("cpu held breaks", 110),
     ("console strip break", 9),
     ("net-ec2-key", 19),
     ("net-cwrelay off", 180),

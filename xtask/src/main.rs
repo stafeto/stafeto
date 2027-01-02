@@ -90,6 +90,7 @@ mod comp_probe;
 mod console_flood;
 mod console_lines;
 mod core_dump;
+mod cpu_held;
 mod cpus_dialog;
 mod crate_breaks;
 mod ctl_loop;
@@ -2690,6 +2691,11 @@ enum Variant {
     CpuOnRefused,
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
+    HoldCpuProbe,
+    HoldCpuNoProgress,
+    HoldCpuNoAsk,
+    HoldCpuPsciHangs,
+    Pi5HoldCpu,
     /// The reader of the queue of commands steps over a position not yet
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
@@ -3211,7 +3217,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 261] = [
+    const ALL: [Variant; 266] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3237,6 +3243,11 @@ impl Variant {
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
+        Variant::HoldCpuProbe,
+        Variant::HoldCpuNoProgress,
+        Variant::HoldCpuNoAsk,
+        Variant::HoldCpuPsciHangs,
+        Variant::Pi5HoldCpu,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
         Variant::TestFpSwitchSkipped,
@@ -3506,6 +3517,11 @@ impl Variant {
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
+            Variant::HoldCpuProbe => Some("hold-cpu-probe"),
+            Variant::HoldCpuNoProgress => Some("hold-cpu-probe,break-watchdog-no-progress"),
+            Variant::HoldCpuNoAsk => Some("hold-cpu-probe,break-watchdog-no-ask"),
+            Variant::HoldCpuPsciHangs => Some("hold-cpu-probe,break-psci-reset-hangs"),
+            Variant::Pi5HoldCpu => Some("stop-reset,rp1-usb-window,hold-cpu-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
             Variant::TestFpSwitchSkipped => Some("ktest,break-fp-switch-skipped"),
@@ -3769,6 +3785,11 @@ impl Variant {
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
+            Variant::HoldCpuProbe => "stafeto-hold-cpu",
+            Variant::HoldCpuNoProgress => "stafeto-hold-cpu-no-progress",
+            Variant::HoldCpuNoAsk => "stafeto-hold-cpu-no-ask",
+            Variant::HoldCpuPsciHangs => "stafeto-hold-cpu-psci",
+            Variant::Pi5HoldCpu => "stafeto-pi5-hold-cpu",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
             Variant::TestFpSwitchSkipped => "stafeto-ktest-fp-switch-skipped",
@@ -4865,6 +4886,7 @@ fn main() {
         Some("its-mapped") => its_mapped(),
         Some("lpi-gate") => lpi_gate::run(),
         Some("llq-kernel") => llq_kernel(),
+        Some("cpu-held") => cpu_held::command(&args[1..]),
         Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
             Some("breaks") => watchdog_probe::breaks(),
@@ -16886,6 +16908,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("watchdog probe", watchdog_probe::probes),
         job("watchdog breaks", watchdog_probe::init_breaks),
         job("watchdog breaks kernel", watchdog_probe::kernel_breaks),
+        job("cpu held", || cpu_held::command(&[])),
+        job("cpu held breaks", || cpu_held::command(&["breaks".into()])),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),

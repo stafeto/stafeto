@@ -159,6 +159,7 @@ These terms leave out, so that with them the figures are no upper bound on two C
 - more than one wake a period from a server whose demand no contract counts. A row beside such a server says that it assumes one; a server with a burst above 0 gets no bound;
 - the wake by the reply that ends a blocking call inside a job, as `layerd-data` and `layerd-changes` make to `datafs` on the other CPU: about 16 us each;
 - the wakes of threads with no contract, those inside the contracted processes among them;
+- the watchdog's ask (`SGI_ALIVE`): at most one in 6 s, on a CPU other than init's, normally only one with no stamp since the last feed; about 8 us (`C_sgi`, an estimate) once in a response under 6 s. A thread with a hard deadline on another CPU than init's adds those 8 us by hand;
 - `BOOST`: the loan exclusion covers the work at a lent level, and a `BOOST` command also takes time in the interrupt, at every level;
 - the interrupts that the mark of a deferring CPU does not hold back: the request of an upcall (one at most for each thread while its request stands), the ring of a raised cleanup, the rings of a grace period (`qsbr`), and `START`, `LEVEL` and `EXIT` of the processes at the services' levels, which come with a change of mode;
 - for a level below 32, the ordinary commands: they have no bound there, so the row assumes quiet programs.

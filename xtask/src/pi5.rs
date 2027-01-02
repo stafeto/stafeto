@@ -484,7 +484,7 @@ pub enum GemVariant {
     CycleBoth,
 }
 
-fn rp1_service_programs(
+pub(crate) fn rp1_service_programs(
     init: &'static [&'static str],
     features: &'static [&'static str],
 ) -> Vec<ImageProgram> {
@@ -492,6 +492,49 @@ fn rp1_service_programs(
     programs[0] = ("init", "init", INIT_STACK_SIZE, init);
     programs.push(("rp1", "rp1", SVC_STACK_SIZE, features));
     programs
+}
+
+/// The files of a boot of the board in `out`: `kernel` and `initrd` under the names that
+/// `tryboot.txt` gives, a command line file with each of `words` added to the board's own
+/// (`stafeto-cmdline-NAME.txt`, to copy over the one `tryboot.txt` names), and a limit of `limit` seconds in the image's `/etc/wdog-limit`, which
+/// [`set_limit`] set before the image was built.
+pub(crate) fn write_boot_files(
+    out: &Path,
+    kernel: &Path,
+    initrd: &Path,
+    words: &[(&str, &str)],
+) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for (from, name) in [(kernel, KERNEL_NAME), (initrd, INITRD_NAME)] {
+        std::fs::copy(from, out.join(name))
+            .map_err(|e| format!("{} -> {}: {e}", from.display(), out.join(name).display()))?;
+    }
+    let mut files = vec![
+        (CMDLINE_NAME.to_owned(), CMDLINE.to_owned()),
+        (
+            "tryboot.txt".to_owned(),
+            tryboot_txt(WATCHDOG_MAX, false, true),
+        ),
+    ];
+    for (name, word) in words {
+        files.push((
+            format!("stafeto-cmdline-{name}.txt"),
+            format!("{CMDLINE} {word}"),
+        ));
+    }
+    for (name, text) in files {
+        let name = name.as_str();
+        std::fs::write(out.join(name), text)
+            .map_err(|e| format!("{}: {e}", out.join(name).display()))?;
+    }
+    Ok(())
+}
+
+/// Sets the time limit of the images of this run of xtask, once.
+pub(crate) fn set_limit(seconds: u32) -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(seconds))
+        .map_err(|_| "pi5: the limit is set twice".to_owned())
 }
 
 /// The programs of the service's image for the board.
