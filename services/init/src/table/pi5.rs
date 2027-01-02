@@ -27,6 +27,7 @@ pub const CONSOLE_PA: u64 = 0x10_7d00_1000;
 /// Its line: SPI 0x78 of the tree's `interrupts`, level high; SPIs start at INTID 32.
 pub const CONSOLE_LINE: u32 = 32 + 0x78;
 
+#[cfg_attr(feature = "pi5-radio-probe", allow(dead_code))]
 const DIALOG: &[Record] = super::ramfs::BUSYBOX_DIALOG_TABLE;
 
 /// The driver of the PL011 with the board's port and line.
@@ -106,9 +107,109 @@ pub const POWER: Record = Record {
     ..super::aws::CONSOLE
 };
 
+/// The page of the pin multiplexer of the SoC with the block `pinctrl@7d504100`, and that of
+/// `gio` with its block at 0x10_7d50_8500.
+#[cfg(all(feature = "pi5-radio", not(feature = "pi5-qemu")))]
+const RADIO_PINS_PA: u64 = 0x10_7d50_4000;
+#[cfg(all(feature = "pi5-radio", not(feature = "pi5-qemu")))]
+const RADIO_GIO_PA: u64 = 0x10_7d50_8000;
+/// The exit code of `radio-power` that says a new start would find the same.
+#[cfg(feature = "pi5-radio")]
+const RADIO_REFUSED: u64 = 5;
+
+/// The power service of the radio chip (services/radio-power, `cargo xtask pi5 --radio`,
+/// stafeto#1928): the one owner of the two power lines and of the pins of the chip's ports. Its
+/// pages hold pins of other devices, interrupt controllers and I2C, so it is in the trusted
+/// base. It runs on CPU 2. On QEMU it has no window and serves a model of the words.
+#[cfg(feature = "pi5-radio")]
+pub const RADIO_POWER: Record = Record {
+    name: super::RADIO_SERVICE,
+    program: "radio-power",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 6_000_000_000,
+    }),
+    priority: levels::RADIO_POWER.level,
+    ceiling: levels::RADIO_POWER.ceiling,
+    quota: 48 * crate::PAGE,
+    handle_limit: 32,
+    cpus: 0b100,
+    restart: Restart::Always,
+    broken_after: Some((RADIO_REFUSED, 1, crate::restart::WINDOW_NS)),
+    console: true,
+    log: false,
+    trusted: true,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window::fixed("pins", RADIO_PINS_PA, crate::PAGE, false),
+        Window::fixed("gio", RADIO_GIO_PA, crate::PAGE, false),
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[],
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+/// A client of the probe on QEMU (tests/radio-power-probe), by the name of the record, which
+/// says which line init gives its sessions.
+#[cfg(feature = "pi5-radio-probe")]
+const fn radio_client(name: &'static str, args: &'static [u8], restart: Restart) -> Record {
+    Record {
+        name,
+        program: "radio-power-probe",
+        kind: super::Kind::Client,
+        priority: 30,
+        ceiling: 30,
+        quota: 32 * crate::PAGE,
+        handle_limit: 32,
+        restart,
+        console: true,
+        log: false,
+        trusted: false,
+        windows: &[],
+        bindings: &[],
+        connects: &[super::RADIO_SERVICE],
+        args,
+        budgets: &[],
+        free: 0,
+        cpus: super::ALL_CPUS,
+        ..super::aws::CONSOLE
+    }
+}
+
+#[cfg(all(feature = "pi5-radio", not(feature = "pi5-radio-probe")))]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RADIO_POWER;
+    out
+};
+
+/// The probe's image: the console, the service and its clients, and nothing else.
+#[cfg(feature = "pi5-radio-probe")]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    RADIO_POWER,
+    radio_client("bthci", b"main", Restart::Never),
+    radio_client("wlan", b"drop", Restart::Never),
+    radio_client("radio-other", b"other", Restart::Never),
+];
+
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 #[cfg(not(any(feature = "pi5-shell-net", feature = "pi5-no-shell")))]
-#[cfg_attr(feature = "pi5-fb-probe", allow(dead_code))]
+#[cfg_attr(
+    any(feature = "pi5-fb-probe", feature = "pi5-radio-probe"),
+    allow(dead_code)
+)]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
     // The probe of the feed (`cargo xtask pi5-feed`) ends the file service once and starts it again.
@@ -156,7 +257,8 @@ const BASE_TABLE: &[Record] = &[
     feature = "pi5-screen",
     feature = "pi5-gpio",
     feature = "pi5-user-flood",
-    feature = "pi5-sd-read"
+    feature = "pi5-sd-read",
+    feature = "pi5-radio"
 )))]
 pub const TABLE: &[Record] = BASE_TABLE;
 

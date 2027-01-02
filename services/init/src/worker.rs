@@ -1701,6 +1701,13 @@ fn framebuffer_handoff() -> Handoff {
     Handoff::from_bytes(&bytes).unwrap_or(Handoff::None(Refusal::Tree))
 }
 
+/// Whether the device tree names a D0 (`die::d0`); written once, before the worker starts.
+static D0: AtomicBool = AtomicBool::new(false);
+
+pub fn set_d0(d0: bool) {
+    D0.store(d0, Ordering::Release);
+}
+
 /// The line of the public key of the user (`ssh_key`), for the records that ask for it.
 /// `set_key` writes it once, before the worker starts, and `KEY_SET` publishes it.
 static KEY: [AtomicU8; ssh_key::LINE_LEN] = [const { AtomicU8::new(0) }; ssh_key::LINE_LEN];
@@ -1741,6 +1748,10 @@ pub fn set_args(
         let word = place.map_or(0, |p| ADDRESSES[p].load(Ordering::Acquire));
         end += ADDRESS_LEN;
         own[len..end].copy_from_slice(&word.to_le_bytes()[..ADDRESS_LEN]);
+    }
+    if record.name == table::RADIO_SERVICE {
+        own[end] = u8::from(D0.load(Ordering::Acquire));
+        end += 1;
     }
     if record.ssh_key && KEY_SET.load(Ordering::Acquire) {
         for byte in &KEY {
