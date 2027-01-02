@@ -10,8 +10,17 @@
  * level, which its children take over; SCHED_OTHER would stand below `free`. */
 
 extern int stafeto_level(void);
+int level_by_syscall(void);
+
+/* A record of a user other than root (`procs-free-user`) says the levels the
+ * kernel gives it: the bits of `level_by_syscall` (#1937). */
 
 static void free_say(const char *who) {
+    if (getuid() != 0) {
+        printf("posix-procs: free: %s may %d\n", who, level_by_syscall());
+        fflush(stdout);
+        return;
+    }
     int levels = stafeto_level();
     printf("posix-procs: free: %s base %d priority %d\n", who, levels >> 8, levels & 0xff);
     fflush(stdout);
@@ -431,11 +440,13 @@ static int levels_record(void) {
 
 static int free_record(void) {
     struct sched_param top = {.sched_priority = 32};
-    if (sched_setscheduler(0, SCHED_RR, &top) == -1)
+    /* A user has no real-time policy to take or to give. */
+    int root = getuid() == 0;
+    if (root && sched_setscheduler(0, SCHED_RR, &top) == -1)
         printf("posix-procs: free: SCHED_RR 32 gave errno %d\n", errno);
     free_say("record");
     free_spawn("spawn", 0);
-    free_spawn("lowered", 1);
+    if (root) free_spawn("lowered", 1);
     free_exec("exec");
     return 1;
 }

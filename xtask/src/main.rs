@@ -1344,6 +1344,12 @@ const POSIX_CEILING_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-user-ceiling"];
     programs
 };
+/// `posix-procs free`: the same record for a user other than root.
+const POSIX_FREE_USER_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FREE_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-free-user"];
+    programs
+};
 const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_FREE_PROGRAMS;
     programs[3].3 = &["break-child-free"];
@@ -12606,13 +12612,34 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
         "lowered base 21 priority 21",
         "exec base 32 priority 30",
     ];
+    // A record of a user keeps its own level and ceiling across its exec;
+    // what it starts has the ceiling of the ordinary programs (#1937).
+    const USER: [&str; 5] = [
+        "record may 15",
+        "spawn may 0",
+        "fork may 0",
+        "fork-exec may 0",
+        "exec may 15",
+    ];
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    for (name, programs, broken) in [
-        ("boot-posix-procs-free.img", &POSIX_FREE_PROGRAMS, false),
+    for (name, programs, want, broken) in [
+        (
+            "boot-posix-procs-free.img",
+            &POSIX_FREE_PROGRAMS,
+            &WANT[..],
+            false,
+        ),
+        (
+            "boot-posix-procs-free-user.img",
+            &POSIX_FREE_USER_PROGRAMS,
+            &USER[..],
+            false,
+        ),
         (
             "boot-posix-procs-free-break.img",
             &POSIX_FREE_BREAK_PROGRAMS,
+            &WANT[..],
             true,
         ),
     ] {
@@ -12636,8 +12663,8 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
             .filter(|l| *l != "done")
             .collect();
         if !broken {
-            if got != WANT {
-                return Err(format!("posix-procs free: {got:?}, expected {WANT:?}"));
+            if got != want {
+                return Err(format!("posix-procs free: {got:?}, expected {want:?}"));
             }
             println!("posix-procs free: {got:?}: ok");
         } else {
