@@ -57,6 +57,19 @@ static void slash_of_a_file(const char *file, const char *want) {
     SLASH_REFUSED(creat(slashed, 0600), ENOTDIR, ENOTDIR);
     SLASH_REFUSED(truncate(slashed, 0), ENOTDIR, ENOTDIR);
     SLASH_REFUSED(unlink(slashed), ENOTDIR, ENOTDIR);
+    /* O_EXCL on a name that is there: EEXIST and ENOTDIR both apply (docs/posix-coverage.md). */
+    SLASH_REFUSED(open(slashed, O_WRONLY | O_CREAT | O_EXCL, 0600), ENOTDIR, EEXIST);
+
+    struct stat before, after;
+    struct timespec past[2] = {{.tv_sec = 1}, {.tv_sec = 1}};
+    slash_report(__LINE__, "stat", stat(file, &before) == 0);
+    SLASH_REFUSED(chmod(slashed, 0600), ENOTDIR, ENOTDIR);
+    SLASH_REFUSED(chown(slashed, 1000, 1000), ENOTDIR, ENOTDIR);
+    SLASH_REFUSED(utimensat(AT_FDCWD, slashed, past, 0), ENOTDIR, ENOTDIR);
+    SLASH_REFUSED(access(slashed, F_OK), ENOTDIR, ENOTDIR);
+    slash_report(__LINE__, "mode, owner and times stay",
+                 stat(file, &after) == 0 && after.st_mode == before.st_mode &&
+                     after.st_uid == before.st_uid && after.st_mtime == before.st_mtime);
 }
 
 static int slash_refusals(const char *base) {
@@ -83,6 +96,18 @@ static int slash_refusals(const char *base) {
     slash_report(__LINE__, "the other file", fd >= 0 && close(fd) == 0);
     snprintf(slashed, sizeof slashed, "%s/", file);
     SLASH_REFUSED(rename(other, slashed), ENOTDIR, ENOTDIR);
+    /* A link changes nothing on a name with a slash, whatever the volume says of links. */
+    snprintf(slashed, sizeof slashed, "%s/", file);
+    errno = 0;
+    slash_report(__LINE__, "link from a name with a slash",
+                 link(slashed, missing) == -1 && (errno == ENOTDIR || errno == EMLINK));
+    snprintf(slashed, sizeof slashed, "%s/", missing);
+    errno = 0;
+    slash_report(__LINE__, "link onto a name with a slash",
+                 link(file, slashed) == -1 &&
+                     (errno == ENOENT || errno == ENOTDIR || errno == EMLINK));
+    struct stat linked;
+    slash_report(__LINE__, "no link was made", stat(missing, &linked) == -1 && errno == ENOENT);
     slash_report(__LINE__, "the other file stays", unlink(other) == 0);
 
     snprintf(slashed, sizeof slashed, "%s/", missing);
@@ -90,6 +115,8 @@ static int slash_refusals(const char *base) {
     SLASH_REFUSED(open(slashed, O_WRONLY | O_CREAT | O_TRUNC, 0600), ENOENT, ENOTDIR);
     SLASH_REFUSED(open(slashed, O_WRONLY | O_CREAT, 0600), ENOENT, ENOTDIR);
     SLASH_REFUSED(truncate(slashed, 0), ENOENT, ENOENT);
+    SLASH_REFUSED(chmod(slashed, 0600), ENOENT, ENOENT);
+    SLASH_REFUSED(access(slashed, F_OK), ENOENT, ENOENT);
     struct stat st;
     slash_report(__LINE__, "no file was made",
                  stat(missing, &st) == -1 && errno == ENOENT);
@@ -102,6 +129,8 @@ static int slash_refusals(const char *base) {
     SLASH_REFUSED(creat(slashed, 0600), EISDIR, EISDIR);
     SLASH_REFUSED(truncate(slashed, 0), EISDIR, EISDIR);
     SLASH_REFUSED(unlink(slashed), EPERM, EISDIR);
+    slash_report(__LINE__, "the directory takes a mode", chmod(slashed, 0755) == 0);
+    slash_report(__LINE__, "the directory is there", access(slashed, F_OK) == 0);
     fd = open(slashed, O_RDONLY);
     slash_report(__LINE__, "the directory opens", fd >= 0 && close(fd) == 0);
 

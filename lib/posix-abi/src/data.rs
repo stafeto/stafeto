@@ -1070,7 +1070,7 @@ pub fn stat(vol: &Vol) -> Result<proto_fs::NodeInfo, i32> {
 /// file is never executable here (a program is not run from the volume): X_OK on one is EACCES.
 pub fn access(vol: &Vol, bits: c_int, effective: bool) -> Result<(), i32> {
     let flags = if effective { 0 } else { p::ACCESS_REAL };
-    ask(|w| p::access(vol.bytes(), bits as u32 & 7, flags, w))?;
+    ask(|w| p::access(vol.change_path(), bits as u32 & 7, flags, w))?;
     if bits & 1 != 0 && stat(vol)?.kind != 1 {
         return Err(EACCES);
     }
@@ -2594,7 +2594,8 @@ pub fn change(
     let Some(vol) = route(dirfd, path)? else {
         return Ok(false);
     };
-    let at = vol.bytes();
+    // With its slash, if it came with one: the service answers for what is there.
+    let at = vol.change_path();
     match op {
         C::Chmod => ask(|w| p::chmod(at, args[0] as u32, w))?,
         C::Chown => ask(|w| p::chown(at, args[0] as u32, args[1] as u32, w))?,

@@ -495,6 +495,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a name without its record",
     ),
     (
+        "datafs/break-datafs-slash-change",
+        "tests_perm::a_change_of_a_file_named_with_a_slash_is_refused",
+        "the slash was not looked at",
+    ),
+    (
         "datafs/break-datafs-create-two-commits",
         "tests_cut::a_cut_of_a_creation_leaves_no_file_without_its_record",
         "a name without its record",

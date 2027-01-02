@@ -672,6 +672,28 @@ impl Server {
         Ok(())
     }
 
+    /// A path that came with a slash at its end names a directory: ENOTDIR for anything else,
+    /// before the call looks at what it would change (stafeto#1964). `raw` is the path as it came,
+    /// `path` its canonical form, which has no slash.
+    pub(super) fn slash_names_a_directory<D: Device>(
+        &mut self,
+        fs: &mut Fs<'_, D>,
+        caller: &Caller,
+        real: bool,
+        path: &[u8],
+        raw: &[u8],
+    ) -> Res<()> {
+        if !raw.ends_with(b"/") || path == b"/" || cfg!(feature = "break-datafs-slash-change") {
+            return Ok(());
+        }
+        let found = self.lookup(fs, caller, real, path)?;
+        let (info, _) = found.last.ok_or_else(|| p::code(p::NO_ENTRY))?;
+        if info.kind != Kind::Directory {
+            return Err(p::code(p::NOT_DIRECTORY));
+        }
+        Ok(())
+    }
+
     /// CHMOD and FCHMOD (rule 7).
     pub(super) fn change_mode<D: Device>(
         &mut self,
