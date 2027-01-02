@@ -4331,6 +4331,7 @@ commands:
   detail-breaks  check the seven deliberate detail failures
   pc-identity [BASE] compare normal, ktest, stamps, stamps-pc, init and process service executable sections with BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
+  timer-storm [breaks] 160 timers of six ordinary programs due at once and with periods of 1 ms beside a call of the RAM file service and a timer of root: the loop of the process service, the ordinary programs, the call and root's timer stay within their bounds; the breaks run it without the pace and with the places of the service's repeating work at its own level
   console-flood the watchdog of the console driver under a spinner at level 31 on its CPU and a 60 s flood: init never marks the driver suspect or silent, every line that came is whole and in order
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
@@ -5388,7 +5389,11 @@ fn main() {
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
         Some("console-flood") => console_flood::probe(),
-        Some("timer-storm") => timer_storm::probe(),
+        Some("timer-storm") => match args.get(1).map(String::as_str) {
+            None => timer_storm::probe(),
+            Some("breaks") => timer_storm::breaks(),
+            Some(other) => Err(format!("timer-storm: unknown argument {other:?}")),
+        },
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("wake-latency") => wake_latency::check(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
@@ -16874,6 +16879,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("tty", || tty_probe(false)),
         job("console-lines", console_lines::probe),
         job("console-flood", console_flood::probe),
+        // The timers of ordinary programs beside a call of a service and a timer of root, and the
+        // pace they are served at (stafeto#1944).
+        job("timer-storm", timer_storm::probe),
+        job("timer-storm breaks", timer_storm::breaks),
         // The sampler of the program counter (stafeto#953): the probe on QEMU, the breaks it
         // must catch, the kernel tests under -icount with it in, and the kernel without it
         // with the code it had.

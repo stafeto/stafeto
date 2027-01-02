@@ -224,17 +224,6 @@ const REALTIME_MIN: u8 = 35;
 /// SIGURG and SIGWINCH, the signals ignored by default besides SIGCHLD and SIGCONT.
 const SIGURG: u8 = 23;
 const SIGWINCH: u8 = 28;
-/// The level of the places of the service's own repeating work in its queue: the expired timers
-/// (TIMERS), the steps of walks (STEP) and of the terminal (TTY_STEP). It stands above every
-/// program and below every service that calls this one, so that a request waits for one step at
-/// most (stafeto#1944). A notice at this level leaves the service at its own base level.
-const fn own_places(level: u8) -> u8 {
-    if cfg!(feature = "break-own-steps-above-services") {
-        level
-    } else {
-        levels::SERVICE_LOW
-    }
-}
 /// The label of the service's own place for the notification that makes
 /// the next step of a walk: a service label no record has (its index
 /// is past RECORDS).
@@ -277,6 +266,14 @@ fn arm_hang(channel: &Handle<Channel>, level: u8) -> Result<(), abi::Error> {
     sys::timer_set(&timer, HANG_AT_NS)?;
     core::mem::forget((notice, timer));
     Ok(())
+}
+
+/// The real user of the record `owner`, whose timers the pace of `Timers` judges; a record that
+/// is gone counts as a user other than root.
+fn real_uid<P>(records: &Records<P>, owner: u8) -> u32 {
+    records
+        .get(usize::from(owner))
+        .map_or(u32::MAX, |r| r.credentials.uid)
 }
 
 fn hang() -> ! {
@@ -714,14 +711,19 @@ fn main(_: u64) -> u64 {
     owner.budgets = budgets::page(&start.process);
     // The notification of a step goes to the loop's own channel below the
     // requests of services (`own_places`).
-    let Ok(step) = sys::handle_label(&channel, Rights::NOTIFY, STEP, own_places(level)) else {
+    let Ok(step) = sys::handle_label(&channel, Rights::NOTIFY, STEP, timers::own_places(level))
+    else {
         return 7;
     };
     owner.step = Some(step);
     // The place of a step of the walks of the terminal, below the requests of
     // services too.
-    let Ok(tty_step) = sys::handle_label(&channel, Rights::NOTIFY, TTY_STEP, own_places(level))
-    else {
+    let Ok(tty_step) = sys::handle_label(
+        &channel,
+        Rights::NOTIFY,
+        TTY_STEP,
+        timers::own_places(level),
+    ) else {
         return 7;
     };
     owner.tty_step = Some(tty_step);
@@ -770,10 +772,12 @@ fn main(_: u64) -> u64 {
     // The timers of the processes: one timer of the kernel on a labelled
     // copy of the channel, so that its notice comes apart from the
     // heartbeat's (label 0).
-    let Ok(timers) = sys::handle_label(&channel, Rights::RECEIVE, TIMERS, own_places(level)) else {
+    let Ok(timers) =
+        sys::handle_label(&channel, Rights::RECEIVE, TIMERS, timers::own_places(level))
+    else {
         return 7;
     };
-    let Ok(timer) = sys::timer_create(&timers, own_places(level)) else {
+    let Ok(timer) = sys::timer_create(&timers, timers::own_places(level)) else {
         return 7;
     };
     owner.timer = Some(timer);
@@ -2788,7 +2792,8 @@ impl Processes {
 
     /// The nearest instant of the kernel's scale at which a timer of the table is due.
     fn timer_next(&self) -> Option<u64> {
-        self.timer_instant_of(self.timers.earliest(self.timer_times()))
+        let looks = self.timers.earliest(self.timer_times());
+        self.timer_instant_of(looks)
     }
 
     /// The nearer of two looks, on the kernel's scale and on the calendar, on
@@ -2883,6 +2888,11 @@ impl Processes {
         let now = self.timer_times();
         let mut budget = timers::EXPIRY_BUDGET;
         let pass = self.timers.pass(now);
+        #[cfg(feature = "steps")]
+        let signals = pass.list[..pass.count]
+            .iter()
+            .filter(|&&slot| self.timers.signal_of(slot) != 0)
+            .count();
         for &slot in &pass.list[..pass.count] {
             let signal = self.timers.signal_of(slot);
             let cost = if signal == SIGKILL
@@ -2900,8 +2910,30 @@ impl Processes {
             let due = self.timers.expire(slot, now);
             self.timer_post(due);
         }
-        let nearest = self.timer_instant_of(self.timers.nearest_after(&pass, self.timer_times()));
+        let looks = self.timers.nearest_after(&pass, now);
+        let nearest = self.timer_instant_of(looks);
         self.timer_arm(nearest);
+        #[cfg(feature = "cpu-report")]
+        self.report_cpu(now.mono);
+    }
+
+    /// Prints the processor time of the loop, at the first step after each
+    /// 50 ms of the kernel's scale.
+    #[cfg(feature = "cpu-report")]
+    fn report_cpu(&self, now: u64) {
+        use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        if now < NEXT.load(Relaxed) {
+            return;
+        }
+        NEXT.store(now - now % 50_000_000 + 50_000_000, Relaxed);
+        if let Some(Ok((ran, _))) = self.loop_thread.as_ref().map(sys::thread_times) {
+            rt::println!(
+                "posix: loop ran {} us by {} us",
+                rt::time::ticks_to_ns(ran) / 1000,
+                now / 1000
+            );
+        }
     }
 
     /// Timer (label of a record): the operation u32 of `timer_op` and its
@@ -2949,6 +2981,11 @@ impl Processes {
                 else {
                     return refuse(proto_process::INVALID);
                 };
+                let uid = real_uid(&self.records, owner);
+                self.timers.classify(owner, uid);
+                if uid != 0 && !self.timers.ordinary_room() {
+                    return refuse(proto_process::AGAIN);
+                }
                 let made = if external {
                     self.timers.create_external(owner, signal, value)
                 } else {
@@ -2978,11 +3015,7 @@ impl Processes {
                 if real && self.calendar.read().is_none() {
                     return refuse(proto_process::UNREGISTERED);
                 }
-                let root = self
-                    .records
-                    .get(index)
-                    .is_some_and(|r| r.credentials.uid == 0);
-                self.timers.classify(owner, root);
+                self.timers.classify(owner, real_uid(&self.records, owner));
                 let before = if operation == op::SET {
                     self.timers.set(owner, id, deadline, interval, now, real)
                 } else {
@@ -4742,7 +4775,7 @@ impl Processes {
             credentials = loaders::set_ids(credentials, ids);
         }
         record.credentials = credentials;
-        self.timers.classify(index as u8, credentials.uid == 0);
+        self.timers.classify(index as u8, credentials.uid);
         self.generations.raise(index);
         // The timers of timer_create go with the old image; the alarm goes on.
         // So do its mappings: it uses no shared memory any more.
@@ -5258,8 +5291,7 @@ impl Processes {
         record.execed = !fork;
         if let Some(ids) = set_id {
             record.credentials = loaders::set_ids(record.credentials, ids);
-            self.timers
-                .classify(index as u8, record.credentials.uid == 0);
+            self.timers.classify(index as u8, record.credentials.uid);
         }
         // The services that remember credentials see the new ones before
         // the child runs a request.
@@ -5730,11 +5762,8 @@ impl Service<0> for Processes {
                 // the new ones.
                 if result.is_ok() {
                     self.generations.raise(index);
-                    let root = self
-                        .records
-                        .get(index)
-                        .is_some_and(|r| r.credentials.uid == 0);
-                    self.timers.classify(index as u8, root);
+                    self.timers
+                        .classify(index as u8, real_uid(&self.records, index as u8));
                 }
                 Answer::Status(Status::from_code(result.err().unwrap_or(0)))
             }
