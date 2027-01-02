@@ -25,8 +25,9 @@
 //! PACE_NS, with no catching up: their number and periods take a bounded share
 //! of the processor. With R records of other users due, each gets an expiry in
 //! every ceil(R / EXPIRY_BUDGET) steps while root's leave places free, and N due
-//! timers of one record take at most N times that. A place of ROOT_SLOTS is
-//! never theirs.
+//! timers of one record take at most N times that. A record whose look came
+//! early, after a disarm or a later setting, counts among the R when a step
+//! opens it. A place of ROOT_SLOTS is never theirs.
 //!
 //! A timer on the processor time of its process has a place here as well
 //! (`create_external`): the helper of the library keeps its deadline, tells
@@ -857,10 +858,14 @@ impl Timers {
     }
 
     /// The due places a step takes at `now` and the looks at the rest. A step
-    /// with a timer of another user closes the pace for PACE_NS.
+    /// that opens a record of another user closes the pace for PACE_NS, whether
+    /// it takes a timer or finds an early look with nothing due.
     pub fn pass(&mut self, now: Now) -> Pass {
         let pass = self.walk(now);
-        if (0..pass.count).any(|i| pass.opened[pass.from[i]].class == OTHERS) {
+        if pass.opened[..pass.open_count]
+            .iter()
+            .any(|o| o.class == OTHERS)
+        {
             self.paced_until = now.mono.saturating_add(PACE_NS);
         }
         pass
@@ -929,13 +934,18 @@ impl Timers {
                 nearer(&mut looks[o.class].1, at);
             }
         }
-        // The opened records stand in the order of their walk.
+        // The opened records stand in the order of their walk. The next walk
+        // of a class begins at the first of them with a due place and no turn,
+        // else behind the last: a record with nothing due has had its turn, so
+        // that early looks take one each and no more (stafeto#1944).
         for class in [ROOT, OTHERS] {
-            let served = pass.from[..taken.min(pass.count)]
-                .iter()
-                .filter(|&&k| opened[k].class == class)
-                .max();
-            if let Some(&k) = served {
+            let of_class = || (0..pass.open_count).filter(|&k| opened[k].class == class);
+            let passed = of_class().find(|&k| {
+                opened[k].due.count > 0 && !pass.from[..taken.min(pass.count)].contains(&k)
+            });
+            if let Some(k) = passed {
+                self.cursor[class] = opened[k].record;
+            } else if let Some(k) = of_class().next_back() {
                 self.cursor[class] = opened[k].record.wrapping_add(1);
             }
             // Records left unseen may be due.
@@ -1798,6 +1808,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Records 1 to 4 of other users, each with a timer far ahead and one
+    /// that `early` arms now and disarms, which leaves the record an early
+    /// look with nothing due; record 5 has a periodic timer.
+    fn with_early_looks() -> (Timers, [u32; 4]) {
+        let mut t = Timers::new();
+        let mut early = [0; 4];
+        for owner in 1..=5 {
+            t.classify(owner, 10);
+        }
+        for (owner, id) in (1..=4).zip(&mut early) {
+            once(&mut t, owner, HORIZON);
+            *id = t.create(owner, 10, 0, false).unwrap();
+        }
+        let honest = t.create(5, 10, 0, false).unwrap();
+        t.set(5, honest, Some(1), MIN_INTERVAL, both(0), false)
+            .unwrap();
+        (t, early)
+    }
+
+    fn arm_and_disarm(t: &mut Timers, early: [u32; 4], now: u64) {
+        for (owner, id) in (1..=4).zip(early) {
+            t.set(owner, id, Some(now), 0, both(now), false).unwrap();
+            t.set(owner, id, None, 0, both(now), false).unwrap();
+        }
+    }
+
+    #[test]
+    fn records_armed_and_disarmed_again_do_not_starve_the_others() {
+        let (mut t, early) = with_early_looks();
+        let mut served = 0;
+        for step in 1..=20 {
+            let now = step * PACE_NS;
+            arm_and_disarm(&mut t, early, now);
+            served += take(&mut t, now).len();
+        }
+        // Five records count, so each has a turn in every two steps.
+        assert!(served >= 10, "{served} expiries in 20 steps");
+    }
+
+    #[test]
+    fn a_step_that_opens_ordinary_records_and_takes_none_closes_the_pace() {
+        let (mut t, early) = with_early_looks();
+        arm_and_disarm(&mut t, early, PACE_NS);
+        assert_eq!(take(&mut t, PACE_NS), Vec::<u8>::new());
+        assert_eq!(t.earliest(both(PACE_NS)).0, Some(2 * PACE_NS));
+        assert_eq!(take(&mut t, PACE_NS + 1), Vec::<u8>::new());
     }
 
     #[test]
