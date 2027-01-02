@@ -54,6 +54,87 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "filter::tests::the_commands_of_the_vendor_are_closed_to_a_client",
         "the vendor command 0xfc18 is open",
     ),
+    // cyw
+    (
+        "cyw/break-auth-any",
+        "link::tests::authentication_frames_of_the_chosen_access_point_alone_have_a_rate",
+        "a frame outside SAE was taken",
+    ),
+    (
+        "cyw/break-data-faults",
+        "link::tests::data_that_starves_is_dropped_and_ends_nothing",
+        "a shut window for data ended the run",
+    ),
+    (
+        "cyw/break-scan-address",
+        "scan::tests::the_wanted_network_stays_listed",
+        "a forged name replaced the wanted network",
+    ),
+    (
+        "cyw/break-scan-drain",
+        "scan::tests::the_end_of_a_scan_given_up_ends_no_other",
+        "two scans run",
+    ),
+    (
+        "cyw/break-scan-evicts",
+        "scan::tests::the_wanted_network_stays_listed",
+        "fakes put the wanted network out",
+    ),
+    (
+        "cyw/break-credit",
+        "link::tests::a_window_too_far_ahead_is_refused",
+        "a window 200 ahead was taken",
+    ),
+    (
+        "cyw/break-deadline",
+        "link::tests::an_answer_that_does_not_come_ends_the_run",
+        "the wait has no end",
+    ),
+    (
+        "cyw/break-erom-bounds",
+        "erom::tests::a_core_outside_the_bus_is_refused",
+        "a core outside the bus was taken",
+    ),
+    (
+        "cyw/break-event-data",
+        "link::tests::an_event_on_the_data_channel_is_not_an_event",
+        "a frame of the air passed for the firmware",
+    ),
+    (
+        "cyw/break-event-len",
+        "event::tests::an_event_holds_the_data_it_tells",
+        "an event that tells more data than the frame holds was taken",
+    ),
+    (
+        "cyw/break-glom-sum",
+        "link::tests::the_slots_of_a_list_fit_in_a_cell",
+        "a list larger than a cell was taken",
+    ),
+    (
+        "cyw/break-long-frame",
+        "link::tests::long_frames_of_the_air_never_end_the_run",
+        "a long frame of the air counted against the chip",
+    ),
+    (
+        "cyw/break-scan-extends",
+        "scan::tests::results_do_not_move_the_end_of_a_scan",
+        "the scan has no end",
+    ),
+    (
+        "cyw/break-stale-answer",
+        "link::tests::one_command_is_out_and_a_stranger_is_dropped",
+        "an answer to no command was taken",
+    ),
+    (
+        "cyw/break-sticky",
+        "link::tests::a_fault_stays_until_the_reset",
+        "the fault was forgotten",
+    ),
+    (
+        "cyw/break-var-length",
+        "command::tests::a_variable_takes_its_own_length_alone",
+        "a value of a wrong length",
+    ),
     // compositor
     (
         "compositor/break-link-raises",

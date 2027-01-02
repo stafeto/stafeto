@@ -121,6 +121,7 @@ pub const SERVICE_LINT_PACKAGES: &[&str] = &[
     "layer-names",
     "uart16550",
     "bthci",
+    "cyw",
 ];
 
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
@@ -652,6 +653,22 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-own-open-waited",
     "posix-abi/break-jump-keeps-opens",
     "posix-abi/break-end-skips-jumped",
+    "cyw/break-glom-sum",
+    "cyw/break-event-len",
+    "cyw/break-event-data",
+    "cyw/break-credit",
+    "cyw/break-long-frame",
+    "cyw/break-deadline",
+    "cyw/break-sticky",
+    "cyw/break-stale-answer",
+    "cyw/break-var-length",
+    "cyw/break-erom-bounds",
+    "cyw/break-scan-extends",
+    "cyw/break-scan-evicts",
+    "cyw/break-scan-address",
+    "cyw/break-scan-drain",
+    "cyw/break-data-faults",
+    "cyw/break-auth-any",
 ];
 
 #[cfg(test)]
