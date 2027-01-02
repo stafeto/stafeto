@@ -5653,12 +5653,12 @@ static int restartloop_first(void) {
     loop_die[1] = mono_ms();
     (void)open("/etc/.die", O_WRONLY | O_TRUNC);
     (void)open("/etc/.die", O_WRONLY | O_TRUNC);
-    /* Wait for both loops to be answered by the new instance. */
-    for (int tries = 0; tries < 9000; tries++) {
-        if (loop_ok[0] > base[0] && loop_ok[1] > base[1]) break;
-        struct timespec p = {0, 10000000};
-        nanosleep(&p, NULL);
-    }
+    /* Wait for both loops to be answered by the instance after the second pair: the count is taken
+     * again here, as the answers between the pairs are past the first one already. The quiet time
+     * below has to begin after the last build, or the check of the layers has not begun when the
+     * ROLLBACK comes on a slow host. */
+    for (int k = 0; k < LOOP_THREADS; k++) base[k] = loop_ok[k];
+    loop_wait_answered(base);
     long first = loop_first_at[0] > loop_first_at[1] ? loop_first_at[0] : loop_first_at[1];
     nanosleep(&rest, NULL);
     loop_tell("restart", first - die);
