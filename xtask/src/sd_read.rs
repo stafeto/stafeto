@@ -10,6 +10,9 @@
 //! - `plain`: a card with no table of this system: the shell comes up, the whole card is read
 //!   and the checksums are the host's, the driver ends twice under reads.
 //! - `ours`: a card with a partition of this system: the same, and the partition is named.
+//! - `part`: the card of `ours` under a driver with no feature `whole-card`: the disk is the
+//!   partition, its checksums are those of the file at the partition, and a READ past its end is
+//!   refused.
 //! - `empty`: no card; `bare`: no controller. The shell comes up and the reader finds no disk.
 
 use super::*;
@@ -29,6 +32,11 @@ const STOP_WORD: &str = "sd-blk: the last response word after several blocks: ";
 const DONE: &str = "sd-read: done: 131072 sectors, the driver ended 2 times";
 const ENDED: &str = "sd-read: ended the driver with reads not yet taken";
 const STOPPED: &str = "init: datadisk device stopped and confirmed";
+const ONLY_PARTITION: &str = "sd-blk: this build only reads";
+const PAST_THE_END: &str = "sd-read: a READ past the end of the disk is RANGE";
+const DONE_PART: &str = "sd-read: done: 65536 sectors, the driver ended 1 times";
+/// The size of the partition of this system on the card of `sd-probe`.
+const PART_BYTES: u64 = 32 << 20;
 
 /// A card file of a run, removed with it.
 struct Card(PathBuf);
@@ -72,7 +80,7 @@ impl Card {
         let card =
             Card(std::env::temp_dir().join(format!("stafeto-sdr-{}-{what}.img", unique_id())));
         if ours {
-            sd_probe::make_card(&card.0, 32 << 20)?;
+            sd_probe::make_card(&card.0, PART_BYTES)?;
         } else {
             qemu::store_file(&card.0, CARD_BYTES, true)?;
         }
@@ -89,15 +97,23 @@ impl Card {
         Ok(card)
     }
 
-    /// The lines the reader prints for the bytes of this file.
-    fn expected(&self) -> Result<Vec<String>, String> {
+    /// The lines the reader prints for the bytes of this file: of the whole card, or of the
+    /// partition of this system.
+    fn expected(&self, partition: bool) -> Result<Vec<String>, String> {
         let mut file = open(&self.0)?;
         let mut range = vec![0; RANGE_BYTES as usize];
         let sectors = RANGE_BYTES / SECTOR;
-        (0..READ_BYTES / RANGE_BYTES)
-            .chain([END_AT / RANGE_BYTES])
+        let (from, ranges): (u64, Vec<u64>) = if partition {
+            let ranges = (0..PART_BYTES / RANGE_BYTES).collect();
+            (sd_probe::OURS_AT * SECTOR, ranges)
+        } else {
+            let ranges = (0..READ_BYTES / RANGE_BYTES).chain([END_AT / RANGE_BYTES]);
+            (0, ranges.collect())
+        };
+        ranges
+            .into_iter()
             .map(|i| {
-                file.seek(SeekFrom::Start(i * RANGE_BYTES))
+                file.seek(SeekFrom::Start(from + i * RANGE_BYTES))
                     .and_then(|_| file.read_exact(&mut range))
                     .map_err(|e| format!("{}: {e}", self.0.display()))?;
                 let hex: String = Sha256::digest(&range)
@@ -169,10 +185,19 @@ fn said(lines: &[String]) -> Vec<&String> {
         .collect()
 }
 
-/// A card read whole, twice ended under reads, the checksums the host's, the file untouched.
-fn read(guest: &Guest, what: &str, ours: bool) -> Result<(), String> {
+/// What the driver of a guest serves.
+#[derive(Clone, Copy, PartialEq)]
+enum Serves {
+    Card,
+    Partition,
+}
+
+/// A card or a partition read whole, ended under reads, the checksums the host's, the file
+/// untouched.
+fn read(guest: &Guest, what: &str, ours: bool, serves: Serves) -> Result<(), String> {
     let card = Card::new(what, ours)?;
-    let expected = card.expected()?;
+    let part = serves == Serves::Partition;
+    let expected = card.expected(part)?;
     let before = card.whole()?;
     let lines = guest.run(qemu::sd_card(&card.0))?;
     // A sum that was printed and differs tells more than what failed after it.
@@ -190,7 +215,18 @@ fn read(guest: &Guest, what: &str, ours: bool) -> Result<(), String> {
     } else {
         "sd-blk: no partition to serve: "
     };
-    for wanted in [partition, ONLY_READS, READ_ONLY, STOP_WORD, DONE] {
+    let (only, done, ended) = if part {
+        (ONLY_PARTITION, DONE_PART, 1)
+    } else {
+        (ONLY_READS, DONE, 2)
+    };
+    if !lines.iter().any(|l| l == only) {
+        return Err(format!("no line {only:?}: {:?}", said(&lines)));
+    }
+    if part && !lines.iter().any(|l| l == PAST_THE_END) {
+        return Err(format!("no line {PAST_THE_END:?}: {:?}", said(&lines)));
+    }
+    for wanted in [partition, READ_ONLY, STOP_WORD, done] {
         if !lines.iter().any(|l| l.starts_with(wanted)) {
             return Err(format!("no line {wanted:?}: {:?}", said(&lines)));
         }
@@ -205,16 +241,16 @@ fn read(guest: &Guest, what: &str, ours: bool) -> Result<(), String> {
     }
     let ends = lines.iter().filter(|l| *l == ENDED).count();
     let stops = lines.iter().filter(|l| *l == STOPPED).count();
-    if ends != 2 || stops != 2 {
+    if ends != ended || stops != ended {
         return Err(format!(
-            "{ends} ends of the driver and {stops} stops, 2 expected"
+            "{ends} ends of the driver and {stops} stops, {ended} expected"
         ));
     }
     if card.whole()? != before {
         return Err("the card changed".into());
     }
     println!(
-        "sd-read-probe {what}: the shell answers, {} checksums are the host's, two ends under reads, the card is as it was: ok",
+        "sd-read-probe {what}: the shell answers, {} checksums are the host's, {ended} ends under reads, the card is as it was: ok",
         expected.len()
     );
     Ok(())
@@ -253,9 +289,11 @@ fn without_card(guest: &Guest) -> Result<(), String> {
 
 pub fn probe() -> Result<(), String> {
     let guest = guest("boot-pi5-sd-read-qemu.img", pi5::sd_read_qemu_programs())?;
-    read(&guest, "plain", false)?;
-    read(&guest, "ours", true)?;
-    without_card(&guest)
+    read(&guest, "plain", false, Serves::Card)?;
+    read(&guest, "ours", true, Serves::Card)?;
+    without_card(&guest)?;
+    let partition = self::guest("boot-pi5-sd-read-part.img", pi5::sd_read_part_programs())?;
+    read(&partition, "part", true, Serves::Partition)
 }
 
 fn guest(name: &'static str, programs: &'static [ImageProgram]) -> Result<Guest, String> {
@@ -270,7 +308,7 @@ fn guest(name: &'static str, programs: &'static [ImageProgram]) -> Result<Guest,
 pub fn breaks() -> Result<(), String> {
     let guest = guest(pi5::SD_BREAK_IMAGE, pi5::sd_read_break_programs())?;
     const WORDS: &str = "a checksum differs from the host's";
-    match read(&guest, "plain", false) {
+    match read(&guest, "plain", false, Serves::Card) {
         Err(said) if said.contains(WORDS) => {
             println!("sd-read-breaks: break-sd-blk-read-shift is caught: {WORDS}");
             Ok(())

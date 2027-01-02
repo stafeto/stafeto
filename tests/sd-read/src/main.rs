@@ -7,7 +7,8 @@
 //! of each 4 MiB, which another system that reads the card can compute with `dd` and
 //! `sha256sum`. It ends the driver twice with reads in flight and reads that 4 MiB again. It
 //! prints no byte of a sector. It sends a WRITE only to a
-//! driver whose INFO says the disk is read only, and expects READ_ONLY.
+//! driver whose INFO says the disk is read only, and expects READ_ONLY. A disk smaller than
+//! the 64 MiB is a partition of the card: a READ past its end is to be refused with RANGE.
 
 #![no_std]
 #![no_main]
@@ -290,6 +291,14 @@ impl Probe<'_> {
             rt::println!("sd-read: a WRITE is READ_ONLY");
         } else {
             return Err("this driver can write: nothing is read");
+        }
+        if info.sectors < TOTAL {
+            for (sector, count) in [(info.sectors, 1), (info.sectors - 1, 2)] {
+                if self.start(Method::Read, 0, count, sector) != Err(code(proto_blk::RANGE)) {
+                    return Err("a READ past the end of the disk was not RANGE");
+                }
+            }
+            rt::println!("sd-read: a READ past the end of the disk is RANGE");
         }
         let total = info.sectors.min(TOTAL);
         let mut ends = 0;

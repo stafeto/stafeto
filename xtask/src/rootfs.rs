@@ -1066,6 +1066,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::SD_IMAGE
         || name == crate::pi5::SD_QEMU_IMAGE
         || name == crate::pi5::SD_BREAK_IMAGE
+        || name == crate::pi5::SD_PART_IMAGE
         || name == crate::pi5::RP1_QEMU_IMAGE
         || name == crate::pi5::RP1_PHY_IMAGE
         || name == crate::pi5::RP1_PHY_RO_IMAGE

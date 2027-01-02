@@ -148,6 +148,7 @@ pub fn gem_net_programs() -> &'static [ImageProgram] {
 pub const SD_IMAGE: &str = "boot-pi5-sd-read.img";
 pub const SD_QEMU_IMAGE: &str = "boot-pi5-sd-read-qemu.img";
 pub const SD_BREAK_IMAGE: &str = "boot-pi5-sd-read-break.img";
+pub const SD_PART_IMAGE: &str = "boot-pi5-sd-read-part.img";
 
 /// The shell's programs with init's table of the features `init`, the driver with `driver` and
 /// the reader.
@@ -180,6 +181,18 @@ pub fn sd_read_qemu_programs() -> &'static [ImageProgram] {
         sd_programs(
             &["table-pi5", "pi5-qemu", "pi5-sd-read"],
             &["whole-card", "crash", "diagnose"],
+        )
+    })
+}
+
+/// The programs of the image for QEMU whose driver serves its partition (`read-only` without
+/// `whole-card`).
+pub fn sd_read_part_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-qemu", "pi5-sd-read"],
+            &["read-only", "crash", "diagnose"],
         )
     })
 }
