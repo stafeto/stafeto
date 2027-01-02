@@ -745,7 +745,7 @@ submit_cl(struct session *s, struct drm_v3d_submit_cl *submit)
          note_completed(s, v3dw_get64(r + 16));
          s->overflow_peak = v3dw_get64(r + 24);
 #ifndef V3D_STAFETO_BREAK_LOST_UNREAD
-         s->lost = v3dw_get32(r + 32);
+         s->lost = v3dw_get32(r + 4);
 #endif
          break;
       }

@@ -16,7 +16,7 @@
 //! | PARAM (2) | `param` u32, zero u32 | status, zero u32, `value` u64 |
 //! | POOL_ADD (3) | `purpose` u32 (0 buffers, 1 overflow), zero u32, `length` u64; one handle, a copy of the memory object | status, `pool` u32, `address` u64 |
 //! | POOL_DROP (4) | `pool` u32, zero u32 | status alone, once the pin is gone |
-//! | SUBMIT (5) | [`Submit`], 48 bytes | status, zero u32, `seq` u64, `completed` u64, `overflow_peak` u64, `lost` u32, zero u32 |
+//! | SUBMIT (5) | [`Submit`], 48 bytes | status, `lost` u32, `seq` u64, `completed` u64, `overflow_peak` u64 |
 //! | WAIT (6) | `kind` u32 (0 a number, 1 room in the queue), zero u32, `seq` u64, `timeout_ns` u64 | status, zero u32, `completed` u64 |
 //! | STATE (7) | nothing | status, `resets` u32, `completed` u64, `overflow_peak` u64, `lost` u32, zero u32 |
 //!
@@ -424,12 +424,10 @@ impl Reply {
                 overflow_peak,
                 lost,
             } => {
-                w.u32(0)?;
+                w.u32(lost)?;
                 w.u64(seq)?;
                 w.u64(completed)?;
-                w.u64(overflow_peak)?;
-                w.u32(lost)?;
-                w.u32(0)
+                w.u64(overflow_peak)
             }
             Reply::Wait { completed } => {
                 w.u32(0)?;
@@ -485,13 +483,11 @@ impl Reply {
                 Reply::PoolDrop
             }
             Method::Submit => {
-                zero(&mut r)?;
+                let lost = r.u32()?;
                 let seq = r.u64()?;
                 let completed = r.u64()?;
                 check(seq != 0 && completed <= seq)?;
                 let overflow_peak = r.u64()?;
-                let lost = r.u32()?;
-                zero(&mut r)?;
                 Reply::Submit {
                     seq,
                     completed,

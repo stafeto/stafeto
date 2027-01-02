@@ -278,7 +278,7 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
       v3dw_put64(r + 8, c->last);
       v3dw_put64(r + 16, c->completed);
       v3dw_put64(r + 24, c->overflow_peak);
-      v3dw_put32(r + 32, c->lost);
+      v3dw_put32(r + 4, c->lost);
       break;
    }
    case V3DW_WAIT: {
