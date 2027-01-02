@@ -4,8 +4,8 @@
 //! The probe of the V3D of the board (stafeto#1902, step 2; tests/v3d-probe).
 //!
 //! `cargo xtask pi5 --v3d-probe [--limit SECONDS] [--out DIR]` writes the files of the card. The
-//! image is the shell image with the probe, on CPU 2, beside the power service, and it arms the
-//! kernel's watchdog. A read that never ends and takes CPU 2 alone is named by that watchdog,
+//! image is the shell image with the probe, on CPU 2, beside the power service, and like every
+//! image of the board it arms the kernel's watchdog. A read that never ends and takes CPU 2 alone is named by that watchdog,
 //! which resets the board (stafeto#1905). One that blocks the other CPUs or the registers of the
 //! power manager stops the feeds, and the firmware's watchdog fires within 15 s, perhaps with no
 //! line of the kernel. The time limit is the last resort. Nothing of the image writes to the
@@ -36,7 +36,7 @@ fn with(qemu: bool, probe: &'static [&'static str]) -> Vec<ImageProgram> {
     let init: &'static [&'static str] = if qemu {
         &["table-pi5", "pi5-qemu", "pi5-v3d-probe"]
     } else {
-        &["table-pi5", "pi5-v3d-probe", "watchdog"]
+        &["table-pi5", "pi5-v3d-probe"]
     };
     list[0] = ("init", "init", INIT_STACK_SIZE, init);
     list.push(("v3d-probe", "v3d-probe", SVC_STACK_SIZE, probe));

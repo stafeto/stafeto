@@ -67,6 +67,12 @@ impl Part {
     }
 }
 
+/// The images of `pi5 --uc-probe`, which go to the board.
+#[cfg(test)]
+pub(super) fn board_images() -> [(&'static str, &'static [ImageProgram]); 3] {
+    [Part::Uncached, Part::Cached, Part::Times].map(|part| (part.images().0, part.programs(false)))
+}
+
 /// QEMU's virt machine with the board's core, which has the atomics of FEAT_LSE.
 const A76: qemu::Machine = qemu::Machine {
     cpu: "cortex-a76",

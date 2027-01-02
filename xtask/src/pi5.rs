@@ -2085,62 +2085,25 @@ mod tests {
             list.push((probe.image(), probe.programs(false)));
         }
         list.extend(fb::board_images());
+        list.extend(uc::board_images());
         list.extend(v3d::board_images());
+        list.extend([
+            (SD_IMAGE, sd_read_programs()),
+            (RADIO_IMAGE, radio_programs()),
+            (RADIO_BOARD_IMAGE, crate::radio_power::board_programs()),
+            (WLAN_IMAGE, wlan_programs()),
+        ]);
         list
     }
 
-    /// The images of the board that do not arm the kernel's watchdog, each with its reason. A
-    /// hang there is ended by the watchdog of the firmware alone, which `tryboot.txt` arms.
-    const UNARMED: [(&str, &str); 18] = [
-        (
-            IMAGE,
-            "the attended shell image: the power service feeds the firmware's watchdog",
-        ),
-        (SCREEN_IMAGE, "as the shell image"),
-        (WAKE_IMAGE, "a measurement beside the shell image"),
-        (GPIO_IMAGE, "an attended probe of the pins"),
-        (GPIO_MEASURE_IMAGE, "an attended measurement of the pins"),
-        (CTL_IMAGE, "an attended measurement of the control loop"),
-        (RP1_IMAGE, "an attended probe of the RP1"),
-        (RP1_PHY_IMAGE, "an attended bring-up of the RP1"),
-        (RP1_PHY_RO_IMAGE, "an attended bring-up of the RP1"),
-        (
-            GEM_PROBE_IMAGE,
-            "an attended probe of the Ethernet controller",
-        ),
-        (GEM_IMAGE, "the attended network image and its probes"),
-        (
-            BREAK_INIT_IMAGE,
-            "a planted hang that the firmware's watchdog has to end",
-        ),
-        (
-            BREAK_POWER_IMAGE,
-            "a planted hang that the firmware's watchdog has to end",
-        ),
-        (
-            STOP_IMAGES[0],
-            "the stop is judged by the firmware's watchdog",
-        ),
-        (
-            STOP_IMAGES[1],
-            "the stop is judged by the firmware's watchdog",
-        ),
-        (
-            STOP_IMAGES[2],
-            "the stop is judged by the firmware's watchdog",
-        ),
-        (
-            "boot-pi5-fb-probe.img",
-            "nothing feeds the firmware's watchdog, which ends the run",
-        ),
-        (
-            "boot-pi5-fb-paint.img",
-            "nothing feeds the firmware's watchdog, which ends the run",
-        ),
-    ];
+    /// The images of the board that do not arm the kernel's watchdog, each with the reason why an
+    /// armed one would spoil its experiment. None needs that today: the probes of a hung init,
+    /// of a hung power service and of a long stop are ended by the firmware's watchdog after
+    /// 15 s, long before the 30 s of the kernel's.
+    const UNARMED: [(&str, &str); 0] = [];
 
     /// The images of `pi5.rs` and `pi5/` that run on QEMU alone.
-    const QEMU_ONLY: [&str; 25] = [
+    const QEMU_ONLY: [&str; 39] = [
         "boot-pi5-qemu.img",
         "boot-pi5-rp1-qemu.img",
         "boot-pi5-rp1-phy-qemu.img",
@@ -2166,6 +2129,20 @@ mod tests {
         "boot-pi5-fb-16.img",
         "boot-pi5-fb-32.img",
         "boot-pi5-fb-720.img",
+        "boot-pi5-sd-read-qemu.img",
+        "boot-pi5-sd-read-break.img",
+        "boot-pi5-sd-read-part.img",
+        "boot-pi5-wlan-qemu.img",
+        "boot-pi5-wlan-break.img",
+        "boot-pi5-uc-probe-qemu.img",
+        "boot-pi5-uc-cached-qemu.img",
+        "boot-pi5-uc-time-qemu.img",
+        "boot-pi5-radio-power.img",
+        "boot-pi5-radio-power-break.img",
+        "boot-pi5-radio-board-qemu.img",
+        "boot-pi5-radio-board-break.img",
+        "boot-pi5-radio-board-fail.img",
+        "boot-pi5-radio-board-agent.img",
     ];
 
     /// An image for the board arms the kernel's watchdog, or stands on the list with a reason.
@@ -2188,6 +2165,8 @@ mod tests {
         for source in [
             include_str!("pi5.rs"),
             include_str!("pi5/fb.rs"),
+            include_str!("pi5/uc.rs"),
+            include_str!("radio_power.rs"),
             include_str!("pi5/v3d.rs"),
         ] {
             for name in source.split('"').filter(|w| {
@@ -2201,7 +2180,7 @@ mod tests {
         }
         // A new file of `pi5/` has to stand in the list of sources above.
         let files = std::fs::read_dir(crate::root().join("xtask/src/pi5")).unwrap();
-        assert_eq!(files.count(), 2);
+        assert_eq!(files.count(), 3);
     }
 
     #[test]
