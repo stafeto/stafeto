@@ -3723,3 +3723,56 @@ fn a_sync_of_a_new_file_leaves_the_mode_a_chmod_gave_it() {
         "the sync wrote the record of the creation again"
     );
 }
+
+/// A creation refused because its parent has to split and no block is free: NO_SPACE, no name and
+/// the counts as before; with room made it succeeds (stafeto#1894).
+#[test]
+fn a_creation_refused_in_a_full_parent_that_has_to_split_leaves_no_name() {
+    let mut rig = capped(1_000_000, 1_000_000);
+    rig.mkdir(ROOT, b"/p", 0o755).unwrap();
+    let spare = rig
+        .open(ROOT, b"/spare", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    for _ in 0..9 {
+        rig.write(ROOT, spare, &[7; 900]).unwrap();
+    }
+    rig.close(ROOT, spare);
+    let big = rig
+        .open(ROOT, b"/big", p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    while rig.write(ROOT, big, &[1; 900]).is_ok() {}
+    rig.close(ROOT, big);
+    let named = |i: usize| std::format!("/p/{i:03}-{}", "x".repeat(200));
+    let mut files = 0;
+    let (status, pairs, dirs) = loop {
+        let pairs = rig.fs.metadata_pairs().unwrap();
+        let dirs = rig.server.dirs_known();
+        match rig.open(ROOT, named(files).as_bytes(), p::WRITE | p::CREATE, 0o644) {
+            Ok(h) => rig.close(ROOT, h),
+            Err(e) => break (e, pairs, dirs),
+        }
+        files += 1;
+        assert!(files < 100, "the parent never had to split");
+    };
+    assert_eq!(status, p::code(p::NO_SPACE));
+    assert!(
+        rig.stat(ROOT, named(files).as_bytes()).is_err(),
+        "no name stays"
+    );
+    assert_eq!(rig.fs.metadata_pairs().unwrap(), pairs);
+    assert_eq!(rig.server.dirs_known(), dirs);
+    rig.ok(ROOT, |w| p::path_call(p::Method::Unlink, b"/big", w));
+    let h = rig
+        .open(ROOT, named(files).as_bytes(), p::WRITE | p::CREATE, 0o640)
+        .unwrap();
+    rig.close(ROOT, h);
+    assert_eq!(
+        rig.stat(ROOT, named(files).as_bytes()).unwrap().mode & 0o7777,
+        0o640
+    );
+    files += 1;
+    assert!(
+        rig.fs.metadata_pairs().unwrap().0 > pairs.0,
+        "{files} files and no split: the refusal was not the split's"
+    );
+}
