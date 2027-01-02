@@ -333,6 +333,8 @@ lane 0: init end reset
 lane 0: watchdog probe
 lane 0: watchdog breaks
 lane 0: watchdog breaks kernel
+lane 0: cpu held
+lane 0: cpu held breaks
 lane 0: power button
 lane 0: power button seen break
 lane 0: power button GICv3

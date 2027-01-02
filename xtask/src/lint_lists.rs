@@ -161,6 +161,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
     "rp1/probe-hold-cpu",
+    "rp1/probe-hold-obj",
+    "rp1/probe-hold-two",
     "posix-clock-service/break-budget-unbound",
     "posix-clock-service/publish-delay",
     "posix-clock-service/break-publish-late",

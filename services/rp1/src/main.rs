@@ -210,7 +210,17 @@ impl Stay {
         #[cfg(feature = "probe-hold-cpu")]
         if now - self.began >= HOLD_NS {
             rt::println!("rp1: probe: holding the CPU");
-            sys::probe_hold_cpu();
+            // The line wakes the console's driver by an interrupt of this CPU: time for it to
+            // be taken before the CPU stops taking any.
+            while time::ticks_to_ns(time::now()) - now < 500_000_000 {}
+            let how = if cfg!(feature = "probe-hold-obj") {
+                1
+            } else if cfg!(feature = "probe-hold-two") {
+                2
+            } else {
+                0
+            };
+            sys::probe_hold_cpu(how);
         }
         let follow = cfg!(feature = "probe-rp1-follow");
         if follow {

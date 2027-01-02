@@ -1,135 +1,279 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2027 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! `cargo xtask cpu-held [2|4]...`: what happens when one CPU is held for ever with interrupts
-//! masked (stafeto#1905), on the image of the board on QEMU. The kernel of the probe holds the
-//! CPU at a call of the planted fault; the feeds of the power service stand for the hardware
-//! watchdog of the Raspberry Pi 5 (`feed-counter`), and init arms the kernel's watchdog with its
-//! short period (10 s). Three cases: the driver `rp1` on CPU 1,
-//! init's worker, and the driver on the CPU of init. The command
-//! prints what the guest said and judges nothing.
+//! `cargo xtask cpu-held [build] [breaks]`: a CPU held for ever with interrupts masked
+//! (stafeto#1905), on the image of the board on QEMU. The kernel of the probe holds the CPU at
+//! a call of the planted fault; the feeds of the power service stand for the hardware watchdog
+//! of the Raspberry Pi 5 (`feed-counter`), and init arms the kernel's watchdog with its short
+//! period (10 s, a feed every 2 s). The console driver and init stay on CPU 0.
+//!
+//! The rows: the driver `rp1` held on CPU 1 on 2 and 4 CPUs (the watchdog names it and resets);
+//! the worker of init, and the driver on the CPU of init (the machine resets); the CPU held with
+//! the lock of the kernel's objects taken (the power service stops feeding); two CPUs held (both
+//! are named); a healthy machine with idle CPUs over four periods (no reset). `breaks` runs each
+//! planted break of the watchdog against the row that has to catch it. `build` builds the
+//! images and the kernels and starts no guest.
 
 use super::*;
+use std::time::Instant;
 
-/// The images of the three cases; they have the files of the board's image (`rootfs::twin`).
-pub const IMAGES: [&str; 3] = [
+/// The line of the watchdog's report of silent CPUs (kernel/src/watchdog.rs).
+const SILENT: &str = "stafeto: watchdog: silent CPUs";
+/// The last line of `rp1` before the hang: the kernel's own line goes to its log, which nobody
+/// reads once every CPU queues behind `OBJ`.
+const HOLDING: &str = "rp1: probe: holding the CPU";
+const FED: &str = "power: fed ";
+/// How long a run waits for the reset after the hang: the hang comes 10 s after the services
+/// started, and the reset a few feeds later.
+const WATCHED: Duration = Duration::from_secs(60);
+/// How long the healthy machine is watched: four periods of the watchdog.
+const HEALTHY: Duration = Duration::from_secs(40);
+/// How long the feeds of the power service are counted after `OBJ` is taken.
+const AFTER_OBJ: Duration = Duration::from_secs(12);
+/// Feed lines that may still come after the last line before a hang: `rp1` waits 500 ms
+/// before it holds its CPU, two feeds, and the console's queues hold some.
+const IN_FLIGHT: usize = 4;
+
+/// The images of the cases; they have the files of the board's image (`rootfs::twin`).
+pub const IMAGES: [&str; 6] = [
     "boot-cpu-held-driver.img",
     "boot-cpu-held-worker.img",
     "boot-cpu-held-shared.img",
+    "boot-cpu-held-obj.img",
+    "boot-cpu-held-two.img",
+    "boot-cpu-held-healthy.img",
 ];
 
-/// How long a run is watched, in wall time: past the 30 s after which init finds a service
-/// silent and the reset of the kernel's watchdog that may follow.
-const WATCHED: Duration = Duration::from_secs(110);
+struct Case {
+    image: usize,
+    init: &'static [&'static str],
+    rp1: &'static [&'static str],
+}
 
-/// The driver on CPU 1, init and the power service on CPU 0.
-const RP1_HELD: (&str, &[&str], &[&str]) = (
-    "driver",
-    &[
-        "table-pi5",
-        "pi5-qemu",
-        "pi5-rp1-phy",
-        "wdog-short",
-        "probe-rp1-cpu1",
-    ],
-    &["probe-stay", "probe-hold-cpu"],
-);
+const AWAY: &[&str] = &[
+    "table-pi5",
+    "pi5-qemu",
+    "pi5-rp1-phy",
+    "wdog-short",
+    "probe-rp1-cpu1",
+];
+const DRIVER: Case = Case {
+    image: 0,
+    init: AWAY,
+    rp1: &["probe-stay", "probe-hold-cpu"],
+};
+const WORKER: Case = Case {
+    image: 1,
+    init: &["table-pi5", "pi5-qemu", "pi5-rp1-phy", "probe-hold-worker"],
+    rp1: &["probe-stay"],
+};
 /// The driver on the CPU of init and the power service, where the table leaves it.
-const SHARED_HELD: (&str, &[&str], &[&str]) = (
-    "shared",
-    &["table-pi5", "pi5-qemu", "pi5-rp1-phy", "wdog-short"],
-    &["probe-stay", "probe-hold-cpu"],
-);
-const WORKER_HELD: (&str, &[&str], &[&str]) = (
-    "worker",
-    &["table-pi5", "pi5-qemu", "pi5-rp1-phy", "probe-hold-worker"],
-    &["probe-stay"],
-);
+const SHARED: Case = Case {
+    image: 2,
+    init: &["table-pi5", "pi5-qemu", "pi5-rp1-phy", "wdog-short"],
+    rp1: &["probe-stay", "probe-hold-cpu"],
+};
+const OBJ: Case = Case {
+    image: 3,
+    init: AWAY,
+    rp1: &["probe-stay", "probe-hold-obj"],
+};
+const TWO: Case = Case {
+    image: 4,
+    init: AWAY,
+    rp1: &["probe-stay", "probe-hold-two"],
+};
+const NONE_HELD: Case = Case {
+    image: 5,
+    init: AWAY,
+    rp1: &["probe-stay"],
+};
 
-fn programs(init: &'static [&'static str], rp1: &'static [&'static str]) -> Vec<ImageProgram> {
-    let mut programs = pi5::rp1_service_programs(init, rp1);
+fn start(
+    case: &Case,
+    kernel: Variant,
+    cpus: usize,
+    build_only: bool,
+) -> Result<Option<qemu::Run>, String> {
+    let mut programs = pi5::rp1_service_programs(case.init, case.rp1);
     for p in &mut programs {
         if p.1 == "wdog" {
             p.3 = &["feed-counter"];
         }
     }
-    programs
-}
-
-/// Runs one case on `cpus` CPUs and prints its lines; the feeds of the power service are
-/// counted and their first and last printed.
-fn run(
-    case: (&str, &'static [&'static str], &'static [&'static str]),
-    cpus: usize,
-    build_only: bool,
-) -> Result<(), String> {
-    let (name, init, rp1) = case;
-    let programs: &'static [ImageProgram] = Box::leak(programs(init, rp1).into_boxed_slice());
-    let image: &'static str = if name == "driver" {
-        IMAGES[0]
-    } else if name == "worker" {
-        IMAGES[1]
-    } else {
-        IMAGES[2]
-    };
-    let image = build_boot_image(image, programs, BOOT_PROFILE)?;
-    let kernel = build(Variant::HoldCpuProbe)?;
+    let programs: &'static [ImageProgram] = Box::leak(programs.into_boxed_slice());
+    let image = build_boot_image(IMAGES[case.image], programs, BOOT_PROFILE)?;
+    let kernel = build(kernel)?;
     if build_only {
-        return Ok(());
+        return Ok(None);
     }
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(["-smp", &cpus.to_string()]);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
-    // The wait is for a second banner: a reset by either watchdog that QEMU has.
-    let first = run.expect_line("the first banner", qemu::is_banner, Duration::from_secs(60));
+    run.expect_line("the first banner", qemu::is_banner, Duration::from_secs(60))?;
+    // The held CPU takes the wake of the console's driver with it. The healthy row keeps the
+    // check.
+    if case.image != NONE_HELD.image {
+        run.expect_lost_wakes();
+    }
+    Ok(Some(run))
+}
+
+fn fed(lines: &[String]) -> usize {
+    lines.iter().filter(|l| l.contains(FED)).count()
+}
+
+/// The machine resets, and with `named` the watchdog names these CPUs first.
+fn resets(
+    case: &Case,
+    kernel: Variant,
+    cpus: usize,
+    named: Option<&str>,
+    build_only: bool,
+) -> Result<(), String> {
+    let Some(mut run) = start(case, kernel, cpus, build_only)? else {
+        return Ok(());
+    };
+    let began = Instant::now();
     let reset = run.expect_line("a second banner", qemu::is_banner, WATCHED);
     let outcome = run.stop();
-    first?;
-    println!("== cpu-held {name}, {cpus} CPUs: reset: {}", reset.is_ok());
-    let feed = |l: &String| l.starts_with("power: fed ");
-    for (i, line) in outcome.lines.iter().enumerate() {
-        let told = [
-            "held", "holding", "probe", "watchdog", "silent", "worker", "banner", "rp1", "init:",
-        ]
-        .iter()
-        .any(|w| line.contains(w));
-        if told && !feed(line) {
-            println!("[{i}] {line}");
+    let lines = outcome.lines;
+    let report = lines.iter().find(|l| l.contains(SILENT));
+    reset.map_err(|e| format!("no reset with {cpus} CPUs: {e}"))?;
+    if let Some(named) = named {
+        let wanted = format!("{SILENT}{named}");
+        if !report.is_some_and(|l| l.contains(&wanted)) {
+            return Err(format!("the report did not say {wanted:?}: {report:?}"));
         }
     }
-    let feeds: Vec<&String> = outcome.lines.iter().filter(|l| feed(l)).collect();
     println!(
-        "feeds of the power service: {}, last: {:?}",
-        feeds.len(),
-        feeds.last()
+        "cpu-held: {}: {cpus} CPUs reset after {:.0} s; {}",
+        IMAGES[case.image],
+        began.elapsed().as_secs_f64(),
+        report.map_or("no report of silent CPUs", |l| l.as_str())
     );
     Ok(())
 }
 
-/// `cpu-held build` builds the images and the kernel and starts no guest.
-pub fn command(args: &[String]) -> Result<(), String> {
-    let build_only = args.first().is_some_and(|a| a == "build");
-    let args = &args[usize::from(build_only)..];
+/// The machine goes on: no second banner, no report, and the feeds come to the end.
+fn healthy(kernel: Variant, build_only: bool) -> Result<(), String> {
+    let Some(mut run) = start(&NONE_HELD, kernel, 4, build_only)? else {
+        return Ok(());
+    };
+    let reset = run.expect_line("a second banner", qemu::is_banner, HEALTHY);
+    let lines = run.stop().lines;
+    let report = lines.iter().find(|l| l.contains(SILENT));
+    if reset.is_ok() || report.is_some() {
+        return Err(format!("the healthy machine was reset: {report:?}"));
+    }
+    // A feed every 250 ms.
+    if fed(&lines) < 100 {
+        return Err(format!("the power service fed {} times only", fed(&lines)));
+    }
+    println!("cpu-held: the healthy machine with idle CPUs ran {HEALTHY:?} with no reset");
+    Ok(())
+}
+
+/// The CPU is held with `OBJ` taken: the other CPUs queue behind it, and the power service
+/// stops feeding, so that the board's own watchdog ends it.
+fn holds_obj(build_only: bool) -> Result<(), String> {
+    let Some(mut run) = start(&OBJ, Variant::HoldCpuProbe, 2, build_only)? else {
+        return Ok(());
+    };
+    let taken = run.expect_line(HOLDING, |l| l.contains(HOLDING), WATCHED);
+    // The wait ends at a reset if the kernel's watchdog still gets a look in.
+    let _ = run.expect_line("a second banner", qemu::is_banner, AFTER_OBJ);
+    let lines = run.stop().lines;
+    taken?;
+    let at = lines
+        .iter()
+        .position(|l| l.contains(HOLDING))
+        .ok_or("the line of the hang is gone")?;
+    let end = lines[at..]
+        .iter()
+        .position(|l| qemu::is_banner(l))
+        .map_or(lines.len(), |n| at + n);
+    let after = fed(&lines[at..end]);
+    if after > IN_FLIGHT {
+        return Err(format!("the power service fed {after} times with OBJ held"));
+    }
+    println!("cpu-held: with OBJ held the power service fed {after} more times");
+    Ok(())
+}
+
+/// The PSCI call never returns: the report comes, no reset follows, and the power service
+/// stops feeding.
+fn reset_call_stuck(build_only: bool) -> Result<(), String> {
+    let Some(mut run) = start(&DRIVER, Variant::HoldCpuPsciHangs, 2, build_only)? else {
+        return Ok(());
+    };
+    let told = run.expect_line(SILENT, |l| l.contains(SILENT), WATCHED);
+    let reset = run.expect_line("a second banner", qemu::is_banner, AFTER_OBJ);
+    let lines = run.stop().lines;
+    told?;
+    if reset.is_ok() {
+        return Err("the machine reset with a PSCI call that never returns".into());
+    }
+    let at = lines
+        .iter()
+        .position(|l| l.contains(SILENT))
+        .ok_or("the report is gone")?;
+    let after = fed(&lines[at..]);
+    if after > IN_FLIGHT {
+        return Err(format!(
+            "the power service fed {after} times after the report"
+        ));
+    }
+    println!("cpu-held: with a stuck PSCI call the power service fed {after} more times");
+    Ok(())
+}
+
+pub fn probes(build_only: bool) -> Result<(), String> {
     relibc()?;
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let driver_only = args.first().is_some_and(|a| a == "driver");
-    let args = &args[usize::from(driver_only)..];
-    let cpus: Vec<usize> = if args.is_empty() {
-        vec![2, 4]
-    } else {
-        args.iter()
-            .map(|a| a.parse().map_err(|_| format!("cpu-held: not a count: {a}")))
-            .collect::<Result<_, _>>()?
-    };
-    for cpus in cpus {
-        run(RP1_HELD, cpus, build_only)?;
-        if !driver_only {
-            run(WORKER_HELD, cpus, build_only)?;
-            run(SHARED_HELD, cpus, build_only)?;
+    let held = Variant::HoldCpuProbe;
+    resets(&DRIVER, held, 2, Some(" 1 (mask 0x2)"), build_only)?;
+    resets(&DRIVER, held, 4, Some(" 1 (mask 0x2)"), build_only)?;
+    resets(&WORKER, held, 2, None, build_only)?;
+    resets(&SHARED, held, 2, None, build_only)?;
+    resets(&TWO, held, 4, Some(" 1 2 (mask 0x6)"), build_only)?;
+    holds_obj(build_only)?;
+    healthy(held, build_only)
+}
+
+/// The probes of the breaks: each row has to fail on the kernel with its break.
+pub fn breaks(build_only: bool) -> Result<(), String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let caught = |what: &str, result: Result<(), String>| match result {
+        Err(e) => {
+            println!("cpu-held breaks: {what} is caught ({e})");
+            Ok(())
         }
+        Ok(()) if build_only => Ok(()),
+        Ok(()) => Err(format!("cpu-held breaks: {what} is not caught")),
+    };
+    caught(
+        "break-watchdog-no-progress",
+        resets(&DRIVER, Variant::HoldCpuNoProgress, 2, None, build_only),
+    )?;
+    caught(
+        "break-watchdog-no-ask",
+        healthy(Variant::HoldCpuNoAsk, build_only),
+    )?;
+    reset_call_stuck(build_only)
+}
+
+pub fn command(args: &[String]) -> Result<(), String> {
+    let build_only = args.first().is_some_and(|a| a == "build");
+    match &args[usize::from(build_only)..] {
+        [] => probes(build_only),
+        [which] if which == "breaks" => breaks(build_only),
+        _ => Err("cpu-held: [build] [breaks]".into()),
     }
-    Ok(())
 }

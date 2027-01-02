@@ -72,6 +72,13 @@ pub fn system_off() -> ! {
     }
 }
 
+/// The planted fault `break-psci-reset-hangs`: the call that resets never comes back.
+fn stuck_call() {
+    while cfg!(feature = "break-psci-reset-hangs") {
+        core::hint::spin_loop();
+    }
+}
+
 /// Resets the machine through PSCI SYSTEM_RESET once the console's
 /// transmitter is idle, up to 10 ms. When no conduit is known the CPU
 /// parks (system_off). A call that returns (SYSTEM_RESET returns only with an error)
@@ -81,6 +88,7 @@ pub fn system_off() -> ! {
 /// parked CPU.
 pub fn system_reset() -> ! {
     crate::console::drain();
+    stuck_call();
     let mut status = SYSTEM_RESET;
     // SAFETY: SYSTEM_RESET does not return when it succeeds; the SMC calling
     // convention clobbers x0-x17, which clobber_abi("C") covers.
@@ -109,6 +117,7 @@ pub fn system_reset() -> ! {
 /// last step, for a machine whose report stuck. A call that returns parks
 /// the CPU.
 pub fn reset_quietly() -> ! {
+    stuck_call();
     // SAFETY: as in `system_reset`.
     unsafe {
         match CONDUIT.load(Ordering::Relaxed) {

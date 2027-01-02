@@ -63,7 +63,7 @@ pub fn worker_job() {
     };
     println!("init: the probe's job begins");
     #[cfg(feature = "probe-hold-worker")]
-    sys::probe_hold_cpu();
+    sys::probe_hold_cpu(0);
     if cfg!(feature = "wdog-hang-worker") {
         let _ = sys::receive(&channel);
     }

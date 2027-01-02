@@ -22,7 +22,7 @@ use kcore::gic::{
     GICC_PMR, GICD_CTLR, GICD_CTLR_RWP, GICD_CTLR_V3, GICD_ICACTIVER, GICD_ICENABLER, GICD_ICPENDR,
     GICD_IGROUPR, GICD_IPRIORITYR, GICD_IROUTER, GICD_ISENABLER, GICD_ITARGETSR, GICD_SGIR,
     GICD_TYPER, GICR_CTLR, GICR_CTLR_RWP, GICR_TYPER, GICR_WAKER, ICC_SRE_SRE, LPI_GATE_MASK,
-    PRIORITY_MASK, SGI_CMD, SGI_FRAME, SGI_GO, SGI_LOCK, SGI_LOG, SGI_PING, SGI_PONG,
+    PRIORITY_MASK, SGI_ALIVE, SGI_CMD, SGI_FRAME, SGI_GO, SGI_LOCK, SGI_LOG, SGI_PING, SGI_PONG,
     WAKER_CHILDREN_ASLEEP, WAKER_PROCESSOR_SLEEP,
 };
 use kcore::layout::LINEAR_BASE;
@@ -336,7 +336,9 @@ pub fn init_secondary(redistributor_ready: impl FnOnce(Option<&BootInfo>, usize)
 
 /// Lets this CPU's SGIs of the kernel through (banked per CPU).
 pub fn enable_ipi() {
-    for intid in [SGI_PING, SGI_PONG, SGI_GO, SGI_LOCK, SGI_CMD, SGI_LOG] {
+    for intid in [
+        SGI_PING, SGI_PONG, SGI_GO, SGI_LOCK, SGI_CMD, SGI_LOG, SGI_ALIVE,
+    ] {
         set_priority(intid, DEFAULT_PRIORITY);
         unmask(intid);
     }
@@ -353,6 +355,28 @@ pub fn send_sgi(target: &CpuHeader, intid: u32) {
     match kind() {
         GicVersion::V2 => send_sgi_v2(target.gic.load(Ordering::Relaxed) as u32, intid),
         GicVersion::V3 => send_sgi_v3(target.mpidr.load(Ordering::Relaxed), intid),
+    }
+}
+
+/// Sends SGI `intid` to the CPUs of `cpus`, one bit for a CPU, each of which is up; `block`
+/// gives the block of a CPU. A GICv2 takes the whole list in one write; a GICv3 gets one write
+/// for each CPU between one pair of barriers, with no broadcast.
+pub fn send_sgi_to(cpus: u32, block: fn(usize) -> &'static CpuHeader, intid: u32) {
+    let named = || (0..32).filter(|c| cpus & 1 << c != 0).map(block);
+    match kind() {
+        GicVersion::V2 => {
+            let list = named().fold(0, |list, b| list | b.gic.load(Ordering::Relaxed) as u32);
+            send_sgi_v2(list, intid);
+        }
+        GicVersion::V3 => {
+            let mut mpidrs = [0; 32];
+            let mut count = 0;
+            for b in named() {
+                mpidrs[count] = b.mpidr.load(Ordering::Relaxed);
+                count += 1;
+            }
+            send_sgi_v3_list(&mpidrs[..count], intid);
+        }
     }
 }
 
@@ -384,6 +408,20 @@ fn send_sgi_v3(mpidr: u64, intid: u32) {
     unsafe {
         asm!("dsb ishst", "msr icc_sgi1r_el1, {}", "isb", in(reg) value, options(nostack, preserves_flags))
     };
+}
+
+/// GICv3: `dsb ishst`, a write of ICC_SGI1R_EL1 for each CPU of `mpidrs`, `isb`.
+#[inline(never)]
+fn send_sgi_v3_list(mpidrs: &[u64], intid: u32) {
+    // SAFETY: a barrier has no other effect.
+    unsafe { asm!("dsb ishst", options(nostack, preserves_flags)) };
+    for &mpidr in mpidrs {
+        let value = gic::sgi1r(mpidr, intid);
+        // SAFETY: the write only raises an interrupt on the target.
+        unsafe { asm!("msr icc_sgi1r_el1, {}", in(reg) value, options(nostack, preserves_flags)) };
+    }
+    // SAFETY: a barrier has no other effect.
+    unsafe { asm!("isb", options(nostack, preserves_flags)) };
 }
 
 /// Sets the priority of one line; lower values are more urgent.

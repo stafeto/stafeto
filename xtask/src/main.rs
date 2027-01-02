@@ -2652,6 +2652,9 @@ enum Variant {
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
     HoldCpuProbe,
+    HoldCpuNoProgress,
+    HoldCpuNoAsk,
+    HoldCpuPsciHangs,
     /// The reader of the queue of commands steps over a position not yet
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
@@ -3173,7 +3176,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 262] = [
+    const ALL: [Variant; 265] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3200,6 +3203,9 @@ impl Variant {
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
         Variant::HoldCpuProbe,
+        Variant::HoldCpuNoProgress,
+        Variant::HoldCpuNoAsk,
+        Variant::HoldCpuPsciHangs,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
         Variant::TestFpSwitchSkipped,
@@ -3470,6 +3476,9 @@ impl Variant {
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::HoldCpuProbe => Some("hold-cpu-probe"),
+            Variant::HoldCpuNoProgress => Some("hold-cpu-probe,break-watchdog-no-progress"),
+            Variant::HoldCpuNoAsk => Some("hold-cpu-probe,break-watchdog-no-ask"),
+            Variant::HoldCpuPsciHangs => Some("hold-cpu-probe,break-psci-reset-hangs"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
             Variant::TestFpSwitchSkipped => Some("ktest,break-fp-switch-skipped"),
@@ -3734,6 +3743,9 @@ impl Variant {
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::HoldCpuProbe => "stafeto-hold-cpu",
+            Variant::HoldCpuNoProgress => "stafeto-hold-cpu-no-progress",
+            Variant::HoldCpuNoAsk => "stafeto-hold-cpu-no-ask",
+            Variant::HoldCpuPsciHangs => "stafeto-hold-cpu-psci",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
             Variant::TestFpSwitchSkipped => "stafeto-ktest-fp-switch-skipped",
@@ -17228,6 +17240,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("watchdog probe", watchdog_probe::probes),
         job("watchdog breaks", watchdog_probe::init_breaks),
         job("watchdog breaks kernel", watchdog_probe::kernel_breaks),
+        job("cpu held", || cpu_held::command(&[])),
+        job("cpu held breaks", || cpu_held::command(&["breaks".into()])),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
