@@ -495,6 +495,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a name without its record",
     ),
     (
+        "datafs/break-datafs-create-two-commits",
+        "tests_cut::a_cut_of_a_creation_leaves_no_file_without_its_record",
+        "a name without its record",
+    ),
+    (
+        "datafs/break-datafs-create-record-kept",
+        "tests_perm::a_sync_of_a_new_file_leaves_the_mode_a_chmod_gave_it",
+        "the sync wrote the record of the creation again",
+    ),
+    (
         "datafs/break-datafs-walk-waiter-unlent",
         "admit::tests::the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for",
         "assertion `left == right` failed",

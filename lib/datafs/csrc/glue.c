@@ -1008,7 +1008,27 @@ int datafs_open(struct datafs *d, void *ctx, const char *path, int flags)
     return LFS_ERR_NOMEM;
 }
 
-// The host measurements only: a file opened with one user attribute in its configuration, which
+// datafs_open, with an attribute that goes in the commit of the name when the file is made.
+int datafs_create(struct datafs *d, void *ctx, const char *path, int flags, uint8_t type,
+                  const void *buffer, uint32_t size)
+{
+    d->ctx = ctx;
+    struct lfs_attr created = {.type = type, .buffer = (void *)buffer, .size = size};
+    for (int i = 0; i < DATAFS_FILES; i++) {
+        if (!d->file_used[i]) {
+            int err = lfs_file_opencfg_attr(&d->lfs, &d->file[i], path, flags, &d->file_cfg[i],
+                                            &created);
+            if (err < 0) {
+                return err;
+            }
+            d->file_used[i] = 1;
+            return i;
+        }
+    }
+    return LFS_ERR_NOMEM;
+}
+
+// The host measurements and a break only: a file opened with one user attribute in its configuration, which
 // littlefs writes when the file is synced.
 int datafs_open_attr(struct datafs *d, void *ctx, const char *path, int flags, uint8_t type,
                      const void *buffer, uint32_t size)

@@ -3667,7 +3667,10 @@ static int lfs_ctz_traverse(lfs_t *lfs,
 /// Top level file operations ///
 static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
         const char *path, int flags,
-        const struct lfs_file_config *cfg) {
+        const struct lfs_file_config *cfg, const struct lfs_attr *created) {
+#ifdef LFS_READONLY
+    (void)created;
+#endif
 #ifndef LFS_READONLY
     // deorphan if we haven't yet, needed at most once after poweron
     if ((flags & LFS_O_WRONLY) == LFS_O_WRONLY) {
@@ -3726,15 +3729,28 @@ static int lfs_file_opencfg_(lfs_t *lfs, lfs_file_t *file,
             goto cleanup;
         }
 
-        // get next slot and create entry to remember name
+        if (created && created->size > lfs->attr_max) {
+            err = LFS_ERR_NOSPC;
+            goto cleanup;
+        }
+
+        // get next slot and create entry to remember name; the attribute
+        // of the new file stands after CREATE, where a search from the end
+        // of the commit finds it
         err = lfs_dir_commit(lfs, &file->m, LFS_MKATTRS(
                 {LFS_MKTAG(LFS_TYPE_CREATE, file->id, 0), NULL},
                 {LFS_MKTAG(LFS_TYPE_REG, file->id, nlen), path},
-                {LFS_MKTAG(LFS_TYPE_INLINESTRUCT, file->id, 0), NULL}));
+                {LFS_MKTAG(LFS_TYPE_INLINESTRUCT, file->id, 0), NULL},
+                {LFS_MKTAG_IF(created != NULL,
+                    LFS_TYPE_USERATTR + (created ? created->type : 0),
+                    file->id, created ? created->size : 0),
+                    created ? created->buffer : NULL}));
 
         // it may happen that the file name doesn't fit in the metadata blocks, e.g., a 256 byte file name will
         // not fit in a 128 byte block.
-        err = (err == LFS_ERR_NOSPC) ? LFS_ERR_NAMETOOLONG : err;
+        // With an attribute the commit can run out of room on its account, and
+        // NOSPC stays.
+        err = (err == LFS_ERR_NOSPC && !created) ? LFS_ERR_NAMETOOLONG : err;
         if (err) {
             goto cleanup;
         }
@@ -3844,7 +3860,7 @@ cleanup:
 static int lfs_file_open_(lfs_t *lfs, lfs_file_t *file,
         const char *path, int flags) {
     static const struct lfs_file_config defaults = {0};
-    int err = lfs_file_opencfg_(lfs, file, path, flags, &defaults);
+    int err = lfs_file_opencfg_(lfs, file, path, flags, &defaults, NULL);
     return err;
 }
 #endif
@@ -7683,12 +7699,33 @@ int lfs_file_opencfg(lfs_t *lfs, lfs_file_t *file,
             (void*)cfg, cfg->buffer, (void*)cfg->attrs, cfg->attr_count);
     LFS_ASSERT(!lfs_mlist_isopen(lfs->mlist, (struct lfs_mlist*)file));
 
-    err = lfs_file_opencfg_(lfs, file, path, flags, cfg);
+    err = lfs_file_opencfg_(lfs, file, path, flags, cfg, NULL);
 
     LFS_TRACE("lfs_file_opencfg -> %d", err);
     LFS_UNLOCK(lfs->cfg);
     return err;
 }
+
+#ifndef LFS_READONLY
+int lfs_file_opencfg_attr(lfs_t *lfs, lfs_file_t *file,
+        const char *path, int flags,
+        const struct lfs_file_config *cfg, const struct lfs_attr *created) {
+    int err = LFS_LOCK(lfs->cfg);
+    if (err) {
+        return err;
+    }
+    LFS_TRACE("lfs_file_opencfg_attr(%p, %p, \"%s\", %x, %p, %p)",
+            (void*)lfs, (void*)file, path, (unsigned)flags,
+            (void*)cfg, (void*)created);
+    LFS_ASSERT(!lfs_mlist_isopen(lfs->mlist, (struct lfs_mlist*)file));
+
+    err = lfs_file_opencfg_(lfs, file, path, flags, cfg, created);
+
+    LFS_TRACE("lfs_file_opencfg_attr -> %d", err);
+    LFS_UNLOCK(lfs->cfg);
+    return err;
+}
+#endif
 
 int lfs_file_close(lfs_t *lfs, lfs_file_t *file) {
     int err = LFS_LOCK(lfs->cfg);

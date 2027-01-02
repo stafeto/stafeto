@@ -285,6 +285,10 @@ break-datafs-parent-looked = []
 break-datafs-chain-stale-mode = []
 # MKDIR writes the record of a new directory in a commit of its own (stafeto#1894).
 break-datafs-mkdir-two-commits = []
+# OPEN with CREATE writes the record of a new file in a commit of its own (stafeto#1894).
+break-datafs-create-two-commits = []
+# The handle of a new file keeps the record of the creation, and its sync writes it again.
+break-datafs-create-record-kept = []
 # `break-datafs-hint-any-chain`: a lookup with the table of one walk begins at the deepest directory
 # of any chain.
 break-datafs-hint-any-chain = []

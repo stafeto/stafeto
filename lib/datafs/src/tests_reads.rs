@@ -1029,7 +1029,11 @@ fn widen(rig: &mut Rig, path: &str, n: usize, len: usize) {
             rig.fs.mount().unwrap();
             rig.call(ROOT, p::statfs).unwrap();
         }
-        rig.put(ROOT, format!("{path}/{i:0>len$}").as_bytes(), 0o644, b"");
+        let name = format!("{path}/{i:0>len$}");
+        rig.put(ROOT, name.as_bytes(), 0o644, b"");
+        // A second commit for each entry: the pairs of the directory hold about half as many
+        // names as those of files never changed, so a look through it is at its longest.
+        rig.ok(ROOT, |w| p::chmod(name.as_bytes(), 0o644, w));
     }
 }
 
@@ -1074,6 +1078,14 @@ fn a_walk_through_a_directory_wider_than_the_cache_ends() {
     rig.server.set_pairs_max(1_000_000);
     rig.mkdir(ROOT, b"/w", 0o755).unwrap();
     widen(&mut rig, "/w", 1023, 255);
+    // The shape the row is about: a look far wider than a step, which `widen` must keep.
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    rig.fs.set_cache(true);
+    let before = rig.fs.device().reads;
+    let _ = rig.fs.stat(b"/w/~");
+    let look = rig.fs.device().reads - before;
+    assert!(look >= 650, "the directory got narrow: {look} reads a look");
     let mut path = String::from("/w/z");
     rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
     for _ in 0..33 {
