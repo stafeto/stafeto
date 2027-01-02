@@ -1034,9 +1034,10 @@ fn widen(rig: &mut Rig, path: &str, n: usize, len: usize) {
 }
 
 /// Runs the request of an ordinary client as the worker does, from a cold cache, with the request
-/// `between` of another client after each turn that ends in `More`: the count of those turns, the
+/// `between` of another client after each turn that ends in `More` (after turn `only` alone, when
+/// that is not 0): the count of those turns, the
 /// most reads of a turn of this job and the reads the walk made in the turn that carried it out.
-fn walk_out(rig: &mut Rig, request: &[u8], between: &[u8]) -> (usize, u64, u64) {
+fn walk_out(rig: &mut Rig, request: &[u8], between: &[u8], only: usize) -> (usize, u64, u64) {
     rig.fs.unmount().unwrap();
     rig.fs.mount().unwrap();
     rig.call(ROOT, p::statfs).unwrap();
@@ -1055,7 +1056,7 @@ fn walk_out(rig: &mut Rig, request: &[u8], between: &[u8]) -> (usize, u64, u64) 
         worst = worst.max(walked);
         turns += 1;
         assert!(turns < 200, "the walk does not end: {worst} reads a turn");
-        if !between.is_empty() {
+        if !between.is_empty() && (only == 0 || turns == only) {
             rig.server.handle(&mut rig.fs, ROOT, 0, between);
         }
     }
@@ -1083,7 +1084,7 @@ fn a_walk_through_a_directory_wider_than_the_cache_ends() {
     // Another client looks through the wide directory between the turns, which takes the cache.
     let other = request(|w| p::path_call(p::Method::Stat, b"/w/nothing", w));
     for between in [&b""[..], &other] {
-        let (_, worst, walked) = walk_out(&mut rig, &req, between);
+        let (_, worst, walked) = walk_out(&mut rig, &req, between, 0);
         assert!(
             worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
             "a turn of {worst} reads"
@@ -1110,7 +1111,7 @@ fn a_short_path_through_wide_directories_is_walked_in_steps() {
         rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
     }
     let req = request(|w| p::path_call(p::Method::Stat, path.as_bytes(), w));
-    let (turns, worst, walked) = walk_out(&mut rig, &req, b"");
+    let (turns, worst, walked) = walk_out(&mut rig, &req, b"", 0);
     assert!(
         turns >= 3 && worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
         "{turns} steps, the worst of {worst} reads"
@@ -1118,6 +1119,14 @@ fn a_short_path_through_wide_directories_is_walked_in_steps() {
     assert!(
         walked <= u64::from(TURN_READS),
         "the job ran in the turn of its walk: {walked} reads of the walk"
+    );
+    // The mode of the top directory changes before the turn of the job: what the walk knew below
+    // it is walked again, in turns.
+    let change = request(|w| p::chmod(b"/z", 0o711, w));
+    let (_, worst, _) = walk_out(&mut rig, &req, &change, turns);
+    assert!(
+        worst <= u64::from(WALK_STEP_READS) + WIDE_LOOK,
+        "a turn of {worst} reads after a change"
     );
 }
 

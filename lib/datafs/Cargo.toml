@@ -254,6 +254,10 @@ break-datafs-walk-deep-only = []
 # A job runs in the turn of the step of the walk that read much, so one turn makes both
 # (stafeto#1894).
 break-datafs-walk-turn-kept = []
+# The end of a session runs ahead of a job of it that took a step of a walk (stafeto#1894).
+break-datafs-gone-ahead = []
+# A walk whose chain was cut between two turns is not made again (stafeto#1894).
+break-datafs-walk-cut-kept = []
 break-datafs-chain-stale-mode = []
 # `break-datafs-hint-any-chain`: a lookup with the table of one walk begins at the deepest directory
 # of any chain.

@@ -278,6 +278,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the job ran in the turn of its walk",
     ),
     (
+        "datafs/break-datafs-gone-ahead",
+        "tests_deep::a_client_gone_between_the_steps_of_a_walk_leaves_no_session",
+        "[1, 3, 0, 2]",
+    ),
+    (
+        "datafs/break-datafs-walk-cut-kept",
+        "tests_reads::a_short_path_through_wide_directories_is_walked_in_steps",
+        "reads after a change",
+    ),
+    (
         "datafs/break-datafs-hint-any-chain",
         "tests_deep::a_directory_opened_between_the_walks_of_a_job_is_open_for_both_paths",
         "left: Err(1217)",

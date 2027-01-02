@@ -818,6 +818,12 @@ impl<'a, D: Device> Fs<'a, D> {
         self.chains[slot].pair(depth).map(DirPair)
     }
 
+    /// How many components of its path the chain `slot` still knows.
+    pub fn chain_depth(&mut self, slot: usize) -> usize {
+        self.check_relocations();
+        self.chains[slot].known()
+    }
+
     /// The chains made before a relocation of a pair are forgotten.
     fn check_relocations(&mut self) {
         // SAFETY: the state is the one `Fs::new` set up; the function reads a word.

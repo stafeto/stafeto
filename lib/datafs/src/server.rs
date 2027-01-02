@@ -1149,6 +1149,13 @@ impl Server {
         Ok(())
     }
 
+    /// The sessions in use under `label`.
+    #[cfg(test)]
+    pub(crate) fn test_sessions(&self, label: u64) -> usize {
+        let mine = |s: &&Session| s.used && s.label == label;
+        self.sessions.iter().filter(mine).count()
+    }
+
     /// Closes everything a session held, or gives up the reference of a pass whose last copy went
     /// (the label went).
     pub fn gone<D: Device>(&mut self, fs: &mut Fs<'_, D>, label: u64) {
