@@ -3231,6 +3231,8 @@ name = "wlan"
 version = "0.12.0-pre.0"
 dependencies = [
  "abi",
+ "cyw",
+ "pkgfmt",
  "proto-init",
  "proto-radio",
  "proto-wire",
@@ -3276,6 +3278,7 @@ dependencies = [
  "bootimg",
  "compositor",
  "console-line",
+ "cyw",
  "datafs",
  "elfcore",
  "entries",

@@ -33,6 +33,16 @@ The pins of the UART (24 to 27) are set at the start, those of SDIO (30 to 35) a
 
 `cargo xtask radio-power` runs the service on QEMU over a model of the words (`radio_lines::model`, with the values the board's firmware leaves). `cargo xtask pi5 --radio --limit SECONDS` builds the board's image with it. A time limit is required until stafeto#1905 is closed.
 
-## The Wi-Fi driver, first step
+## The Wi-Fi driver
 
 The service `wlan` (`services/wlan`, stafeto#1925) raises `WL_ON` through `radio-power`, recognises the chip over SDIO (`sdhci::sdio`), prints one line and ends. The recognition stops the clock of the card on every path, and `wlan` closes the session of the power after it, so the line stays up while the controller is driven. It maps the page of the controller and has no DMA object. It prints what it reads on the way. On the board it holds the capabilities, the two words of the block beside the controller, Host Control and the clock against the values the board is known to show (`sdhci::sdio::PI5`), and stops before CMD5 when one differs. `cargo xtask wlan-probe` runs it on QEMU over the SD host controller of the virt machine, with the slot empty and with a memory card, which answers no command of SDIO; `cargo xtask wlan-breaks` closes the session early and must be caught. `cargo xtask pi5 --wlan --limit SECONDS` builds the board's image. Nothing of it has run on a board yet.
+
+### The load of the firmware
+
+The chip runs a firmware that its maker publishes under a licence of its own. No file of it is in the tree or in an image built here. `cargo xtask pi5 --wlan` leaves an empty slot in the driver's program (`cyw::slot`) and prints the offsets in the initial image where the owner of the board writes the firmware, the settings (NVRAM) and the table of countries of the board's own system with `dd conv=notrunc`.
+
+With an empty slot `wlan` recognises the chip and ends. With a filled one it takes the firmware and the settings by their length and SHA-256 alone; the list of the known sums in `services/wlan/src/program.rs` is empty for now, so every file is refused and the chip gets no power.
+
+The load (`cyw::load`) raises the clock of the card to 25 MHz and moves the bytes with CMD53 through the buffer port, with no DMA. It asks for the chip's clock, requires the chip word of the board, halts the chip's processor and holds the radio's core, writes both files to the chip's memory in pieces of 2 KiB with each piece read back, writes the reset vector, lets the processor go, writes the protocol version to the mailbox and enables function 2. It stops after the first 4 KiB when the upload would take more than 20 s. A failure names a step, an offset or a number of a line, and no byte of a file. No command goes to the firmware, and no transmission is requested. The driver then closes the session of the power and prints how long the firmware ran.
+
+The load is tested on the host against a model of the chip; it has run on no chip.

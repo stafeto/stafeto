@@ -470,6 +470,22 @@ impl<P: Bus> Sdio<P> {
         self.rules.open = open;
     }
 
+    /// One register of a function by CMD52, within what the gate lets through.
+    pub fn register_byte(
+        &mut self,
+        function: u32,
+        address: u32,
+        value: Option<u8>,
+    ) -> Result<u8, Failure> {
+        let write = u32::from(value.is_some()) << 31;
+        let arg = write | (function << 28) | ((address & 0x1_FFFF) << 9);
+        let arg = arg | u32::from(value.unwrap_or(0));
+        if !self.rules.permits(&Cmd::new(52, arg, Response::R5)) {
+            return Err(Failure::Refused { address });
+        }
+        self.register(function, address, value)
+    }
+
     /// Reads `out` from the chip's bus at `address`. Both are multiples of 4.
     pub fn read_bus(&mut self, address: u32, out: &mut [u8]) -> Result<(), Failure> {
         let mut at = address;

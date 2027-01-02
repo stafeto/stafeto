@@ -752,13 +752,15 @@ pub fn radio_programs() -> &'static [ImageProgram] {
 /// The same with the Wi-Fi driver (`--wlan`, stafeto#1925), under the same rule of the time
 /// limit.
 pub const WLAN_IMAGE: &str = "boot-pi5-wlan.img";
+/// The stack of the driver, which holds the settings and two pieces of the upload.
+pub const WLAN_STACK_SIZE: u32 = 64 * 1024;
 
 pub fn wlan_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = radio_programs().to_vec();
         programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-wlan"]);
-        programs.push(("wlan", "wlan", SVC_STACK_SIZE, &[]));
+        programs.push(("wlan", "wlan", WLAN_STACK_SIZE, &[]));
         programs
     })
 }
@@ -1190,6 +1192,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     std::fs::write(out.join(CMDLINE_NAME), CMDLINE)
         .map_err(|e| format!("{}: {e}", out.join(CMDLINE_NAME).display()))?;
+    if with_wlan {
+        let image = std::fs::read(out.join(INITRD_NAME))
+            .map_err(|e| format!("{}: {e}", out.join(INITRD_NAME).display()))?;
+        println!("{}", slot_lines(&image)?);
+    }
     let tryboot = out.join("tryboot.txt");
     std::fs::write(
         &tryboot,
@@ -1205,6 +1212,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME} and tryboot.txt to the first partition of the card, then `reboot \"0 tryboot\"`"
     );
     Ok(())
+}
+
+/// Where the owner of the board writes the firmware's files into the image of `--wlan`: the
+/// offsets of the slot's regions in `image`, which holds the slot once.
+pub(crate) fn slot_lines(image: &[u8]) -> Result<String, String> {
+    use cyw::slot::*;
+    let mut found = image
+        .windows(MARK.len())
+        .enumerate()
+        .filter(|(_, w)| *w == MARK.as_slice())
+        .map(|(at, _)| at);
+    let (Some(at), None) = (found.next(), found.next()) else {
+        return Err("pi5: the image does not hold the firmware slot once".into());
+    };
+    if image.len() < at + BYTES {
+        return Err("pi5: the firmware slot is cut".into());
+    }
+    Ok(format!(
+        "pi5: the firmware slot of {INITRD_NAME}, to be filled on the board with `dd conv=notrunc`: \
+         firmware at byte {}, settings at byte {}, countries at byte {}",
+        at + FIRMWARE_AT,
+        at + SETTINGS_AT,
+        at + COUNTRIES_AT
+    ))
 }
 
 /// `cargo xtask pi5-rp1 [break | phy]`: the program of the RP1 on QEMU's virt machine, whose
@@ -2020,6 +2051,19 @@ mod tests {
     fn the_limit_is_a_file_of_the_image() {
         assert_eq!(limit_bytes(600), b"600\n");
         assert_eq!(limit_bytes(0), b"0\n");
+    }
+
+    #[test]
+    fn the_firmware_slot_is_found_once_and_named_by_its_offsets() {
+        let mut image = vec![1; 100];
+        image.extend(cyw::slot::empty());
+        let line = slot_lines(&image).unwrap();
+        assert!(line.contains("firmware at byte 4196,"), "{line}");
+        assert!(line.contains("settings at byte 659556,"), "{line}");
+        assert!(slot_lines(&image[..200]).is_err(), "a slot that is cut");
+        assert!(slot_lines(&[1; 100]).is_err(), "no slot");
+        image.extend(cyw::slot::MARK);
+        assert!(slot_lines(&image).is_err(), "two slots");
     }
 
     #[test]
