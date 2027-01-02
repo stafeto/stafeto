@@ -275,6 +275,24 @@ impl Held {
     }
 }
 
+/// An instance whose kill was asked.
+struct Ending {
+    /// Its label, which its exit notification carries.
+    label: u64,
+    /// The exit notification came.
+    ended: bool,
+    /// The worker asked for the end and gave the instance back: its teardown may be given.
+    returned: bool,
+    asked_at: u64,
+    /// When the record may start again, for one that does.
+    restart_at: Option<u64>,
+    /// The stop of the whole system ended without waiting for this instance.
+    abandoned: bool,
+}
+
+/// How long a killed instance has to end before init says that it has not.
+const END_LINE_NS: u64 = S;
+
 /// What the main thread keeps for a record of the table: its state, its
 /// instance, what is left of the instance that ended until the worker
 /// takes it for its teardown, the CONNECT requests that wait for it to
@@ -283,6 +301,9 @@ impl Held {
 struct Entry {
     state: State,
     held: Held,
+    /// Set from the kill of an instance until its device stopped: the end is awaited
+    /// (stafeto#1939).
+    ending: Option<Ending>,
     /// The watchdog of the current instance of a service: its deadline and
     /// its mark of suspicion (init::watch). None for a client, and between
     /// instances.
@@ -342,6 +363,7 @@ impl Entry {
     const NEW: Entry = Entry {
         state: State::Loading,
         held: Held::Empty,
+        ending: None,
         watch: None,
         waiting: [const { None }; WAITING_MAX],
         timer: None,
@@ -1370,7 +1392,8 @@ impl Init {
             let entry = &self.entries[place];
             let done = matches!(entry.state, State::Ended | State::Broken)
                 && matches!(entry.held, Held::Empty)
-                && !self.jobs.holds(place);
+                && !self.jobs.holds(place)
+                || entry.ending.as_ref().is_some_and(|e| e.abandoned);
             if done { mask } else { mask | 1 << place }
         })
     }
@@ -1387,6 +1410,16 @@ impl Init {
                 for place in 0..table::table().len() {
                     let what = format_args!("did not stop within the whole stop, killed");
                     self.kill_stopping(place, what);
+                }
+                // An instance that has not ended keeps its device and its memory: the stop
+                // goes on without it.
+                for entry in &mut self.entries {
+                    if let Some(ending) = entry.ending.as_mut()
+                        && !ending.ended
+                        && ending.returned
+                    {
+                        ending.abandoned = true;
+                    }
                 }
             }
             if stopping.wave & self.unfinished() != 0 {
@@ -2026,7 +2059,7 @@ impl Init {
     /// The outcome of the worker's job: an instance it loaded starts, one
     /// it tore down may start again, and the worker gets the next job.
     fn accept(&mut self) {
-        let Some(loaded) = self.worker.take() else {
+        let Some((loaded, killed)) = self.worker.take() else {
             return;
         };
         let Some(job) = self.jobs.done() else {
@@ -2038,10 +2071,26 @@ impl Init {
             None if job.work == Work::ShowLog => {}
             #[cfg(feature = "vpn-boot-data")]
             None if job.work == Work::BootData => self.boot_done(),
-            None => self.torn_down(job.record),
+            None => match killed {
+                Some(instance) => self.kill_asked(job.record, instance),
+                None => self.torn_down(job.record),
+            },
         }
         self.next();
         self.advance();
+    }
+
+    /// The worker asked for the end of the instance of `place`: it waits in the record for
+    /// its exit notification, which may have come meanwhile.
+    fn kill_asked(&mut self, place: usize, instance: Instance) {
+        self.entries[place].held = Held::Gone(instance);
+        let ended = self.entries[place].ending.as_mut().is_some_and(|e| {
+            e.returned = true;
+            e.ended
+        });
+        if ended {
+            self.push(Job::new(Work::Teardown, place, &table::table()[place]));
+        }
     }
 
     /// An instance of the record at `place` loaded, or why not, which is a
@@ -2382,8 +2431,15 @@ impl Init {
     /// notification): a failure of its record, with the reason of
     /// PROCESS_STATE.
     fn ended(&mut self, label: u64) {
-        // An instance the watchdog took to kill is no current one: its later
-        // exit notification stops at `caller`.
+        let killed = |e: &Entry| {
+            e.ending
+                .as_ref()
+                .is_some_and(|i| i.label == label && !i.ended)
+        };
+        if let Some(place) = self.entries[..table::table().len()].iter().position(killed) {
+            self.killed_ended(place, label);
+            return;
+        }
         let Some(place) = self.caller(label) else {
             return;
         };
@@ -2417,6 +2473,27 @@ impl Init {
                 println!("init: probe: the tunnel service ended twice, stopping the system");
                 self.begin_stop(proto_init::SHUTDOWN_OFF);
             }
+        }
+    }
+
+    /// The exit notification of the instance of `place` whose kill was asked: no thread of it
+    /// runs, so its device may stop. The teardown follows, or waits for the worker to give
+    /// the instance back.
+    fn killed_ended(&mut self, place: usize, label: u64) {
+        self.forget_held(label);
+        let entry = &mut self.entries[place];
+        let Some(ending) = entry.ending.as_mut() else {
+            return;
+        };
+        ending.ended = true;
+        let returned = ending.returned;
+        println!(
+            "init: {} ended {} ms after its kill",
+            table::table()[place].name,
+            now().saturating_sub(ending.asked_at) / MS
+        );
+        if returned {
+            self.push(Job::new(Work::Teardown, place, &table::table()[place]));
         }
     }
 
@@ -2472,7 +2549,7 @@ impl Init {
             return;
         };
         let lived = now().saturating_sub(instance.started);
-        let what = format_args!("went silent, killed from level {level}");
+        let what = format_args!("went silent, kill asked from level {level}");
         self.failed(place, Some(instance), lived, what, Work::Kill);
     }
 
@@ -2781,6 +2858,18 @@ impl Init {
         let had_ready = mem::replace(&mut entry.ready, false);
         entry.passed = false;
         let teardown = gone.is_some();
+        if let Some(instance) = gone.as_ref()
+            && work == Work::Kill
+        {
+            entry.ending = Some(Ending {
+                label: instance.label,
+                ended: false,
+                returned: false,
+                asked_at: now,
+                restart_at: None,
+                abandoned: false,
+            });
+        }
         if let Some(instance) = gone {
             entry.held = Held::Gone(instance);
         }
@@ -2821,7 +2910,13 @@ impl Init {
             }
         };
         self.release_waiting(dropped);
-        if let Some(at) = deadline {
+        if let Some(ending) = self.entries[place].ending.as_mut()
+            && teardown
+        {
+            // The record's timer says the late end; the pause waits for the end.
+            ending.restart_at = deadline;
+            self.set_deadline(place, now.saturating_add(END_LINE_NS));
+        } else if let Some(at) = deadline {
             self.set_deadline(place, at);
         }
         if teardown {
@@ -2852,6 +2947,12 @@ impl Init {
     /// broken or ended gets what is left of the kernel log shown by the
     /// worker at WORKER_IDLE (spec 13.4, 16.3).
     fn torn_down(&mut self, place: usize) {
+        if let Some(ending) = self.entries[place].ending.take() {
+            match ending.restart_at {
+                Some(at) => self.set_deadline(place, at),
+                None => self.entries[place].deadline = None,
+            }
+        }
         if crate::worker::take_stuck(place) {
             let entry = &mut self.entries[place];
             entry.state = State::Broken;
@@ -2924,6 +3025,16 @@ impl Init {
         if let Some(gate) = entry.gate {
             if let Step::Start(why) = gate.expired(now) {
                 self.release(place, why);
+            }
+            return;
+        }
+        if let Some(ending) = entry.ending.as_ref() {
+            entry.deadline = None;
+            if !ending.ended {
+                println!(
+                    "init: {} has not ended, not restarted until it does",
+                    table::table()[place].name
+                );
             }
             return;
         }

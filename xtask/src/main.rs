@@ -2453,7 +2453,7 @@ const TEST_TABLE_NAMES: [&str; 11] = [
     "oneshot",
 ];
 /// Names of TEST_TABLE_NAMES that are words of init's own lines too: a
-/// service that goes silent (`<name> went silent, killed from level ...`),
+/// service that goes silent (`<name> went silent, kill asked from level ...`),
 /// which the init that ships carries since its table has a service, and
 /// `Ethernet address from the device tree`.
 const INIT_WORDS: [&str; 2] = ["silent", "device"];
@@ -2478,12 +2478,12 @@ const CRASH_DECISIONS: [&str; 5] = [
 /// one above its ceiling of 30 four times and then broken, and `silent`,
 /// killed from one above its ceiling of 32 and restarted.
 const SILENT_KILLED: [&str; 6] = [
-    "init: mute went silent, killed from level 31; restarts in 100 ms",
-    "init: mute went silent, killed from level 31; restarts in 200 ms",
-    "init: mute went silent, killed from level 31; restarts in 400 ms",
-    "init: mute went silent, killed from level 31; restarts in 800 ms",
-    "init: mute went silent, killed from level 31; broken: 5 failures in 60 s",
-    "init: silent went silent, killed from level 33; restarts in 100 ms",
+    "init: mute went silent, kill asked from level 31; restarts in 100 ms",
+    "init: mute went silent, kill asked from level 31; restarts in 200 ms",
+    "init: mute went silent, kill asked from level 31; restarts in 400 ms",
+    "init: mute went silent, kill asked from level 31; restarts in 800 ms",
+    "init: mute went silent, kill asked from level 31; broken: 5 failures in 60 s",
+    "init: silent went silent, kill asked from level 33; restarts in 100 ms",
 ];
 /// Where RAM starts on QEMU's `virt`.
 const VIRT_RAM: u64 = 0x4000_0000;

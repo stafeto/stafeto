@@ -376,6 +376,15 @@ pub fn ring_owed() {
     }
 }
 
+/// The first CPU that has not passed a point since `epoch`, or the count of
+/// CPUs when all have: for the line of a wait that ran out.
+pub fn laggard(epoch: u64) -> usize {
+    let cpus = crate::smp::cpus();
+    (0..cpus)
+        .find(|&cpu| !GRACE.cpu_passed(cpu, epoch))
+        .unwrap_or(cpus)
+}
+
 /// Asks every CPU that has not passed a point since `epoch` to enter the
 /// kernel: its next way out is one. In a section the rings wait for its end.
 pub fn kick(epoch: u64) {

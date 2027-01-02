@@ -216,7 +216,7 @@ mod tests {
         [
             "init: services started",
             "init: hold silent service at 5282.1 ms, expiry 0.1 ms late; connect held 5250.000 ms; heartbeats refused 0; timer verdict: in order",
-            "init: hold went silent, killed from level 41, not restarted",
+            "init: hold went silent, kill asked from level 41, not restarted",
             "late: registered",
             "early-connect: loop starts",
             "early-work: loop starts",
@@ -236,7 +236,7 @@ mod tests {
         let mut lines = good();
         lines.insert(
             2,
-            "init: early-work went silent, killed from level 41; not restarted".to_owned(),
+            "init: early-work went silent, kill asked from level 41; not restarted".to_owned(),
         );
         assert!(
             verdict(&lines)
