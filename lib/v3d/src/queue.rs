@@ -178,8 +178,11 @@ pub(crate) struct Queue {
     last: Option<usize>,
     /// The sessions whose jobs the last [`Queue::release`] saw held.
     held: [bool; SESSIONS],
-    /// The used time of the session that ran last, as it stood when its job was taken.
-    ran_us: u64,
+    /// The most used time a program had when a job of it was taken; it only grows. The
+    /// compositor stays out: its turns come from its class. A session that starts, returns
+    /// after a rest or comes out of a hold starts at this time, so that it takes turns with the
+    /// others and gets no lead for the time it did not run.
+    clock: u64,
 }
 
 impl Queue {
@@ -197,7 +200,11 @@ impl Queue {
             compositor: client.compositor,
             closing: false,
             state: State::default(),
-            used_us: self.least_used(now).unwrap_or(0),
+            used_us: if cfg!(feature = "break-rest-unraised") {
+                0
+            } else {
+                self.clock
+            },
             jobs: [Job::default(); JOBS],
             head: 0,
             len: 0,
@@ -267,9 +274,9 @@ impl Queue {
             .min()
     }
 
-    /// Notes the sessions that are held, and brings the used time of one whose hold has ended
-    /// up to the least of the others: its time stood still while theirs grew, and without this
-    /// it would win every turn until it had caught up.
+    /// Notes the sessions that are held, and raises the used time of one whose hold has ended
+    /// to the clock: its time stood still while that of the others grew, and without this it
+    /// would win every turn until it had caught up.
     pub fn release(&mut self, now: u64) {
         let mut released = [false; SESSIONS];
         for (i, s) in self.sessions.iter().enumerate() {
@@ -277,37 +284,19 @@ impl Queue {
             released[i] = self.held[i] && !held && s.is_some();
             self.held[i] = held;
         }
-        let floor = self
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| !released[i] && !self.held[i])
-            .filter_map(|(_, s)| s.as_ref().filter(|s| s.waiting()))
-            .map(|s| s.used_us)
-            .min()
-            .unwrap_or(self.ran_us);
         if cfg!(feature = "break-release-unraised") {
             return;
         }
         for (s, released) in self.sessions.iter_mut().zip(released) {
             if let Some(s) = s.as_mut().filter(|_| released) {
-                s.used_us = s.used_us.max(floor);
+                s.used_us = s.used_us.max(self.clock);
             }
         }
     }
 
-    fn least_used(&self, now: u64) -> Option<u64> {
-        self.sessions
-            .iter()
-            .flatten()
-            .filter(|s| s.waiting() && !self.is_held(s, now))
-            .map(|s| s.used_us)
-            .min()
-    }
-
     /// Takes a job. The job of a held user waits like any other.
     pub fn submit(&mut self, slot: usize, job: Job, now: u64) -> Result<u64, SubmitError> {
-        let floor = self.least_used(now);
+        let clock = self.clock;
         let held = self
             .sessions
             .get(slot)
@@ -325,8 +314,8 @@ impl Queue {
         if session.len == JOBS {
             return Err(SubmitError::Full);
         }
-        if !session.waiting() {
-            session.used_us = session.used_us.max(floor.unwrap_or(0));
+        if !session.waiting() && !cfg!(feature = "break-rest-unraised") {
+            session.used_us = session.used_us.max(clock);
         }
         session.jobs[(session.head + session.len) % JOBS] = job;
         session.len += 1;
@@ -381,7 +370,9 @@ impl Queue {
     /// The job of session `slot` that [`Queue::peek`] named has started.
     pub fn take(&mut self, slot: usize) {
         if let Some(session) = self.sessions[slot].as_mut().filter(|s| s.waiting()) {
-            self.ran_us = session.used_us;
+            if !session.compositor || cfg!(feature = "break-compositor-in-clock") {
+                self.clock = self.clock.max(session.used_us);
+            }
             session.pop();
             self.last = Some(slot);
         }

@@ -1115,6 +1115,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "model_tests::a_user_released_from_a_hold_takes_turns_with_the_others",
         "the released user took every turn",
     ),
+    (
+        "v3d/break-compositor-in-clock",
+        "model_tests::a_hold_that_ends_after_a_long_compositor_leaves_the_turns_shared",
+        "the released user got no turn",
+    ),
+    (
+        "v3d/break-rest-unraised",
+        "model_tests::a_new_session_takes_turns_with_a_long_running_one",
+        "the old program got no turn",
+    ),
 ];
 
 /// The rows of the crates `named`, or every row. A name with no row is an error.

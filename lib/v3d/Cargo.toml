@@ -47,5 +47,9 @@ break-pool-drop-early = []
 break-no-sms-reset = []
 # The used time of a session whose hold ended stays where the hold left it.
 break-release-unraised = []
+# The time of the compositor moves the clock of the queue.
+break-compositor-in-clock = []
+# A session that starts or comes back after a rest is not raised to the clock.
+break-rest-unraised = []
 
 [dependencies]
