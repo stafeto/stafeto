@@ -609,6 +609,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-kept-mark-stays",
     "posix-abi/break-router-handlers-open",
     "posix-abi/break-router-cpu",
+    "posix-abi/break-router-low",
     "posix-process-service/break-return-standard-only",
     "posix-process-service/break-returns-unlimited",
     "posix-process-service/return-probe",

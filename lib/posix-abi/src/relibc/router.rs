@@ -8,7 +8,9 @@
 //! and so do the signals of all the others. This thread stands at the ceiling
 //! of the process, blocks every signal and only runs `signals::route`: the
 //! thread that gets a signal, and when it runs, follows from the program's own
-//! priorities.
+//! priorities. It has no budget, so the kernel holds it at the `free` level of
+//! the process like every such thread: where the program's highest threads
+//! stand there too, it takes turns with them.
 //!
 //! It is made at the first moment the process has a thread of real time and
 //! another one: in `create`, for the thread just made, or after a change of

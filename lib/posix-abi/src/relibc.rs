@@ -1006,10 +1006,16 @@ pub unsafe fn create(
     };
     // The routing thread of the library (router.rs) stands at the ceiling.
     let router = router::being_made_by(me.thread_id);
+    let router_level = if cfg!(feature = "break-router-low") {
+        // The level of the ordinary programs.
+        2
+    } else {
+        ceiling
+    };
     let (sched_word, base, policy) = match router {
         Some(_) => (
             crate::sched::pack(crate::sched::SCHED_FIFO, 32),
-            ceiling,
+            router_level,
             rt::abi::Policy::Fifo,
         ),
         None => (sched_word, base, policy),
