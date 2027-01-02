@@ -8,6 +8,7 @@ mod build_paths;
 mod lint_lists;
 mod loader_watch;
 mod low_lpi;
+mod memory_breaks;
 #[macro_use]
 mod out;
 mod pi5;
@@ -2779,6 +2780,9 @@ enum Variant {
     Pi5Marks,
     /// The kernel of the Raspberry Pi 5 (kernel feature `stop-reset`, `cargo xtask pi5`).
     Pi5,
+    /// `Pi5` with the probe that times the portions of a memory object (kernel feature
+    /// `uc-portion-time`, `cargo xtask pi5 --uc-probe time --load portion`).
+    Pi5UcTime,
     /// The ITS with the ladder of page sizes from 64 KiB and the tables
     /// treated as non-shareable (kernel features `its-page-64k`,
     /// `its-nonshare`; `cargo xtask efi EFI its-64k`).
@@ -2822,6 +2826,11 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// A break of cleaned memory or of the pin holder (`memory_breaks::BREAKS`), and the
+    /// kernel whose cleaning drops `dc civac`, which the check of its disassembly fails
+    /// (`cargo xtask llq-kernel`).
+    TestMemory(u8),
+    CleanedNoClean,
     /// The kernel tests and probe kernels with the planted breaks of the
     /// watchdog over init, and the probe kernel of a report that sticks
     /// (`cargo xtask watchdog`).
@@ -3217,7 +3226,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 266] = [
+    const ALL: [Variant; 277] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3286,6 +3295,7 @@ impl Variant {
         Variant::EarlyMarks,
         Variant::Pi5Marks,
         Variant::Pi5,
+        Variant::Pi5UcTime,
         Variant::ItsProbe,
         Variant::ItsProbeKeepPieces,
         Variant::TestIcountItsSlow,
@@ -3305,6 +3315,16 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::TestMemory(0),
+        Variant::TestMemory(1),
+        Variant::TestMemory(2),
+        Variant::TestMemory(3),
+        Variant::TestMemory(4),
+        Variant::CleanedNoClean,
+        Variant::TestMemory(5),
+        Variant::TestMemory(6),
+        Variant::TestMemory(7),
+        Variant::TestMemory(8),
         Variant::WdogNoCheckTest,
         Variant::WdogFeedIgnoredTest,
         Variant::WdogNoSuspectTest,
@@ -3560,6 +3580,7 @@ impl Variant {
             Variant::EarlyMarks => Some("early-marks"),
             Variant::Pi5Marks => Some("early-marks-pl011,stop-reset,rp1-usb-window"),
             Variant::Pi5 => Some("stop-reset,rp1-usb-window"),
+            Variant::Pi5UcTime => Some("stop-reset,rp1-usb-window,uc-portion-time"),
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::ItsProbeKeepPieces => Some("its-page-64k,its-nonshare,keep-pieces"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
@@ -3579,6 +3600,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::TestMemory(i) => Some(memory_breaks::BREAKS[usize::from(i)].0),
+            Variant::CleanedNoClean => Some("break-cleaned-no-clean"),
             Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
             Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
             Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
@@ -3828,6 +3851,7 @@ impl Variant {
             Variant::EarlyMarks => "stafeto-early-marks",
             Variant::Pi5Marks => "stafeto-pi5-marks",
             Variant::Pi5 => "stafeto-pi5",
+            Variant::Pi5UcTime => "stafeto-pi5-uc-time",
             Variant::ItsProbe => "stafeto-its-probe",
             Variant::ItsProbeKeepPieces => "stafeto-its-probe-keep-pieces",
             Variant::TestIcountItsSlow => "stafeto-ktest-icount-its-slow",
@@ -3847,6 +3871,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::TestMemory(i) => memory_breaks::BREAKS[usize::from(i)].1,
+            Variant::CleanedNoClean => "stafeto-cleaned-no-clean",
             Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
             Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
             Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
@@ -4724,7 +4750,7 @@ commands:
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
-  llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  llq-kernel  the kernel tests with the breaks of the write-combined device window, of the pin of memory to a device, of memory cleaned at its creation and of the pin holder: each fails its own test
   debug-breaks [part]
                 the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
@@ -4847,6 +4873,7 @@ fn main() {
         Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
+        Some("uc-probe") => pi5::uc_qemu(&args[1..]),
         Some("screen-probe") => screen_probe::run(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
@@ -6378,7 +6405,7 @@ fn llq_kernel() -> Result<(), String> {
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
-    Ok(())
+    memory_breaks::run()
 }
 
 /// `cargo xtask quota-refund`: each break of the late refund is caught. With no
@@ -19713,6 +19740,8 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::TestMemory(_)
+        | Variant::CleanedNoClean
         | Variant::WdogNoCheckTest
         | Variant::WdogFeedIgnoredTest
         | Variant::WdogNoSuspectTest

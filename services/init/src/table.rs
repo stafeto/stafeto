@@ -13,6 +13,7 @@
 //! the build names (`table-test`, `table-cycle`, `table-ceiling`).
 
 use crate::PAGE;
+use crate::holders::{PIN_HOLDER_NAMES, PIN_HOLDERS_MAX};
 use crate::watch::Watch;
 use core::fmt;
 use core::ops::RangeInclusive;
@@ -80,7 +81,7 @@ pub fn gives_msi(r: &Record) -> bool {
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
 /// no window, binding or DMA object takes one.
-pub const START_DATA_NAMES: [&str; 10] = [
+pub const START_DATA_NAMES: [&str; 14] = [
     proto_init::VPN_CONFIG,
     MSI,
     "console",
@@ -91,6 +92,10 @@ pub const START_DATA_NAMES: [&str; 10] = [
     IDENTITY_SESSION,
     SEED,
     proto_init::relay::CHANNEL,
+    PIN_HOLDER_NAMES[0],
+    PIN_HOLDER_NAMES[1],
+    PIN_HOLDER_NAMES[2],
+    PIN_HOLDER_NAMES[3],
 ];
 /// The name of the page of the boot seed (abi::INIT_SEED) in the start
 /// data of the entropy service: a copy with MAP_READ, MAP_WRITE and
@@ -818,6 +823,10 @@ pub struct Record {
     pub args: &'static [u8],
     /// The DMA objects of each of its instances.
     pub dma: &'static [Dma],
+    /// The pin holders init makes for each instance and gives under
+    /// `holders::PIN_HOLDER_NAMES` (kernel decision of 2027-01-02):
+    /// `PIN_HOLDERS_MAX` at most.
+    pub pin_holders: u8,
     /// The writes that stop its device once an instance ended.
     pub quiesce: &'static [Write],
     /// The writes init applies before each load of an instance, in their order:
@@ -995,6 +1004,7 @@ impl Record {
         connects: &[],
         args: &[],
         dma: &[],
+        pin_holders: 0,
         quiesce: &[],
         start: &[],
         release: &[],
@@ -1119,6 +1129,11 @@ pub enum TableError<'a> {
     Objects {
         record: &'static str,
         count: usize,
+    },
+    /// More pin holders than `holders::PIN_HOLDERS_MAX`.
+    PinHolders {
+        record: &'static str,
+        count: u8,
     },
     /// More names in the start data than START_DATA_MAX.
     StartNames {
@@ -1332,6 +1347,10 @@ impl fmt::Display for TableError<'_> {
             TableError::Objects { record, count } => write!(
                 f,
                 "{record} has {count} windows and bindings, at most {START_NAMES}"
+            ),
+            TableError::PinHolders { record, count } => write!(
+                f,
+                "{record} has {count} pin holders, at most {PIN_HOLDERS_MAX}"
             ),
             TableError::StartNames { record, count } => write!(
                 f,
@@ -1801,6 +1820,7 @@ pub fn start_data_names(r: &Record) -> usize {
         + usize::from(r.name == net::WGD.name)
         + r.windows.iter().filter(|w| is_start_window(w)).count()
         + usize::from(gives_msi(r))
+        + usize::from(r.pin_holders)
         + r.dma.len()
         + r.budgets.len()
         + posix
@@ -1921,6 +1941,12 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     let count = r.windows.iter().filter(|w| is_in_reply(w)).count() + r.bindings.len();
     if count > START_NAMES {
         return Err(TableError::Objects { record, count });
+    }
+    if usize::from(r.pin_holders) > PIN_HOLDERS_MAX {
+        return Err(TableError::PinHolders {
+            record,
+            count: r.pin_holders,
+        });
     }
     let count = start_data_names(r);
     if count > START_DATA_MAX {
@@ -3456,6 +3482,7 @@ mod tests {
             connects: &[],
             args: &[],
             dma: &[],
+            pin_holders: 0,
             quiesce: &[],
             start: &[],
             release: &[],
@@ -4795,6 +4822,26 @@ mod tests {
         assert_eq!(with(7, true, 4), over(13));
         assert_eq!(with(8, false, 4), over(13));
         assert_eq!(with(8, true, 3), over(13));
+    }
+
+    #[test]
+    fn pin_holders_take_a_name_of_the_start_data_each() {
+        let record = |pin_holders| Record {
+            pin_holders,
+            ..service("driver", 40, 40)
+        };
+        assert_eq!(
+            start_data_names(&record(4)),
+            start_data_names(&record(0)) + 4
+        );
+        assert!(check(&[record(4)]).is_ok());
+        assert_eq!(
+            check(&[record(5)]).map(drop),
+            Err(TableError::PinHolders {
+                record: "driver",
+                count: 5
+            })
+        );
     }
 
     #[test]

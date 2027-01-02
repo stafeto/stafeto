@@ -360,6 +360,27 @@ break-dma-pin-no-ref = []
 break-dma-pin-window = []
 # A second pin of one object is taken (the same test).
 break-dma-pin-twice = []
+# Deliberate breakage only (xtask pin-kernel, kernel decision of 2027-01-02):
+# a cleaned object is not told by object_info; its pages are not passed to the
+# cleaning, or are passed before they are zeroed; the cleaning drops `dc civac`
+# and keeps its barrier (the disassembly check fails); its handle may map it to
+# run; a portion of its making takes as many pages as one of an ordinary object.
+break-cleaned-info = []
+break-cleaned-no-call = []
+break-cleaned-order = []
+break-cleaned-no-clean = ["karch/break-cleaned-no-clean"]
+break-cleaned-exec = []
+break-cleaned-portion = []
+# The probe of the board (`cargo xtask pi5 --uc-probe time --load portion`, stafeto#1900): the
+# kernel times every portion of the making of a memory object (`uc_time`).
+uc-portion-time = []
+# Deliberate breakage only (xtask llq-kernel, kernel decision of 2027-01-02): a
+# pin holder needs an ITS; takes any object; its cleanup sends the ITS a
+# command; the last reference of a pin queues the object at the caller's level.
+break-pin-holder-its = []
+break-pin-holder-any = []
+break-pin-holder-unmap = []
+break-unpin-level = []
 # Memory freed after a process passed its stage Quota stays in its account
 # until its shell goes (xtask quota-refund): the test
 # memory_freed_after_the_quota_stage_reaches_the_parent must fail.

@@ -29,6 +29,7 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use init::ethernet::ADDRESS_LEN;
 use init::framebuffer;
+use init::holders::{Holders, PIN_HOLDER_NAMES};
 use init::overrun;
 use init::resolve;
 use init::ssh_key;
@@ -223,7 +224,10 @@ enum Order {
 /// started yet, whose start data hold its process, its thread, the console
 /// when its record has one, its DMA objects and its arguments, with init's
 /// own handles to the DMA objects; or why not.
-pub type Loaded = Result<(Spawned, Kept, Option<Handle<MsiDevice>>), Error>;
+pub type Loaded = Result<(Spawned, Kept, Option<Handle<MsiDevice>>, PinHolders), Error>;
+
+/// Init's own handles to the pin holders of an instance (`Record::pin_holders`).
+pub type PinHolders = Holders<Handle<MsiDevice>>;
 
 // The check of the table counts the names of the start data against the
 // room of the giver.
@@ -876,7 +880,7 @@ fn load(
     // SAFETY: only the worker maps and uses LOADER_WINDOW.
     let mut spawned = unsafe { loader::spawn(&view(OWN), program, LOADER_WINDOW, params) }?;
     match start_data(record, cpus, instance, &mut spawned) {
-        Ok((kept, msi)) => Ok((spawned, kept, msi)),
+        Ok((kept, msi, holders)) => Ok((spawned, kept, msi, holders)),
         Err(e) => {
             let _ = sys::process_kill(&spawned.process);
             Err(e)
@@ -1226,7 +1230,7 @@ fn start_data(
     cpus: u64,
     instance: u32,
     spawned: &mut Spawned,
-) -> Result<(Kept, Option<Handle<MsiDevice>>), Error> {
+) -> Result<(Kept, Option<Handle<MsiDevice>>, PinHolders), Error> {
     let resource = view::<Resource>(RESOURCE);
     resources(record, &mut spawned.giver, &resource)?;
     #[cfg(feature = "uart-mirror")]
@@ -1323,6 +1327,7 @@ fn start_data(
         kept[i] = Some(object);
     }
     let msi = write_combined(record, &mut spawned.giver, &resource)?;
+    let holders = pin_holders(record, &mut spawned.giver, &resource)?;
     msix_windows(record, &mut spawned.giver, &resource);
     framebuffer_window(record, &mut spawned.giver, &resource);
     // The RAM file service has no DMA: its extra arguments are the mount of the data volume.
@@ -1344,7 +1349,31 @@ fn start_data(
         _ => &own[..8 * record.dma.len()],
     };
     set_args(record, instance, &mut spawned.giver, first)?;
-    Ok((kept, msi))
+    Ok((kept, msi, holders))
+}
+
+/// The pin holders of `record` (`Record::pin_holders`), which init makes here
+/// and keeps for the instance: a copy of each with MANAGE and TRANSFER goes in
+/// the start data under its name.
+fn pin_holders(
+    record: &Record,
+    giver: &mut Giver,
+    resource: &Handle<Resource>,
+) -> Result<PinHolders, Error> {
+    let mut held = PinHolders::new();
+    for (at, name) in PIN_HOLDER_NAMES
+        .iter()
+        .take(record.pin_holders.into())
+        .enumerate()
+    {
+        let holder = sys::pin_holder_create(resource)?;
+        let copy = sys::handle_duplicate(&holder, Rights::MANAGE | Rights::TRANSFER)?;
+        // The checks of the table keep the names apart from the others of
+        // the start data and within the giver's room.
+        let _ = giver.give(name, copy.erase());
+        held.put(at, holder);
+    }
+    Ok(held)
 }
 
 /// The windows of `record` that map write-combined (`Window::write_combine`) in the start data,

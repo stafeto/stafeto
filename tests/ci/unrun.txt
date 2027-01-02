@@ -97,6 +97,7 @@ command smp-asid-vz
 command smp-hvf
 command smp-speedup-hvf
 command smp-vz
+command uc-probe
 command vz
 
 [aws] it needs an AWS account

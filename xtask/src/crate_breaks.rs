@@ -288,6 +288,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "READY over a key that is partly gone (look 2)",
     ),
     (
+        "init/break-init-one-holder",
+        "holders::tests::every_pin_holder_is_unpinned_or_kept",
+        "a holder was not unpinned",
+    ),
+    (
         "init/break-init-follow-counted",
         "restart::tests::the_ends_of_the_data_service_never_mark_the_layer_service_broken",
         "end 4: Broken",
