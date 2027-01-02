@@ -105,6 +105,7 @@ main(int argc, char **argv)
    expect("resets", v3dw_get32(r + 4), 1);
    expect("completed", v3dw_get64(r + 8), 9);
    expect("peak", v3dw_get64(r + 16), 0x20000);
+   expect("lost", v3dw_get32(r + 24), 1);
    puts("wire: the C messages are those of golden.txt");
    return 0;
 }

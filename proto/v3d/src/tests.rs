@@ -109,6 +109,7 @@ fn replies() -> [(&'static str, Method, Reply); 7] {
                 resets: 1,
                 completed: 9,
                 overflow_peak: 0x2_0000,
+                lost: 1,
             },
         ),
     ]
@@ -250,4 +251,19 @@ fn a_reply_with_a_bad_field_is_refused() {
 fn a_refusal_is_the_status_alone() {
     let bytes = proto_wire::reply(code(FULL));
     assert_eq!(Reply::read(Method::Submit, &bytes), Err(code(FULL)));
+}
+
+#[test]
+fn the_tile_state_stands_on_a_page() {
+    refused(Request::Submit(Submit {
+        qts: 0x0109_0010,
+        ..SUBMIT
+    }));
+}
+
+#[test]
+fn a_state_reply_loses_no_more_than_it_resets() {
+    let mut bytes = golden("state_reply");
+    bytes[24] = 2;
+    assert_eq!(Reply::read(Method::State, &bytes), Err(code(INVALID)));
 }

@@ -32,6 +32,8 @@ enum {
    V3DW_DEVICE = 1606,
 };
 
+#define V3DW_PAGE 4096u
+#define V3DW_ADDRESS_END (UINT64_C(1) << 32)
 #define V3DW_POOLS 16
 #define V3DW_POOL_MAX (256u << 20)
 #define V3DW_FLUSH_CACHE 1u
@@ -167,7 +169,7 @@ v3dw_reply_len(uint16_t method)
    case V3DW_SUBMIT:
       return 32;
    case V3DW_STATE:
-      return 24;
+      return 32;
    default:
       return 8;
    }

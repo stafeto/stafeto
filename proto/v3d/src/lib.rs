@@ -17,7 +17,7 @@
 //! | POOL_DROP (4) | `pool` u32, zero u32 | status alone, once the pin is gone |
 //! | SUBMIT (5) | [`Submit`], 48 bytes | status, zero u32, `seq` u64, `completed` u64, `overflow_peak` u64 |
 //! | WAIT (6) | `kind` u32 (0 a number, 1 room in the queue), zero u32, `seq` u64, `timeout_ns` u64 | status, zero u32, `completed` u64 |
-//! | STATE (7) | nothing | status, `resets` u32, `completed` u64, `overflow_peak` u64 |
+//! | STATE (7) | nothing | status, `resets` u32, `completed` u64, `overflow_peak` u64, `lost` u32, zero u32 |
 //!
 //! Numbers 8 and 9 are kept for the texture formatting unit and the compute
 //! queue. A refusal is the status alone.
@@ -38,8 +38,22 @@
 //!   client gives a range of a pool a new use only below `completed`.
 //! - WAIT answers when the number is completed, when the queue has room, or
 //!   with TIMED_OUT when `timeout_ns` is over; `u64::MAX` waits with no
-//!   limit. After a reset a wait for a dropped job succeeds.
-//! - `resets` counts the resets this session is guilty of.
+//!   limit. After a reset a wait for a dropped job succeeds. A WAIT for a
+//!   number the session has not submitted gives INVALID.
+//! - `resets` counts the resets charged to this session: a job that hung,
+//!   broke the rules of its table or ran out of overflow memory. `lost` is
+//!   how many of them were for want of overflow memory, which the client
+//!   mends by adding a pool. A job the service holds because its user's
+//!   resets came too fast waits; nothing is lost or counted for it.
+//! - `overflow_peak` is the most bytes of overflow memory any one job of the
+//!   session has been given, the first chunk and every chunk after it; for a
+//!   job lost for want of a chunk it is at least the bytes of all the
+//!   session's overflow pools. The chunks come from those pools and return
+//!   to use when the rendering of their job has ended.
+//! - A service checks the size and the rights of the object of a POOL_ADD,
+//!   counts the overflow pools really added (OPEN declares only what the
+//!   client means to add), and takes an empty binning list
+//!   (`bcl_start == bcl_end`) to mean no binning.
 //! - `wait_session` and `wait_seq` make a job wait for a number of another
 //!   session, for a service of composition that reads a client's buffer. A
 //!   number of a session that is gone counts as completed. A service says in
@@ -181,6 +195,7 @@ impl Submit {
         check(self.bcl_start <= self.bcl_end)?;
         check(self.rcl_start < self.rcl_end)?;
         check(u64::from(self.qma) + u64::from(self.qms) <= ADDRESS_END)?;
+        check(u64::from(self.qts) % PAGE == 0)?;
         check(self.flags & !FLUSH_CACHE == 0)?;
         check(self.wait_session != 0 || self.wait_seq == 0)
     }
@@ -377,6 +392,7 @@ pub enum Reply {
         resets: u32,
         completed: u64,
         overflow_peak: u64,
+        lost: u32,
     },
 }
 
@@ -418,10 +434,13 @@ impl Reply {
                 resets,
                 completed,
                 overflow_peak,
+                lost,
             } => {
                 w.u32(resets)?;
                 w.u64(completed)?;
-                w.u64(overflow_peak)
+                w.u64(overflow_peak)?;
+                w.u32(lost)?;
+                w.u32(0)
             }
         }
     }
@@ -477,11 +496,20 @@ impl Reply {
                     completed: r.u64()?,
                 }
             }
-            Method::State => Reply::State {
-                resets: r.u32()?,
-                completed: r.u64()?,
-                overflow_peak: r.u64()?,
-            },
+            Method::State => {
+                let resets = r.u32()?;
+                let completed = r.u64()?;
+                let overflow_peak = r.u64()?;
+                let lost = r.u32()?;
+                zero(&mut r)?;
+                check(lost <= resets)?;
+                Reply::State {
+                    resets,
+                    completed,
+                    overflow_peak,
+                    lost,
+                }
+            }
         };
         r.finish()?;
         Ok(reply)
