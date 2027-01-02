@@ -71,6 +71,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "before the fast clock is forced",
     ),
     (
+        "cyw/break-cyw-word-alone",
+        "talk::tests::a_frame_is_found_with_no_word_of_the_chip",
+        "a frame with no word of the chip was left",
+    ),
+    (
         "cyw/break-cyw-forecast-only",
         "load::tests::an_upload_that_grows_slow_stops_at_the_piece_that_passes_the_limit",
         "the passed time was not looked at",
@@ -1111,6 +1116,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-sdio-force-ht-open",
         "sdio::tests::the_clock_register_is_forced_with_the_opened_value_alone",
         "another value of the forced clock",
+    ),
+    (
+        "sdhci/break-sdio-frames-open",
+        "sdio::tests::a_frame_past_its_span_is_refused",
+        "a frame outside what was opened went",
     ),
     (
         "sdhci/break-sdio-window-open",

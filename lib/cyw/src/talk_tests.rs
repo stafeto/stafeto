@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2027 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The commands against a model of a running firmware. Its answers are made up.
+
+use super::*;
+use crate::{command, le32};
+use std::collections::VecDeque;
+use std::format;
+use std::string::String;
+use std::vec::Vec;
+
+const BUS: u32 = 0x1800_2000;
+/// The time the model takes for an answer.
+const ANSWER_TAKES: u64 = 5_000_000;
+
+#[derive(Default)]
+struct Model {
+    gate: Gate,
+    status: u32,
+    mailbox_read: u32,
+    /// The bytes the chip has for the host, and an answer that is not ready before its time,
+    /// with the word the chip says then.
+    waiting: VecDeque<u8>,
+    due: Option<(u64, Vec<u8>)>,
+    /// The frames the host sent.
+    sent: Vec<Vec<u8>>,
+    /// The chip answers no command.
+    silent: bool,
+    /// The chip says nothing about its frames.
+    mute_status: bool,
+    /// The frame of the answer has a wrong complement.
+    broken: bool,
+    now: u64,
+    said: Vec<String>,
+}
+
+impl Model {
+    /// A frame of the control channel with the answer to the command `sent`.
+    fn answer(&mut self, sent: &[u8]) {
+        let body = &sent[sdpcm::HEADER..];
+        let mut data = b"wl0: made up version 7.45.0 (test) FWID 01-0\n\0".to_vec();
+        data.resize(le32(body, 4) as usize, 0);
+        let mut reply = body[..command::HEADER].to_vec();
+        reply.extend(&data);
+        let len = sdpcm::HEADER + reply.len();
+        let mut head = [0; sdpcm::HEADER];
+        sdpcm::write(&mut head, len, 0, sdpcm::CONTROL);
+        // The window: one frame past the one that was sent, and three more.
+        head[9] = sent[4].wrapping_add(4);
+        if self.broken {
+            head[2] ^= 1;
+        }
+        let mut frame = [&head[..], &reply[..]].concat();
+        frame.resize(len.next_multiple_of(4), 0);
+        self.due = Some((self.now + ANSWER_TAKES, frame));
+    }
+
+    /// The answer reaches the chip's side of function 2 at its time.
+    fn arrive(&mut self) {
+        if let Some((_, frame)) = self.due.take_if(|(at, _)| *at <= self.now) {
+            self.waiting.extend(frame);
+            if !self.mute_status {
+                self.status |= FRAME_WAITS;
+            }
+        }
+    }
+}
+
+impl Target for Model {
+    type Error = ();
+
+    fn read(&mut self, address: u32, out: &mut [u8]) -> Result<(), ()> {
+        self.arrive();
+        let word = match address - BUS {
+            INT_STATUS => self.status,
+            TO_HOST_DATA => 0x0004_0008,
+            other => panic!("a read of {other:#x}"),
+        };
+        out.copy_from_slice(&word.to_le_bytes());
+        Ok(())
+    }
+
+    fn write(&mut self, address: u32, data: &[u8]) -> Result<(), ()> {
+        assert!(
+            self.gate.registers.contains(&address),
+            "a register that is not open: {address:#x}"
+        );
+        let word = le32(data, 0);
+        match address - BUS {
+            INT_STATUS => self.status &= !word,
+            TO_CHIP_MAILBOX => self.mailbox_read = word,
+            other => panic!("a write of {other:#x}"),
+        }
+        Ok(())
+    }
+
+    fn register(&mut self, _function: u32, _address: u32, _value: Option<u8>) -> Result<u8, ()> {
+        panic!("a register of a function");
+    }
+
+    fn open(&mut self, gate: &Gate) {
+        self.gate = *gate;
+    }
+
+    fn now_ns(&mut self) -> u64 {
+        self.now
+    }
+
+    fn pause(&mut self, ns: u64) {
+        self.now += ns;
+    }
+
+    fn beat(&mut self) {}
+
+    fn say(&mut self, line: core::fmt::Arguments<'_>) {
+        self.said.push(format!("{line}"));
+    }
+}
+
+impl Frames for Model {
+    fn frame_read(&mut self, out: &mut [u8]) -> Result<(), ()> {
+        assert_eq!(self.gate.frames, Some(BUS), "frames that are not open");
+        assert!(out.len().is_multiple_of(4));
+        self.arrive();
+        for byte in out {
+            *byte = self.waiting.pop_front().unwrap_or(0);
+        }
+        Ok(())
+    }
+
+    fn frame_write(&mut self, data: &[u8]) -> Result<(), ()> {
+        assert!(data.len().is_multiple_of(4) && data.len() <= SEND);
+        self.sent.push(data.to_vec());
+        if !self.silent {
+            self.answer(data);
+        }
+        Ok(())
+    }
+}
+
+fn buffers() -> (Box<[u8; RECEIVE]>, Box<[u8; SEND]>) {
+    (Box::new([0; RECEIVE]), Box::new([0; SEND]))
+}
+
+use std::boxed::Box;
+
+/// The version asked of `model`, as the driver asks it.
+fn version(model: &mut Model) -> Result<Result<Option<String>, i32>, Error<()>> {
+    let (mut rx, mut tx) = buffers();
+    let mut talk = Talk::new(model, BUS, &mut rx, &mut tx);
+    let mut answer = [0; 256];
+    let result = ask_version(&mut talk, &mut answer)?;
+    Ok(result.map(|word| word.map(String::from)))
+}
+
+#[test]
+fn the_version_is_asked_with_one_command_and_its_word_alone_is_told() {
+    let mut model = Model {
+        status: MAILBOX_HOLDS,
+        ..Model::default()
+    };
+    assert_eq!(version(&mut model), Ok(Ok(Some("7.45.0".into()))));
+    assert_eq!(model.sent.len(), 1, "one command");
+    let sent = &model.sent[0];
+    // The channel of commands, the code of a read of a variable, its name.
+    assert_eq!(sent[5], sdpcm::CONTROL);
+    assert_eq!(le32(sent, sdpcm::HEADER), 262);
+    assert_eq!(&sent[sdpcm::HEADER + command::HEADER..][..4], b"ver\0");
+    assert_eq!(model.mailbox_read, MAILBOX_READ);
+    assert_eq!(model.said, ["wlan: the mailbox says 0x00040008"]);
+    assert_eq!(model.status, 0, "what the chip said is cleared");
+    assert!(model.waiting.is_empty(), "the frame is read whole");
+}
+
+#[test]
+fn a_frame_is_found_with_no_word_of_the_chip() {
+    let mut model = Model {
+        mute_status: true,
+        ..Model::default()
+    };
+    assert_eq!(
+        version(&mut model),
+        Ok(Ok(Some("7.45.0".into()))),
+        "a frame with no word of the chip was left"
+    );
+}
+
+#[test]
+fn a_silent_firmware_ends_at_the_deadline() {
+    let mut model = Model {
+        silent: true,
+        ..Model::default()
+    };
+    assert_eq!(version(&mut model), Err(Error::Fault(link::Fault::Answer)));
+    assert!(
+        (link::ANSWER_NS..link::ANSWER_NS + 2 * LOOK_NS).contains(&model.now),
+        "{}",
+        model.now
+    );
+}
+
+#[test]
+fn a_wrong_layout_ends_the_talk() {
+    let mut model = Model {
+        broken: true,
+        ..Model::default()
+    };
+    assert_eq!(
+        version(&mut model),
+        Err(Error::Frame(Why::Layout(sdpcm::Layout::Check)))
+    );
+}
+
+#[test]
+fn the_word_of_a_version_holds_nothing_else() {
+    assert_eq!(version_word(b"x version 1.2.3 more"), Some("1.2.3"));
+    assert_eq!(version_word(b"version 1\n2"), Some("1"));
+    assert_eq!(version_word(b"version \0"), None);
+    assert_eq!(version_word(b"no word here"), None);
+}

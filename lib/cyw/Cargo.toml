@@ -46,3 +46,5 @@ break-cyw-forecast-only = []
 break-no-country = []
 # The fast clock is forced after function 2 is enabled.
 break-cyw-force-ht-late = []
+# A frame of the firmware is read only when the chip says that one waits.
+break-cyw-word-alone = []

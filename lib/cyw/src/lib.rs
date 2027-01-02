@@ -16,6 +16,7 @@
 //! - [`load`] puts the firmware into the chip and starts it; [`nvram`] gives the board's settings
 //!   the form it reads, and [`slot`] holds the place of both files in the image.
 //! - [`scan`] keeps the networks a scan found.
+//! - [`talk`] sends the commands to the running firmware and takes what it answers.
 //! - [`link`] holds the sequence, the credit, the deadlines and the fault of one run of the chip.
 //!
 //! What a station in the air can choose (the bytes and the size of a data frame, of a scan
@@ -35,6 +36,7 @@ pub mod nvram;
 pub mod scan;
 pub mod sdpcm;
 pub mod slot;
+pub mod talk;
 pub mod up;
 
 /// The little-endian word at `at`, or zero past the end. The caller has checked the length.

@@ -85,6 +85,8 @@ pub const PIECE: usize = PIO_BYTES;
 const FAST_HZ: u64 = 25_000_000;
 /// A window of the chip's bus covers this many bytes.
 const WINDOW_BYTES: u32 = 0x8000;
+/// The most bytes a frame that is written has.
+pub const FRAME_SPAN: u32 = 2048;
 /// The registers `Open` holds.
 pub const REGISTERS: usize = 16;
 
@@ -269,6 +271,9 @@ pub struct Open {
     pub keep_awake: Option<u8>,
     /// The one value with the force HT bit the clock register of function 1 may be given.
     pub force_ht: Option<u8>,
+    /// The base of the core of the bus, whose addresses carry the frames of function 2. The
+    /// enable of function 2 opens them with it.
+    pub frames: Option<u32>,
 }
 
 impl Open {
@@ -292,15 +297,33 @@ fn may_extend(arg: u32, base: u32, open: &Open) -> bool {
     let (address, count) = ((arg >> 9) & 0x1_FFFF, arg & 0x1FF);
     let inside = address >= ACCESS_4
         && (address + count <= ACCESS_4 + WINDOW_BYTES || cfg!(feature = "break-sdio-window-open"));
-    let shaped = function == 1
-        && block == 0
-        && rising == 1
+    let shaped = block == 0
         && count != 0
         && count as usize <= PIECE
         && count.is_multiple_of(4)
         && address.is_multiple_of(4)
         && inside;
-    shaped && (!write || open.allows(base + (address - ACCESS_4), count))
+    let at = base.wrapping_add(address.wrapping_sub(ACCESS_4));
+    shaped
+        && match function {
+            1 => rising == 1 && (!write || open.allows(at, count)),
+            // A frame is read at one address and written from it on.
+            2 => {
+                cfg!(feature = "break-sdio-frames-open")
+                    || open.function2
+                        && open.frames.is_some_and(|frames| {
+                            let end = u64::from(frames) + u64::from(FRAME_SPAN);
+                            if write {
+                                rising == 1
+                                    && at >= frames
+                                    && u64::from(at) + u64::from(count) <= end
+                            } else {
+                                rising == 0 && at == frames
+                            }
+                        })
+            }
+            _ => false,
+        }
 }
 
 /// Whether the argument of CMD52 reads, or writes one of the registers the driver writes: the
@@ -516,7 +539,7 @@ impl<P: Bus> Sdio<P> {
         let mut done = 0;
         while done < out.len() {
             let len = self.piece(at, out.len() - done);
-            self.extended(at, len, true)?;
+            self.extended(1, at, len, true)?;
             out[done..done + len].copy_from_slice(&self.engine.pio[..len]);
             done += len;
             at = at.wrapping_add(len as u32);
@@ -532,11 +555,39 @@ impl<P: Bus> Sdio<P> {
         while done < data.len() {
             let len = self.piece(at, data.len() - done);
             self.engine.pio[..len].copy_from_slice(&data[done..done + len]);
-            self.extended(at, len, false)?;
+            self.extended(1, at, len, false)?;
             done += len;
             at = at.wrapping_add(len as u32);
         }
         Ok(())
+    }
+
+    /// Reads the next bytes of the frames of function 2 into `out`, a multiple of 4. Each
+    /// piece is read at the one address, and the chip goes on in its frame.
+    pub fn read_frame(&mut self, out: &mut [u8]) -> Result<(), Failure> {
+        let frames = self.frames()?;
+        for piece in out.chunks_mut(PIECE) {
+            self.extended(2, frames, piece.len(), true)?;
+            piece.copy_from_slice(&self.engine.pio[..piece.len()]);
+        }
+        Ok(())
+    }
+
+    /// Writes one frame of function 2, a multiple of 4 of at most `FRAME_SPAN` bytes.
+    pub fn write_frame(&mut self, data: &[u8]) -> Result<(), Failure> {
+        let frames = self.frames()?;
+        for (at, piece) in (frames..).step_by(PIECE).zip(data.chunks(PIECE)) {
+            self.engine.pio[..piece.len()].copy_from_slice(piece);
+            self.extended(2, at, piece.len(), false)?;
+        }
+        Ok(())
+    }
+
+    fn frames(&self) -> Result<u32, Failure> {
+        self.rules
+            .open
+            .frames
+            .ok_or(Failure::Refused { address: 0 })
     }
 
     /// The bytes of the next piece: at most `PIECE`, and none past the window of `at`.
@@ -545,8 +596,14 @@ impl<P: Bus> Sdio<P> {
         left.min(PIECE).min(room)
     }
 
-    /// One CMD53 of `len` bytes at `address`, with the window moved to it first.
-    fn extended(&mut self, address: u32, len: usize, read: bool) -> Result<(), Failure> {
+    /// One CMD53 of `len` bytes of `function` at `address`, with the window moved to it first.
+    fn extended(
+        &mut self,
+        function: u32,
+        address: u32,
+        len: usize,
+        read: bool,
+    ) -> Result<(), Failure> {
         let wanted = [
             ((address >> 8) & 0x80) as u8,
             (address >> 16) as u8,
@@ -558,8 +615,13 @@ impl<P: Bus> Sdio<P> {
             }
         }
         let offset = ACCESS_4 | (address % WINDOW_BYTES);
-        let arg =
-            (u32::from(!read) << 31) | (1 << 28) | (1 << 26) | (offset << 9) | (len as u32 & 0x1FF);
+        // The frames of function 2 are read at one address.
+        let rising = u32::from(function == 1 || !read);
+        let arg = (u32::from(!read) << 31)
+            | (function << 28)
+            | (rising << 26)
+            | (offset << 9)
+            | (len as u32 & 0x1FF);
         let mut cmd = Cmd::new(53, arg, Response::R5);
         cmd.pio = Some(Pio {
             len: len as u16,

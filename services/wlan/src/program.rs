@@ -6,6 +6,7 @@
 
 use core::fmt;
 use cyw::load::{self, Gate, Report};
+use cyw::talk::{self, Frames, Talk};
 use cyw::{nvram, slot};
 use proto_init::{Method, ServiceArgs};
 use proto_radio::{BUSY, NAME, RAISE, VERSION};
@@ -31,6 +32,10 @@ const BUSY_PAUSE_NS: u64 = 5_000_000;
 /// Init's watchdog counts 8 s; a sign of life goes this often while the driver works.
 const BEAT_NS: u64 = 1_000_000_000;
 
+/// The buffers of the frames of the chip, too large for the stack.
+static mut RECEIVE: [u8; talk::RECEIVE] = [0; talk::RECEIVE];
+static mut SEND: [u8; talk::SEND] = [0; talk::SEND];
+
 /// The place of the firmware's files in the image (`cargo xtask pi5 --wlan` says where).
 #[used]
 static SLOT: [u8; slot::BYTES] = slot::empty();
@@ -43,6 +48,7 @@ const NO_DEVICE: u64 = 6;
 const NOT_RECOGNISED: u64 = 7;
 const NO_FIRMWARE: u64 = 8;
 const NOT_LOADED: u64 = 9;
+const NO_ANSWER: u64 = 10;
 
 fn now_ns() -> u64 {
     time::ticks_to_ns(time::now())
@@ -169,6 +175,7 @@ impl load::Target for Chip<'_, '_> {
             function2: gate.function2,
             keep_awake: gate.keep_awake,
             force_ht: gate.force_ht,
+            frames: gate.frames,
         });
     }
 
@@ -186,6 +193,41 @@ impl load::Target for Chip<'_, '_> {
 
     fn say(&mut self, line: fmt::Arguments<'_>) {
         rt::println!("{line}");
+    }
+}
+
+impl Frames for Chip<'_, '_> {
+    fn frame_read(&mut self, out: &mut [u8]) -> Result<(), Failure> {
+        self.sdio.read_frame(out)
+    }
+
+    fn frame_write(&mut self, data: &[u8]) -> Result<(), Failure> {
+        self.sdio.write_frame(data)
+    }
+}
+
+/// Asks the running firmware for its version, the one command of this step. True when the
+/// firmware answered.
+fn ask_version(chip: &mut Chip<'_, '_>, bus: u32) -> bool {
+    let (rx, tx) = (&raw mut RECEIVE, &raw mut SEND);
+    // SAFETY: the program has one thread and comes here once.
+    let (rx, tx) = unsafe { (&mut *rx, &mut *tx) };
+    let mut talk = Talk::new(chip, bus, rx, tx);
+    let mut answer = [0; 256];
+    match talk::ask_version(&mut talk, &mut answer) {
+        Ok(Ok(word)) => {
+            let word = word.unwrap_or("with no version in it");
+            rt::println!("wlan: the firmware answers, version {word}");
+            true
+        }
+        Ok(Err(status)) => {
+            rt::println!("wlan: the firmware refuses its version with {status}");
+            false
+        }
+        Err(error) => {
+            rt::println!("wlan: no answer of the firmware: {error:?}");
+            false
+        }
     }
 }
 
@@ -299,6 +341,7 @@ fn main(_: u64) -> u64 {
         power = None;
     }
     let mut report = Report::default();
+    let mut answered = false;
     let result = Sdio::new(hw, config).session(|sdio, _| {
         beats.beat();
         let Some((firmware, settings)) = files else {
@@ -310,7 +353,12 @@ fn main(_: u64) -> u64 {
             sleeper: &sleeper,
             beats: &mut beats,
         };
-        Ok(Some(load::load(&mut chip, firmware, settings, &mut report)))
+        let loaded = load::load(&mut chip, firmware, settings, &mut report);
+        if loaded.is_ok() {
+            rt::println!("wlan: the firmware runs and function 2 is ready");
+            answered = report.bus.is_some_and(|bus| ask_version(&mut chip, bus));
+        }
+        Ok(Some(loaded))
     });
     // The clock of the card is stopped by now: the power may go.
     drop(power);
@@ -331,10 +379,8 @@ fn main(_: u64) -> u64 {
             );
             match loaded {
                 None => 0,
-                Some(Ok(())) => {
-                    rt::println!("wlan: the firmware runs and function 2 is ready");
-                    0
-                }
+                Some(Ok(())) if answered => 0,
+                Some(Ok(())) => NO_ANSWER,
                 Some(Err(failure)) => {
                     rt::println!("wlan: not loaded: {failure:?}");
                     NOT_LOADED
