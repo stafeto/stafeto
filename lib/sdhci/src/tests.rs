@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The driver against the model of `model.rs`.
+//! The driver against the model of `model`.
 
 use crate::card::{self, Scr, Switch};
-use crate::device::{CELL, Config, Event, Failure, Kind, Outcome, Reject, Sd};
+use crate::card::{CELL, Config, Event, Failure, Kind, Outcome, Reject, Sd};
 use crate::model::{CAPS_BOARD, Faults, Model, Setup};
 use crate::regs::CAP_64BIT_V3;
 use gpt::{DeviceError, SECTOR, TYPE_DATA};

@@ -499,7 +499,7 @@ impl Busy {
 /// `count` sectors between cell `place` of the DMA object and the client's cell of the same
 /// number: to the client for a read, from it for a write.
 fn copy_cell(place: usize, count: u32, to_client: bool) {
-    assert!(place < sdhci::device::CELLS && count <= proto_blk::SECTORS_MAX);
+    assert!(place < sdhci::CELLS && count <= proto_blk::SECTORS_MAX);
     let staging = (CELLS_AT + place * CELL_BYTES as usize) as *mut u8;
     let client = (BUFFER_AT + place * CELL_BYTES as usize) as *mut u8;
     let (from, to) = if to_client {

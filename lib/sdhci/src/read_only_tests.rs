@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The build that only reads (the feature `read-only`), against the model: it starts the card
-//! and reads it, and no command that writes reaches the card. A child of `device.rs`, so a test
+//! and reads it, and no command that writes reaches the card. A child of `card/driver.rs`, so a test
 //! can hand a command straight to the last gate.
 
 use super::*;

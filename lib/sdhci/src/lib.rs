@@ -22,7 +22,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod card;
-pub mod device;
+mod engine;
 #[cfg(target_os = "none")]
 pub mod mmio;
 pub mod regs;
@@ -30,11 +30,12 @@ pub mod regs;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 
-// The tests of the writes; a build that only reads has tests of its own (`device.rs`).
+// The tests of the writes; a build that only reads has tests of its own (`card/driver.rs`).
 #[cfg(all(test, not(feature = "read-only")))]
 mod tests;
 
-pub use device::{
-    Completion, Config, Event, Failure, Info, Kind, Outcome, Platform, Region, Reject, Sd, Wake,
+pub use card::{
+    CELL, CELLS, CELLS_BYTES, Completion, Config, Event, Failure, Info, Kind, Outcome, Reject, Sd,
 };
+pub use engine::{Platform, Region, SCRATCH_AT, TABLE_BYTES, Wake};
 pub use sd_window::{ReadBlocks, WriteBlocks};
