@@ -448,7 +448,6 @@ mod test_access {
 
     /// The places of DEVICES that name a device.
     pub fn places_taken() -> usize {
-        let _section = crate::obj::lock();
         DEVICES.lock().0.iter().filter(|&&(_, at)| at != 0).count()
     }
 
