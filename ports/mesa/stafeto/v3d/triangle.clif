@@ -1,14 +1,14 @@
 @createbuf_aligned 4096 resource_0x1400000
-@createbuf_aligned 4096 resource_0x1405000
-@createbuf_aligned 4096 TSDA_0x140a000
-@createbuf_aligned 4096 resource_0x140b000
-@createbuf_aligned 4096 CL_0x140c000
-@createbuf_aligned 4096 CL_0x1410000
-@createbuf_aligned 4096 tile_alloc_0x1414000
-@createbuf_aligned 4096 CL_0x1418000
+@createbuf_aligned 4096 resource_0x1402000
+@createbuf_aligned 4096 CL_0x1407000
+@createbuf_aligned 4096 resource_0x1408000
+@createbuf_aligned 4096 CL_0x1409000
+@createbuf_aligned 4096 tile_alloc_0x140a000
+@createbuf_aligned 4096 TSDA_0x140e000
+@createbuf_aligned 4096 CL_0x140f000
 
-@buffer CL_0x140c000
-@format ctrllist  /* [CL_0x140c000+0x00000000] */
+@buffer CL_0x1407000
+@format ctrllist  /* [CL_0x1407000+0x00000000] */
 NUMBER_OF_LAYERS
   /*               Number of Layers: */ 1
 TILE_BINNING_MODE_CFG
@@ -88,7 +88,7 @@ VCM_CACHE_SIZE
   /* Number of 16-vertex batches for rendering: */ 4
 GL_SHADER
   /*     number of attribute arrays: */ 2
-  /*                        address: */ [CL_0x1410000+0x00000060] /* 0x01410060 */
+  /*                        address: */ [CL_0x1409000+0x00000060] /* 0x01409060 */
 VERTEX_ARRAY_PRIMS
   /*                           mode: */ 4 /* TRIANGLES */
   /*                         Length: */ 3
@@ -97,10 +97,10 @@ FLUSH
 
 
 
-@format blank 16258 /* [CL_0x140c000+0x0000007e..0x00003fff] */
+@format blank 3970 /* [CL_0x1407000+0x0000007e..0x00000fff] */
 
-@buffer CL_0x1410000
-@format binary /* [CL_0x1410000+0x00000000] */
+@buffer CL_0x1409000
+@format binary /* [CL_0x1409000+0x00000000] */
 0x45000000 0x00000000 0x00000001 0x00000002 0x00000003 0x00000004 0x00000005 0x00000006 
 0x00000007 0x45000000 0x3f000000 0x3f000000 0x00000000 0x00000001 0x00000002 0x00000003 
 0x45000000 0x00000000 0x00000001 0x00000002 0x00000003 0x45000000 0x00000004 0x00000005 
@@ -137,19 +137,19 @@ FLUSH
   /* Fragment Shader start in final thread section: */ 0 /* false */
   /* Fragment Shader Propagate NaNs: */ 0 /* false */
   /*   Fragment Shader Code Address: */ [resource_0x1400000+0x00000060] /* 0x01400060 */
-  /* Fragment Shader Uniforms Address: */ [CL_0x1410000+0x00000000] /* 0x01410000 */
+  /* Fragment Shader Uniforms Address: */ [CL_0x1409000+0x00000000] /* 0x01409000 */
   /* Vertex Shader 4-way threadable: */ 1 /* true */
   /* Vertex Shader start in final thread section: */ 1 /* true */
   /*   Vertex Shader Propagate NaNs: */ 0 /* false */
   /*     Vertex Shader Code Address: */ [resource_0x1400000+0x000000b0] /* 0x014000b0 */
-  /* Vertex Shader Uniforms Address: */ [CL_0x1410000+0x00000000] /* 0x01410000 */
+  /* Vertex Shader Uniforms Address: */ [CL_0x1409000+0x00000000] /* 0x01409000 */
   /* Coordinate Shader 4-way threadable: */ 1 /* true */
   /* Coordinate Shader start in final thread section: */ 1 /* true */
   /* Coordinate Shader Propagate NaNs: */ 0 /* false */
   /* Coordinate Shader Code Address: */ [resource_0x1400000+0x00000170] /* 0x01400170 */
-  /* Coordinate Shader Uniforms Address: */ [CL_0x1410000+0x00000040] /* 0x01410040 */
+  /* Coordinate Shader Uniforms Address: */ [CL_0x1409000+0x00000040] /* 0x01409040 */
 @format shadrec_gl_attr /* 0 */
-  /*                        Address: */ [resource_0x140b000+0x00000000] /* 0x0140b000 */
+  /*                        Address: */ [resource_0x1408000+0x00000000] /* 0x01408000 */
   /*                       Vec size: */ 4
   /*                           Type: */ 2 /* Attribute float */
   /*                Signed int type: */ 0 /* false */
@@ -161,7 +161,7 @@ FLUSH
   /*                         Stride: */ 32
   /*                  Maximum Index: */ 16777215
 @format shadrec_gl_attr /* 1 */
-  /*                        Address: */ [resource_0x140b000+0x00000010] /* 0x0140b010 */
+  /*                        Address: */ [resource_0x1408000+0x00000010] /* 0x01408010 */
   /*                       Vec size: */ 4
   /*                           Type: */ 2 /* Attribute float */
   /*                Signed int type: */ 0 /* false */
@@ -173,7 +173,7 @@ FLUSH
   /*                         Stride: */ 32
   /*                  Maximum Index: */ 16777215
 
-@format ctrllist  /* [CL_0x1410000+0x000000a0] */
+@format ctrllist  /* [CL_0x1409000+0x000000a0] */
 IMPLICIT_TILE_COORDS
 END_LOADS
 PRIM_LIST_FORMAT
@@ -195,16 +195,16 @@ STORE
   /*                       R/B swap: */ 0 /* false */
   /*         Height in UB or Stride: */ 8
   /*                         Height: */ 0
-  /*                        Address: */ [resource_0x1405000+0x00000000] /* 0x01405000 */
+  /*                        Address: */ [resource_0x1402000+0x00000000] /* 0x01402000 */
 CLEAR_RT
 END_TILE
 RETURN
 
 
-@format blank 16197 /* [CL_0x1410000+0x000000bb..0x00003fff] */
+@format blank 3909 /* [CL_0x1409000+0x000000bb..0x00000fff] */
 
-@buffer CL_0x1418000
-@format ctrllist  /* [CL_0x1418000+0x00000000] */
+@buffer CL_0x140f000
+@format ctrllist  /* [CL_0x140f000+0x00000000] */
 TILE_RENDERING_MODE_CFG_COMMON
   /*       Number of Render Targets: */ 1
   /*           Image Width (pixels): */ 64
@@ -233,7 +233,7 @@ TILE_LIST_INITIAL_BLOCK_SIZE
   /*    Use auto-chained tile lists: */ 1 /* true */
 MULTICORE_RENDERING_TILE_LIST_BASE
   /*           Tile List Set Number: */ 0
-  /*                        address: */ [tile_alloc_0x1414000+0x00000000] /* 0x01414000 */
+  /*                        address: */ [tile_alloc_0x140a000+0x00000000] /* 0x0140a000 */
 MULTICORE_RENDERING_SUPERTILE_CFG
   /*       Supertile Width in Tiles: */ 1
   /*      Supertile Height in Tiles: */ 1
@@ -283,8 +283,8 @@ STORE
 END_TILE
 CLEAR_VCD_CACHE
 GENERIC_TILE_LIST
-  /*                          start: */ [CL_0x1410000+0x000000a0] /* 0x014100a0 */
-  /*                            end: */ [CL_0x1410000+0x000000bb] /* 0x014100bb */
+  /*                          start: */ [CL_0x1409000+0x000000a0] /* 0x014090a0 */
+  /*                            end: */ [CL_0x1409000+0x000000bb] /* 0x014090bb */
 SUPERTILE_COORDS
   /*    column number in supertiles: */ 0
   /*       row number in supertiles: */ 0
@@ -292,7 +292,7 @@ END_RENDER
 
 
 
-@format blank 16288 /* [CL_0x1418000+0x00000060..0x00003fff] */
+@format blank 4000 /* [CL_0x140f000+0x00000060..0x00000fff] */
 @buffer resource_0x1400000
 @format binary /* [resource_0x1400000+0x00000000] */
 0x00000007 0x00490000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000007 0x00490000 
@@ -311,37 +311,37 @@ END_RENDER
 0xbc200320 0x544003ce 0xbe03f146 0x38002180 0xbe34e1c8 0x54000400 0xbe3ce24a 0x54000440 
 0xf503f407 0x38002192 0xbe03f2cc 0x38002180 0xbe03f012 0x38602180 0xf503f447 0x38002193 
 0xbe03f013 0x38002180 
-@format blank 19992 /* [resource_0x1400000+0x000001e8..0x00004fff] */
+@format blank 7704 /* [resource_0x1400000+0x000001e8..0x00001fff] */
 
-@buffer resource_0x1405000
+@buffer resource_0x1402000
 
-@format blank 20480 /* [resource_0x1405000+0x00000000..0x00004fff] */
+@format blank 20480 /* [resource_0x1402000+0x00000000..0x00004fff] */
 
-@buffer TSDA_0x140a000
-
-@format blank 4096 /* [TSDA_0x140a000+0x00000000..0x00000fff] */
-
-@buffer resource_0x140b000
-@format binary /* [resource_0x140b000+0x00000000] */
+@buffer resource_0x1408000
+@format binary /* [resource_0x1408000+0x00000000] */
 0xbf000000 0xbf000000 0x00000000 0x3f800000 0x3f800000 0x00000000 0x00000000 0x3f800000 
 0x3f000000 0xbf000000 0x00000000 0x3f800000 0x00000000 0x3f800000 0x00000000 0x3f800000 
 0x00000000 0x3f000000 0x00000000 0x3f800000 0x00000000 0x00000000 0x3f800000 0x3f800000 
 
-@format blank 4000 /* [resource_0x140b000+0x00000060..0x00000fff] */
+@format blank 4000 /* [resource_0x1408000+0x00000060..0x00000fff] */
 
-@buffer tile_alloc_0x1414000
+@buffer tile_alloc_0x140a000
 
-@format blank 16384 /* [tile_alloc_0x1414000+0x00000000..0x00003fff] */
+@format blank 16384 /* [tile_alloc_0x140a000+0x00000000..0x00003fff] */
+
+@buffer TSDA_0x140e000
+
+@format blank 4096 /* [TSDA_0x140e000+0x00000000..0x00000fff] */
 
 @add_bin 0
-  [CL_0x140c000+0x00000000] /* 0x0140c000 */
-  [CL_0x140c000+0x0000007e] /* 0x0140c07e */
-  [tile_alloc_0x1414000+0x00000000] /* 0x01414000 */
+  [CL_0x1407000+0x00000000] /* 0x01407000 */
+  [CL_0x1407000+0x0000007e] /* 0x0140707e */
+  [tile_alloc_0x140a000+0x00000000] /* 0x0140a000 */
   16384
-  [TSDA_0x140a000+0x00000000] /* 0x0140a000 */
+  [TSDA_0x140e000+0x00000000] /* 0x0140e000 */
 @wait_bin_all_cores
 @add_render 0
-  [CL_0x1418000+0x00000000] /* 0x01418000 */
-  [CL_0x1418000+0x00000060] /* 0x01418060 */
-  [tile_alloc_0x1414000+0x00000000] /* 0x01414000 */
+  [CL_0x140f000+0x00000000] /* 0x0140f000 */
+  [CL_0x140f000+0x00000060] /* 0x0140f060 */
+  [tile_alloc_0x140a000+0x00000000] /* 0x0140a000 */
 @wait_render_all_cores

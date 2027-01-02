@@ -285,8 +285,41 @@ v3d_stafeto_touch(void *ptr, size_t len)
    if (!pool_of(ptr, &s))
       return;
    s->transport.cache_clean_invalidate(s->transport.ctx, ptr, len);
+   s->transport.cache_barrier(s->transport.ctx);
    mtx_unlock(&s->lock);
 #endif
+}
+
+bool
+v3d_stafeto_begin(struct v3d_stafeto_batch *batch, const void *ptr)
+{
+   struct session *s;
+   struct pool *p = pool_of(ptr, &s);
+   batch->session = p ? s : NULL;
+   batch->pool = p;
+   return p != NULL;
+}
+
+void
+v3d_stafeto_line(struct v3d_stafeto_batch *batch, void *line, bool invalidate,
+                 bool written)
+{
+   struct session *s = batch->session;
+   struct pool *p = batch->pool;
+   if (written)
+      mark_lines(p, (char *)line - (char *)p->object.map, V3D_STAFETO_LINE);
+#ifndef V3D_STAFETO_BREAK_NO_INVALIDATE
+   if (invalidate)
+      s->transport.cache_clean_invalidate(s->transport.ctx, line, V3D_STAFETO_LINE);
+#endif
+}
+
+void
+v3d_stafeto_end(struct v3d_stafeto_batch *batch)
+{
+   struct session *s = batch->session;
+   s->transport.cache_barrier(s->transport.ctx);
+   mtx_unlock(&s->lock);
 }
 
 static int
@@ -400,6 +433,7 @@ pool_add(struct session *s, uint32_t purpose, size_t bytes)
    /* The kernel zeroed the object through the caches: to memory with it
     * before the GPU sees the pool. */
    s->transport.cache_clean_invalidate(s->transport.ctx, p->object.map, bytes);
+   s->transport.cache_barrier(s->transport.ctx);
    uint8_t m[V3DW_MESSAGE], r[V3DW_MESSAGE];
    size_t len = v3dw_pool_add(m, purpose, bytes);
    int status = call(s, m, len, &p->object, r);
@@ -671,6 +705,8 @@ submit_cl(struct session *s, struct drm_v3d_submit_cl *submit)
       if (b)
          ready_for_gpu(s, b);
    }
+   /* Every clean has happened before the job goes. */
+   s->transport.cache_barrier(s->transport.ctx);
    const struct v3dw_submit job = {
       .bcl_start = submit->bcl_start,
       .bcl_end = submit->bcl_end,
@@ -967,6 +1003,12 @@ clean_invalidate(void *ctx, void *start, size_t len)
    v3d_stafeto_cache_clean_invalidate(start, len);
 }
 
+static void
+barrier(void *ctx)
+{
+   v3d_stafeto_cache_barrier();
+}
+
 struct pipe_screen *
 v3d_stafeto_screen_create(const struct v3d_stafeto_transport *transport)
 {
@@ -984,6 +1026,8 @@ v3d_stafeto_screen_create(const struct v3d_stafeto_transport *transport)
          s->transport.cache_clean = clean;
       if (!s->transport.cache_clean_invalidate)
          s->transport.cache_clean_invalidate = clean_invalidate;
+      if (!s->transport.cache_barrier)
+         s->transport.cache_barrier = barrier;
       s->dead_address = POOL_FIRST;
       mtx_unlock(&s->lock);
    }

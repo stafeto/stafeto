@@ -416,6 +416,12 @@ stub_memory(struct stub *stub, unsigned n, uint32_t address)
    return p->object->memory + (address - p->address);
 }
 
+/* The stub's maintenance happens at once. */
+static void
+stub_barrier(void *ctx)
+{
+}
+
 struct v3d_stafeto_transport
 stub_connect(struct stub *stub)
 {
@@ -429,6 +435,7 @@ stub_connect(struct stub *stub)
       .object_destroy = stub_object_destroy,
       .cache_clean = stub_clean,
       .cache_clean_invalidate = stub_clean_invalidate,
+      .cache_barrier = stub_barrier,
    };
 }
 
@@ -483,9 +490,9 @@ stub_last_job(const struct stub *stub, unsigned n)
    return stub->connections[n].job;
 }
 
-#if defined(__APPLE__)
-/* Mesa builds renderonly only where libdrm is, which this host has not; the
- * screen has none, so the driver never calls these two. */
+/* Mesa builds renderonly for display drivers that scan out another GPU's
+ * buffers, which this build has none of, on Linux and macOS alike; the screen
+ * has none, so the driver never calls these two. */
 #include "renderonly/renderonly.h"
 
 void
@@ -500,4 +507,3 @@ renderonly_create_gpu_import_for_resource(struct pipe_resource *rsc, struct rend
 {
    abort();
 }
-#endif

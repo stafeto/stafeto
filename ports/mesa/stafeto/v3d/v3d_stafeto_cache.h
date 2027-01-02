@@ -21,12 +21,14 @@
       uintptr_t at = (uintptr_t)(start) & ~(uintptr_t)(V3D_STAFETO_LINE - 1); \
       for (; at < (uintptr_t)(start) + (len); at += V3D_STAFETO_LINE)         \
          __asm__ volatile("dc " operation ", %0" : : "r"(at) : "memory");     \
-      __asm__ volatile("dsb sy" : : : "memory");                              \
    } while (0)
 #else
 /* Hosts of the tests alone: no device reads their memory. */
 #define V3D_STAFETO_BY_LINE(operation, start, len) ((void)(start), (void)(len))
 #endif
+
+/* The two operations are asked of the processor; they have happened after a
+ * barrier, and one barrier serves any number of ranges. */
 
 /* What the processor wrote reaches memory. */
 static inline void
@@ -40,6 +42,14 @@ static inline void
 v3d_stafeto_cache_clean_invalidate(void *start, size_t len)
 {
    V3D_STAFETO_BY_LINE("civac", start, len);
+}
+
+static inline void
+v3d_stafeto_cache_barrier(void)
+{
+#if defined(__aarch64__)
+   __asm__ volatile("dsb sy" : : : "memory");
+#endif
 }
 
 #endif

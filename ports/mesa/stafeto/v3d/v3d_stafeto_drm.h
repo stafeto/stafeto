@@ -6,6 +6,7 @@
 #ifndef V3D_STAFETO_DRM_H
 #define V3D_STAFETO_DRM_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,6 +25,17 @@ void v3d_stafeto_wrote(const void *ptr, size_t len);
 /* The processor is about to read these bytes, or to write beside what the GPU
  * wrote, and has waited for the GPU: they are read from memory again. */
 void v3d_stafeto_touch(void *ptr, size_t len);
+/* The same for many lines of one buffer, with one lock and one barrier:
+ * `begin` finds the pool of `ptr` (false for memory of no pool, and then no
+ * `end`), `line` takes lines of 64 bytes, and what they ask of the caches has
+ * happened when `end` returns. */
+struct v3d_stafeto_batch {
+   void *session, *pool;
+};
+bool v3d_stafeto_begin(struct v3d_stafeto_batch *batch, const void *ptr);
+void v3d_stafeto_line(struct v3d_stafeto_batch *batch, void *line, bool invalidate,
+                      bool written);
+void v3d_stafeto_end(struct v3d_stafeto_batch *batch);
 /* A buffer the driver cannot go on without was refused: ends the program
  * with a line on the log. */
 void v3d_stafeto_buffer_refused(const char *name);

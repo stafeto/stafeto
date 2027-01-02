@@ -6,12 +6,32 @@ so that their written ranges are flushed. No persistent or coherent map is
 offered (u_screen.c turns the capability on), and what the processor writes
 while a job runs keeps a line of the cache apart from what the job writes
 (occlusion query slots, primitive counters).
+A tiled copy asks once for its box (one lock and one barrier). The page of
+the driver's sizes is the board's 4 KiB on every host that builds it, so the
+command lists of the tests are the same on a host with larger pages.
 
 SPDX-License-Identifier: MIT
 Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
+diff --git a/src/broadcom/common/v3d_device_info.c b/src/broadcom/common/v3d_device_info.c
+index 7ac214e..fe2f966 100644
+--- a/src/broadcom/common/v3d_device_info.c
++++ b/src/broadcom/common/v3d_device_info.c
+@@ -78,7 +78,12 @@ v3d_get_device_info(int fd, struct v3d_device_info* devinfo, v3d_ioctl_fun drm_i
+     uint64_t os_page_size;
+     os_get_page_size(&os_page_size);
+     assert(os_page_size <= UINT32_MAX);
++#ifdef V3D_STAFETO
++    /* The pages of the board, which a test host may not share. */
++    devinfo->page_size = 4096;
++#else
+     devinfo->page_size = (uint32_t)os_page_size;
++#endif
+     devinfo->max_render_targets = V3D_MAX_RENDER_TARGETS(devinfo->ver);
+     devinfo->max_framebuffer_size = V3D_MAX_FRAMEBUFFER_SIZE(devinfo->ver);
+ 
 diff --git a/src/broadcom/common/v3d_tiling.c b/src/broadcom/common/v3d_tiling.c
-index f6fbcf9..ff4773a 100644
+index f6fbcf9..bcd5324 100644
 --- a/src/broadcom/common/v3d_tiling.c
 +++ b/src/broadcom/common/v3d_tiling.c
 @@ -32,6 +32,9 @@
@@ -24,32 +44,7 @@ index f6fbcf9..ff4773a 100644
  
  /** Return the width in pixels of a 64-byte microtile. */
  uint32_t
-@@ -225,6 +228,24 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
-                                                        uint32_t x, uint32_t y),
-                           bool is_load)
- {
-+#if defined(V3D_STAFETO) && !defined(V3D_STAFETO_BREAK_PER_PIXEL)
-+        /* Once for each line of 64 bytes (a utile) the box reaches into:
-+         * beside what is not copied it holds what the GPU wrote, so it is
-+         * fetched anew before the copy. */
-+        const uint32_t utile_w = v3d_utile_width(cpp);
-+        const uint32_t utile_h = v3d_utile_height(cpp);
-+        for (uint32_t y = box->y - box->y % utile_h;
-+             box->width && y < box->y + box->height; y += utile_h) {
-+                for (uint32_t x = box->x - box->x % utile_w;
-+                     x < box->x + box->width; x += utile_w) {
-+                        void *utile = gpu + get_pixel_offset(cpp, image_h, x, y);
-+                        v3d_stafeto_touch(utile, 64);
-+                        if (!is_load)
-+                                v3d_stafeto_wrote(utile, 64);
-+                }
-+        }
-+#endif
-+
-         for (uint32_t y = 0; y < box->height; y++) {
-                 void *cpu_row = cpu + y * cpu_stride;
- 
-@@ -239,6 +260,12 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
+@@ -239,6 +242,12 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
                                            pixel_offset);
                          }
  
@@ -62,23 +57,60 @@ index f6fbcf9..ff4773a 100644
                          if (is_load) {
                                  memcpy(cpu_row + x * cpp,
                                         gpu + pixel_offset,
-@@ -286,6 +313,16 @@ v3d_move_pixels_general_percpp(void *gpu, uint32_t gpu_stride,
-                                            get_pixel_offset(cpp, image_h, x, y));
-                         void *utile_cpu = cpu_row + (x - box->x) * cpp;
- 
+@@ -255,6 +264,43 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
+ /* Breaks the image down into utiles and calls either the fast whole-utile
+  * load/store functions, or the unaligned fallback case.
+  */
 +#ifdef V3D_STAFETO
-+                        /* A utile is one line of 64 bytes; a store overwrites
-+                         * all of it. */
-+                        if (is_load)
-+                                v3d_stafeto_touch(utile_gpu, 64);
-+#ifndef V3D_STAFETO_BREAK_TILE_UNMARKED
-+                        else
-+                                v3d_stafeto_wrote(utile_gpu, 64);
++/* Before a copy of `box`: each line of 64 bytes (a utile) it reaches into is
++ * read anew when the processor reads it, or writes only part of it (the rest
++ * holds what the GPU wrote), and is marked when written. One lock and one
++ * barrier for the box. */
++static void
++v3d_stafeto_box(void *gpu, int cpp, uint32_t image_h, const struct pipe_box *box,
++                uint32_t (*get_pixel_offset)(uint32_t cpp, uint32_t image_h,
++                                             uint32_t x, uint32_t y),
++                bool is_load)
++{
++        const uint32_t utile_w = v3d_utile_width(cpp);
++        const uint32_t utile_h = v3d_utile_height(cpp);
++        struct v3d_stafeto_batch batch;
++
++        if (!box->width || !box->height || !v3d_stafeto_begin(&batch, gpu))
++                return;
++        for (uint32_t y = box->y - box->y % utile_h;
++             y < box->y + box->height; y += utile_h) {
++                for (uint32_t x = box->x - box->x % utile_w;
++                     x < box->x + box->width; x += utile_w) {
++                        const bool partial = x < box->x || y < box->y ||
++                                             x + utile_w > box->x + box->width ||
++                                             y + utile_h > box->y + box->height;
++                        bool written = !is_load;
++#ifdef V3D_STAFETO_BREAK_TILE_UNMARKED
++                        written = written && partial;
 +#endif
++                        v3d_stafeto_line(&batch,
++                                         gpu + get_pixel_offset(cpp, image_h, x, y),
++                                         is_load || partial, written);
++                }
++        }
++        v3d_stafeto_end(&batch);
++}
 +#endif
-                         if (is_load) {
-                                 v3d_load_utile(utile_cpu, cpu_stride,
-                                                utile_gpu, utile_gpu_stride);
++
+ static inline void
+ v3d_move_pixels_general_percpp(void *gpu, uint32_t gpu_stride,
+                                void *cpu, uint32_t cpu_stride,
+@@ -265,6 +311,9 @@ v3d_move_pixels_general_percpp(void *gpu, uint32_t gpu_stride,
+                                                             uint32_t x, uint32_t y),
+                                bool is_load)
+ {
++#ifdef V3D_STAFETO
++        v3d_stafeto_box(gpu, cpp, image_h, box, get_pixel_offset, is_load);
++#endif
+         uint32_t utile_w = v3d_utile_width(cpp);
+         uint32_t utile_h = v3d_utile_height(cpp);
+         uint32_t utile_gpu_stride = utile_w * cpp;
 diff --git a/src/gallium/drivers/v3d/v3d_cl.c b/src/gallium/drivers/v3d/v3d_cl.c
 index 88d5257..f02ae27 100644
 --- a/src/gallium/drivers/v3d/v3d_cl.c

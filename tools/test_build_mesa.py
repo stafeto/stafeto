@@ -224,7 +224,8 @@ class PatchTests(unittest.TestCase):
             for path in touched[name]:
                 self.assertTrue(path.startswith("src/gallium/drivers/v3d/")
                                 or path in ("src/broadcom/common/v3d_util.h",
-                                            "src/broadcom/common/v3d_tiling.c"), path)
+                                            "src/broadcom/common/v3d_tiling.c",
+                                            "src/broadcom/common/v3d_device_info.c"), path)
 
     def test_the_detect_os_patch_puts_stafeto_before_linux(self):
         text = (ROOT / "ports/mesa/patches/0001-detect-os-stafeto.patch").read_text()
