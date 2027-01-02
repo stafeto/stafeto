@@ -638,6 +638,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-full-place-unpaid",
     "posix-abi/break-own-open-waited",
     "posix-abi/break-jump-keeps-opens",
+    "posix-abi/break-end-skips-jumped",
 ];
 
 #[cfg(test)]

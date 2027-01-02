@@ -346,7 +346,14 @@ fn end_own_tries(owner: u64, token_owner: OwnerToken) {
                 let mine = files.open_tokens().filter(|&token| {
                     files
                         .open_snapshot(token)
-                        .is_ok_and(|snapshot| snapshot.owner == Some(token_owner))
+                        // A record with no owner is the one a jump left, or
+                        // one that any thread may pay.
+                        .is_ok_and(|snapshot| {
+                            snapshot.owner == Some(token_owner)
+                                // The deliberate break `break-end-skips-jumped`.
+                                || snapshot.owner.is_none()
+                                    && !cfg!(feature = "break-end-skips-jumped")
+                        })
                 });
                 for (place, token) in tokens.iter_mut().zip(mine) {
                     *place = Some(token);
@@ -395,7 +402,10 @@ fn abandon(
 
 /// A long jump of the thread `owner` to `target` (under FILES_LOCK): the records
 /// of the opens whose frames the jump leaves lose their owner. The next
-/// operation that takes a place pays them (`pay_abandoned`).
+/// operation that takes a place pays them (`pay_abandoned`), or the end of a
+/// thread that jumped (`end_own`). As for the records of descriptor changes, the
+/// frames of two ordinary stacks of the program's own are compared by their
+/// addresses alone.
 pub(crate) fn abandon_jumped(
     files: &mut posix_fs::PosixFs,
     owner: OwnerToken,
@@ -446,6 +456,17 @@ pub(crate) fn pay_abandoned() {
         Ok((tokens, transport)) => {
             for token in tokens.into_iter().flatten() {
                 cancel_pending(transport, token);
+            }
+            // A record that another thread is paying, or that could not be
+            // paid now, is asked for again.
+            let paid = crate::shared::try_with_files(|files| {
+                Ok(tokens
+                    .into_iter()
+                    .flatten()
+                    .all(|token| files.open_snapshot(token).is_err()))
+            });
+            if paid != Ok(true) {
+                JUMPED.store(true, Ordering::Relaxed);
             }
         }
         // The next operation that takes a place asks again.

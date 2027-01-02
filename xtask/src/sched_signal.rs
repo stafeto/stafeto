@@ -71,6 +71,8 @@ pub(crate) const OWN_WAITED_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-own-open-waited"]);
 pub(crate) const JUMP_KEEPS_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-jump-keeps-opens"]);
+pub(crate) const END_SKIPS_PROGRAMS: [ImageProgram; 10] =
+    with(&["signal-rows", "break-end-skips-jumped"]);
 
 pub(crate) const JUMP_PROGRAMS: [ImageProgram; 10] =
     with(&["signal-rows", "break-jump-leaves-every-handler"]);
@@ -107,7 +109,7 @@ struct Break {
     caught: &'static [&'static str],
 }
 
-const BREAKS: [Break; 23] = [
+const BREAKS: [Break; 24] = [
     Break {
         name: "break-next-while-waiting",
         image: "boot-sched-signal-next.img",
@@ -274,7 +276,7 @@ const BREAKS: [Break; 23] = [
         image: "boot-sched-signal-end-leaves.img",
         programs: &END_LEAVES_PROGRAMS,
         cpus: 1,
-        caught: &["past-dead-reader", "past-dup-exit"],
+        caught: &["past-dead-reader", "past-dup-exit", "past-jump-end"],
     },
     Break {
         name: "break-full-place-unpaid",
@@ -296,6 +298,13 @@ const BREAKS: [Break; 23] = [
         programs: &JUMP_KEEPS_PROGRAMS,
         cpus: 1,
         caught: &["past-jump-open", "past-jump-number"],
+    },
+    Break {
+        name: "break-end-skips-jumped",
+        image: "boot-sched-signal-end-skips.img",
+        programs: &END_SKIPS_PROGRAMS,
+        cpus: 1,
+        caught: &["past-jump-end"],
     },
 ];
 

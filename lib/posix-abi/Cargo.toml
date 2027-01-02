@@ -338,6 +338,8 @@ break-own-open-waited = []
 # Deliberate breakage (cargo xtask sched-recipe signal breaks): a long jump out of an open leaves its
 # record with the thread.
 break-jump-keeps-opens = []
+# The same command: the end of a thread leaves the records that a jump took from it.
+break-end-skips-jumped = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

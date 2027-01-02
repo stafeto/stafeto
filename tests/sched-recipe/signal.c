@@ -2405,6 +2405,46 @@ static void past_jump_number_body(void) {
     pthread_exit(NULL);
 }
 
+static void *past_jumps_and_ends(void *arg) {
+    sigset_t alarm_set;
+    CHECK(sigemptyset(&alarm_set) == 0 && sigaddset(&alarm_set, SIGALRM) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &alarm_set, NULL) == 0);
+    if (sigsetjmp(past_jump, 1) == 0) {
+        past_alarm_in(past_jump_out);
+        open(PAST_FIFO, O_RDONLY);
+        _exit(29);
+    }
+    return arg;
+}
+
+/* A thread jumps out of a waiting open of a FIFO and ends with no other call on a file: its end
+ * pays the reader, and a writer of another process, which asks while this process lives, meets
+ * none. */
+static void past_jump_end_body(void) {
+    past_make_fifo();
+    pid_t writer = fork();
+    CHECK(writer >= 0);
+    if (!writer) {
+        sleep_ms(500);
+        int fd = open(PAST_FIFO, O_WRONLY | O_NONBLOCK);
+        _exit(fd < 0 && errno == ENXIO ? 0 : 1);
+    }
+    sigset_t alarm_set;
+    CHECK(sigemptyset(&alarm_set) == 0 && sigaddset(&alarm_set, SIGALRM) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &alarm_set, NULL) == 0);
+    pthread_t opener = past_thread(past_jumps_and_ends, NULL, 0);
+    CHECK(pthread_join(opener, NULL) == 0);
+    int status = 0;
+    CHECK(waitpid(writer, &status, 0) == writer);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        printf("signal: past-jump-end: a writer paired with an ended reader (status %d)\n", status);
+        fflush(stdout);
+        _exit(27);
+    }
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
 static int run(const char *row) {
     if (strcmp(row, "held-fork") == 0) return held_fork_row(row, SIGRTMIN, 0);
     if (strcmp(row, "held-later") == 0) return held_fork_row(row, SIGRTMIN, 1);
@@ -2475,6 +2515,7 @@ static int run(const char *row) {
     if (strcmp(row, "past-jump-open") == 0) return past_ends_within(past_jump_open_body, 8000 * MS);
     if (strcmp(row, "past-jump-number") == 0)
         return past_ends_within(past_jump_number_body, 8000 * MS);
+    if (strcmp(row, "past-jump-end") == 0) return past_ends_within(past_jump_end_body, 8000 * MS);
     if (strcmp(row, "past-atexit-end") == 0) return past_ends(past_atexit_end_body);
     if (strcmp(row, "past-atexit-exit") == 0) return past_ends(past_atexit_exit_body);
     if (strcmp(row, "full") == 0) return full_row();
@@ -2508,6 +2549,7 @@ int signal_rows(int argc, char **argv) {
         "past-dup-exit",
         "past-jump-open",
         "past-jump-number",
+        "past-jump-end",
         "past-atexit-end",
         "past-atexit-exit",
         "handler-jump",
