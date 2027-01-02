@@ -19,6 +19,8 @@ struct stub_counts {
    unsigned dirty_at_submit;
    /* Writes of the processor's cache over bytes the GPU wrote. */
    unsigned clobbered;
+   /* Bytes the program cleaned for the last job, and the most for any. */
+   size_t job_cleaned, most_cleaned;
 };
 
 struct stub;

@@ -76,6 +76,7 @@ struct stub {
    uint32_t next_address;
    struct stub_object objects[CONNECTIONS * V3DW_POOLS];
    struct stub_counts counts;
+   size_t cleaned; /* since the last submit */
 };
 
 static const uint64_t ident[] = {
@@ -256,6 +257,10 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
          for (size_t at = 0; o && at < o->size; at += LINE)
             stub->counts.dirty_at_submit += memcmp(o->map + at, o->seen + at, LINE) != 0;
       }
+      stub->counts.job_cleaned = stub->cleaned;
+      if (stub->cleaned > stub->counts.most_cleaned)
+         stub->counts.most_cleaned = stub->cleaned;
+      stub->cleaned = 0;
       c->job = s;
       c->last++;
       if (c->hang_next) {
@@ -358,6 +363,7 @@ maintain(struct connection *c, void *start, size_t len, bool invalidate)
 static void
 stub_clean(void *ctx, void *start, size_t len)
 {
+   ((struct connection *)ctx)->stub->cleaned += len;
    maintain(ctx, start, len, false);
 }
 

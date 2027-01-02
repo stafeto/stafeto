@@ -19,6 +19,7 @@
 #include "pipe/p_defines.h"
 #include "pipe/p_screen.h"
 #include "pipe/p_state.h"
+#include "util/box.h"
 #include "util/u_draw_quad.h"
 #include "util/u_inlines.h"
 #include "util/u_simple_shaders.h"
@@ -43,6 +44,7 @@ static bool update_sample;
 
 /* A screen, a context and what a triangle needs. */
 struct program {
+   struct stub *stub;
    struct pipe_screen *screen;
    struct pipe_context *pipe;
    struct cso_context *cso;
@@ -65,10 +67,17 @@ texture(struct pipe_screen *screen, unsigned width, unsigned height)
    return screen->resource_create(screen, &template);
 }
 
+static const float triangle[3][2][4] = {
+   { { -0.5f, -0.5f, 0, 1 }, { 1, 0, 0, 1 } },
+   { { 0.5f, -0.5f, 0, 1 }, { 0, 1, 0, 1 } },
+   { { 0, 0.5f, 0, 1 }, { 0, 0, 1, 1 } },
+};
+
 static void
 program_open(struct program *p, struct stub *stub)
 {
    memset(p, 0, sizeof(*p));
+   p->stub = stub;
    const struct v3d_stafeto_transport transport = stub_connect(stub);
    p->screen = v3d_stafeto_screen_create(&transport);
    CHECK(p->screen);
@@ -78,15 +87,10 @@ program_open(struct program *p, struct stub *stub)
    p->target = texture(p->screen, 64, 64);
    CHECK(p->target);
 
-   static const float vertices[3][2][4] = {
-      { { -0.5f, -0.5f, 0, 1 }, { 1, 0, 0, 1 } },
-      { { 0.5f, -0.5f, 0, 1 }, { 0, 1, 0, 1 } },
-      { { 0, 0.5f, 0, 1 }, { 0, 0, 1, 1 } },
-   };
    p->vertices = pipe_buffer_create(p->screen, PIPE_BIND_VERTEX_BUFFER,
-                                    PIPE_USAGE_DEFAULT, sizeof(vertices));
+                                    PIPE_USAGE_DEFAULT, sizeof(triangle));
    CHECK(p->vertices);
-   pipe_buffer_write(p->pipe, p->vertices, 0, sizeof(vertices), vertices);
+   pipe_buffer_write(p->pipe, p->vertices, 0, sizeof(triangle), triangle);
 
    const enum tgsi_semantic names[] = { TGSI_SEMANTIC_POSITION, TGSI_SEMANTIC_COLOR };
    const unsigned indexes[] = { 0, 0 };
@@ -129,15 +133,22 @@ program_open(struct program *p, struct stub *stub)
 
 /* A cleared frame with one triangle, sent; the fence of it. */
 static struct pipe_fence_handle *
-draw(struct program *p)
+draw_at(struct program *p, unsigned offset)
 {
    const union pipe_color_union black = { { 0, 0, 0, 1 } };
    p->pipe->clear(p->pipe, PIPE_CLEAR_COLOR0, ~0, 0, NULL, &black, 0, 0);
-   util_draw_vertex_buffer(p->pipe, p->cso, p->vertices, 0, MESA_PRIM_TRIANGLES, 3, 2);
+   util_draw_vertex_buffer(p->pipe, p->cso, p->vertices, offset,
+                           MESA_PRIM_TRIANGLES, 3, 2);
    struct pipe_fence_handle *fence = NULL;
    p->pipe->flush(p->pipe, &fence, 0);
    CHECK(fence);
    return fence;
+}
+
+static struct pipe_fence_handle *
+draw(struct program *p)
+{
+   return draw_at(p, 0);
 }
 
 static bool
@@ -152,6 +163,9 @@ finish(struct program *p, struct pipe_fence_handle **fence, uint64_t timeout_ns)
 static void
 program_close(struct program *p)
 {
+   const struct stub_counts counts = stub_counts_of(p->stub);
+   printf("  bytes cleaned for a job: last %zu, most %zu\n", counts.job_cleaned,
+          counts.most_cleaned);
    cso_destroy_context(p->cso);
    p->pipe->delete_vs_state(p->pipe, p->vs);
    p->pipe->delete_fs_state(p->pipe, p->fs);
@@ -529,21 +543,36 @@ test_caches_before_the_job(void)
 }
 
 /* A buffer the processor wrote is freed, and its range comes back as a render
- * target the processor never maps: the dirty lines go before the job. */
+ * target the processor never writes: the dirty lines go before the job. */
 static void
 test_reused_range_is_cleaned(void)
 {
    struct stub *stub = stub_new();
    struct program p;
    program_open(&p, stub);
-   struct pipe_resource *first = texture(p.screen, 64, 64);
-   set_target(&p, first);
-   struct v3d_bo *bo = v3d_resource(first)->bo;
-   memset(v3d_bo_map(bo), 0x55, bo->size);
    draw_and_finish(&p);
-   const uint32_t address = bo->offset;
-   memset(v3d_bo_map(bo), 0x66, bo->size);
-   set_target(&p, p.target);
+   struct pipe_resource *probe = texture(p.screen, 64, 64);
+   const uint32_t size = v3d_resource(probe)->bo->size;
+   forget(&probe);
+   static uint8_t bytes[1 << 20];
+   CHECK(size <= sizeof(bytes));
+   memset(bytes, 0x55, sizeof(bytes));
+   struct pipe_resource *first = pipe_buffer_create(p.screen, PIPE_BIND_VERTEX_BUFFER,
+                                                    PIPE_USAGE_DEFAULT, size);
+   pipe_buffer_write(p.pipe, first, 0, size, bytes);
+   const uint32_t address = v3d_resource(first)->bo->offset;
+   /* A job reads it, so memory holds it; then written again, and not sent. */
+   struct pipe_resource *vertices = p.vertices;
+   p.vertices = first;
+   draw_and_finish(&p);
+   p.vertices = vertices;
+   /* Another buffer bound: the context lets go of this one. */
+   draw_and_finish(&p);
+   CHECK(stub_memory(stub, 0, address)[0] == 0x55);
+   memset(bytes, 0x66, sizeof(bytes));
+   /* Not the whole of it, which would take a new buffer. */
+   pipe_buffer_write(p.pipe, first, 64, size - 64, bytes);
+   CHECK(v3d_resource(first)->bo->offset == address);
    forget(&first);
    struct pipe_resource *second = texture(p.screen, 64, 64);
    CHECK(v3d_resource(second)->bo->offset == address);
@@ -557,31 +586,136 @@ test_reused_range_is_cleaned(void)
    program_close(&p);
 }
 
+/* The first four bytes of the target, as the program reads them back. */
+static uint32_t
+read_pixel(struct program *p, unsigned side)
+{
+   struct pipe_transfer *transfer;
+   const uint8_t *map = pipe_texture_map(p->pipe, p->target, 0, 0, PIPE_MAP_READ,
+                                         0, 0, side, side, &transfer);
+   CHECK(map);
+   uint32_t pixel;
+   memcpy(&pixel, map, sizeof(pixel));
+   pipe_texture_unmap(p->pipe, transfer);
+   return pixel;
+}
+
 /* What a job wrote is what the processor reads after the wait, though it had
- * the buffer in its cache before. */
+ * the buffer in its cache before: whole tiles, one pixel, and a buffer read
+ * through an unsynchronized map after a fence. */
 static void
 test_results_are_read_back(void)
 {
    struct stub *stub = stub_new();
    struct program p;
    program_open(&p, stub);
-   struct v3d_bo *bo = v3d_resource(p.target)->bo;
+   const uint32_t target = v3d_resource(p.target)->bo->offset;
    draw_and_finish(&p);
-   const uint8_t *map = v3d_bo_map(bo);
-   CHECK(map[0] == 0);
-   struct pipe_fence_handle *fence = draw(&p);
-   const uint32_t pattern = 0x04030201;
-   stub_gpu_write(stub, 0, bo->offset, &pattern, sizeof(pattern));
-   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
-   map = v3d_bo_map(bo);
-   CHECK(memcmp(map, &pattern, sizeof(pattern)) == 0);
-   /* The same after a fence alone, through the map the driver holds. */
-   fence = draw(&p);
+   for (unsigned side = 1; side <= 64; side *= 64) {
+      const uint32_t before = read_pixel(&p, side), pattern = before + 0x01010101;
+      stub_gpu_write(stub, 0, target, &pattern, sizeof(pattern));
+      CHECK(read_pixel(&p, side) == pattern);
+   }
+
+   struct pipe_resource *buffer = pipe_buffer_create(p.screen, PIPE_BIND_STREAM_OUTPUT,
+                                                     PIPE_USAGE_DEFAULT, 256);
+   struct pipe_transfer *transfer;
+   const uint32_t *map = pipe_buffer_map(p.pipe, buffer, PIPE_MAP_READ, &transfer);
+   CHECK(map && map[0] == 0);
+   pipe_buffer_unmap(p.pipe, transfer);
    const uint32_t later = 0x08070605;
-   stub_gpu_write(stub, 0, bo->offset, &later, sizeof(later));
-   CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
-   CHECK(memcmp(v3d_bo_map_unsynchronized(bo), &later, sizeof(later)) == 0);
+   stub_gpu_write(stub, 0, v3d_resource(buffer)->bo->offset, &later, sizeof(later));
+   draw_and_finish(&p);
+   map = pipe_buffer_map(p.pipe, buffer, PIPE_MAP_READ | PIPE_MAP_UNSYNCHRONIZED, &transfer);
+   CHECK(map[0] == later);
+   pipe_buffer_unmap(p.pipe, transfer);
    CHECK(stub_counts_of(stub).clobbered == 0);
+   pipe_resource_reference(&buffer, NULL);
+   program_close(&p);
+}
+
+/* What the processor wrote through the driver's own uploader, which stays
+ * mapped, is in memory when the job that reads it goes. */
+static void
+test_uploads_are_seen(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   draw_and_finish(&p);
+   struct v3d_context *v3d = v3d_context(p.pipe);
+   for (unsigned round = 0; round < 2; round++) {
+      struct pipe_resource *buffer = NULL;
+      unsigned offset;
+      u_upload_data_ref(v3d->uploader, 0, sizeof(triangle), 64, triangle, &offset, &buffer);
+      struct pipe_resource *vertices = p.vertices;
+      p.vertices = NULL;
+      pipe_resource_reference(&p.vertices, buffer);
+      struct pipe_fence_handle *fence = draw_at(&p, offset);
+      CHECK(finish(&p, &fence, OS_TIMEOUT_INFINITE));
+      CHECK(memcmp(stub_memory(stub, 0, v3d_resource(buffer)->bo->offset + offset),
+                   triangle, sizeof(triangle)) == 0);
+      CHECK(stub_counts_of(stub).dirty_at_submit == 0);
+      pipe_resource_reference(&p.vertices, NULL);
+      p.vertices = vertices;
+      pipe_resource_reference(&buffer, NULL);
+   }
+   program_close(&p);
+}
+
+/* A texture upload into tiles, whole and in part, reaches memory. */
+static void
+test_tiled_stores_are_seen(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   draw_and_finish(&p);
+   static uint32_t pixels[64 * 64];
+   const unsigned sides[] = { 64, 3 };
+   for (unsigned i = 0; i < 2; i++) {
+      for (unsigned k = 0; k < 64 * 64; k++)
+         pixels[k] = 0x10203040 + i;
+      struct pipe_box box;
+      u_box_2d(0, 0, sides[i], sides[i], &box);
+      p.pipe->texture_subdata(p.pipe, p.target, 0, PIPE_MAP_WRITE, &box, pixels,
+                              64 * 4, 0);
+      draw_and_finish(&p);
+      CHECK(stub_counts_of(stub).dirty_at_submit == 0);
+      CHECK(memcmp(stub_memory(stub, 0, v3d_resource(p.target)->bo->offset),
+                   pixels, 4) == 0);
+   }
+   CHECK(stub_counts_of(stub).clobbered == 0);
+   program_close(&p);
+}
+
+/* A submit cleans what was written since the last one: a large buffer costs
+ * once. */
+static void
+test_a_job_cleans_ranges(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   const unsigned size = 1 << 20;
+   uint8_t *bytes = calloc(1, size);
+   memcpy(bytes, triangle, sizeof(triangle));
+   struct pipe_resource *large = pipe_buffer_create(p.screen, PIPE_BIND_VERTEX_BUFFER,
+                                                    PIPE_USAGE_DEFAULT, size);
+   pipe_buffer_write(p.pipe, large, 0, size, bytes);
+   struct pipe_resource *vertices = p.vertices;
+   p.vertices = large;
+   draw_and_finish(&p);
+   CHECK(stub_counts_of(stub).job_cleaned >= size);
+   draw_and_finish(&p);
+   const size_t again = stub_counts_of(stub).job_cleaned;
+   CHECK(again > 0 && again < 16 * 1024);
+   pipe_buffer_write(p.pipe, large, 4096, 100, bytes);
+   draw_and_finish(&p);
+   CHECK(stub_counts_of(stub).job_cleaned <= again + 4 * V3D_STAFETO_LINE);
+   p.vertices = vertices;
+   pipe_resource_reference(&large, NULL);
+   free(bytes);
    program_close(&p);
 }
 
@@ -646,6 +780,9 @@ static const struct {
    { "caches_before_the_job", test_caches_before_the_job },
    { "reused_range_is_cleaned", test_reused_range_is_cleaned },
    { "results_are_read_back", test_results_are_read_back },
+   { "uploads_are_seen", test_uploads_are_seen },
+   { "tiled_stores_are_seen", test_tiled_stores_are_seen },
+   { "a_job_cleans_ranges", test_a_job_cleans_ranges },
    { "query_counts_survive", test_query_counts_survive },
 };
 

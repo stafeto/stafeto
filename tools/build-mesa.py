@@ -158,9 +158,11 @@ V3D_BREAKS = {
     "pool_munmap": "pool_stays_mapped",
     "early_reuse": "reset_keeps_ranges",
     "no_clean": "caches_before_the_job",
-    "clean_mapped_only": "reused_range_is_cleaned",
+    "dirty_dies": "reused_range_is_cleaned",
+    "clean_whole_bo": "a_job_cleans_ranges",
+    "no_unmap": "uploads_are_seen",
+    "tile_unmarked": "tiled_stores_are_seen",
     "no_invalidate": "results_are_read_back",
-    "fence_no_invalidate": "results_are_read_back",
     "query_slots": "query_counts_survive",
 }
 V3D_TEST = V3D_DRIVER.relative_to("src") / "stafeto" / "v3d_stafeto_test"

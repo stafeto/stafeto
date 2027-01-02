@@ -11,12 +11,15 @@
  * sync objects are sequence numbers of the session.
  *
  * The pools are ordinary cacheable memory, and the processor of the board
- * and its GPU do not see each other's caches. A submit cleans every range the
- * processor may have written in a buffer the job names, read or written: a
- * dirty line left in a render target would come down over the job's result. A
- * wait cleans and invalidates the buffer before the processor reads it. The
- * processor writes no line a running job writes (patch 0009), and no map is
- * persistent.
+ * and its GPU do not see each other's caches. The driver tells the layer each
+ * range it writes (v3d_stafeto_wrote: command lists, uploads, transfers, tiled
+ * stores, query slots), and a submit cleans the written lines of every buffer
+ * the job names, read or written: a dirty line left in a render target would
+ * come down over the job's result. The marks are by lines of the pools, so
+ * they outlive the buffer. Before the processor reads what the GPU may have
+ * written, and before it writes beside it, the driver has the range cleaned
+ * and invalidated (v3d_stafeto_touch), after its own wait. The processor
+ * writes no line a running job writes (patch 0009), and no map is persistent.
  *
  * When the service is gone every wait succeeds, submits are dropped, one
  * reset is reported and new buffers still come from the program's own memory,
@@ -62,9 +65,9 @@ struct pool {
    uint32_t address;
    uint32_t pages, used_pages;
    uint8_t *state;
-   /* The pages the processor wrote and no clean has reached. A page keeps its
-    * mark past the buffer that was there. */
-   uint8_t *written;
+   /* One bit for each line of the cache the processor wrote and no clean has
+    * reached. A bit outlives the buffer that was there. */
+   uint64_t *dirty;
    struct v3d_stafeto_object object;
 };
 
@@ -73,9 +76,7 @@ struct buffer {
    bool freed; /* waits for `seq` before its pages have a new use */
    uint8_t pool;
    uint32_t page, pages;
-   bool mapped;   /* the driver has its address and may write at any time */
-   uint64_t seq;  /* the last job that named it */
-   uint64_t seen; /* the job whose results the processor's caches know */
+   uint64_t seq; /* the last job that named it */
 };
 
 struct syncobj {
@@ -187,40 +188,64 @@ pages_of(const struct session *s, const struct buffer *b, uint32_t page)
 }
 
 static void
-ready_for_cpu(struct session *s, struct buffer *b)
+mark_lines(struct pool *p, size_t offset, size_t len)
 {
-#ifndef V3D_STAFETO_BREAK_NO_INVALIDATE
-   if (b->seq > b->seen) {
-      b->seen = b->seq;
-      s->transport.cache_clean_invalidate(s->transport.ctx, pages_of(s, b, 0),
-                                          (size_t)b->pages * PAGE);
-   }
-#endif
+   for (size_t at = offset / V3D_STAFETO_LINE;
+        len && at <= (offset + len - 1) / V3D_STAFETO_LINE; at++)
+      p->dirty[at / 64] |= UINT64_C(1) << at % 64;
 }
 
-/* A fence tells of a job without naming its buffers, and a map the driver
- * already holds is read without another call (an unsynchronized map, as of a
- * pixel buffer after a fence): every buffer with an address whose jobs are
- * done is made ready. */
-static void
-results_ready(struct session *s)
+/* The pool whose map holds `ptr`, with its session's lock taken. */
+static struct pool *
+pool_of(const void *ptr, struct session **session)
 {
-#ifndef V3D_STAFETO_BREAK_FENCE_NO_INVALIDATE
-   for (uint32_t i = 0; i < s->buffer_count; i++) {
-      struct buffer *b = &s->buffers[i];
-      if (b->used && b->mapped && done(s, b->seq))
-         ready_for_cpu(s, b);
+   for (unsigned i = 0; i < SESSIONS; i++) {
+      struct session *s = &sessions[i];
+      if (!s->used)
+         continue;
+      mtx_lock(&s->lock);
+      for (unsigned j = 0; j < V3DW_POOLS; j++) {
+         struct pool *p = &s->pools[j];
+         const char *map = p->object.map;
+         if (map && (const char *)ptr >= map &&
+             (const char *)ptr < map + (size_t)p->pages * PAGE) {
+            *session = s;
+            return p;
+         }
+      }
+      mtx_unlock(&s->lock);
    }
+   return NULL;
+}
+
+void
+v3d_stafeto_wrote(const void *ptr, size_t len)
+{
+   struct session *s;
+   struct pool *p = pool_of(ptr, &s);
+   if (!p)
+      return;
+   mark_lines(p, (const char *)ptr - (const char *)p->object.map, len);
+   mtx_unlock(&s->lock);
+}
+
+void
+v3d_stafeto_touch(void *ptr, size_t len)
+{
+#ifndef V3D_STAFETO_BREAK_NO_INVALIDATE
+   struct session *s;
+   if (!pool_of(ptr, &s))
+      return;
+   s->transport.cache_clean_invalidate(s->transport.ctx, ptr, len);
+   mtx_unlock(&s->lock);
 #endif
 }
 
 static int
 wait_locked(struct session *s, uint64_t seq, uint64_t timeout_ns)
 {
-   if (done(s, seq)) {
-      results_ready(s);
+   if (done(s, seq))
       return 0;
-   }
    uint8_t m[V3DW_MESSAGE], r[V3DW_MESSAGE];
    size_t len = v3dw_wait(m, V3DW_WAIT_NUMBER, seq, timeout_ns);
    mtx_unlock(&s->lock);
@@ -228,7 +253,6 @@ wait_locked(struct session *s, uint64_t seq, uint64_t timeout_ns)
    mtx_lock(&s->lock);
    if (status == V3DW_OK) {
       note_completed(s, v3dw_get64(r + 8));
-      results_ready(s);
       return 0;
    }
    if (status == V3DW_TIMED_OUT) {
@@ -267,6 +291,11 @@ release(struct session *s, struct buffer *b)
    struct pool *p = &s->pools[b->pool];
    memset(p->state + b->page, PAGE_OLD, b->pages);
    p->used_pages -= b->pages;
+#ifdef V3D_STAFETO_BREAK_DIRTY_DIES
+   for (size_t at = (size_t)b->page * PAGE / V3D_STAFETO_LINE;
+        at < (size_t)(b->page + b->pages) * PAGE / V3D_STAFETO_LINE; at++)
+      p->dirty[at / 64] &= ~(UINT64_C(1) << at % 64);
+#endif
    b->used = false;
 }
 
@@ -296,7 +325,7 @@ pool_forget(struct session *s, struct pool *p)
 {
    s->transport.object_destroy(s->transport.ctx, &p->object);
    free(p->state);
-   free(p->written);
+   free(p->dirty);
    memset(p, 0, sizeof(*p));
 }
 
@@ -312,11 +341,11 @@ pool_add(struct session *s, uint32_t purpose, size_t bytes)
       return NULL;
    p->pages = bytes / PAGE;
    p->state = calloc(p->pages, 1);
-   p->written = calloc(p->pages, 1);
-   if (!p->state || !p->written ||
+   p->dirty = calloc((size_t)p->pages * (PAGE / V3D_STAFETO_LINE) / 64 + 1, 8);
+   if (!p->state || !p->dirty ||
        !s->transport.object_create(s->transport.ctx, bytes, &p->object)) {
       free(p->state);
-      free(p->written);
+      free(p->dirty);
       memset(p, 0, sizeof(*p));
       return NULL;
    }
@@ -376,7 +405,9 @@ pool_take(struct pool *p, uint32_t pages, uint32_t *first)
             /* The kernel gives a new buffer zeroed. */
             if (p->state[k] == PAGE_OLD) {
                memset((char *)p->object.map + (size_t)k * PAGE, 0, PAGE);
-               p->written[k] = 1;
+#ifndef V3D_STAFETO_BREAK_DIRTY_DIES
+               mark_lines(p, (size_t)k * PAGE, PAGE);
+#endif
             }
             p->state[k] = PAGE_USED;
          }
@@ -456,45 +487,35 @@ buffer_address(const struct session *s, const struct buffer *b)
    return s->pools[b->pool].address + b->page * PAGE;
 }
 
-/* The two places where the caches of a buffer are seen to: before a job that
- * names it goes to the service, and after a wait (the driver's v3d_bo_map and
- * v3d_bo_wait, and any fence), before the processor touches it.
- *
- * The accesses of the driver to a mapped buffer that pass neither:
- * - maps with PIPE_MAP_UNSYNCHRONIZED (v3d_resource.c, both transfer paths)
- *   with no wait of any kind before them: the program asked for that, and may
- *   read old bytes (after a fence, results_ready covers them);
- * - writes after the submit of a job that names the buffer, while it runs:
- *   the uploaders (u_upload) append behind what the job reads, and the zero of
- *   an occlusion query's slot (v3d_query_pipe.c) lands in a line of its own;
- *   they pass with the next job that names the buffer;
- * - the dump of V3D_DEBUG=cl and clif (v3d_job.c), which reads before the
- *   submit;
- * - the overflow pools, which the processor never touches. */
+/* Before a job that names the buffer goes to the service: every line of it the
+ * processor wrote goes to memory, whether the job reads or writes there. */
 static void
 ready_for_gpu(struct session *s, const struct buffer *b)
 {
 #ifndef V3D_STAFETO_BREAK_NO_CLEAN
    struct pool *p = &s->pools[b->pool];
-   uint8_t *written = p->written + b->page;
-   if (b->mapped) {
-      /* The marks stay: the driver writes through the same map again. */
-      s->transport.cache_clean(s->transport.ctx, pages_of(s, b, 0),
-                               (size_t)b->pages * PAGE);
-      return;
-   }
-#ifndef V3D_STAFETO_BREAK_CLEAN_MAPPED_ONLY
-   for (uint32_t i = 0; i < b->pages; i++) {
-      if (!written[i])
-         continue;
-      uint32_t end = i;
-      while (end < b->pages && written[end])
-         written[end++] = 0;
-      s->transport.cache_clean(s->transport.ctx, pages_of(s, b, i),
-                               (size_t)(end - i) * PAGE);
-      i = end - 1;
-   }
+   size_t at = (size_t)b->page * PAGE / V3D_STAFETO_LINE;
+   const size_t end = (size_t)(b->page + b->pages) * PAGE / V3D_STAFETO_LINE;
+   char *map = p->object.map;
+#ifdef V3D_STAFETO_BREAK_CLEAN_WHOLE_BO
+   s->transport.cache_clean(s->transport.ctx, map + at * V3D_STAFETO_LINE,
+                            (end - at) * V3D_STAFETO_LINE);
 #endif
+   while (at < end) {
+      if (!p->dirty[at / 64]) {
+         at = (at / 64 + 1) * 64;
+         continue;
+      }
+      if (!(p->dirty[at / 64] >> at % 64 & 1)) {
+         at++;
+         continue;
+      }
+      size_t from = at;
+      for (; at < end && (p->dirty[at / 64] >> at % 64 & 1); at++)
+         p->dirty[at / 64] &= ~(UINT64_C(1) << at % 64);
+      s->transport.cache_clean(s->transport.ctx, map + from * V3D_STAFETO_LINE,
+                               (at - from) * V3D_STAFETO_LINE);
+   }
 #endif
 }
 
@@ -677,10 +698,6 @@ v3d_stafeto_ioctl(int fd, unsigned long request, void *arg)
       struct drm_v3d_wait_bo *wait = arg;
       struct buffer *b = buffer_of(s, wait->handle);
       int error = b ? wait_locked(s, b->seq, wait->timeout_ns) : 0;
-      /* The wait let go of the lock: look the buffer up again. */
-      b = buffer_of(s, wait->handle);
-      if (b && !error)
-         ready_for_cpu(s, b);
       result = error ? fail(error) : 0;
       break;
    }
@@ -701,15 +718,7 @@ v3d_stafeto_bo_map(int fd, uint32_t handle)
       return NULL;
    mtx_lock(&s->lock);
    struct buffer *b = buffer_of(s, handle);
-   void *map = NULL;
-   if (b) {
-      /* The driver keeps the address for the buffer's life. */
-      b->mapped = true;
-      if (done(s, b->seq))
-         ready_for_cpu(s, b);
-      memset(s->pools[b->pool].written + b->page, 1, b->pages);
-      map = pages_of(s, b, 0);
-   }
+   void *map = b ? pages_of(s, b, 0) : NULL;
    mtx_unlock(&s->lock);
    return map;
 }

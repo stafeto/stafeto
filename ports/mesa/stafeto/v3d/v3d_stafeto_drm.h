@@ -6,6 +6,7 @@
 #ifndef V3D_STAFETO_DRM_H
 #define V3D_STAFETO_DRM_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Written by the build: empty, or one deliberate break of the layer. */
@@ -17,6 +18,12 @@ struct v3d_fence;
 int v3d_stafeto_ioctl(int fd, unsigned long request, void *arg);
 int v3d_stafeto_close(int fd);
 void *v3d_stafeto_bo_map(int fd, uint32_t handle);
+/* The caches of the pools. The processor wrote these bytes of a buffer: the
+ * next submit that names it sends them to memory. */
+void v3d_stafeto_wrote(const void *ptr, size_t len);
+/* The processor is about to read these bytes, or to write beside what the GPU
+ * wrote, and has waited for the GPU: they are read from memory again. */
+void v3d_stafeto_touch(void *ptr, size_t len);
 /* A buffer the driver cannot go on without was refused: ends the program
  * with a line on the log. */
 void v3d_stafeto_buffer_refused(const char *name);
