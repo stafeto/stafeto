@@ -526,6 +526,7 @@ impl Datafs {
         let job = unsafe { &mut *job(i) };
         job.kind = kind;
         job.owner = owner;
+        job.ended.store(false, Release);
         self.outside[i] = 0;
         (job.root, job.expense) = ROOTS.root_of(owner);
         job.aux = aux;
@@ -1161,7 +1162,10 @@ impl Service<0> for Datafs {
         self.walkers.forget_owner(label);
         self.lends.forget(label);
         self.relend();
-        // A job of the session still in flight finishes with no one to tell.
+        // A job of the session still in flight finishes with no one to tell, and a request the
+        // worker has not begun is not run (stafeto#1950). The flag goes to these jobs, by their
+        // place in the table: a request that a new program sends under the same label later runs.
+        let mut dropped = false;
         for i in 0..JOBS {
             let mine = state(i).load(Acquire) != FREE
                 // SAFETY: the owner is written before the job is QUEUED and stays until it is FREE.
@@ -1169,7 +1173,16 @@ impl Service<0> for Datafs {
             if mine {
                 self.pending[i] = None;
                 self.outgoing[i] = None;
+                // SAFETY: the kind is written before the job is QUEUED and stays until it is FREE.
+                if unsafe { (*job(i)).kind } == REQUEST {
+                    ended_flag(i).store(true, Release);
+                    dropped = true;
+                }
             }
+        }
+        // A request that waits for a lease is looked at again at once and leaves its place.
+        if dropped {
+            let _ = sys::notify(&self.kick, 1);
         }
     }
 

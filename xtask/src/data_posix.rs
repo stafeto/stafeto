@@ -347,7 +347,7 @@ pub fn write_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The checks of the atomic role, in the order the probe runs them.
-pub const ATOMIC_CHECKS: [&str; 23] = [
+pub const ATOMIC_CHECKS: [&str; 24] = [
     "1 MiB writes and reads never mix",
     "the service keeps no cell mapped",
     "O_APPEND 200 KiB records whole",
@@ -361,6 +361,7 @@ pub const ATOMIC_CHECKS: [&str; 23] = [
     "writev lease lapses after 1 s",
     "readv lease lapses after 1 s",
     "lease lapse waits for its tail",
+    "the request of a killed program is dropped",
     "siglongjmp out of a handler returns the cell",
     "thread exit mid-call returns the cell",
     "an end by rt mid-call returns the cell",
@@ -620,7 +621,7 @@ const ENDS: &str = "init: posix-data ended: ";
 const ENDED: &str = "init: posix-data ended: exit code 0, not restarted";
 
 /// `cargo xtask data-posix [write|cap|full|restart|throughput|fast|atomic|steps|crash [N]]`, and
-/// `atomic-break FEATURE`.
+/// `atomic-break FEATURE` and `atomic-ended-break`.
 pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => probe(Mode::Read, machine),
@@ -642,6 +643,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("steps-icount") if args.len() == 1 => steps_icount(machine),
         Some("steps-budget") if args.len() == 1 => steps_budget(machine),
         Some("atomic-break") if args.len() == 2 => atomic_break(&args[1], machine),
+        Some("atomic-ended-break") if args.len() == 1 => atomic_ended_break(machine),
         Some("absent-break") if args.len() == 1 => absent_break(machine),
         Some("walk") if args.len() == 1 => walk(false, machine),
         Some("walk") if args.len() == 2 && args[1] == "breaks" => walk(true, machine),
@@ -979,6 +981,7 @@ fn run(mode: Mode, machine: &qemu::Machine, how: Boot) -> Result<(), String> {
     }
     if mode == Mode::Atomic {
         lapse_verdict(&output.lines)?;
+        ended_verdict(&output.lines)?;
     }
     let report = match mode {
         Mode::Fast => Some(fast_verdict(&output.lines)?),
@@ -1381,6 +1384,42 @@ fn lapse_facts(line: &str) -> Option<Lapse> {
         writes: value("disk reads, ", " disk writes")?,
         steps: value("disk writes, ", " tail steps")?,
     })
+}
+
+/// The service dropped the waiting read of a program that was killed (stafeto#1950).
+fn ended_verdict(lines: &[String]) -> Result<(), String> {
+    if lines.iter().any(|l| l.contains(ENDED_DROPPED)) {
+        Ok(())
+    } else {
+        Err(format!("the service said no `{ENDED_DROPPED}`"))
+    }
+}
+
+const ENDED_DROPPED: &str = "datafs: probe-lapse: a waiting read of an ended program dropped";
+
+/// `cargo xtask data-posix atomic-ended-break`: the atomic probe on a service that runs the
+/// requests of ended programs; it passes when the run shows no dropped request.
+pub fn atomic_ended_break(machine: &qemu::Machine) -> Result<(), String> {
+    let done = format!("{PREFIX}the request of a killed program is dropped ok");
+    let (output, _) = boot_with(
+        Mode::Atomic,
+        machine,
+        Boot::default(),
+        &["break-datafs-ended-runs"],
+        Some((std::slice::from_ref(&done), ATOMIC_BREAK_LIMIT)),
+    )?;
+    if !output.stopped_on_marker {
+        return Err(format!(
+            "data-posix atomic-ended-break: the run showed no `{done}`"
+        ));
+    }
+    match ended_verdict(&output.lines) {
+        Err(_) => {
+            println!("data-posix atomic-ended-break: the break is caught");
+            Ok(())
+        }
+        Ok(()) => Err("data-posix atomic-ended-break: the request was dropped all the same".into()),
+    }
 }
 
 /// The leases that lapsed with a job waiting for them: each lapse is seen within `LAPSE_LATE_US` of

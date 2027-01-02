@@ -1453,6 +1453,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             let ticket = job.ticket.load(Acquire);
             BOOST.unit_begins(ticket);
             let request = &job.request[..job.request_len];
+            // The request of a program that has ended is answered without running (stafeto#1950):
+            // what a step before began ends below (`grow_end`, `prewalk_end`).
+            let dropped = dropped_request(i, job.kind);
             // The time of this job, and the look at the binding of its session (rule 1): a moved
             // generation of the client's record asks Vouch again with the stored copy.
             #[cfg(feature = "read-cost")]
@@ -1463,7 +1466,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 readcost::add(readcost::PRE_NOW, cost_a);
                 #[cfg(feature = "read-cost")]
                 let cost_v = readcost::now();
-                if job.kind == REQUEST {
+                if job.kind == REQUEST && !dropped {
                     let looked = datafs::vouching::looked_at(server, job.owner, request);
                     for owner in looked.into_iter().flatten() {
                         datafs::vouching::before_job(
@@ -1515,6 +1518,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             // each under a budget of device reads); after a step the job goes to the end of the
             // queue, so that the jobs that came meanwhile run between the steps.
             if job.kind == REQUEST
+                && !dropped
                 && !STOPPING.load(Acquire)
                 && !proto_data::is_root(job.owner)
                 && let Some(fs) = volume.as_mut()
@@ -1535,6 +1539,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             // after each the job goes to the end of the queue.
             let mut refused = None;
             if job.kind == REQUEST
+                && !dropped
                 && !proto_data::is_root(job.owner)
                 && let Some(fs) = volume.as_mut()
             {
@@ -1559,10 +1564,20 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "read-cost")]
             let mut cost_reply = 0u64;
             #[cfg(feature = "probe-slow-change")]
-            if job.kind == REQUEST {
+            if job.kind == REQUEST && !dropped {
                 slow_change(request);
             }
             match (&mut volume, job.kind) {
+                // Nobody waits for the reply. A window the request brought closes with the job.
+                (_, REQUEST) if dropped => {
+                    job.reply_len = 0;
+                    #[cfg(feature = "probe-lapse")]
+                    if server.lease_count() > 0 && is_read(request) {
+                        rt::println!(
+                            "datafs: probe-lapse: a waiting read of an ended program dropped"
+                        );
+                    }
+                }
                 (Some(_), REQUEST) if refused.is_some() => {
                     if let Some(status) = refused.take() {
                         let bytes = proto_wire::reply(status);
@@ -1859,7 +1874,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             let cost_roots = readcost::now();
             // A read, a seek and a stat change no root, no lease, no walk and no window: the work
             // after the job (`Server::work_owed`) runs only when something needs it.
-            let quiet = job.kind == REQUEST && datafs::server::quiet_request(request);
+            let quiet = job.kind == REQUEST && !dropped && datafs::server::quiet_request(request);
             server.note_job(quiet);
             if !quiet {
                 ROOTS.after_job(server, job.kind == GONE, job.owner, job.aux);
@@ -2856,6 +2871,22 @@ fn now_ns() -> u64 {
 #[cfg(any(feature = "steps", feature = "probe-lapse"))]
 const CALL_TOLD_PARTS: u32 = 500;
 
+/// Whether the job is a request of a program that has ended, which the worker does not run.
+fn dropped_request(i: usize, kind: u8) -> bool {
+    kind == REQUEST && ended_flag(i).load(Acquire) && !cfg!(feature = "break-datafs-ended-runs")
+}
+
+/// Whether the request is one a read of a file waits with: the question for the file's generation
+/// or the read itself.
+#[cfg(feature = "probe-lapse")]
+fn is_read(request: &[u8]) -> bool {
+    use proto_data::Method;
+    let number = request.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    [Method::Generation, Method::Pread, Method::PreadInto]
+        .iter()
+        .any(|m| number == Some(m.number()))
+}
+
 /// The job to run next. With a volume the server chooses (`Server::pick`): the leases that lapsed end
 /// first, and the oldest job that no lease holds back goes, with the parts of a lease holder at the
 /// place of the oldest job that waits for its file, in turns with the other jobs; a stop ends every lease so that every job runs.
@@ -2911,6 +2942,9 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
                 queued_at: job.queued_at.load(Acquire),
                 request: if job.kind == GONE {
                     datafs::server::GONE_REQUEST
+                } else if dropped_request(i, job.kind) {
+                    // No lease and no walk holds it back: it runs nothing.
+                    &[]
                 } else {
                     &job.request[..job.request_len]
                 },

@@ -1165,6 +1165,11 @@ impl Server {
         self.sessions.iter().filter(mine).count()
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_descriptions(&self) -> usize {
+        self.descriptions.iter().filter(|d| d.used).count()
+    }
+
     /// Closes everything a session held, or gives up the reference of a pass whose last copy went
     /// (the label went).
     pub fn gone<D: Device>(&mut self, fs: &mut Fs<'_, D>, label: u64) {

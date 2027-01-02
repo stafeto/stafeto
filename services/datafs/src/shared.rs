@@ -51,6 +51,9 @@ pub struct Job {
     /// The loop's stalled time when the job was queued (`loop_stalled`), for the client time of a
     /// lease.
     pub stalled: AtomicU64,
+    /// The program of the request has ended (`gone`, stafeto#1950): the worker answers it without
+    /// running it. Set by the request thread while the job is in flight, cleared when it is queued.
+    pub ended: AtomicBool,
     pub kind: u8,
     pub owner: u64,
     /// The root the owner counts under (`roots`), as the request thread read it when it queued
@@ -77,6 +80,7 @@ impl Job {
             ticket: AtomicU64::new(0),
             queued_at: AtomicU64::new(0),
             stalled: AtomicU64::new(0),
+            ended: AtomicBool::new(false),
             kind: REQUEST,
             owner: 0,
             root: 0,
@@ -103,6 +107,11 @@ pub fn job(i: usize) -> *mut Job {
 pub fn state(i: usize) -> &'static AtomicU8 {
     // SAFETY: the atomic is read and written through shared references only.
     unsafe { &(*job(i)).state }
+}
+
+pub fn ended_flag(i: usize) -> &'static AtomicBool {
+    // SAFETY: as in `state`.
+    unsafe { &(*job(i)).ended }
 }
 
 /// A walk of the volume is on, or owed to a client that was told WALKING: the worker sets it before

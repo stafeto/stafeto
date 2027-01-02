@@ -3618,6 +3618,58 @@ static int check_lapse(void) { return lapse_rewrite(0, 2500); }
  * slices. */
 static int check_lapse_tail(void) { return lapse_rewrite(2, LAPSE_BOUND_MS(2)); }
 
+/* A program killed while its request waits for the lease of a stopped writer: the service drops the
+ * request (the line `a waiting read of an ended program dropped`, judged by xtask), and a file that a
+ * killed program was growing stays whole (stafeto#1950). A reader with no answer after 200 ms is
+ * taken to wait for a lease. A slow host can make that wrong in a round, so readers are killed in
+ * several rounds and one line is required of the run. */
+static int check_killed_waiter(void) {
+    unlink("/data/lapse");
+    int fd = open("/data/lapse", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0);
+    pid_t writer = fork();
+    DATA_CHECK(writer >= 0);
+    if (writer == 0) _exit(lapse_writer());
+    int killed = 0;
+    for (int attempts = 0; attempts < 40 && killed < 5; attempts++) {
+        pause_ms(30 + (unsigned)(attempts * 13 % 47));
+        DATA_CHECK(kill(writer, SIGSTOP) == 0);
+        pid_t reader = fork();
+        DATA_CHECK(reader >= 0);
+        if (reader == 0) {
+            char b;
+            _exit(pread(fd, &b, 1, 0) >= 0 ? 0 : 1);
+        }
+        pause_ms(200);
+        int status = 0;
+        pid_t ended = waitpid(reader, &status, WNOHANG);
+        DATA_CHECK(ended == 0 || ended == reader);
+        if (ended == 0) {
+            DATA_CHECK(kill(reader, SIGKILL) == 0 && waitpid(reader, &status, 0) == reader);
+            killed++;
+            pause_ms(100);
+        }
+        DATA_CHECK(kill(writer, SIGCONT) == 0);
+    }
+    DATA_CHECK(killed >= 3);
+    int status = 0;
+    DATA_CHECK(kill(writer, SIGKILL) == 0 && waitpid(writer, &status, 0) == writer);
+    DATA_CHECK(ftruncate(fd, 0) == 0);
+    /* The kill may land before the growth, in the middle of it or after it: the check does not show
+     * which, only that the file is whole in each case. The host test of the dropped jobs covers the
+     * middle (`tests_grow`). */
+    pid_t grower = fork();
+    DATA_CHECK(grower >= 0);
+    if (grower == 0) _exit(ftruncate(fd, (off_t)(4 * MIB)) == 0 ? 0 : 1);
+    pause_ms(20);
+    DATA_CHECK(kill(grower, SIGKILL) == 0 && waitpid(grower, &status, 0) == grower);
+    pause_ms(2000);
+    struct stat st;
+    DATA_CHECK(fstat(fd, &st) == 0 && (st.st_size == 0 || st.st_size == (off_t)(4 * MIB)));
+    DATA_CHECK(close(fd) == 0 && unlink("/data/lapse") == 0);
+    return 0;
+}
+
 /* The vector forms of the lapse: a child calls writev or readv of 16 buffers of 64 KiB (1 MiB)
  * again and again until the count of lapsed calls rises (the lease lapsed while the child was
  * stopped): a writev then comes back short, a readv goes on without the lease and returns all of
@@ -4377,6 +4429,7 @@ static int atomic_run(void) {
     run_check("writev lease lapses after 1 s", check_lapse_writev);
     run_check("readv lease lapses after 1 s", check_lapse_readv);
     run_check("lease lapse waits for its tail", check_lapse_tail);
+    run_check("the request of a killed program is dropped", check_killed_waiter);
     run_check("siglongjmp out of a handler returns the cell", check_jump);
     run_check("thread exit mid-call returns the cell", check_exit);
     run_check("an end by rt mid-call returns the cell", check_end);
