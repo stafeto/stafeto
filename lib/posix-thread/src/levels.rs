@@ -95,7 +95,9 @@ pub fn level_for(
         SCHED_FIFO | SCHED_RR if (MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) => {
             // Above SCHED_OTHER, at most the top.
             let level = real_time_level(priority, top);
-            if level > i32::from(most) {
+            // A process of the ordinary ceiling has no real-time policy: the
+            // kernel gives it no FIFO thread.
+            if ceiling <= levels::ORDINARY || level > i32::from(most) {
                 Err(EPERM)
             } else {
                 Ok(level as u8)
@@ -212,6 +214,13 @@ pub fn child_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_of_the_ordinary_ceiling_has_no_real_time_policy() {
+        for policy in [SCHED_FIFO, SCHED_RR] {
+            assert_eq!(level_for(policy, 1, 1, 2, false), Err(EPERM));
+        }
+    }
 
     #[test]
     fn a_process_of_the_ordinary_ceiling_keeps_its_ordinary_level() {

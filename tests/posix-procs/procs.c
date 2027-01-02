@@ -4170,6 +4170,7 @@ static int places_wait_release(void) {
 #define ALL_LEVELS 15
 #define LOW_LEVELS 12
 int level_by_syscall(void);
+int level_spin(void);
 
 static void reap(const char *what, pid_t pid, int code, int signal);
 static int spawn_file(pid_t *pid, const char *path, char *const argv[], char *const envp[],
@@ -4180,6 +4181,52 @@ static int level_cost_role(void);
 static int level_waits_role(void);
 
 static int levelask_role(void) { _exit(64 + level_by_syscall()); }
+
+/* A user's program asks for a real-time policy: EPERM from the library, and from the kernel
+ * no FIFO thread by either call. It leaves a thread that spins at its level for 300 ms. */
+static int levelspin_role(void) {
+    struct sched_param param = {.sched_priority = 1};
+    expect("SCHED_FIFO of a user", pthread_setschedparam(pthread_self(), SCHED_FIFO, &param), EPERM);
+    expect("SCHED_RR of a user", pthread_setschedparam(pthread_self(), SCHED_RR, &param), EPERM);
+    int made = level_spin();
+    expect("FIFO by the system calls of a user", made, 0);
+    nanosleep(&(struct timespec){.tv_nsec = 400000000}, NULL);
+    return failures ? 1 : 0;
+}
+
+/* The longest time a thread of root waits for its CPU beside that thread of user 1000: a few
+ * quanta of 4 ms. Both stand on CPU 0, at the level of the ordinary programs. */
+static int levelfifo_role(void) {
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(0, &one);
+    expect("the mask", sched_setaffinity(0, sizeof one, &one), 0);
+    char *argv[] = {"procs-child", "levelspin", NULL};
+    char *envp[] = {NULL};
+    pid_t child = fork();
+    if (child == 0) {
+        if (setuid(1000) == 0) execve("/bin/procs-child", argv, envp);
+        _exit(101);
+    }
+    expect("the spinning program", child > 0, 1);
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    long last = t.tv_sec * 1000000 + t.tv_nsec / 1000, longest = 0;
+    int status = -1;
+    pid_t done = 0;
+    while (child > 0 && done == 0) {
+        done = waitpid(child, &status, WNOHANG);
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        long now = t.tv_sec * 1000000 + t.tv_nsec / 1000;
+        if (now - last > longest) longest = now - last;
+        last = now;
+    }
+    expect("the end of the spinning program", done == child && status == 0, 1);
+    printf("posix-procs: levels: longest wait beside a spinning thread of a user %ld us\n",
+           longest);
+    expect("the wait is a few quanta", longest < 50000, 1);
+    return failures ? 1 : 0;
+}
 
 /* Starts `path` in role `name` with `attr` and gives the status it ends with. */
 static void level_child(const char *what, const char *path, const char *name,
@@ -4205,6 +4252,9 @@ static int levelset_role(void) {
                 &attr, 0);
     posix_spawnattr_destroy(&attr);
     expect("a set-user-ID root program itself", level_by_syscall(), 0);
+    struct sched_param param = {.sched_priority = 1};
+    expect("SCHED_FIFO of a set-user-ID program",
+           pthread_setschedparam(pthread_self(), SCHED_FIFO, &param), EPERM);
     return failures ? 1 : 0;
 }
 
@@ -4875,6 +4925,8 @@ static int role(const char *name) {
     if (strcmp(name, "faults") == 0) return faults_role();
     if (strcmp(name, "levelcall") == 0) return levelcall_role();
     if (strcmp(name, "levelask") == 0) return levelask_role();
+    if (strcmp(name, "levelspin") == 0) return levelspin_role();
+    if (strcmp(name, "levelfifo") == 0) return levelfifo_role();
     if (strcmp(name, "levelset") == 0) return levelset_role();
     if (strcmp(name, "levellocks") == 0) return level_locks_role();
     if (strcmp(name, "levelcost") == 0) return level_cost_role();
@@ -7421,6 +7473,7 @@ int main(int argc, char **argv) {
     execs();
     printf("posix-procs: stage levels by the system call\n");
     run_role("/bin/procs-child", "levelcall", NULL);
+    run_role("/bin/procs-child", "levelfifo", NULL);
     printf("posix-procs: stage clock_rights\n");
     clock_rights();
     printf("posix-procs: stage files_nobody\n");

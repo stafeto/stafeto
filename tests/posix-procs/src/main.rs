@@ -40,6 +40,65 @@ mod loader_abort;
 /// the C library (stafeto#1937): for the levels 31 and 3, a thread made at the level and a thread
 /// made below the caller and raised to it. Bits 0 and 1 say that the kernel made the first and
 /// raised the second for 31, bits 2 and 3 for 3; -1 says that a call failed in another way.
+/// A thread of the ordinary level that the program makes by the system calls and that spins for
+/// 300 ms (stafeto#1937). It asks for FIFO first, at creation and at a change of policy: the
+/// kernel refuses both to a process of the ordinary ceiling, and the thread spins round robin.
+/// Bit 0 says that a FIFO thread was made, bit 1 that a thread was changed to FIFO; -1 says that
+/// a call failed in another way.
+#[cfg(not(any(feature = "glob-probe", feature = "math-probe")))]
+#[unsafe(no_mangle)]
+extern "C" fn level_spin() -> i32 {
+    use rt::abi::{Error, Policy};
+    const BUFFERS: usize = 0x61_0000_0000;
+    extern "C" fn spins(_: u64) -> ! {
+        let end = rt::time::now() + rt::time::frequency() * 3 / 10;
+        while rt::time::now() < end {}
+        rt::sys::thread_exit()
+    }
+    static STACKS: [rt::Stack<4096>; 2] = [const { rt::Stack::new() }; 2];
+    let make = |n: usize, priority: u8, policy: Policy| {
+        // SAFETY: each stack and buffer is of one thread.
+        unsafe {
+            rt::sys::thread_create(
+                posix_abi::allocation::process(),
+                spins,
+                STACKS[n].top(),
+                0,
+                priority,
+                policy,
+                BUFFERS + n * 4096,
+            )
+        }
+    };
+    let mut said = 0;
+    let spinner = match make(0, 2, Policy::Fifo) {
+        Ok(thread) => {
+            said |= 1;
+            thread
+        }
+        Err(Error::AccessDenied) => {
+            let Ok(thread) = make(1, 1, Policy::RoundRobin) else {
+                return -1;
+            };
+            match rt::sys::thread_set_priority(&thread, 2, Policy::Fifo) {
+                Ok(()) => said |= 2,
+                Err(Error::AccessDenied) => {
+                    if rt::sys::thread_set_priority(&thread, 2, Policy::RoundRobin).is_err() {
+                        return -1;
+                    }
+                }
+                Err(_) => return -1,
+            }
+            thread
+        }
+        Err(_) => return -1,
+    };
+    if rt::sys::thread_start(&spinner).is_err() {
+        return -1;
+    }
+    said
+}
+
 #[cfg(not(any(feature = "glob-probe", feature = "math-probe")))]
 #[unsafe(no_mangle)]
 extern "C" fn level_by_syscall() -> i32 {
@@ -51,7 +110,7 @@ extern "C" fn level_by_syscall() -> i32 {
     }
     static STACKS: [rt::Stack<4096>; 4] = [const { rt::Stack::new() }; 4];
     let process = posix_abi::allocation::process();
-    let make = |n: usize, priority: u8| {
+    let make = |n: usize, priority: u8, policy: Policy| {
         // SAFETY: each stack and buffer is of one thread, which ends at once.
         unsafe {
             rt::sys::thread_create(
@@ -60,20 +119,20 @@ extern "C" fn level_by_syscall() -> i32 {
                 STACKS[n].top(),
                 0,
                 priority,
-                Policy::Fifo,
+                policy,
                 BUFFERS + n * 4096,
             )
         }
     };
     let mut said = 0;
     for (n, level) in [(0, 31), (2, 3)] {
-        match make(n, level) {
+        match make(n, level, Policy::Fifo) {
             Ok(_) => said |= 1 << n,
             Err(Error::AccessDenied) => {}
             Err(_) => return -1,
         }
         // Below the caller, so the thread has not run when the call that raises it is made.
-        let Ok(low) = make(n + 1, 1) else {
+        let Ok(low) = make(n + 1, 1, Policy::RoundRobin) else {
             return -1;
         };
         match rt::sys::thread_set_priority(&low, level, Policy::Fifo) {

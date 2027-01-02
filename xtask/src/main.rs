@@ -15332,7 +15332,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 24] = [
+const CORE_MARKERS: [&str; 25] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core replaces a file of its name ok",
@@ -15342,6 +15342,7 @@ const CORE_MARKERS: [&str; 24] = [
     "core-probe: a limit inherited through fork and posix_spawn ok",
     "core-probe: no core after setuid ok",
     "core-probe: core of a user's own program ok",
+    "core-probe: core of a user's program with threads ok",
     "core-probe: no core of a program its caller cannot read ok",
     "core-probe: no core of a set-ID program ok",
     "core-probe: core from a handler on the least stack ok",
