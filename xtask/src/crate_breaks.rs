@@ -335,8 +335,13 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "datafs/break-datafs-hint-any-chain",
-        "tests_deep::a_directory_opened_after_a_walk_that_failed_shows_the_missing_name",
-        "left: Err(1217)",
+        "tests_deep::a_directory_closed_after_a_walk_that_failed_hides_the_missing_name",
+        "left: Err(1201)",
+    ),
+    (
+        "datafs/break-datafs-gone-session",
+        "tests_lease::a_job_a_lease_held_past_the_end_of_its_session_leaves_none",
+        "a session of an ended label",
     ),
     (
         "datafs/break-datafs-chain-stale-mode",

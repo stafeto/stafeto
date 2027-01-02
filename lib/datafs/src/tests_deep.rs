@@ -612,3 +612,89 @@ fn a_client_gone_between_the_steps_of_a_walk_leaves_no_session() {
     );
     assert_eq!(ran, [0, 1, 2]);
 }
+
+/// A path whose parent is not walked for has no table of a walk while its job is in hand.
+#[test]
+fn a_path_that_is_not_walked_has_no_table_while_its_job_is_in_hand() {
+    let mut rig = Rig::new();
+    let far = format!("{}/f", deep(&mut rig, ""));
+    rig.put(ROOT, far.as_bytes(), 0o666, b"");
+    let job = bytes(&|w| p::rename(far.as_bytes(), b"/r", w));
+    while rig.server.prewalk(&mut rig.fs, ROOT, &job, 0) == Prewalk::More {}
+    assert!(rig.server.test_slot(far.as_bytes()).is_some());
+    assert_eq!(rig.server.test_slot(b"/r"), None, "a table of no walk");
+    rig.server.prewalk_end(0);
+}
+
+/// A directory of the way changes its mode after each of the first turns of a job, more often
+/// than a walk is made again, and closes at last: the job is refused.
+#[test]
+fn a_directory_closed_after_the_last_walk_of_a_job_refuses_it() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/p", 0o755)]);
+    let [x, y] = two_chains(&mut rig, "s", 0o777);
+    let (from, to) = (format!("{x}/f"), format!("{y}/g"));
+    let job = bytes(&|w| p::rename(from.as_bytes(), to.as_bytes(), w));
+    let mut modes = [0o755, 0o777, 0o755, 0o700].into_iter();
+    let mut turns = 0;
+    while rig.server.prewalk(&mut rig.fs, OTHER, &job, 0) == Prewalk::More {
+        if let Some(mode) = modes.next() {
+            rig.chmod(ROOT, b"/p/s", mode).unwrap();
+        }
+        turns += 1;
+        assert!(turns < 1000, "the walk does not end");
+    }
+    assert_eq!(modes.next(), None, "the job had fewer turns than changes");
+    let reply = rig.server.handle(&mut rig.fs, OTHER, 0, &job);
+    rig.server.prewalk_end(0);
+    let code = u32::from_le_bytes(reply.as_bytes()[..4].try_into().unwrap());
+    assert_eq!(
+        code,
+        p::ACCESS,
+        "a file was moved below a directory of mode 0700"
+    );
+}
+
+/// A directory closed after the walk of `from` ended at a missing name: the answer says nothing of
+/// the names below it. A lookup that began at the chain of the other path would take the record of
+/// `/p/s` from the table of the walk made while it was open, and answer NO_ENTRY.
+#[test]
+fn a_directory_closed_after_a_walk_that_failed_hides_the_missing_name() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/p", 0o755)]);
+    let [x, y] = two_chains(&mut rig, "s", 0o777);
+    let (from, to) = (format!("{x}/none/none/f"), format!("{y}/g"));
+    let job = |w: &mut Writer| p::rename(from.as_bytes(), to.as_bytes(), w);
+    let got = between(&mut rig, OTHER, &job, |rig| {
+        rig.chmod(ROOT, b"/p/s", 0o700).unwrap();
+    });
+    assert_eq!(got, Err(p::ACCESS));
+}
+
+/// A job that runs after the end of its session, which a lease held back while that end ran, makes
+/// no session: nobody would close it, and the service has 128 of them. A BIND or a WINDOW that
+/// comes late makes none either.
+#[test]
+fn a_job_that_runs_after_the_end_of_its_session_makes_no_session() {
+    let mut rig = Rig::new();
+    let client = p::OWN | 7;
+    rig.server
+        .bind_new(client, crate::tests_perm::user(1000, 100, &[]))
+        .unwrap();
+    assert_eq!(rig.server.test_sessions(client), 1);
+    let stat = bytes(&|w| p::path_call(p::Method::Stat, b"/", w));
+    rig.server.gone(&mut rig.fs, client);
+    let reply = rig.server.handle(&mut rig.fs, client, 0, &stat);
+    assert!(p::reply(reply.as_bytes()).is_err());
+    assert!(rig.server.set_window(client, true).is_err());
+    assert!(
+        rig.server
+            .bind(client, crate::tests_perm::user(1000, 100, &[]))
+            .is_err()
+    );
+    assert_eq!(
+        rig.server.test_sessions(client),
+        0,
+        "a session of an ended label"
+    );
+}

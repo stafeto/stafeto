@@ -976,6 +976,9 @@ impl Server {
     }
 
     /// The session of `label`, made when it has none. A request of a clone's label ends its birth.
+    /// A label of the service's own (`OWN`) gets its session from CLONE or SESSION (`bind_new`)
+    /// alone: one that has none has ended, and a job or a BIND or a WINDOW of it that comes late
+    /// is refused, since nobody would close a new session (stafeto#1894).
     fn session(&mut self, label: u64) -> Res<usize> {
         if let Some(i) = self
             .sessions
@@ -984,6 +987,9 @@ impl Server {
         {
             self.sessions[i].birth = 0;
             return Ok(i);
+        }
+        if label & p::OWN != 0 && !cfg!(feature = "break-datafs-gone-session") {
+            return Err(bad_handle());
         }
         let i = self.free_session()?;
         self.sessions[i] = Session {

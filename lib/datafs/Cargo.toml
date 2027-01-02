@@ -256,6 +256,8 @@ break-datafs-walk-deep-only = []
 break-datafs-walk-turn-kept = []
 # The end of a session runs ahead of a job of it that took a step of a walk (stafeto#1894).
 break-datafs-gone-ahead = []
+# A job of a label of the service's own that has no session makes one (stafeto#1894).
+break-datafs-gone-session = []
 # A walk whose chain was cut between two turns is not made again (stafeto#1894).
 break-datafs-walk-cut-kept = []
 break-datafs-chain-stale-mode = []

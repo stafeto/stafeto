@@ -301,7 +301,8 @@ impl Server {
     /// A walk that ended at its target is made once more when the chain no longer reaches it: a
     /// change of the mode of a directory or of its name, or a pair that moved, cut it between the
     /// turns, and the job would walk everything below the cut in its own turn. `WALKS_AGAIN` times
-    /// at the most for a job.
+    /// at the most for a job. A walk whose target is a file never gets past its last directory
+    /// and is made again as often, to the same end.
     fn walk_again<D: Device>(&mut self, fs: &mut Fs<'_, D>) {
         for i in 0..self.deep.n {
             let comps = components(self.deep.targets[i].get());
