@@ -283,6 +283,7 @@ mod window;
 mod window_gate;
 mod window_so;
 mod wl_pair;
+mod wlan;
 mod workflows;
 
 pub(crate) use host_breaks::{
@@ -4718,6 +4719,8 @@ commands:
             a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times;
             hang stops the service inside a call, and init has to end it
   radio-power [break | board [break]] the power service of the radio chip of the Raspberry Pi 5 in QEMU, on a model
+  wlan-probe          the Wi-Fi driver of the Raspberry Pi 5 in QEMU, over an empty SD slot
+  wlan-breaks         the break of that probe, which must be caught
                of its words; with break a line stays up after its session, which the rows see
   gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
             gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service
@@ -4874,6 +4877,8 @@ fn main() {
         Some("pi5-dialog") => pi5::dialog(),
         Some("gpio-probe") => gpio_probe::command(&args[1..]),
         Some("radio-power") => radio_power::command(&args[1..]),
+        Some("wlan-probe") => wlan::probe(),
+        Some("wlan-breaks") => wlan::breaks(),
         Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),

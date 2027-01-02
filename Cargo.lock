@@ -3258,6 +3258,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wlan"
+version = "0.12.0-pre.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "proto-radio",
+ "proto-wire",
+ "rt",
+ "sdhci",
+]
+
+[[package]]
 name = "wm"
 version = "0.1.0"
 dependencies = [

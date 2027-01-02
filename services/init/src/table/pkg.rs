@@ -404,7 +404,7 @@ const SD_RESET_DAT: u32 = 1 << 26;
 /// The command word the service runs with: memory decoding and bus mastering, INTx on.
 const SD_COMMAND: u32 = pci::MEMORY | pci::BUS_MASTER;
 /// Before each load of the service: the BAR of its registers, then the command word.
-static SD_START: [Write; 2] = [
+pub(crate) static SD_START: [Write; 2] = [
     Write {
         window: "ecam",
         offset: BAR0,
@@ -450,7 +450,7 @@ const fn sd_reset(bit: u32) -> Write {
         }),
     }
 }
-static SD_STOP: [Write; 2] = [sd_reset(SD_RESET_CMD), sd_reset(SD_RESET_DAT)];
+pub(crate) static SD_STOP: [Write; 2] = [sd_reset(SD_RESET_CMD), sd_reset(SD_RESET_DAT)];
 /// The card's memory: the descriptor table and the short answers in one uncached page, and four
 /// cells of 16 KiB, cached (the service writes them back and drops them itself). The controller
 /// takes 32-bit addresses here: QEMU's machine has its memory below 4 GiB, and the library

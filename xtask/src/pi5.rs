@@ -818,6 +818,20 @@ pub fn radio_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The same with the Wi-Fi driver (`--wlan`, stafeto#1925), under the same rule of the time
+/// limit.
+pub const WLAN_IMAGE: &str = "boot-pi5-wlan.img";
+
+pub fn wlan_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = radio_programs().to_vec();
+        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-wlan"]);
+        programs.push(("wlan", "wlan", SVC_STACK_SIZE, &[]));
+        programs
+    })
+}
+
 /// The same with a service that times the registers and the program `gpio-measure` (`--gpio-measure`).
 pub const GPIO_MEASURE_IMAGE: &str = "boot-pi5-gpio-measure.img";
 
@@ -953,6 +967,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut wake = false;
     let mut with_radio = false;
     let mut radio_board = false;
+    let mut with_wlan = false;
     let mut with_screen = false;
     let mut with_pins = false;
     let mut pins_measured = false;
@@ -1015,6 +1030,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--ctl-loop" => (with_pins, with_loop) = (true, true),
             "--radio" => with_radio = true,
             "--radio-board" => (with_radio, radio_board) = (true, true),
+            "--wlan" => (with_radio, with_wlan) = (true, true),
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
@@ -1053,7 +1069,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board, with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--hdmi] [--gpio | --gpio-measure | --ctl-loop | --radio | --radio-board | --wlan, each with --limit SECONDS] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--stop-probe hold|hang|early] [--out DIR]"
                 ));
             }
         }
@@ -1094,7 +1110,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             || rp1
             || rp1_phy
             || gem_probe
-            || gem_net)
+            || gem_net
+            || with_radio)
     {
         return Err("pi5: --sd-read stands alone: it is an image of its own kind".into());
     }
@@ -1125,7 +1142,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err("pi5: --radio is an image of its own".into());
     }
     if with_radio && limit.is_none_or(|l| l == 0) {
-        return Err("pi5: --radio takes a time limit: give --limit SECONDS".into());
+        return Err("pi5: --radio and --wlan take a time limit: give --limit SECONDS".into());
     }
     if with_screen && (wake || break_init || break_power || rp1 || rp1_phy || gem_probe || gem_net)
     {
@@ -1164,6 +1181,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if sd_read => "pi5-sd-read",
             _ if with_screen => "pi5-hdmi",
             _ if radio_board => "pi5-radio-board",
+            _ if with_wlan => "pi5-wlan",
             _ if with_radio => "pi5-radio",
             _ if with_loop => "pi5-ctl-loop",
             _ if pins_measured => "pi5-gpio-measure",
@@ -1228,6 +1246,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             crate::radio_power::board_programs(),
             BOOT_PROFILE,
         )?
+    } else if with_wlan {
+        build_boot_image(WLAN_IMAGE, wlan_programs(), BOOT_PROFILE)?
     } else if with_radio {
         build_boot_image(RADIO_IMAGE, radio_programs(), BOOT_PROFILE)?
     } else if with_screen {

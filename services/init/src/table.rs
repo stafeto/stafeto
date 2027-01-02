@@ -3205,9 +3205,10 @@ mod tests {
         let table = pi5::TABLE;
         let services: Vec<_> = table.iter().filter(|r| r.watch().is_some()).collect();
         assert_eq!(phase_us(table, services[0].name), 0);
-        let period = services[0].watch().unwrap().period_ns / 1_000;
         let second = u64::from(phase_us(table, services[1].name));
-        assert_eq!(second, period / services.len() as u64);
+        // Each record counts in its own period.
+        let period_of_second = services[1].watch().unwrap().period_ns / 1_000;
+        assert_eq!(second, period_of_second / services.len() as u64);
         assert_eq!(phase_us(table, "no such record"), 0);
     }
 
@@ -5259,8 +5260,12 @@ mod tests {
                 );
             }
         }
+        // The Raspberry Pi 5's image is the shell's; a table of a radio probe has no client of
+        // the entropy service.
+        let pi5 = usize::from(!pi5::RADIO_PROBE_TABLE);
         assert_eq!(
-            seed_only, 3,
+            seed_only,
+            2 + pi5,
             "EC2's image, the probe of the seed and the Raspberry Pi 5's image"
         );
     }

@@ -1086,6 +1086,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::radio_power::BOARD_BREAK_IMAGE
         || name == crate::radio_power::BOARD_FAIL_IMAGE
         || name == crate::radio_power::BOARD_AGENT_IMAGE
+        || name == crate::pi5::WLAN_IMAGE
         || crate::gpio_probe::has_pins(name)
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE

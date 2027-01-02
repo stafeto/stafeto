@@ -76,6 +76,14 @@ break-no-dat-reset = []
 break-program-unwaited = []
 # The first command goes right after the card's clock is enabled.
 break-clock-at-once = []
+# The wait for an SDIO card that says "ready" has no end.
+break-sdio-no-limit = []
+# The bus is left without power after the reset of the whole controller of an SDIO slot.
+break-reset-no-restore = []
+# The gate lets any write of an SDIO register through.
+break-sdio-write-open = []
+# The start goes on to CMD5 with registers that differ from the board's.
+break-sdio-no-expect = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

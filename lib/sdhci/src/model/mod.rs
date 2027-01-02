@@ -24,6 +24,9 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 mod card;
+mod sdio;
+
+pub use sdio::SdioFaults;
 
 use card::{Card, DATA, IDENT, PRG, RCV, TRAN};
 
@@ -35,6 +38,8 @@ const ACCESS_NS: u64 = 100;
 /// The capabilities the board of the design read: 200 MHz, ADMA2, High Speed, 3.3 V, 64-bit
 /// addresses of version 3, a timeout clock of 50 kHz.
 pub const CAPS_BOARD: u32 = 0x55EE_C832;
+/// The upper word of the same.
+pub const CAPS_1_BOARD: u32 = 0x8000_A527;
 
 /// The machine and the card of one test.
 #[derive(Clone, Copy, Debug)]
@@ -202,6 +207,8 @@ struct State {
     /// Software reset bits and when they clear.
     resetting: (u32, u64),
     card: Card,
+    /// The SDIO card of the slot; a machine with one has no memory card.
+    sdio: Option<sdio::Sdio>,
     present: bool,
     /// The device's view of the cells, and what the cache holds of each line.
     ram: Vec<u8>,
@@ -288,6 +295,7 @@ impl Model {
                 lost_commands: 0,
                 resetting: (0, 0),
                 card: Card::new(setup.sectors, 0x1111_2222, setup.signal_18),
+                sdio: None,
                 present: true,
                 ram: std::vec![0; CELLS_BYTES],
                 shadow: std::vec![0; CELLS_BYTES],
@@ -306,6 +314,47 @@ impl Model {
             table: pages(TABLE_BYTES),
             cells: pages(CELLS_BYTES),
         }
+    }
+
+    /// The machine with the radio chip in the slot, as the firmware leaves it: the chip has no
+    /// power, and the controller neither power nor clock.
+    pub fn sdio() -> Model {
+        let model = Model::new(Setup {
+            power: false,
+            ..Setup::default()
+        });
+        {
+            let mut s = model.state.borrow_mut();
+            s.clock = 0;
+            s.sdio = Some(sdio::Sdio::left_by_the_firmware());
+        }
+        model
+    }
+
+    /// The power of the radio chip comes up or goes down.
+    pub fn raise(&self, up: bool) {
+        self.state.borrow_mut().sdio.as_mut().expect("SDIO").raised = up;
+    }
+
+    /// A clock of the card left running by a driver before this one.
+    pub fn leave_clock_running(&self) {
+        self.state.borrow_mut().clock = CLK_INTERNAL | CLK_STABLE | CLK_SD | (1 << 8);
+    }
+
+    pub fn sdio_faults(&self, f: impl FnOnce(&mut SdioFaults)) {
+        let mut s = self.state.borrow_mut();
+        f(&mut s.sdio.as_mut().expect("SDIO").faults);
+    }
+
+    /// The words at 0x00 and 0x44 of the block of the board.
+    pub fn cfg(&self) -> [u32; 2] {
+        self.state.borrow().sdio.as_ref().expect("SDIO").cfg
+    }
+
+    /// Whether the clock of the card runs, and whether the bus has power.
+    pub fn clock_and_power(&self) -> (bool, bool) {
+        let s = self.state.borrow();
+        (s.clock & CLK_SD != 0, s.host & HC_POWER != 0)
     }
 
     pub fn table(&self) -> Region {
@@ -753,6 +802,10 @@ impl State {
             "CMD{index} while the command line is taken"
         );
         assert!(self.resetting.0 == 0, "CMD{index} while a reset is in work");
+        if self.sdio.is_some() {
+            self.point();
+            return self.sdio_command(command);
+        }
         assert!(
             abort || !(data || busy_kind) || self.transfer.is_none(),
             "CMD{index} while the data lines are taken"
@@ -881,10 +934,17 @@ impl State {
             self.status = 0;
             self.status_enable = 0;
             self.signal_enable = 0;
-            self.host2 = 0;
+            self.host2 = if self.sdio.as_ref().is_some_and(|c| c.faults.signal_18_stays) {
+                H2_SIGNAL_18
+            } else {
+                0
+            };
             self.command = None;
             self.transfer = None;
             self.dma_alive = false;
+            if self.sdio.as_ref().is_some_and(|c| c.faults.removal_latched) {
+                self.status = INT_REMOVAL;
+            }
         }
         if bits & RESET_CMD != 0 {
             self.command = None;
@@ -915,6 +975,16 @@ impl State {
                 if self.present {
                     v |= PS_INSERTED;
                 }
+                // The lines of a chip without power are low (its pins are pulled down).
+                if let Some(sdio) = &self.sdio {
+                    return v
+                        | 0x000E_0000
+                        | if sdio.raised {
+                            PS_DAT | PS_CMD_LEVEL
+                        } else {
+                            0
+                        };
+                }
                 v |= PS_DAT;
                 if self.present && self.card.state == PRG {
                     v &= !PS_DAT0;
@@ -941,6 +1011,7 @@ impl State {
             SIGNAL_ENABLE => self.signal_enable,
             HOST2 => self.host2,
             CAPS => self.setup.caps,
+            CAPS_1 => CAPS_1_BOARD,
             VERSION => self.setup.version << 16,
             _ => panic!("a read of the register {offset:#x}"),
         }
@@ -956,12 +1027,21 @@ impl State {
             }
             HOST => {
                 self.host = value;
+                if self.sdio.as_ref().is_some_and(|c| c.faults.power_stuck) {
+                    self.host &= !HC_POWER;
+                }
                 if !self.present {
                     self.host &= !HC_POWER;
                 }
             }
             CLOCK => {
                 let resets = value & RESETS;
+                assert!(
+                    self.sdio.is_none()
+                        || resets & RESET_ALL == 0
+                        || self.clock & (CLK_SD | CLK_INTERNAL) == 0,
+                    "a reset of the whole controller with a clock running"
+                );
                 let clock = value & !RESETS;
                 let divisor = 0xFFC0;
                 assert!(

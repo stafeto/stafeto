@@ -983,6 +983,26 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // sdhci
     (
+        "sdhci/break-sdio-no-limit",
+        "sdio::tests::a_card_that_never_becomes_ready_is_given_up_in_a_second",
+        "CMD5 with no end",
+    ),
+    (
+        "sdhci/break-reset-no-restore",
+        "sdio::tests::the_bus_is_powered_again_after_a_reset_of_the_controller",
+        "Power(",
+    ),
+    (
+        "sdhci/break-sdio-write-open",
+        "sdio::tests::the_gate_lets_no_other_write_of_the_chip_through",
+        "the register 0x7 of function 0",
+    ),
+    (
+        "sdhci/break-sdio-no-expect",
+        "sdio::tests::a_register_that_differs_from_the_board_ends_the_start_before_cmd5",
+        "capabilities: Ok(",
+    ),
+    (
         "sdhci/break-read-only-open",
         "card::driver::read_only_tests::a_command_that_writes_does_not_reach_the_card",
         "CMD32 must never be sent",

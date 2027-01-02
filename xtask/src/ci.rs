@@ -279,7 +279,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 32] = [
+pub(crate) const OWN_STEPS: [&[&str]; 34] = [
     // The upstream tests of BusyBox under the guest's shell, in a process of their own: the
     // suite's image and script are settled once in a process (stafeto#1830).
     &["busybox-tests"],
@@ -297,6 +297,8 @@ pub(crate) const OWN_STEPS: [&[&str]; 32] = [
     &["radio-power", "break"],
     &["radio-power", "board"],
     &["radio-power", "board", "break"],
+    &["wlan-probe"],
+    &["wlan-breaks"],
     &["gpio-probe"],
     &["gpio-probe", "break"],
     &["gpio-probe", "measure"],
@@ -2277,6 +2279,26 @@ fn all_steps(njobs: usize) -> Vec<Step> {
             "layered-root",
         ]))
     }));
+    // The tables of the Raspberry Pi 5 with the radio (the features `pi5-radio` and `pi5-wlan`),
+    // of the board and of the probes on QEMU.
+    steps.push(step("host", "init tests of the radio tables", &[], || {
+        for features in [
+            "table-pi5,pi5-radio",
+            "table-pi5,pi5-radio-probe,pi5-qemu",
+            "table-pi5,pi5-wlan",
+            "table-pi5,pi5-wlan,pi5-qemu",
+        ] {
+            super::run_cmd(super::cargo().args([
+                "test",
+                "--package",
+                "init",
+                "--lib",
+                "--features",
+                features,
+            ]))?;
+        }
+        Ok(())
+    }));
     for (name, variants) in super::image_variants::UNITS {
         steps.push(step(
             "host",
@@ -2645,6 +2667,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
                 || n.starts_with("screen-probe")
                 || n.starts_with("gpio-probe")
                 || n.starts_with("radio-power")
+                || n.starts_with("wlan-")
                 || n.starts_with("ctl-loop")
                 || n == "busybox-tests"
                 || n.starts_with("posix-so tls-") =>
