@@ -70,6 +70,7 @@ unsafe extern "C" fn seen_holding(_: i32) {
 /// dup while main holds the lock of the files.
 unsafe extern "C" fn dupper(_: *mut c_void) -> *mut c_void {
     let fd = FD.load(Ordering::SeqCst) as i32;
+    WAITER.store(ffi::pthread_self() as usize, Ordering::SeqCst);
     let copy = unsafe { ffi::dup(fd) };
     if copy >= 0 && unsafe { ffi::close(copy) } == 0 {
         DUPED.store(1, Ordering::SeqCst);
@@ -136,6 +137,8 @@ fn files_lock_and_stack(fd: i32) -> bool {
     };
     let mut id = 0;
     let mut created = false;
+    WAITS.store(0, Ordering::SeqCst);
+    posix_sync::set_probe(count_waits);
     abi::shared::probe_hold(|| {
         assert!(abi::shared::probe_recovery_busy_balanced());
         HOLDING.store(1, Ordering::SeqCst);
@@ -143,17 +146,21 @@ fn files_lock_and_stack(fd: i32) -> bool {
             unsafe { ffi::pthread_create(&mut id, ptr::null(), Some(dupper), ptr::null_mut()) }
                 == 0;
         // The dupper runs while main sleeps and waits for the lock; the
-        // signal comes then.
-        let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
+        // signal comes once it is in that wait (two seconds at most).
+        for _ in 0..400 {
+            let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
+            if WAITS.load(Ordering::SeqCst) != 0 {
+                break;
+            }
+        }
         let _ = ffi::pthread_kill(id, SIGUSR1);
         let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
         HOLDING.store(0, Ordering::SeqCst);
     });
-    if !created
-        || unsafe { ffi::pthread_join(id, ptr::null_mut()) } != 0
-        || DUPED.load(Ordering::SeqCst) != 1
-        || CAUGHT_HOLDING.load(Ordering::SeqCst) != 0
-    {
+    let joined = created && unsafe { ffi::pthread_join(id, ptr::null_mut()) } == 0;
+    posix_sync::set_probe(no_probe);
+    WAITS.store(0, Ordering::SeqCst);
+    if !joined || DUPED.load(Ordering::SeqCst) != 1 || CAUGHT_HOLDING.load(Ordering::SeqCst) != 0 {
         rt::println!(
             "heap-lock-probe: dup {}, handler saw the holder {}",
             DUPED.load(Ordering::SeqCst),
