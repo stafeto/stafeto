@@ -12213,8 +12213,8 @@ fn posix_procs_share_caught(
     failed
 }
 
-/// The second boot of `cargo xtask posix-procs`: glob() below directories a user may search and
-/// not read (#1870).
+/// The second boot of `cargo xtask posix-procs` with one CPU: glob() below directories a user may
+/// search and not read (#1870).
 fn posix_procs_glob(machine: &qemu::Machine) -> Result<(), String> {
     let kernel = probe_kernel(&POSIX_GLOB_PROGRAMS)?;
     let image = build_boot_image("boot-posix-glob.img", &POSIX_GLOB_PROGRAMS, BOOT_PROFILE)?;
@@ -12665,7 +12665,13 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
         );
         verdict
     })?;
-    posix_procs_glob(machine)
+    // glob is code of one thread in the C library and depends on no CPU count, so its boot
+    // belongs to the run with one CPU. The run with several keeps the first boot, which is
+    // what it is for.
+    if qemu::cpus() == 1 {
+        posix_procs_glob(machine)?;
+    }
+    Ok(())
 }
 
 // Scoped host contention for #979. Dropping the senders stops every
