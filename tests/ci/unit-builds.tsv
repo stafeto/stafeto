@@ -1,5 +1,5 @@
 # The cargo builds of the probes on a runner of GitHub (ubuntu-24.04-arm), from the logs of the
-# shares of the full runs 51865932382, 51883967366 and 51892653196 of 25 and 26 December 2026.
+# shares of the full runs 53235829507 and 53290504029.
 # `build`, a name, seconds; `unit`, the seconds of a probe beside its builds, its builds, the probe.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
 build	001141c19979	30

@@ -1556,6 +1556,11 @@ const SLOWEST: &[(&str, u32)] = &[
     ("frame-probe 1024x768", 146),
     ("nvme-persist steps", 73),
     ("smp 4 window", 411),
+    ("ping-flood", 153),
+    ("fast-switch-idle", 100),
+    ("user-flood", 188),
+    ("user-flood timer", 221),
+    ("user-flood breaks", 208),
 ];
 
 /// The seconds a probe may take on its slowest run: `SLOWEST`, else its weight.
@@ -3980,7 +3985,8 @@ mod tests {
     /// The retry of every probe that can be run again is planned with its slowest measured run.
     /// A job of a run on GitHub is a share, and in every share of a full run the expected time,
     /// the setup of the job and the two retries it may make fit before the deadline
-    /// (`CI_DEADLINE_S`, 3300 s from the start of the job), with room for one more probe.
+    /// (`CI_DEADLINE_S`, 3300 s from the start of the job), with room for one more probe. A probe of
+    /// the flaky list is retried past the count of two, so every one of the share is added.
     #[test]
     fn the_retries_of_the_timing_probes_fit_before_the_deadline() {
         const SETUP: u64 = 300;
@@ -3993,10 +3999,13 @@ mod tests {
         });
         let mut checked = 0;
         for share in &all {
-            let mut needs: Vec<u64> = share
-                .units
-                .iter()
-                .filter(|u| u.what == shares::What::Probe)
+            let probes = || share.units.iter().filter(|u| u.what == shares::What::Probe);
+            let flaky: u64 = probes()
+                .filter(|u| flaky_issue(&u.id).is_some())
+                .map(|u| retry_needs(slowest(&u.id)))
+                .sum();
+            let mut needs: Vec<u64> = probes()
+                .filter(|u| flaky_issue(&u.id).is_none())
                 .filter(|u| kind(&u.id) == Kind::Timing || SOLO.contains(&u.id.as_str()))
                 .map(|u| retry_needs(slowest(&u.id)))
                 .collect();
@@ -4004,7 +4013,7 @@ mod tests {
             needs.push(retry_needs(NEW_PROBE));
             needs.sort_by_key(|n| std::cmp::Reverse(*n));
             let retries: u64 = needs.iter().take(MAX_RETRIES).sum();
-            let total = u64::from(shares::cost(&share.units) + NEW_PROBE) + SETUP + retries;
+            let total = u64::from(shares::cost(&share.units) + NEW_PROBE) + SETUP + retries + flaky;
             assert!(
                 total <= DEADLINE,
                 "{}: {total} s past {DEADLINE} s",

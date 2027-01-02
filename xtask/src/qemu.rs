@@ -1185,11 +1185,13 @@ pub struct HostUse {
 }
 
 impl HostUse {
-    /// Whether the host held QEMU back: its waits and the steal are over a tenth of what it ran.
+    /// Whether the host held QEMU back: its waits and the steal are over a twentieth of what it
+    /// ran. The figures cover every thread of QEMU over the whole run, boot and all, so a wait
+    /// that fell on the timed rounds alone shows as a smaller share; quiet runs stay under 3 %.
     /// A guest that leaves a CPU of its own idle waits for nothing on the host, so a loss of
     /// speed inside the guest does not look like this.
     pub fn starved(&self) -> bool {
-        (self.waited_ms + self.steal_ms) * 10 > self.ran_ms
+        (self.waited_ms + self.steal_ms) * 20 > self.ran_ms
     }
 }
 
