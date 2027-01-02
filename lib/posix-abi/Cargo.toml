@@ -295,6 +295,17 @@ break-route-every-delivery = []
 break-cancel-leaves-signal = []
 # The same command: a sigwait goes on with the set of a poll that a handler made inside it.
 break-sigwait-set-lost = []
+# The same command: no routing thread of the library, the main thread routes.
+break-router-main-only = []
+# The same command: of several waiters in sigwait the first of the table takes the signal.
+break-sigwait-first = []
+# The same command: the routing thread leaves a default action to a thread of the program.
+break-router-default = []
+break-router-handlers-open = ["thread-probe"]
+# The same command: the routing thread on the CPU after that of the first thread of real time.
+break-router-cpu = []
+# A hook of the rows of `cargo xtask sched-recipe signal` in the routing thread.
+router-claim-hook = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

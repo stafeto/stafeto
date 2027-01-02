@@ -591,6 +591,12 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-route-every-delivery",
     "posix-abi/break-cancel-leaves-signal",
     "posix-abi/break-sigwait-set-lost",
+    "posix-abi/break-router-main-only",
+    "posix-abi/break-sigwait-first",
+    "posix-abi/break-router-default",
+    "posix-abi/router-claim-hook",
+    "posix-abi/break-router-handlers-open",
+    "posix-abi/break-router-cpu",
 ];
 
 #[cfg(test)]

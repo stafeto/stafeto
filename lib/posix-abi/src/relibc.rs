@@ -18,6 +18,11 @@
 
 #[path = "relibc/exit_intent.rs"]
 mod exit_intent;
+#[path = "relibc/router.rs"]
+mod router;
+pub(crate) use router::{ensure_router, is_router};
+#[cfg(feature = "thread-probe")]
+pub use router::{probe_router_hook, probe_router_making};
 
 use crate::{allocation, constants::*};
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -450,6 +455,7 @@ pub unsafe fn attach_main(block: *mut Block) {
         .store(crate::threads::main_handle().raw().0, Ordering::Relaxed);
     // SAFETY: the caller's promise.
     unsafe { (*block).thread_id = 1 };
+    router::made_on(0, 0);
     crate::signals::reset_taken_before_live(1);
     place.block.store(block as usize, Ordering::Relaxed);
     place.state.main();
@@ -492,6 +498,7 @@ pub unsafe fn after_fork(id: u64, native: u64) {
         place.state.after_fork(false);
     }
     EXITS.store(0, Ordering::Release);
+    router::after_fork(id);
     // The child's page is its own: its one thread's place.
     if let Some(bit) = 1u64.checked_shl((id as u32).wrapping_sub(1)) {
         crate::process::page().threads.store(bit, Ordering::Release);
@@ -682,12 +689,19 @@ pub fn each_live(mut f: impl FnMut(usize, u64, &Block)) {
     }
 }
 
-/// How many places hold a thread, for the probes and their measurements.
+/// How many places hold a thread of the program, for the probes and their measurements: the
+/// routing thread of the library is none of them (`routers`).
 pub fn occupied() -> usize {
     TABLE
         .iter()
-        .filter(|place| place.state.flags() != FREE)
+        .enumerate()
+        .filter(|(index, place)| place.state.flags() != FREE && !is_router(*index as u64 + 1))
         .count()
+}
+
+/// How many places the routing thread holds, 0 or 1.
+pub fn routers() -> usize {
+    router::count()
 }
 
 /// The places that hold a thread: index, flags and the kernel state of
@@ -992,6 +1006,16 @@ pub unsafe fn create(
             return Err(EIO);
         }
     };
+    // The routing thread of the library (router.rs) stands at the ceiling.
+    let router = router::being_made_by(me.thread_id);
+    let (sched_word, base, policy) = match router {
+        Some(_) => (
+            crate::sched::pack(crate::sched::SCHED_FIFO, 32),
+            ceiling,
+            rt::abi::Policy::Fifo,
+        ),
+        None => (sched_word, base, policy),
+    };
     let policy_raw = policy as u64;
     // Its channel takes the wakes of its waits and its timer their
     // deadlines (posix-sync); made at its level.
@@ -1006,6 +1030,15 @@ pub unsafe fn create(
     // From here the process has more than one thread: the raising locks of the layer lift their
     // holders (a section of this thread that stands is lifted now), before the new thread runs.
     posix_sync::second_thread();
+    // A stack of real time takes no fault.
+    if router.is_some() && crate::mmap::commit_stack(stack - 1).is_err() {
+        undo(0, channel.into_raw().0, timer.into_raw().0, 0);
+        return Err(EAGAIN);
+    }
+    // By turns over the CPUs of the process's mask; a thread of real time
+    // stays with its creator.
+    let cpu =
+        router.unwrap_or_else(|| crate::cpus::new_thread_cpu(crate::sched::real_time(sched_word)));
     // SAFETY: the caller's promise: the stack and entry are the thread's.
     let made = unsafe {
         sys::thread_create_on(
@@ -1017,9 +1050,7 @@ pub unsafe fn create(
             policy,
             BUFFERS + index * PAGE,
             Some((&borrowed::<Channel>(exits), ceiling)),
-            // By turns over the CPUs of the process's mask; a thread of
-            // real time stays with its creator.
-            crate::cpus::new_thread_cpu(crate::sched::real_time(sched_word)),
+            cpu,
         )
     };
     let Ok(native) = made else {
@@ -1038,9 +1069,11 @@ pub unsafe fn create(
     // SAFETY: the caller's promise; the thread does not run yet.
     unsafe {
         let block = &mut *block;
-        block
-            .mask
-            .store(me.mask.load(Ordering::SeqCst), Ordering::Relaxed);
+        let mask = match router {
+            Some(_) => router::BLOCKED,
+            None => me.mask.load(Ordering::SeqCst),
+        };
+        block.mask.store(mask, Ordering::Relaxed);
         block.base_level.store(u32::from(base), Ordering::Relaxed);
         block.timer_level.store(u32::from(base), Ordering::Relaxed);
         block.thread.store(own.into_raw().0, Ordering::Relaxed);
@@ -1060,14 +1093,24 @@ pub unsafe fn create(
     place.floating.store(floating(), Ordering::Relaxed);
     STACK_AT[index].store(stack, Ordering::Relaxed);
     crate::signals::reset_taken_before_live(id);
+    router::made_on(index, cpu);
     place.state.set_flags(LIVE);
-    crate::process::page()
-        .threads
-        .fetch_or(1 << index, Ordering::AcqRel);
+    // The routing thread is none of the program's threads.
+    match router {
+        Some(_) => router::made(id),
+        None => {
+            crate::process::page()
+                .threads
+                .fetch_or(1 << index, Ordering::AcqRel);
+        }
+    }
     STOPPED.mark(index);
     // The handle stays in the place: `start` borrows it, the rollback and
     // the collector close it.
     core::mem::forget(native);
+    if router.is_none() {
+        router::ensure_router();
+    }
     Ok(id)
 }
 
@@ -1142,6 +1185,7 @@ pub fn start(id: u64) -> Result<(), i32> {
             .threads
             .fetch_and(!(1 << index), Ordering::AcqRel);
         wait_unpinned(index);
+        router::refused(id);
         undo_place(
             index,
             (
@@ -1424,6 +1468,7 @@ fn leaving_pending(own: u64) -> bool {
     let left = LEFT.load(Ordering::SeqCst);
     TABLE.iter().enumerate().any(|(index, place)| {
         index as u64 + 1 != own
+            && !is_router(index as u64 + 1)
             && left & (1 << index) == 0
             && place.state.flags() & LIVE != 0
             // SAFETY: a LIVE place's block lives until the place goes, and
@@ -1502,7 +1547,8 @@ fn hand_over(own: u64, leaving: bool) {
 fn successor(own: u64) -> Option<usize> {
     let mut best: Option<(usize, (bool, bool, u32))> = None;
     for (index, place) in TABLE.iter().enumerate() {
-        if index as u64 + 1 == own || place.state.flags() & (LIVE | EXITED) != LIVE {
+        let id = index as u64 + 1;
+        if id == own || is_router(id) || place.state.flags() & (LIVE | EXITED) != LIVE {
             continue;
         }
         // SAFETY: a LIVE place's block lives until the place goes, and only
@@ -1599,6 +1645,40 @@ pub(crate) fn probe_table_held_by_caller() -> bool {
 #[cfg(feature = "thread-probe")]
 fn probe_router_ended() {
     let router = ROUTER.load(Ordering::Acquire);
+    // With the routing thread of the library no thread of the program gets the router's role.
+    // Without it the main thread's role would have gone to a thread that ended past `rt` and
+    // been passed on here, which marks that thread as leaving: it is marked all the same, and
+    // the same line says so.
+    if is_router(router) {
+        // The main thread's role moves on only once the main thread has left.
+        if LEFT.load(Ordering::SeqCst) & 1 == 0 {
+            return;
+        }
+        let mut repaired = false;
+        {
+            let _table = TABLE_LOCK.lock();
+            for (index, place) in TABLE.iter().enumerate() {
+                // SAFETY: a LIVE place's block lives until the place goes, and only `collect`
+                // frees a place, under this lock.
+                let block =
+                    unsafe { (place.block.load(Ordering::Acquire) as *const Block).as_ref() };
+                if let Some(block) = block
+                    && place.state.flags() & LIVE != 0
+                    && block.flags.load(Ordering::SeqCst) & flag::EXITING == 0
+                    && sys::thread_info(&borrowed::<Thread>(place.native.load(Ordering::Acquire)))
+                        .is_ok_and(|info| info.state == ThreadState::Ended)
+                {
+                    block.flags.fetch_or(flag::EXITING, Ordering::SeqCst);
+                    LEFT.fetch_or(1 << index, Ordering::SeqCst);
+                    repaired = true;
+                }
+            }
+        }
+        if repaired {
+            rt::println!("router ended without handoff");
+        }
+        return;
+    }
     let Some(place) = usize::try_from(router)
         .ok()
         .and_then(|id| id.checked_sub(1))

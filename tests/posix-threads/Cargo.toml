@@ -36,6 +36,7 @@ break-sleep-late-handled = ["posix-abi/break-sleep-late-handled"]
 break-timerfd-late-restart = ["posix-abi/break-timerfd-late-restart"]
 break-signalfd-late-restart = ["posix-abi/break-signalfd-late-restart"]
 break-sigwait-late-signal = ["posix-abi/break-sigwait-late-signal"]
+break-router-handlers-open = ["posix-abi/break-router-handlers-open"]
 
 [dependencies]
 posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }

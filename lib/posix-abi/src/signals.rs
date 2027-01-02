@@ -13,11 +13,14 @@
 //! Signals sent to the process (kill) wait on the page of the process's
 //! record, where the process service sets their bits and asks for the
 //! entry of the router: the main thread first, then the thread a leaving
-//! router names (`relibc::leaving`; spec 2, 3.3). The thread that
-//! takes one is chosen late, when a thread looks at the page (`route`):
-//! one in sigwait for that signal, else the first in the table of threads
-//! whose mask lets it through; with none the signal stays on the page, and
-//! pthread_sigmask that unblocks it, sigsuspend and sigwait look again.
+//! router names (`relibc::leaving`; spec 2, 3.3); in a process with a
+//! thread of real time and another one, a thread of the library at the
+//! ceiling (`relibc/router.rs`, #1845). The thread that takes one is chosen
+//! late, when a thread looks at the page (`route`): of those in sigwait for
+//! that signal the one of the highest level, else the thread of the highest
+//! level whose mask lets it through, the first in the table among equals;
+//! with none the signal stays on the page, and pthread_sigmask that
+//! unblocks it, sigsuspend and sigwait look again.
 //! The page also says which signals the process ignores and catches and
 //! the flags of SIGCHLD (`publish`). Real-time queues and
 //! alternate stacks still require
@@ -861,6 +864,7 @@ pub(crate) fn route() -> bool {
         let bit = pending.isolate_lowest_one();
         pending &= !bit;
         let signal = bit.trailing_zeros() as i32 + 1;
+        // Of several waiters the one of the highest level, the first among equals.
         let mut waiter = None;
         // The channels of the threads that poll a signalfd for this signal: told after the walk,
         // which holds the lock of the table of threads (no kernel call runs under it).
@@ -873,8 +877,10 @@ pub(crate) fn route() -> bool {
                 && block.wait_set.load(Ordering::SeqCst) & bit != 0
             {
                 if flags & flag::SIGNAL_WAIT != 0 {
-                    if waiter.is_none() {
-                        waiter = Some(block.channel.load(Ordering::Relaxed));
+                    let level = posix_thread::effective_level(block);
+                    let first = cfg!(feature = "break-sigwait-first");
+                    if waiter.is_none_or(|(kept, _)| level > kept && !first) {
+                        waiter = Some((level, block.channel.load(Ordering::Relaxed)));
                     }
                 } else {
                     pollers.add(block);
@@ -882,9 +888,12 @@ pub(crate) fn route() -> bool {
             }
         });
         pollers.tell(signal);
-        if let Some(channel) = waiter {
+        if let Some((_, channel)) = waiter {
             let channel = Handle::<Channel>::borrowed(rt::abi::Handle(channel));
             let _ = sys::notify(&channel, posix_sync::bit::WAKE);
+            continue;
+        }
+        if take_default(signal, &mut next) {
             continue;
         }
         // The thread that takes it is the one of the highest level among those
@@ -947,6 +956,132 @@ pub(crate) fn route() -> bool {
     }
     request_next(next);
     moved
+}
+
+/// Whether `action` of `signal` is a default one that ends or stops the process.
+fn ends_or_stops(signal: i32, action: &SigAction) -> bool {
+    action.handler == DEFAULT
+        && matches!(
+            posix_signals::default_action(signal),
+            posix_signals::DefaultAction::Terminate | posix_signals::DefaultAction::Stop
+        )
+}
+
+/// The routing thread takes a default action that ends or stops the process itself, at its own
+/// level, when a thread of the program lets the signal through. It reads the action of the table
+/// and claims the signal from the page in one step, under the locks `sigaction` takes, so that no
+/// handler is ever due for what it claimed, and its mask stays shut: no handler of the program
+/// runs on it. Nothing goes back to the page, which the queue of a real-time signal could not
+/// take. False when the signal is none of the router's to take: `route` chooses as for any other.
+/// `next` gets the bit of a signal taken off the page, whose next occurrence the service may hold.
+fn take_default(signal: i32, next: &mut u64) -> bool {
+    let me = own();
+    if cfg!(feature = "break-router-default")
+        || !crate::relibc::is_router(me.thread_id)
+        || !ends_or_stops(signal, &action(signal))
+    {
+        return false;
+    }
+    let bit = 1u64 << (signal - 1);
+    let mut open = false;
+    threads::each_block(|block| {
+        open |= !core::ptr::eq(block, me)
+            && block.end.load(Ordering::SeqCst) == 0
+            && block.flags.load(Ordering::SeqCst) & flag::EXITING == 0
+            && block.mask.load(Ordering::SeqCst) & bit == 0;
+    });
+    if !open {
+        return false;
+    }
+    #[cfg(feature = "router-claim-hook")]
+    probe_before_claim();
+    // No entry runs between the claim and the use of the signal: the stop of an exec, deferred
+    // by the locks, would park the thread with a signal that nobody else knows of.
+    let was_masked = rt::upcall::mask().unwrap_or(true);
+    let open_entries = || {
+        if !was_masked {
+            // SAFETY: the entries were open when the claim began.
+            let _ = unsafe { rt::upcall::enable() };
+        }
+    };
+    let claimed = {
+        let _actions = ACTIONS_LOCK.lock();
+        // SAFETY: the lock gives this borrow alone.
+        let table = unsafe { &*ACTIONS.0.get() };
+        if !ends_or_stops(signal, &table.get(signal).expect("a signal of the table")) {
+            drop(_actions);
+            open_entries();
+            return false;
+        }
+        let _guard = INFO_LOCK.lock();
+        page_info(signal).and_then(|(ticket, _)| claim_page(signal, ticket))
+    };
+    // None: another thread took it meanwhile.
+    let Some(ticket) = claimed else {
+        open_entries();
+        return true;
+    };
+    *next |= bit;
+    if posix_signals::default_action(signal) == posix_signals::DefaultAction::Stop {
+        let _ = crate::process::stop_self(signal, ticket);
+        open_entries();
+    } else {
+        // The entries stay masked, as in the delivery: none cuts the dump of the core short or
+        // changes the number of the end.
+        // SAFETY: no frame of an entry.
+        unsafe { crate::coredump::end(signal, core::ptr::null(), 0, 0) }
+    }
+    true
+}
+
+/// A hook of the probe of the signals, run once by the routing thread between its first look at a
+/// default action and the claim of the signal.
+#[cfg(feature = "router-claim-hook")]
+static CLAIM_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "router-claim-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_router_claim_hook(hook: extern "C" fn()) {
+    CLAIM_HOOK.store(hook as usize, Ordering::SeqCst);
+}
+
+#[cfg(feature = "router-claim-hook")]
+fn probe_before_claim() {
+    let hook = CLAIM_HOOK.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only `stafeto_probe_router_claim_hook` stores a value, such a function.
+        let hook: extern "C" fn() = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
+    }
+}
+
+/// `route`, and what it gave to the calling thread is delivered.
+pub(crate) fn route_and_deliver() {
+    if route() {
+        deliver_now();
+    }
+}
+
+/// A delivery interrupts the sigwait of the calling thread: its mark goes off. Gives the wait's
+/// set.
+#[cold]
+#[inline(never)]
+fn interrupt_wait(block: &Block) -> u64 {
+    let set = block.wait_set.load(Ordering::SeqCst);
+    block.flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst);
+    set
+}
+
+/// The sigwait for `set` goes on after its delivery. A handler that polled a signalfd left its own
+/// set in the block. A signal of the set that came while the mark was off woke nobody: the wait
+/// looks for one before it blocks.
+#[cold]
+#[inline(never)]
+fn resume_sigwait(block: &Block, set: u64) {
+    if !cfg!(feature = "break-sigwait-set-lost") {
+        block.wait_set.store(set, Ordering::SeqCst);
+    }
+    block.flags.fetch_or(flag::SIGNAL_WAIT, Ordering::SeqCst);
 }
 
 /// The channels of the threads found in a walk of the table of threads, to tell after it: a walk
@@ -1516,8 +1651,11 @@ fn take_in(block: &Block, set: SigSet) -> Option<(i32, SigInfo)> {
 /// Routes what waits on the page after a thread stopped waiting in sigwait: another waiter, or a
 /// thread that lets the signal through, takes it.
 fn look_again() {
-    if !cfg!(feature = "break-no-second-look") && route() {
-        deliver_now();
+    // Only a signal of the wait's set that is still on the page has another thread to go to.
+    if !cfg!(feature = "break-no-second-look")
+        && process_pending() & own().wait_set.load(Ordering::SeqCst) != 0
+    {
+        route_and_deliver();
     }
 }
 
@@ -1594,6 +1732,14 @@ fn wait(
         {
             drop(guard);
             break Err(EINTR);
+        }
+        // Once more under the deferral: a signal of the set that a router looked at while this
+        // wait's mark was off, or that a handler sent, told nobody.
+        if !cfg!(feature = "break-sigwait-late-signal")
+            && (thread_pending(block) | process_pending()) & set != 0
+        {
+            drop(guard);
+            continue;
         }
         if let Some(deadline) = deadline {
             if rt::time::reached(deadline) {
@@ -2950,18 +3096,15 @@ unsafe fn deliver_signal(
     // signal. A handler that leaves by siglongjmp leaves neither the window
     // nor SIGNAL_WAIT behind; one that returns gets both back.
     let window = block.cancel_point.swap(0, Ordering::SeqCst);
-    let signal_wait =
-        block.flags.fetch_and(!flag::SIGNAL_WAIT, Ordering::SeqCst) & flag::SIGNAL_WAIT;
-    // The signals the interrupted sigwait waits for are its to take, not
-    // the handlers' (an unblocked signal in the set returns from the wait).
-    let held = if signal_wait != 0 {
-        block.wait_set.load(Ordering::SeqCst)
-    } else {
-        0
-    };
+    // A delivery that interrupts a sigwait takes its mark off for the handlers and puts it back
+    // after them; any other pays this one look. The signals the interrupted sigwait waits for are
+    // its to take, and the handlers leave them (an unblocked signal in the set returns from the
+    // wait).
+    let waiting = block.flags.load(Ordering::SeqCst) & flag::SIGNAL_WAIT != 0;
+    let held = if waiting { interrupt_wait(block) } else { 0 };
     // A handler may leave the wait by siglongjmp: before the first one the signals of the process
     // go on to others. A delivery that runs none leaves them for the interrupted wait.
-    let mut leaving_wait = signal_wait != 0 && !cfg!(feature = "break-no-second-look");
+    let mut leaving_wait = waiting && !cfg!(feature = "break-no-second-look");
     if cfg!(feature = "break-route-every-delivery") && core::mem::take(&mut leaving_wait) {
         route();
     }
@@ -3128,29 +3271,15 @@ unsafe fn deliver_signal(
     // once; the entries stay shut through the end of the thread.
     if entered && crate::relibc::async_cancel_due() {
         // A cleanup handler may wait for another waiter of these signals: they go on first.
-        if signal_wait != 0 && !cfg!(feature = "break-cancel-leaves-signal") {
+        if waiting && !cfg!(feature = "break-cancel-leaves-signal") {
             route();
         }
         let _deferred = preparation.take().expect("a preparation").settle_for_exit();
         // The wait's mark stays off: the dying thread takes no signal of the wait.
         crate::relibc::cancel_exit();
     }
-    // The wait goes on. A signal of its set that came while its mark was off woke nobody: the
-    // thread's own channel says to look again.
-    if signal_wait != 0 {
-        // A handler that polled a signalfd left its own set there.
-        if !cfg!(feature = "break-sigwait-set-lost") {
-            block.wait_set.store(held, Ordering::SeqCst);
-        }
-        block.flags.fetch_or(signal_wait, Ordering::SeqCst);
-        if !cfg!(feature = "break-sigwait-late-signal")
-            && (thread_pending(block) | process_pending()) & block.wait_set.load(Ordering::SeqCst)
-                != 0
-        {
-            let channel =
-                Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
-            let _ = sys::notify(&channel, posix_sync::bit::WAKE);
-        }
+    if waiting {
+        resume_sigwait(block, held);
     }
     // After the cancellation: a thread that ends here runs its cleanup
     // handlers with its wait ended.
