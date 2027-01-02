@@ -289,7 +289,7 @@ The data service bounds the device reads of each step of its loop (`lib/datafs/s
 
 `lfs_mkdir_attr(lfs, path, type, buffer, size)` in `lfs.h` and `lfs.c` is `lfs_mkdir` and `lfs_setattr` of the new directory in one commit, so a power cut leaves the name with the attribute or no name. `lfs_mkdir_` takes the attribute as three more arguments, and `lfs_mkdir` passes none. The tag of the attribute stands after `CREATE` and `DIRSTRUCT` and before `SOFTTAIL`: a search from the end of a commit stops at the `CREATE`, so a tag that stood before it would not be found. A size over `attr_max` is `LFS_ERR_NOSPC` before anything is allocated, as in `lfs_setattr_`. Nothing changes on the disk: the tag is the one `lfs_setattr` writes.
 
-When the last commit fails with `LFS_ERR_NOSPC` in a parent of several metadata pairs, the pair of the new directory is on the list already (`lfs_mkdir` does the same): it stays there until the repair of orphans at the next mount takes it out, and the count of pairs of the service does not hold it meanwhile.
+When the last commit fails with `LFS_ERR_NOSPC` in a parent of several metadata pairs, the pair of the new directory is on the list already, as with `lfs_mkdir` of the release. The count of orphans is 0 in memory then and 1 on the disk, so the next commit that succeeds clears the mark on the disk and `lfs_fs_deorphan` returns at once: the pair (2 blocks) stays until a later repair finds the mark set, and the count of pairs of the service does not hold it meanwhile (stafeto#1958).
 
 ## A known defect of the release that the service works around
 

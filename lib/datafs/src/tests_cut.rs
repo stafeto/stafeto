@@ -1255,6 +1255,8 @@ struct Made {
     pairs_before: u64,
     pairs_added: u64,
     relocations: u32,
+    /// The pairs on the list after the recovery and the mkdir of `/after`.
+    pairs_after: u64,
 }
 
 impl Mkdir {
@@ -1290,7 +1292,7 @@ impl Mkdir {
         let path = self.path();
         let _ = rig.call(MAKER, |w| p::mkdir(path.as_bytes(), 0o751, w));
         let written = rig.fs.device().written - before;
-        let made = Made {
+        let mut made = Made {
             written,
             pairs_before,
             pairs_added: rig
@@ -1298,6 +1300,7 @@ impl Mkdir {
                 .metadata_pairs()
                 .map_or(0, |(pairs, _)| pairs - pairs_before),
             relocations: rig.fs.relocations() - relocations,
+            pairs_after: 0,
         };
         let mut device = rig.fs.into_device();
         device.power_cycle(survive);
@@ -1312,6 +1315,7 @@ impl Mkdir {
         });
         // The next change repairs what the cut left, and the volume takes it.
         fs.mkdir(b"/after").expect("a mkdir after the cut");
+        made.pairs_after = fs.metadata_pairs().expect("the pairs count").0;
         let entries = read_tree(&mut fs).expect("the tree reads").len();
         assert!(
             entries >= self.fill,
@@ -1334,7 +1338,14 @@ impl Mkdir {
                 Survive::Random(cut * 2 + 1),
                 Survive::Prefix(cut as usize % 5),
             ] {
-                let (found, _) = self.run(Some(cut), survive);
+                let (found, after) = self.run(Some(cut), survive);
+                // No pair of the directory of a name that is gone stays on the list.
+                let named = if found.is_some() { made.pairs_added } else { 0 };
+                assert_eq!(
+                    after.pairs_after,
+                    made.pairs_before + named + 1,
+                    "cut {cut} {survive:?}, found {found:?}"
+                );
                 assert!(
                     matches!(found, None | Some(Some(0o751))),
                     "fill {}: cut {cut} {survive:?}: a name without its record",

@@ -861,7 +861,6 @@ impl Server {
             #[cfg(test)]
             fail_second: false,
             #[cfg(test)]
-            #[cfg(test)]
             fail_convert: None,
             #[cfg(test)]
             default_service: true,
