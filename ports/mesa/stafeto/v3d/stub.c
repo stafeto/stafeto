@@ -281,6 +281,8 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
    case V3DW_WAIT: {
       uint32_t kind = v3dw_get32(m + 8);
       uint64_t seq = v3dw_get64(m + 16), timeout = v3dw_get64(m + 24);
+      if (kind == V3DW_WAIT_NUMBER && seq > c->last)
+         return status_reply(r, V3DW_INVALID);
       uint64_t target = kind == V3DW_WAIT_ROOM ? c->completed + 1 : seq;
       if (kind == V3DW_WAIT_ROOM && c->last - c->completed < stub->depth)
          target = c->completed;
