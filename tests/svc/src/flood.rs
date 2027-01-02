@@ -28,6 +28,8 @@ const WINDOW_NS: u64 = 500 * MS;
 const SETTLE_NS: u64 = 200 * MS;
 /// A gap between two looks of the victim at the counter longer than this is time it did not run.
 const GAP_NS: u64 = 20_000;
+/// The looks at the pingers that have not ended, `SETTLE_NS` apart: 10 s.
+const END_TRIES: usize = 50;
 const VICTIM_LEVEL: u8 = 40;
 const PINGER_LEVEL: u8 = 30;
 /// The CPUs past CPU 0 that a machine of up to four CPUs has, and the pingers on each: enough
@@ -144,7 +146,7 @@ pub fn run(mut s: Startup) -> u64 {
         println!("ping-flood: no victim");
         return FAILED;
     }
-    let mut pingers = 0;
+    let mut pingers: u64 = 0;
     for (i, stack) in STACKS.iter().enumerate() {
         // A machine of fewer CPUs gets fewer pingers.
         let cpu = (i % OTHERS) as u8 + 1;
@@ -155,6 +157,16 @@ pub fn run(mut s: Startup) -> u64 {
     let last_window = (KINDS as u64 - 1) * EVERY_NS + WINDOW_NS;
     if !late::sleep(&s, 3 * SETTLE_NS + WINDOW_NS + last_window + SETTLE_NS) {
         return FAILED;
+    }
+    // A busy host holds a CPU of the machine for longer than the settle time: only a request with
+    // no reply after all of this waits for ever.
+    for _ in 0..END_TRIES {
+        if ENDED.load(Relaxed) >= pingers {
+            break;
+        }
+        if !late::sleep(&s, SETTLE_NS) {
+            return FAILED;
+        }
     }
     let share = |i: usize| RAN[i].load(Relaxed) / (WINDOW_NS / 1000);
     let answered = |i: usize| ANSWERED[i].load(Relaxed);
