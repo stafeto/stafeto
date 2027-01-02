@@ -10,6 +10,26 @@ use super::caught;
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     // cyw
     (
+        "cyw/break-cyw-no-verify",
+        "load::tests::a_byte_the_memory_did_not_keep_stops_the_load_before_the_start",
+        "a load that had to fail",
+    ),
+    (
+        "cyw/break-cyw-settings-overlap",
+        "load::tests::settings_that_would_lie_over_the_firmware_are_refused",
+        "the settings lie over the firmware",
+    ),
+    (
+        "cyw/break-cyw-function2-early",
+        "load::tests::the_firmware_and_the_settings_are_written_and_the_chip_is_started",
+        "function 2 before the mailbox holds the version",
+    ),
+    (
+        "cyw/break-cyw-fault-shows-data",
+        "load::tests::a_byte_the_memory_did_not_keep_stops_the_load_before_the_start",
+        "a line shows data",
+    ),
+    (
         "cyw/break-auth-any",
         "link::tests::authentication_frames_of_the_chosen_access_point_alone_have_a_rate",
         "a frame outside SAE was taken",

@@ -11,6 +11,8 @@
 //! - [`sdpcm`] holds the header of a frame and the layout of a frame of several.
 //! - [`command`] holds the commands of the driver, each with its name and length.
 //! - [`event`] reads the events of the firmware.
+//! - [`load`] puts the firmware into the chip and starts it; [`nvram`] gives the board's settings
+//!   the form it reads.
 //! - [`scan`] keeps the networks a scan found.
 //! - [`link`] holds the sequence, the credit, the deadlines and the fault of one run of the chip.
 //!
@@ -26,6 +28,8 @@ pub mod command;
 pub mod erom;
 pub mod event;
 pub mod link;
+pub mod load;
+pub mod nvram;
 pub mod scan;
 pub mod sdpcm;
 

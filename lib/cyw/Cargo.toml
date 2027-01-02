@@ -30,3 +30,11 @@ break-scan-address = []
 break-scan-drain = []
 break-data-faults = []
 break-auth-any = []
+# The load of the firmware does not compare what it reads back.
+break-cyw-no-verify = []
+# The settings may lie over the end of the firmware.
+break-cyw-settings-overlap = []
+# The second function is enabled before the mailbox holds the protocol version.
+break-cyw-function2-early = []
+# A fault of the load tells bytes of what was read.
+break-cyw-fault-shows-data = []
