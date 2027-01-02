@@ -68,6 +68,17 @@ static void *job_exec_owner(void *unused) {
     return NULL;
 }
 
+/* Runs with the new thread made and not started: the signal of the process is routed to it, and
+ * the exec is made while it holds it. */
+static void job_exec_newborn(unsigned long long id) {
+    if (stafeto_probe_route_newborn(id, SIGTSTP) != 0) _exit(21);
+    char *next[] = {"procs-child", "jobexec-process", NULL};
+    char *env[] = {NULL};
+    execve("/bin/procs-child", next, env);
+    _exit(15);
+}
+static void *job_never_runs(void *unused) { return unused; }
+
 static pid_t job_process_sender(void) {
     pid_t parent = getpid(), sender = fork();
     if (sender == 0) _exit(kill(parent, SIGTSTP) == 0 ? 0 : 1);
@@ -403,10 +414,16 @@ static int job_control(void) {
     expect("ignore origin local code", ignored_info.si_code, SI_USER);
     expect("ignore origin unblock", sigprocmask(SIG_UNBLOCK, &ignored_set, NULL), 0);
 
-    for (int local = 0; local < 5; local++) {
+    for (int local = 0; local < 6; local++) {
         pid_t image = fork();
         if (image == 0) {
             if (sigprocmask(SIG_BLOCK, &jobs, NULL) != 0 || kill(getpid(), SIGTSTP) != 0) _exit(13);
+            if (local == 5) {
+                pthread_t newborn;
+                stafeto_probe_thread_start(job_exec_newborn);
+                if (pthread_create(&newborn, NULL, job_never_runs, NULL) != 0) _exit(16);
+                _exit(22);
+            }
             if (local == 2 || local == 4) {
                 pthread_t owner;
                 if (pipe(job_owner_gate) != 0) _exit(18);
@@ -440,6 +457,7 @@ static int job_control(void) {
                    : local == 2 ? "multithread exec retries return and preserves sender"
                    : local == 3 ? "failed exec return preserves assignment and mask"
                    : local == 4 ? "exec beside a thread that cannot return is refused and keeps the signal"
+                   : local == 5 ? "exec returns what a thread not started holds"
                    : "exec preserves process-origin stop epoch", image, 0, 0);
     }
     printf("posix-jobs: late StopSelf give_back and exec origin passed\n");

@@ -612,6 +612,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-park-return-once",
     "posix-abi/break-exec-drops-held",
     "posix-abi/break-park-again-kept",
+    "posix-abi/break-exec-skips-unstarted",
     "posix-abi/break-router-handlers-open",
     "posix-abi/break-router-cpu",
     "posix-abi/break-router-low",

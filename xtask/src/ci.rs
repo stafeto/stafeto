@@ -581,7 +581,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-lock-pages", 62),
     ("posix-lock-queue-core", 34),
     ("posix-jobs", 56),
-    ("posix-jobs breaks", 170),
+    ("posix-jobs breaks", 190),
     ("loader-channels", 56),
     ("image-gates", 36),
     ("ramfs-cleanup", 40),

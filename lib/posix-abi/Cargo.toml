@@ -336,6 +336,8 @@ break-park-return-once = []
 break-exec-drops-held = []
 # A thread still parked joins the next stop with what it could not return (posix-jobs).
 break-park-again-kept = []
+# The stopper returns nothing for a thread made and not started (posix-jobs).
+break-exec-skips-unstarted = []
 # Deliberate breaks (`cargo xtask sched-recipe signal breaks`): a thread that ends leaves its opens
 # to the collector; an open that finds every place of a job taken pays nothing; `dup2` waits for the
 # open of the calling thread itself.

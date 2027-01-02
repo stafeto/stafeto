@@ -928,7 +928,9 @@ fn held_of_process(block: &Block) -> u64 {
 pub(crate) fn stopped_threads_returned() -> Result<(), i32> {
     let me = own() as *const Block;
     // A thread made and not started counts as stopped and returns nothing itself: the stopper
-    // returns what was routed to it, and asks as long as a thread would.
+    // returns what was routed to it, and asks as long as a thread would. Parked threads wait out
+    // their second side by side, and the stopper serves these one after another: a service that
+    // is stuck can cost the exec up to a second for each that holds a signal.
     let mut unstarted = [core::ptr::null::<Block>(); crate::relibc::PLACES];
     let mut count = 0;
     crate::relibc::each_live(|_, _, block| {
@@ -940,7 +942,8 @@ pub(crate) fn stopped_threads_returned() -> Result<(), i32> {
             count += 1;
         }
     });
-    for &block in &unstarted[..count] {
+    let skip = cfg!(feature = "break-exec-skips-unstarted");
+    for &block in unstarted[..count].iter().filter(|_| !skip) {
         // SAFETY: a block of the table, whose place stays while the others are stopped.
         return_before_leaving(unsafe { &*block }, u64::MAX, false);
     }
