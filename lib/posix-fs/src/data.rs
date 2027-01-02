@@ -512,8 +512,23 @@ pub enum ErrorFrom {
     Layer,
     /// The service answered the part with an error.
     Service,
-    /// The service answered `NOT_ON_DISK`.
+    /// The service answered `NOT_ON_DISK` or `NOT_ON_DISK_NO_SPACE`.
     NotOnDisk,
+}
+
+impl ErrorFrom {
+    /// Where the status of a failed part came from: 0 is the layer's own failure, and so is
+    /// `busy`, the status of a queue that stayed full, since no part ran.
+    pub fn of(status: u32, busy: u32) -> ErrorFrom {
+        match status {
+            p::NOT_ON_DISK => ErrorFrom::NotOnDisk,
+            p::NOT_ON_DISK_NO_SPACE if !cfg!(feature = "break-posix-stranded-space-counted") => {
+                ErrorFrom::NotOnDisk
+            }
+            status if status != 0 && status != busy => ErrorFrom::Service,
+            _ => ErrorFrom::Layer,
+        }
+    }
 }
 
 /// The state of a call of more than one message, which goes in parts of at most `max` bytes: the
@@ -999,6 +1014,37 @@ mod tests {
     }
 
     #[test]
+    fn a_full_volume_is_enospc_alone_and_eio_after_earlier_parts() {
+        let busy = 7;
+        let from = ErrorFrom::of(p::NOT_ON_DISK_NO_SPACE, busy);
+        let error = errno_of(p::NOT_ON_DISK_NO_SPACE);
+        let mut parts = Parts::new(3 * p::CELL_BYTES, p::CELL_BYTES);
+        assert_eq!(
+            parts.failed(error, from, || panic!("synced")),
+            Err(errno::ENOSPC),
+            "the first part"
+        );
+        let first = parts.next_part().unwrap();
+        parts.took(
+            &first,
+            PartAnswer {
+                count: first.len as u32,
+                flags: 0,
+                lease: 0,
+            },
+        );
+        assert_eq!(
+            parts.failed(error, from, || panic!("synced")),
+            Err(errno::EIO),
+            "a count without the bytes on a full volume"
+        );
+        assert_eq!(ErrorFrom::of(p::NOT_ON_DISK, busy), ErrorFrom::NotOnDisk);
+        assert_eq!(ErrorFrom::of(p::IO, busy), ErrorFrom::Service);
+        assert_eq!(ErrorFrom::of(busy, busy), ErrorFrom::Layer);
+        assert_eq!(ErrorFrom::of(0, busy), ErrorFrom::Layer);
+    }
+
+    #[test]
     fn every_status_of_the_protocol_has_an_errno_and_the_table_is_the_protocols() {
         use errno::*;
         for (code, want) in [
@@ -1029,11 +1075,12 @@ mod tests {
             (p::WALKING, EAGAIN),
             (p::PLACE_LAPSED, EIO),
             (p::NOT_ON_DISK, EIO),
+            (p::NOT_ON_DISK_NO_SPACE, ENOSPC),
         ] {
             assert_eq!(errno_of(code), want, "{code}");
         }
         // Every code the protocol lists is in the table above, and a code it does not have is EIO.
-        assert_eq!(p::CODES.len(), 27);
+        assert_eq!(p::CODES.len(), 28);
         assert_eq!(errno_of(0), EIO);
         assert_eq!(errno_of(9999), EIO);
         assert_eq!(errno::EROFS, 30);

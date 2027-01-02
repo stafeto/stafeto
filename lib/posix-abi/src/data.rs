@@ -2297,11 +2297,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
             }
             Err(failed) => {
                 // A queue that stayed full is the layer's own failure: no part ran.
-                from = match failed.status {
-                    p::NOT_ON_DISK => pure::ErrorFrom::NotOnDisk,
-                    status if status != 0 && status != busy_code() => pure::ErrorFrom::Service,
-                    _ => pure::ErrorFrom::Layer,
-                };
+                from = pure::ErrorFrom::of(failed.status, busy_code());
                 break Err(failed.errno);
             }
         };

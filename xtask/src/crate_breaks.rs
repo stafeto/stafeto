@@ -678,6 +678,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a count without the bytes that are there",
     ),
     (
+        "posix-fs/break-posix-stranded-space-counted",
+        "data::tests::a_full_volume_is_enospc_alone_and_eio_after_earlier_parts",
+        "a count without the bytes on a full volume",
+    ),
+    (
         "posix-fs/break-posix-served-error-synced",
         "data::tests::a_synced_write_cut_by_a_signal_counts_what_it_syncs",
         "an FSYNC after the service's error",
@@ -701,6 +706,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "datafs/break-datafs-stranded-unnamed",
         "tests_lease::a_part_with_no_lease_that_stays_unsynced_says_so",
         "the layer is not told",
+    ),
+    (
+        "datafs/break-datafs-move-keeps-at",
+        "tests_lease::a_rename_that_failed_leaves_the_next_write_at_its_place",
+        "misplaced after the rename",
+    ),
+    (
+        "datafs/break-datafs-stranded-space-lost",
+        "tests_lease::a_rewrite_with_no_room_for_its_copy_says_that_the_volume_is_full",
+        "the full volume is not told",
     ),
     (
         "datafs/break-datafs-sync-keeps-at",

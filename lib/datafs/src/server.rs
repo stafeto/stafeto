@@ -1449,7 +1449,13 @@ impl Server {
             return volume(moved);
         }
         // littlefs drops a file at close even when the sync inside it fails, so sync first.
-        volume(fs.sync(File(node.slot)))?;
+        if let Err(e) = volume(fs.sync(File(node.slot))) {
+            // As in `sync_node`: a copy that stopped left the offset inside the tail.
+            if !cfg!(feature = "break-datafs-move-keeps-at") {
+                self.nodes[ni].at = None;
+            }
+            return Err(e);
+        }
         self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         // The attribute follows the name: the time of the writes goes in before the move.
@@ -2679,8 +2685,15 @@ impl Server {
         );
         // A part that left bytes in the file has no count the layer could add up.
         let done = match done {
-            Err(_) if self.part_stranded && !cfg!(feature = "break-datafs-stranded-unnamed") => {
-                Err(p::code(p::NOT_ON_DISK))
+            Err(e) if self.part_stranded && !cfg!(feature = "break-datafs-stranded-unnamed") => {
+                // A full volume stays told apart: it is ENOSPC for a call with no earlier part.
+                let full =
+                    e.code() == p::NO_SPACE && !cfg!(feature = "break-datafs-stranded-space-lost");
+                Err(p::code(if full {
+                    p::NOT_ON_DISK_NO_SPACE
+                } else {
+                    p::NOT_ON_DISK
+                }))
             }
             done => done,
         };

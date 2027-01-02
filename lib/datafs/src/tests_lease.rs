@@ -997,9 +997,61 @@ fn a_part_with_no_lease_that_stays_unsynced_says_so() {
     let second = fx.part(B, Method::WriteFrom, h, 4000, 0, false);
     assert_eq!(
         second.map(drop),
-        Err(p::code(p::NOT_ON_DISK)),
+        Err(p::code(p::NOT_ON_DISK_NO_SPACE)),
         "the layer is not told"
     );
+}
+
+#[test]
+fn a_rewrite_with_no_room_for_its_copy_says_that_the_volume_is_full() {
+    let mut fx = fixture();
+    let h = fx.rig.open(B, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
+    fx.rig.fs.syncs_without_room = 2;
+    let done = fx.part(B, Method::WriteFrom, h, 100, 0, false);
+    assert_eq!(
+        done.map(drop),
+        Err(p::code(p::NOT_ON_DISK_NO_SPACE)),
+        "the full volume is not told"
+    );
+}
+
+#[test]
+fn a_rename_that_failed_leaves_the_next_write_at_its_place() {
+    // A rewrite with its tail pending, and one refused device write, each in turn, while the
+    // rename syncs the file: after a rename that failed, the next write of the sequence lands
+    // behind the first.
+    let mut failed = 0;
+    for nth in 0..24 {
+        let mut fx = fixture();
+        let h = fx.rig.open(B, b"/d/f", p::READ | p::WRITE, 0).unwrap();
+        let mut want = pattern(0, 300_000);
+        let write = |fx: &mut Fx, at: usize, byte: u8| {
+            let part = head(h, 200, at as u64, 0, 0);
+            fx.rig
+                .part(B, Method::PwriteFrom, part, &[byte; 200], &mut cells())
+        };
+        write(&mut fx, 100_000, 1).unwrap();
+        want[100_000..100_200].fill(1);
+        fx.rig.fs.device().fail_write_after(Some(nth));
+        let moved = fx.rig.call(ROOT, |w| p::rename(b"/d/f", b"/d/g", w));
+        fx.rig.fs.device().fail_write_after(None);
+        failed += u32::from(moved.is_err());
+        if write(&mut fx, 100_200, 2).is_ok() {
+            want[100_200..100_400].fill(2);
+        }
+        let mut got = Vec::new();
+        while got.len() < want.len() {
+            let some = fx.rig.read(B, h, p::MAX_READ as u32).unwrap();
+            assert!(!some.is_empty(), "refused write {nth}: short file");
+            got.extend(some);
+        }
+        let differs = got.iter().zip(&want).position(|(a, b)| a != b);
+        assert_eq!(
+            differs, None,
+            "refused write {nth}: misplaced after the rename"
+        );
+    }
+    assert!(failed > 0, "no rename failed");
 }
 
 #[test]

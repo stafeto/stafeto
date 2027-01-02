@@ -147,6 +147,12 @@ break-datafs-part-stranded = []
 # `break-datafs-stranded-unnamed`: a part that left bytes in the file answers the error of its
 # sync or write, which the layer reads as a count of the parts before it.
 break-datafs-stranded-unnamed = []
+# `break-datafs-move-keeps-at`: as `break-datafs-sync-keeps-at`, for the sync before a rename or
+# an unlink of an open file.
+break-datafs-move-keeps-at = []
+# `break-datafs-stranded-space-lost`: a part that left bytes off a full volume does not say that
+# the volume is full.
+break-datafs-stranded-space-lost = []
 # `break-datafs-sync-keeps-at`: a failed sync of a file leaves the offset the service believes the
 # file has.
 break-datafs-sync-keeps-at = []
