@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The reads under way that use memory `fork` leaves out of a child: the arena of the file cache,
+//! The records of the calls under way in a thread, on the stacks of the calls: the long
+//! operations a service holds (`Long`, long.rs), which a jump or the end of the thread cancels,
+//! the holds of descriptions by calls outside the lock (`Loan`, shared.rs), which it gives back,
+//! and the reads that use memory `fork` leaves out of a child: the arena of the file cache,
 //! the generation pages and the buffer of the large reads (the cells of the data window have
 //! records of their own in `datawin`).
 //!
@@ -27,10 +30,12 @@
 
 use crate::change::frame_at;
 use crate::filecache;
+use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering, compiler_fence};
 use entries::nested;
+use posix_fs::Target;
 use posix_map::{Kind, PAGE};
 
 /// A record of a read through the file cache.
@@ -41,6 +46,12 @@ pub(crate) const BUFFER: u32 = 2;
 const LOCKED: u32 = 4;
 /// The entry the record pins is this call's to fill.
 const FILLING: u32 = 8;
+/// The record of a long operation that a service holds for the thread (`Long`).
+const LONG: u32 = 16;
+/// The record of the hold of a description by a call (`Loan`).
+const LOAN: u32 = 32;
+/// The bytes of the longest cancel of a long operation.
+const CANCEL_MAX: usize = 48;
 
 /// No entry, no cell.
 const NONE: u32 = u32::MAX;
@@ -104,18 +115,125 @@ impl Node {
     /// Links the record into the calling thread's list. None for a thread with no place, whose
     /// read goes by the service. The borrow holds the record where it is until it leaves.
     pub(crate) fn enter(&self, what: u32) -> Option<Record<'_>> {
+        Self::enter_at(ptr::from_ref(self), what)
+    }
+
+    /// `enter` of the record at `at`, which may be the first field of a larger one.
+    fn enter_at<'a>(at: *const Node, what: u32) -> Option<Record<'a>> {
+        // SAFETY: the caller's borrow of the record, which the returned value carries on.
+        let node: &'a Node = unsafe { &*at };
         let head = head()?;
-        self.what.store(what, Ordering::Relaxed);
-        self.forks.store(forks(), Ordering::Relaxed);
-        self.previous
+        node.what.store(what, Ordering::Relaxed);
+        node.forks.store(forks(), Ordering::Relaxed);
+        node.previous
             .store(head.load(Ordering::Relaxed), Ordering::Relaxed);
         // A handler of this thread sees a whole record once it sees it at all.
-        head.store(ptr::from_ref(self).cast_mut(), Ordering::Release);
+        head.store(at.cast_mut(), Ordering::Release);
         Some(Record {
-            node: self,
+            node,
             head,
             not_send: PhantomData,
         })
+    }
+}
+
+/// A long operation a service holds for the thread: what cancels it for a call that will not come
+/// back to it. The record is the first field, so the list's pointer names the whole.
+#[repr(C)]
+pub(crate) struct Long {
+    node: Node,
+    session: u64,
+    authenticated: bool,
+    duplicable: bool,
+    len: u8,
+    cancel: [u8; CANCEL_MAX],
+}
+
+impl Long {
+    /// None for a request longer than any cancel of the services.
+    pub(crate) fn new(
+        session: u64,
+        authenticated: bool,
+        duplicable: bool,
+        request: &[u8],
+    ) -> Option<Long> {
+        debug_assert!(
+            request.len() <= CANCEL_MAX,
+            "a cancel longer than its record"
+        );
+        let mut cancel = [0; CANCEL_MAX];
+        cancel.get_mut(..request.len())?.copy_from_slice(request);
+        Some(Long {
+            node: Node::new(),
+            session,
+            authenticated,
+            duplicable,
+            len: request.len() as u8,
+            cancel,
+        })
+    }
+
+    /// Links the record, as `Node::enter`.
+    pub(crate) fn enter(&self) -> Option<Record<'_>> {
+        Node::enter_at(ptr::from_ref(self).cast::<Node>(), LONG)
+    }
+
+    /// Sends the cancel. A child of `fork` sends none: the operation is the parent's.
+    fn leave_behind(&self) {
+        // The deliberate break `break-jump-keeps-waits`: the service keeps the operation.
+        if cfg!(feature = "break-jump-keeps-waits")
+            || self.node.forks.load(Ordering::Relaxed) != forks()
+        {
+            return;
+        }
+        let _masked = crate::open_driver::Masked::enter();
+        crate::long::send_left(
+            self.session,
+            &self.cancel[..usize::from(self.len)],
+            self.authenticated,
+            self.duplicable,
+        );
+    }
+}
+
+/// The hold of a description by a call that runs outside the lock of the files (`shared::held`).
+/// A call that will not come back to give it back would keep the description open and its place
+/// of the table of holds taken.
+#[repr(C)]
+pub(crate) struct Loan {
+    node: Node,
+    target: Cell<Option<Target>>,
+}
+
+impl Loan {
+    pub(crate) const fn new() -> Loan {
+        Loan {
+            node: Node::new(),
+            target: Cell::new(None),
+        }
+    }
+
+    /// Links the record of the hold of `target`, as `Node::enter`: under the lock of the files,
+    /// with the hold itself.
+    pub(crate) fn enter(&self, target: Target) -> Option<Record<'_>> {
+        self.target.set(Some(target));
+        Node::enter_at(ptr::from_ref(self).cast::<Node>(), LOAN)
+    }
+
+    /// Gives the hold back. A child of `fork` has no holds of its own to give.
+    fn leave_behind(&self) {
+        // The deliberate break `break-jump-keeps-waits`.
+        if cfg!(feature = "break-jump-keeps-waits")
+            || self.node.forks.load(Ordering::Relaxed) != forks()
+        {
+            return;
+        }
+        let Some(target) = self.target.take() else {
+            return;
+        };
+        if let Ok(Some(release)) = crate::shared::with_files(|files| Ok(files.unhold(target))) {
+            let _ = crate::shared::release_target(release);
+        }
     }
 }
 
@@ -223,6 +341,16 @@ pub(crate) fn unforked<T>(forked: impl FnOnce() -> bool, send: impl FnOnce() -> 
 /// Gives back what the record holds; the record is unlinked by the caller.
 fn release(node: &Node) {
     let what = node.what.load(Ordering::Acquire);
+    if what & LOAN != 0 {
+        // SAFETY: only `Loan::enter` links with this bit, by a pointer to its whole record.
+        unsafe { &*ptr::from_ref(node).cast::<Loan>() }.leave_behind();
+        return;
+    }
+    if what & LONG != 0 {
+        // SAFETY: only `Long::enter` links with this bit, by a pointer to its whole record.
+        unsafe { &*ptr::from_ref(node).cast::<Long>() }.leave_behind();
+        return;
+    }
     // The deliberate break `break-posix-fork-lock-kept`: the cache stays on under its lock.
     if what & LOCKED != 0 && !cfg!(feature = "break-posix-fork-lock-kept") {
         filecache::turn_off();

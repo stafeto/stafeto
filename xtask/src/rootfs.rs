@@ -2714,6 +2714,8 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-tty-clones-identity.img",
     "boot-posix-tty-clones-pipe.img",
     "boot-posix-tty-clones-terminal.img",
+    "boot-posix-tty-jump-keeps.img",
+    "boot-posix-tty-jump-cancels.img",
     "rtbench-posix.img",
     "rtbench-posix-vz.img",
     "rtbench-posix-short.img",
@@ -4138,7 +4140,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-tty-clones-clock.img"
         | "boot-posix-tty-clones-identity.img"
         | "boot-posix-tty-clones-pipe.img"
-        | "boot-posix-tty-clones-terminal.img" => posix_tty(),
+        | "boot-posix-tty-clones-terminal.img"
+        | "boot-posix-tty-jump-keeps.img"
+        | "boot-posix-tty-jump-cancels.img" => posix_tty(),
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
@@ -5265,6 +5269,8 @@ mod tests {
                 | "boot-posix-tty-clones-identity.img"
                 | "boot-posix-tty-clones-pipe.img"
                 | "boot-posix-tty-clones-terminal.img" => &crate::POSIX_TTY_PROGRAMS,
+                "boot-posix-tty-jump-keeps.img" => &crate::POSIX_TTY_JUMP_KEEPS_PROGRAMS,
+                "boot-posix-tty-jump-cancels.img" => &crate::POSIX_TTY_JUMP_CANCELS_PROGRAMS,
                 "rtbench-posix.img" | "rtbench-posix-short.img" => &crate::RTBENCH_POSIX_PROGRAMS,
                 "rtbench-posix-vz.img" => &crate::RTBENCH_POSIX_VZ_PROGRAMS,
                 other => panic!("no programs known for {other}"),

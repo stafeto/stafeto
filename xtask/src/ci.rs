@@ -532,6 +532,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-input", 36),
     ("posix-interrupt", 46),
     ("posix-tty", 56),
+    ("posix-tty break-jump-keeps-waits", 56),
+    ("posix-tty break-jump-cancels-wait", 56),
     ("posix-tty-control-steps", 71),
     ("posix-tty-steps", 57),
     ("relibc-hello", 27),

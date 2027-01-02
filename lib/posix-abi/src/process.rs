@@ -641,7 +641,21 @@ pub fn wait(selector: proto_process::Selector, options: u32) -> Result<Waited, i
         w.u64(key)
     };
     let mut out = [0; 16];
-    let n = crate::long::run(client().session(), start.as_bytes(), keyed, &mut out)?;
+    // WaitCancel answers with a child's state when there is one, and reaps it: a call that a jump
+    // leaves sends WaitAbandon, which leaves the child for the next wait.
+    // The deliberate break `break-jump-cancels-wait`: the request is the signal's cancel.
+    let abandon = if cfg!(feature = "break-jump-cancels-wait") {
+        Method::WaitCancel
+    } else {
+        Method::WaitAbandon
+    };
+    let n = crate::long::run_abandonable(
+        client().session(),
+        start.as_bytes(),
+        keyed,
+        abandon.header(),
+        &mut out,
+    )?;
     match WaitResult::read(&out[..n]) {
         Ok(WaitResult::Ended { pid, end, uid }) => Ok(Waited {
             pid: i32::try_from(pid).map_err(|_| EIO)?,

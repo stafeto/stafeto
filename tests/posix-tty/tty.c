@@ -1472,6 +1472,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "nothing") == 0) return 0;
     if (argc == 2 && strcmp(argv[1], "run") == 0) return run();
     if (argc == 2 && strcmp(argv[1], "noop") == 0) return 0;
+    if (argc == 2 && strcmp(argv[1], "after-exec") == 0) return jump_after_exec();
     char *args[] = {"posix-tty", "run", NULL};
     char *no_environment[] = {NULL};
     pid_t child;

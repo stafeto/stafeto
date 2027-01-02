@@ -913,6 +913,18 @@ const POSIX_TTY_PROGRAMS: [ImageProgram; 12] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// `posix-tty break-jump-keeps-waits` and `break-jump-cancels-wait`: the program's layer built
+/// with the break.
+const POSIX_TTY_JUMP_KEEPS_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = POSIX_TTY_PROGRAMS;
+    programs[8].3 = &["break-jump-keeps-waits"];
+    programs
+};
+const POSIX_TTY_JUMP_CANCELS_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = POSIX_TTY_PROGRAMS;
+    programs[8].3 = &["break-jump-cancels-wait"];
+    programs
+};
 /// `posix-tty clones-break-clock`: each clone of the clock takes one of 320 places.
 const POSIX_TTY_CLONES_CLOCK_PROGRAMS: [ImageProgram; 12] = {
     let mut programs = POSIX_TTY_PROGRAMS;
@@ -4309,6 +4321,8 @@ commands:
   posix-tty run the C probe of the terminal: termios, isatty, ttyname and the
             names of terminals through the terminal service, with typed input
   posix-tty break-malloc-plain-lock   a plain allocator lock (a local relibc clone)
+  posix-tty break-jump-keeps-waits | break-jump-cancels-wait   a jump out of a waiting call sends
+                  no cancel, or out of waitpid the signal's cancel
   posix-tty clones-break-clock | clones-break-identity | clones-break-pipe |
   clones-break-terminal  the probe on a clock, pipe or terminal service without its share
                   of the clones of a user (#1835; must be caught)
@@ -5383,6 +5397,8 @@ fn main() {
         Some("posix-tty") => match args.get(1).map(String::as_str) {
             None => posix_tty_probe(false, false, None),
             Some("break-malloc-plain-lock") => posix_tty_malloc_break(),
+            Some("break-jump-keeps-waits") => posix_tty_jump_keeps_break(),
+            Some("break-jump-cancels-wait") => posix_tty_jump_cancels_break(),
             Some(name) => posix_tty_clones_break(name),
         },
         Some("posix-tty-vz") => posix_tty_probe(true, false, None),
@@ -9150,12 +9166,21 @@ fn posix_tty_control_steps() -> Result<(), String> {
     Ok(())
 }
 
+/// A break of the jump rows: the line the run ends at, and the programs built with the break
+/// when the break is not in relibc.
+type JumpBreak = (
+    &'static str,
+    Option<(&'static str, &'static [ImageProgram])>,
+);
+
 /// With `caught`, the run ends at that line of the jump rows (a break's).
-fn posix_tty_probe(vz: bool, measure: bool, caught: Option<&str>) -> Result<(), String> {
+fn posix_tty_probe(vz: bool, measure: bool, caught: Option<JumpBreak>) -> Result<(), String> {
     // The jump rows take thousands of rounds, each with a timer of its own.
     const JUMP_ROWS: std::time::Duration = std::time::Duration::from_secs(300);
     relibc()?;
-    let image = if measure {
+    let image = if let Some((_, Some((name, programs)))) = caught {
+        build_boot_image(name, programs, BOOT_PROFILE)?
+    } else if measure {
         build_boot_image(
             "boot-posix-tty-steps.img",
             &POSIX_TTY_STEPS_PROGRAMS,
@@ -9231,7 +9256,7 @@ fn posix_tty_probe(vz: bool, measure: bool, caught: Option<&str>) -> Result<(), 
             DIALOG_STEP,
         )?;
         // A siglongjmp out of the C library leaves it usable, and a handler may allocate (#1951).
-        if let Some(line) = caught {
+        if let Some((line, _)) = caught {
             return run.expect(line, JUMP_ROWS).map(drop);
         }
         run.expect("posix-tty: jump rows ok", JUMP_ROWS)?;
@@ -15431,12 +15456,48 @@ fn posix_tty_malloc_break() -> Result<(), String> {
     }
     // SAFETY: xtask is single-threaded here; the child builds read the variable.
     unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-malloc-plain-lock") };
-    let caught = posix_tty_probe(false, false, Some("posix-tty: jump: malloc: exit 40"));
+    let caught = posix_tty_probe(
+        false,
+        false,
+        Some(("posix-tty: jump: malloc: exit 40", None)),
+    );
     // SAFETY: as above.
     unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
     caught?;
     println!("posix-tty break-malloc-plain-lock: caught: the call after the jump waits for ever");
     Ok(())
+}
+
+/// `cargo xtask posix-tty break-jump-keeps-waits`: a call a jump leaves sends no cancel, and
+/// the write after eight jumps out of writes is refused. `break-jump-cancels-wait`: a jump out of
+/// waitpid cancels as a signal does, and the child is reaped with nobody told (#1952).
+fn posix_tty_jump_break(
+    command: &str,
+    line: &'static str,
+    image: &'static str,
+    programs: &'static [ImageProgram],
+) -> Result<(), String> {
+    posix_tty_probe(false, false, Some((line, Some((image, programs)))))?;
+    println!("posix-tty {command}: the break is caught");
+    Ok(())
+}
+
+fn posix_tty_jump_keeps_break() -> Result<(), String> {
+    posix_tty_jump_break(
+        "break-jump-keeps-waits",
+        "posix-tty: jump: tty-write: exit 20",
+        "boot-posix-tty-jump-keeps.img",
+        &POSIX_TTY_JUMP_KEEPS_PROGRAMS,
+    )
+}
+
+fn posix_tty_jump_cancels_break() -> Result<(), String> {
+    posix_tty_jump_break(
+        "break-jump-cancels-wait",
+        "posix-tty: jump: waitpid: exit 20",
+        "boot-posix-tty-jump-cancels.img",
+        &POSIX_TTY_JUMP_CANCELS_PROGRAMS,
+    )
 }
 
 const TIMER_FIRING_BREAK: (&str, &str) = (
@@ -16493,6 +16554,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-input", || posix_input_probe(false)),
         job("posix-interrupt", || posix_interrupt_probe(false)),
         job("posix-tty", || posix_tty_probe(false, false, None)),
+        job(
+            "posix-tty break-jump-keeps-waits",
+            posix_tty_jump_keeps_break,
+        ),
+        job(
+            "posix-tty break-jump-cancels-wait",
+            posix_tty_jump_cancels_break,
+        ),
         job("posix-tty clones-break-clock", || {
             posix_tty_clones_break("clones-break-clock")
         }),

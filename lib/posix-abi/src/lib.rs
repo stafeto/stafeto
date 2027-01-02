@@ -721,7 +721,7 @@ fn console_read(uart: Option<u64>, buffer: &mut [u8]) -> Result<usize, i32> {
         .write_start(&mut start)
         .map_err(|_| EINVAL)?;
     let mut raw = [0; posix_request::MAX_READ];
-    let got = long::run(
+    let got = long::run_single(
         &uart,
         start.as_bytes(),
         |cancel, key, w| {

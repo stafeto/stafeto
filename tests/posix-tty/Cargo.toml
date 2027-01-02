@@ -15,6 +15,9 @@ bench = false
 
 [features]
 quiet-control = []
+# The layer's breaks of the rows of jumps.
+break-jump-keeps-waits = ["posix-crt/break-jump-keeps-waits"]
+break-jump-cancels-wait = ["posix-crt/break-jump-cancels-wait"]
 
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt", features = ["uart-input"] }

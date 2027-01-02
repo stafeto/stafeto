@@ -274,6 +274,8 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-posix-fork-pieces",
     "posix-abi/break-posix-fork-cache-reset",
     "posix-abi/break-posix-fork-record-kept",
+    "posix-abi/break-jump-keeps-waits",
+    "posix-abi/break-jump-cancels-wait",
     "posix-abi/break-posix-fork-lock-kept",
     "posix-abi/break-posix-fork-cell-kept",
     "posix-abi/break-posix-fork-fill-kept",
