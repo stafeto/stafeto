@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "radio-power-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The clients of the power service of the radio chip in its probe on QEMU (`cargo xtask radio-power`)"
+
+[features]
+# The driver of the board's probe fails once `wlan` holds its line.
+fail-wlan-up = []
+# After a failure the agent keeps its line (`cargo xtask radio-power board break`).
+break-agent-kept = []
+
+[[bin]]
+name = "radio-power-probe"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+proto-init = { path = "../../proto/init" }
+proto-radio = { path = "../../proto/radio" }
+proto-wire = { path = "../../proto/wire" }
+rt = { path = "../../lib/rt" }

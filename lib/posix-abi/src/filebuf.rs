@@ -29,6 +29,7 @@
 //! * The state and the cells are atomic words; no lock of the layer is held over a request.
 //!   The object is made and mapped under the lock of the heap alone.
 
+use crate::inflight::{AT_BUFFER, BUFFER, Node, point, unforked};
 use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 /// The reads that went through a cell, for the probes.
@@ -71,6 +72,8 @@ static FREE: AtomicU8 = AtomicU8::new(0);
 struct Cell {
     index: u32,
     base: usize,
+    /// The process that took the cell: a child that returns into the read gives nothing back.
+    forks: u32,
 }
 
 impl Cell {
@@ -92,7 +95,17 @@ impl Cell {
 
 impl Drop for Cell {
     fn drop(&mut self) {
-        FREE.fetch_or(1 << self.index, Ordering::AcqRel);
+        if self.forks == crate::inflight::forks() {
+            FREE.fetch_or(1 << self.index, Ordering::AcqRel);
+        }
+    }
+}
+
+/// The cell `index` of a read that a jump or the end of its thread left is free again.
+pub(crate) fn give_back(index: u32) {
+    // The deliberate break `break-posix-fork-cell-kept`: the cell stays taken.
+    if !cfg!(feature = "break-posix-fork-cell-kept") {
+        FREE.fetch_or(1 << index, Ordering::AcqRel);
     }
 }
 
@@ -119,7 +132,13 @@ fn cell(size: usize) -> Option<Cell> {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
-            Ok(_) => return Some(Cell { index, base }),
+            Ok(_) => {
+                return Some(Cell {
+                    index,
+                    base,
+                    forks: crate::inflight::forks(),
+                });
+            }
             Err(now) => free = now,
         }
     }
@@ -199,17 +218,28 @@ pub(crate) fn read(
     out: &mut [u8],
 ) -> Option<Result<usize, FsError>> {
     let count = out.len().min(READ_PORTION);
+    let node = Node::new();
+    let record = node.enter(BUFFER)?;
     let cell = cell_waiting(count)?;
+    record.holds_cell(Some(cell.index));
     let object = Handle::<Memory>::borrowed(rt::abi::Handle(OBJECT.load(Ordering::Acquire)));
-    match transport.read_into(fd, offset, count, &object, cell.place()) {
+    let answer = unforked(
+        || record.forked(),
+        || transport.read_into(fd, offset, count, &object, cell.place()),
+    )?;
+    let result = match answer {
         Ok(Some(n)) => {
             THROUGH.fetch_add(1, Ordering::Relaxed);
+            point(AT_BUFFER);
             out[..n].copy_from_slice(cell.bytes(n));
             Some(Ok(n))
         }
         Ok(None) => None,
         Err(error) => Some(Err(error)),
-    }
+    };
+    // Before the cell drops: a jump from here on gives back nothing twice.
+    record.holds_cell(None);
+    result
 }
 
 /// A forked child: no buffer and no cell.

@@ -28,6 +28,9 @@ steps = ["rt/step-stats"]
 steps-grid = ["steps", "rt/beat-grid"]
 # Deliberate breaks the host tests catch (`cargo xtask ena-breaks`).
 break-bar-size = []
+# Init unpins and keeps the first pin holder of an instance alone
+# (`holders::tests::every_pin_holder_is_unpinned_or_kept`).
+break-init-one-holder = []
 # A window over a whole BAR keeps the length of the record.
 break-bar-whole = []
 # Deliberate breaks of the host tests (`cargo xtask ena-breaks`): the MSI-X table is taken from BAR 0 whatever its capability names; a window over it is made though the range ends past the BAR.
@@ -203,6 +206,10 @@ wdog-worker-job = ["wdog-short"]
 wdog-hang-worker = ["wdog-worker-job"]
 wdog-slow-worker = ["wdog-worker-job"]
 wdog-starve-worker = ["wdog-worker-job"]
+# A planted hang (stafeto#1905, `cargo xtask cpu-held`): the worker's job holds the worker's CPU.
+probe-hold-worker = ["wdog-worker-job", "rt/hold-cpu-probe"]
+# The `rp1` service and its budget on CPU 1, away from init (`cargo xtask cpu-held`).
+probe-rp1-cpu1 = []
 # init stays alive and feeds for the last time at four periods of uptime (xtask watchdog, and a
 # run on a board with the shipped period).
 wdog-no-feed = ["watchdog"]
@@ -273,17 +280,39 @@ break-no-exit-timer = []
 # `all-cpus`: the image of the runs on 1 to 8 cores (`cargo xtask aws image --all-cpus`): a place of
 # the grant of nginx-fast for each core.
 all-cpus = []
+# The Raspberry Pi 5 image with the power service of the radio chip (`cargo xtask pi5 --radio`,
+# stafeto#1928).
+# The Wi-Fi driver beside the power service (`cargo xtask pi5 --wlan`, `cargo xtask wlan-probe`).
+pi5-wlan = ["pi5-radio"]
+pi5-radio = ["table-pi5"]
+# The probe of that service on QEMU, with `pi5-qemu` (`cargo xtask radio-power`).
+pi5-radio-probe = ["pi5-radio"]
+# The probe of that service for the board (`cargo xtask pi5 --radio-board`).
+pi5-radio-board = ["pi5-radio"]
 # The shell on a Raspberry Pi 5 (table/pi5.rs).
 table-pi5 = []
 # The table of the Raspberry Pi 5 on QEMU's virt machine: its console and no watchdog window.
 pi5-qemu = ["table-pi5"]
 # The Raspberry Pi 5 image with the wake-up latency program (`cargo xtask pi5 --wake`).
 pi5-wake = ["table-pi5"]
+# The Raspberry Pi 5 image with the probe of the cost of a call (tests/call-cost, `cargo xtask
+# pi5 --call-cost`).
+pi5-call-cost = ["table-pi5"]
 # The Raspberry Pi 5 image with the probe of the RP1 (tests/rp1-probe, `cargo xtask pi5 --rp1`).
 pi5-rp1 = ["table-pi5"]
+# The Raspberry Pi 5 image with the probe of the V3D (tests/v3d-probe, `cargo xtask pi5
+# --v3d-probe`, stafeto#1902): the windows are read only.
+pi5-v3d-probe = ["table-pi5"]
 # The probe of the frame buffer (tests/fb-probe, `cargo xtask pi5 --fb-probe`, stafeto#1620
 # step 1): init prints what the device tree says of it and gives the program a window over it.
 pi5-fb-probe = ["table-pi5"]
+# The probe of exclusives and atomics on uncached memory (tests/uc-probe, `cargo xtask pi5 --uc-probe`
+# and `cargo xtask uc-probe`, stafeto#1900): one record for each case.
+pi5-uc-probe = ["table-pi5"]
+# The same on a cacheable object, with `stadd` from four CPUs; and the program that measures the
+# cache maintenance by address, without the cases.
+pi5-uc-cached = ["pi5-uc-probe"]
+pi5-uc-time = ["pi5-uc-probe"]
 # The shell image with the console on the screen (`cargo xtask pi5 --hdmi`).
 pi5-screen = ["table-pi5"]
 # The shell image with the pins of the header for programs (`cargo xtask pi5 --gpio`); with `pi5-qemu` a
@@ -309,6 +338,9 @@ break-fb-stride = []
 break-fb-in-ram = []
 # A planted fault: a buffer in reserved memory is taken (the host test of init).
 break-fb-reserved = []
+# The Raspberry Pi 5 image whose SD card driver only reads, with its probe (tests/sd-read,
+# `cargo xtask pi5 --sd-read`). With `pi5-qemu` the driver drives QEMU's SD host controller.
+pi5-sd-read = ["table-pi5"]
 # The Raspberry Pi 5 image with the RP1 service of step 2 (services/rp1, `cargo xtask pi5 --rp1-phy`).
 pi5-rp1-phy = ["table-pi5"]
 # The same with the program of step 3 (tests/gem-probe, `cargo xtask pi5 --gem-probe`): the RP1 service,
@@ -710,6 +742,8 @@ table-wfd-steps = []
 table-display = []
 
 [dependencies]
+sd-window = { path = "../../lib/sd-window" }
+proto-radio = { path = "../../proto/radio" }
 trace = { path = "../../lib/trace", optional = true }
 levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }

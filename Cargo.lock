@@ -116,6 +116,21 @@ name = "bthci"
 version = "0.1.0"
 dependencies = [
  "sha2",
+ "uart16550",
+]
+
+[[package]]
+name = "bthci-service"
+version = "0.12.0-pre.0"
+dependencies = [
+ "abi",
+ "bthci",
+ "levels",
+ "proto-init",
+ "proto-radio",
+ "proto-wire",
+ "rt",
+ "uart16550",
 ]
 
 [[package]]
@@ -139,6 +154,14 @@ name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
+
+[[package]]
+name = "call-cost"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "rt",
+]
 
 [[package]]
 name = "cc"
@@ -369,6 +392,10 @@ version = "0.1.0"
 dependencies = [
  "posix-crt",
 ]
+
+[[package]]
+name = "cyw"
+version = "0.1.0"
 
 [[package]]
 name = "data-probe"
@@ -912,9 +939,11 @@ dependencies = [
  "proto-net",
  "proto-pipe",
  "proto-process",
+ "proto-radio",
  "proto-tty",
  "proto-wire",
  "rt",
+ "sd-window",
  "textscreen",
  "trace",
  "uart",
@@ -2123,6 +2152,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "proto-radio"
+version = "0.1.0"
+dependencies = [
+ "proto-wire",
+]
+
+[[package]]
 name = "proto-tty"
 version = "0.1.0"
 dependencies = [
@@ -2179,6 +2215,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "radio-lines"
+version = "0.1.0"
+
+[[package]]
+name = "radio-power"
+version = "0.12.0-pre.0"
+dependencies = [
+ "abi",
+ "levels",
+ "proto-init",
+ "proto-radio",
+ "proto-wire",
+ "radio-lines",
+ "rt",
+]
+
+[[package]]
+name = "radio-power-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "proto-radio",
+ "proto-wire",
+ "rt",
 ]
 
 [[package]]
@@ -2450,6 +2514,17 @@ dependencies = [
  "sd-window",
  "sdhci",
  "virtio-blk",
+]
+
+[[package]]
+name = "sd-read"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-blk",
+ "proto-wire",
+ "rt",
+ "sha2",
 ]
 
 [[package]]
@@ -2810,6 +2885,15 @@ name = "uart16550"
 version = "0.1.0"
 
 [[package]]
+name = "uc-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "ucs2"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2917,6 +3001,19 @@ dependencies = [
  "proto-process",
  "proto-wire",
  "rt",
+]
+
+[[package]]
+name = "v3d"
+version = "0.12.0-pre.0"
+
+[[package]]
+name = "v3d-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "rt",
+ "v3d",
 ]
 
 [[package]]
@@ -3195,6 +3292,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wlan"
+version = "0.12.0-pre.0"
+dependencies = [
+ "abi",
+ "cyw",
+ "pkgfmt",
+ "proto-init",
+ "proto-radio",
+ "proto-wire",
+ "rt",
+ "sdhci",
+]
+
+[[package]]
 name = "wm"
 version = "0.1.0"
 dependencies = [
@@ -3232,6 +3343,7 @@ dependencies = [
  "bootimg",
  "compositor",
  "console-line",
+ "cyw",
  "datafs",
  "elfcore",
  "entries",
@@ -3277,6 +3389,7 @@ dependencies = [
  "textscreen",
  "trace",
  "uart",
+ "v3d-probe",
  "virtio-pci",
  "wfc-ref",
 ]

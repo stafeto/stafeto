@@ -1029,7 +1029,11 @@ fn widen(rig: &mut Rig, path: &str, n: usize, len: usize) {
             rig.fs.mount().unwrap();
             rig.call(ROOT, p::statfs).unwrap();
         }
-        rig.put(ROOT, format!("{path}/{i:0>len$}").as_bytes(), 0o644, b"");
+        let name = format!("{path}/{i:0>len$}");
+        rig.put(ROOT, name.as_bytes(), 0o644, b"");
+        // A second commit for each entry: the pairs of the directory hold about half as many
+        // names as those of files never changed, so a look through it is at its longest.
+        rig.ok(ROOT, |w| p::chmod(name.as_bytes(), 0o644, w));
     }
 }
 
@@ -1074,6 +1078,14 @@ fn a_walk_through_a_directory_wider_than_the_cache_ends() {
     rig.server.set_pairs_max(1_000_000);
     rig.mkdir(ROOT, b"/w", 0o755).unwrap();
     widen(&mut rig, "/w", 1023, 255);
+    // The shape the row is about: a look far wider than a step, which `widen` must keep.
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    rig.fs.set_cache(true);
+    let before = rig.fs.device().reads;
+    let _ = rig.fs.stat(b"/w/~");
+    let look = rig.fs.device().reads - before;
+    assert!(look >= 650, "the directory got narrow: {look} reads a look");
     let mut path = String::from("/w/z");
     rig.mkdir(ROOT, path.as_bytes(), 0o755).unwrap();
     for _ in 0..33 {
@@ -1129,7 +1141,7 @@ fn a_short_path_through_wide_directories_is_walked_in_steps() {
         "a turn of {worst} reads after a change"
     );
     // A change of the directory the walk ends at cuts the chain there alone.
-    let change = request(|w| p::chmod(b"/z/z/z/z", 0o711, w));
+    let change = request(|w| p::chmod(b"/z/z/z/z/z", 0o711, w));
     walk_out(&mut rig, &req, &change, turns);
     assert_eq!(
         rig.server.test_walks_again(),
@@ -1143,10 +1155,78 @@ fn a_short_path_through_wide_directories_is_walked_in_steps() {
 #[test]
 fn a_job_of_a_service_waits_for_the_chains_with_a_short_path() {
     let rig = Rig::new();
-    let short = request(|w| p::path_call(p::Method::Stat, b"/a/b/c", w));
-    let top = request(|w| p::path_call(p::Method::Stat, b"/a/b", w));
+    let short = request(|w| p::path_call(p::Method::Stat, b"/a/b", w));
+    let top = request(|w| p::path_call(p::Method::Stat, b"/a", w));
     for owner in [p::SERVICE | 7, OWNER] {
         assert!(rig.server.is_deep(owner, &short), "{owner:#x}");
         assert!(!rig.server.is_deep(owner, &top), "{owner:#x}");
     }
 }
+
+/// Walks a rename of an ordinary client to its end, empties the cache and runs it: the reads of
+/// the turn of the job, as after other jobs took the cache.
+fn job_reads(rig: &mut Rig, job: &[u8]) -> u64 {
+    rig.fs.set_cache(true);
+    let mut turns = 0;
+    while rig.server.prewalk(&mut rig.fs, ROOT, job, JOB) == Prewalk::More {
+        turns += 1;
+        assert!(turns < 200, "the walk does not end");
+    }
+    rig.fs.set_cache(true);
+    let before = rig.fs.device().reads;
+    let reply = rig.server.handle(&mut rig.fs, ROOT, 0, job);
+    assert!(p::reply(reply.as_bytes()).is_ok());
+    rig.server.prewalk_end(JOB);
+    rig.fs.device().reads - before
+}
+
+/// Two wide directories with a small one in each: a job whose walk found its parent does not look
+/// through the directory above it again (stafeto#1894). The rename is between the wide
+/// directories, whose looks the job has to make.
+#[test]
+fn a_job_begins_at_the_parent_its_walk_found() {
+    let mut rig = Rig::on(crate::mem::MemDevice::new(SECTORS_1023_MIB));
+    rig.server.set_dirs_max(1_000_000);
+    rig.server.set_pairs_max(1_000_000);
+    for wide in ["/u", "/v"] {
+        rig.mkdir(ROOT, wide.as_bytes(), 0o755).unwrap();
+        widen(&mut rig, wide, 320, 255);
+        let below = std::format!("{wide}/z");
+        rig.mkdir(ROOT, below.as_bytes(), 0o755).unwrap();
+    }
+    rig.put(ROOT, b"/u/z/f", 0o644, b"");
+    rig.put(ROOT, b"/u/f", 0o644, b"");
+    let stat = request(|w| p::path_call(p::Method::Stat, b"/u/z/f", w));
+    let below = job_reads(&mut rig, &stat);
+    let rename = request(|w| p::rename(b"/u/f", b"/v/g", w));
+    let wide = job_reads(&mut rig, &rename);
+    std::println!("P | stat below a small parent: {below} | rename between wide parents: {wide}");
+    assert!(
+        below <= PARENT_JOB_READS,
+        "the job looked through a grandparent: {below} reads"
+    );
+}
+
+/// The reads of a stat in a small directory whose record the walk kept, and room.
+const PARENT_JOB_READS: u64 = 64;
+
+/// MKDIR in a directory of 1,023 names of 255 bytes: the record goes with the name, so the job
+/// looks through the parent once less than a MKDIR of two commits (stafeto#1894).
+#[test]
+fn a_mkdir_in_a_wide_directory_writes_the_record_with_the_name() {
+    let mut rig = Rig::on(crate::mem::MemDevice::new(SECTORS_1023_MIB));
+    rig.server.set_dirs_max(1_000_000);
+    rig.server.set_pairs_max(1_000_000);
+    rig.mkdir(ROOT, b"/w", 0o755).unwrap();
+    widen(&mut rig, "/w", 1_023, 255);
+    let mkdir = request(|w| p::mkdir(b"/w/m", 0o755, w));
+    let reads = job_reads(&mut rig, &mkdir);
+    std::println!("P | mkdir in a wide directory: {reads}");
+    assert!(
+        reads <= WIDE_MKDIR_READS,
+        "the mkdir looked through its parent again: {reads} reads"
+    );
+}
+
+/// Two looks through the parent read 1,274 blocks; a MKDIR of two commits reads 1,810.
+const WIDE_MKDIR_READS: u64 = 1_400;

@@ -14,6 +14,7 @@ pub mod altstack;
 pub mod change;
 pub mod clock;
 mod close_driver;
+mod close_record;
 pub mod cpu;
 pub mod cpus;
 #[cfg(feature = "data")]
@@ -22,8 +23,11 @@ mod drain_driver;
 mod drain_hooks;
 mod filebuf;
 pub mod filecache;
+mod inflight;
 #[cfg(feature = "close-probe")]
 pub use close_driver::{Probe as CloseProbe, probe_hook as probe_close_hook};
+pub use fork::probe_fail_copy as probe_fork_fail_copy;
+pub use inflight::{probe_records as probe_read_records, probe_set_hook as probe_read_hook};
 pub mod constants;
 pub mod coredump;
 mod fifo_io;

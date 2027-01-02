@@ -6,6 +6,9 @@
 //! An image that goes to a machine nobody watches arms it: every image whose table is no probe's
 //! (init::table::IMAGE: the image that ships and those of EC2), and the images of the release
 //! whose table is a probe's by its name (`table-base`: the base and full images; `pi5-shell-net`).
+//! Every image for the Raspberry Pi 5 arms it too, the probes among them: a CPU that a device
+//! access holds is named by this watchdog alone (stafeto#1905). The QEMU twins of those images
+//! stay as their probes built them.
 //! `ships` says so from the features of init, and `write_boot_image_files` adds init's feature
 //! `watchdog`, so a new list of programs needs no line of its own.
 //!
@@ -26,7 +29,17 @@ use crate::ImageProgram;
 /// the AWS image to have its policy.
 const EXCEPTED: [&str; 3] = ["end-", "wdog-arm-", "table-never-policy"];
 
-/// Whether init with `features` goes to a machine that nobody watches.
+/// The features of init that build it for QEMU's virt machine, beside `table-pi5`:
+/// `pi5-ctl-one` and `pi5-feed-probe` turn `pi5-qemu` on by themselves.
+const ON_QEMU: [&str; 3] = ["pi5-qemu", "pi5-ctl-one", "pi5-feed-probe"];
+
+/// Whether init with `features` is built for the board of the Raspberry Pi 5.
+fn for_the_board(features: &[&str]) -> bool {
+    features.contains(&"table-pi5") && !features.iter().any(|f| ON_QEMU.contains(f))
+}
+
+/// Whether init with `features` arms the watchdog: it goes to a machine that nobody watches, or
+/// to the board.
 pub fn ships(features: &[&str]) -> bool {
     if features
         .iter()
@@ -37,6 +50,7 @@ pub fn ships(features: &[&str]) -> bool {
     features
         .iter()
         .any(|f| f.starts_with("table-aws") || matches!(*f, "table-base" | "pi5-shell-net"))
+        || for_the_board(features)
         || !features.iter().any(|f| f.starts_with("table-"))
 }
 

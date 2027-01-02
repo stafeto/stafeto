@@ -20,8 +20,8 @@ use datafs::fs::{File, Fs, Kind as Node, Open, Storage};
 use datafs::volume::{self, Did, Refusal};
 use datafs::{Device, DeviceError, SECTOR, Window};
 use sd_window::{Extent, TYPE_STAFETO};
-use sdhci::device::{CELL, CELLS};
 use sdhci::model::{Model, Setup, Survive};
+use sdhci::{CELL, CELLS};
 use sdhci::{Config, Event, Outcome, Sd};
 use std::collections::BTreeMap;
 

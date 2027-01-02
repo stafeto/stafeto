@@ -1,0 +1,21 @@
+[package]
+name = "call-cost"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The cost of a call to a service on the caller's CPU and on another, from the counter"
+
+[[bin]]
+name = "call-cost"
+test = false
+bench = false
+
+[features]
+# The check on QEMU (`cargo xtask pi5-call-cost`): a few calls a row.
+check = []
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+rt = { path = "../../lib/rt" }

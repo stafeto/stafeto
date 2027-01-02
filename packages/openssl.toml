@@ -9,13 +9,14 @@ name = "openssl"
 version = "3.5.10"
 kind = "optional"
 image = "net"
-release = "1"
+release = "2"
 summary = "OpenSSL command line tool"
 url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz"
 sha256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
 license = "Apache-2.0"
 license_file = "LICENSE.txt"
 needs = ["net"]
+changes = ["tools/openssl/ccm-nonce.patch"]
 build = "tools/build-openssl.py"
 program = "openssl"
 # The directory OpenSSL is built to name (OPENSSLDIR) is that of ca-bundle,

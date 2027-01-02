@@ -234,6 +234,7 @@ mod tests {
             connects: &[],
             args: &[],
             dma: &[],
+            pin_holders: 0,
             quiesce: &[],
             start: &[],
             release: &[],

@@ -38,6 +38,7 @@ fn main() {
         "tools/build-openssl.py",
         "packages/curl.toml",
         "packages/openssl.toml",
+        "tools/openssl/ccm-nonce.patch",
         "packages/cwrelay.toml",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(file).display());
