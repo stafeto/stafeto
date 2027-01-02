@@ -2776,6 +2776,16 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// The kernel tests with the breaks of memory cleaned at its creation
+    /// (abi::MEM_CLEANED, kernel decision of 2027-01-02), each failing its own
+    /// test, and the kernel whose cleaning drops `dc civac`, which the check of
+    /// its disassembly fails (`cargo xtask llq-kernel`).
+    TestCleanedInfo,
+    TestCleanedNoCall,
+    TestCleanedOrder,
+    TestCleanedExec,
+    TestCleanedPortion,
+    CleanedNoClean,
     /// The kernel tests and probe kernels with the planted breaks of the
     /// watchdog over init, and the probe kernel of a report that sticks
     /// (`cargo xtask watchdog`).
@@ -3171,7 +3181,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 261] = [
+    const ALL: [Variant; 267] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3254,6 +3264,12 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::TestCleanedInfo,
+        Variant::TestCleanedNoCall,
+        Variant::TestCleanedOrder,
+        Variant::TestCleanedExec,
+        Variant::TestCleanedPortion,
+        Variant::CleanedNoClean,
         Variant::WdogNoCheckTest,
         Variant::WdogFeedIgnoredTest,
         Variant::WdogNoSuspectTest,
@@ -3523,6 +3539,12 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::TestCleanedInfo => Some("ktest,break-cleaned-info"),
+            Variant::TestCleanedNoCall => Some("ktest,break-cleaned-no-call"),
+            Variant::TestCleanedOrder => Some("ktest,break-cleaned-order"),
+            Variant::TestCleanedExec => Some("ktest,break-cleaned-exec"),
+            Variant::TestCleanedPortion => Some("ktest,break-cleaned-portion"),
+            Variant::CleanedNoClean => Some("break-cleaned-no-clean"),
             Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
             Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
             Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
@@ -3786,6 +3808,12 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::TestCleanedInfo => "stafeto-ktest-cleaned-info",
+            Variant::TestCleanedNoCall => "stafeto-ktest-cleaned-no-call",
+            Variant::TestCleanedOrder => "stafeto-ktest-cleaned-order",
+            Variant::TestCleanedExec => "stafeto-ktest-cleaned-exec",
+            Variant::TestCleanedPortion => "stafeto-ktest-cleaned-portion",
+            Variant::CleanedNoClean => "stafeto-cleaned-no-clean",
             Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
             Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
             Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
@@ -4658,7 +4686,7 @@ commands:
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
-  llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  llq-kernel  the kernel tests with the breaks of the write-combined device window, of the pin of memory to a device and of memory cleaned at its creation: each fails its own test
   debug-breaks [part]
                 the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
@@ -6240,6 +6268,23 @@ fn llq_kernel() -> Result<(), String> {
             Variant::TestDmaPinTwice,
             "dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table",
         ),
+        (Variant::TestCleanedInfo, "object_info_tells_cleaned_memory"),
+        (
+            Variant::TestCleanedNoCall,
+            "every_cleaned_page_is_passed_to_the_cleaning",
+        ),
+        (
+            Variant::TestCleanedOrder,
+            "every_cleaned_page_is_passed_to_the_cleaning",
+        ),
+        (
+            Variant::TestCleanedExec,
+            "cleaned_memory_has_no_right_to_run",
+        ),
+        (
+            Variant::TestCleanedPortion,
+            "cleaned_create_goes_two_pages_a_portion",
+        ),
     ] {
         match kernel_tests(&qemu::VIRT_ITS, variant) {
             Err(why) if why.contains(test) => {
@@ -6249,7 +6294,15 @@ fn llq_kernel() -> Result<(), String> {
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
-    Ok(())
+    let broken = build(Variant::CleanedNoClean)?;
+    match disasm::cleaning(&broken.elf, &llvm_tool("llvm-objdump")?) {
+        Err(why) if why.contains("no dc civac") => {
+            println!("llq-kernel: the break is caught by the disassembly check");
+            Ok(())
+        }
+        Err(why) => Err(format!("the break failed another way: {why}")),
+        Ok(()) => Err("the break passed the check of the disassembly".into()),
+    }
 }
 
 /// `cargo xtask quota-refund`: each break of the late refund is caught. With no
@@ -19957,6 +20010,12 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::TestCleanedInfo
+        | Variant::TestCleanedNoCall
+        | Variant::TestCleanedOrder
+        | Variant::TestCleanedExec
+        | Variant::TestCleanedPortion
+        | Variant::CleanedNoClean
         | Variant::WdogNoCheckTest
         | Variant::WdogFeedIgnoredTest
         | Variant::WdogNoSuspectTest

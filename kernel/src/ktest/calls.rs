@@ -4793,6 +4793,256 @@ pub fn contiguous_create_resumes_without_zeroing_again(_: &Boot) -> Result<(), &
     })
 }
 
+/// A handle to a whole cleaned object of `pages` pages that `c` made
+/// (abi::MEM_CLEANED), and the object.
+fn make_cleaned(c: &Caller, pages: u64) -> Result<(Handle, NonNull<Memory>), &'static str> {
+    let n = Call::MemCreate.number();
+    let args = [pages * PAGE_SIZE, abi::MEM_CLEANED];
+    let mut got = c.call(n, &args);
+    while thread::long(c.thread).is_some() {
+        got = c.again(n);
+    }
+    check(got[0] == 0, "mem_create of a cleaned object failed")?;
+    let h = Handle(got[1]);
+    // SAFETY: the caller's process is the test's.
+    let m = unsafe { c.process.as_ref() }
+        .lookup(h, abi::DMA_MEMORY_RIGHTS, Object::memory)
+        .map_err(|_| "no handle to the cleaned object")?;
+    Ok((h, m))
+}
+
+/// object_info MEMORY tells in x5 the objects cleaned at their creation
+/// (spec 11, abi::MEMORY_CLEANED): one made with MEM_CLEANED and a
+/// contiguous one, cached or not; no ordinary and no lazy object.
+pub fn object_info_tells_cleaned_memory(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let kind = |h: Handle| {
+            let args = [h.0, abi::INFO_MEMORY, 0];
+            let got = c.call(Call::ObjectInfo.number(), &args);
+            c.close(h)?;
+            check(got[0] == 0, "object_info MEMORY failed")?;
+            Ok::<u64, &'static str>(got[5])
+        };
+        let plain = kind(make_memory(c, 1)?.0)?;
+        let cleaned = kind(make_cleaned(c, 3)?.0)?;
+        let cached = kind(make_contiguous(c, 1, false)?.0)?;
+        let uncached = kind(make_contiguous(c, 1, true)?.0)?;
+        let mut got = c.call(Call::MemCreate.number(), &[PAGE_SIZE, abi::MEM_LAZY]);
+        while thread::long(c.thread).is_some() {
+            got = c.again(Call::MemCreate.number());
+        }
+        check(got[0] == 0, "no lazy object")?;
+        let lazy = kind(Handle(got[1]))?;
+        cleanup::drain();
+        check(
+            [cleaned, cached, uncached] == [abi::MEMORY_CLEANED; 3],
+            "a cleaned object is not told by object_info",
+        )?;
+        check(
+            [plain, lazy] == [0, 0],
+            "an object that was not cleaned is told as cleaned",
+        )
+    })
+}
+
+/// What `cleaning_pages` records while it is armed: the pages of the calls,
+/// in their order, and how many of them had a byte other than 0.
+static CLEANING_ARMED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static CLEANING_CALLS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static CLEANING_DIRTY: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static CLEANING_SEEN: [core::sync::atomic::AtomicU64; 64] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 64];
+
+/// The test point before the pages `frames` of a cleaned object leave the
+/// data cache (testpoint::cleaning_pages). A function of its own, so that
+/// its loops are annotated by its name (tools/wcet/bounds.toml).
+#[inline(never)]
+pub fn cleaning_pages(frames: &[u64]) {
+    use core::sync::atomic::Ordering::Relaxed;
+    if !CLEANING_ARMED.load(Relaxed) {
+        return;
+    }
+    for &pa in frames {
+        let word = (LINEAR_BASE + pa as usize) as *const u64;
+        // SAFETY: the page is a frame of the object being made, which the
+        // linear map covers.
+        let dirty =
+            (0..PAGE_SIZE as usize / 8).any(|i| unsafe { word.add(i).read_volatile() } != 0);
+        if dirty {
+            CLEANING_DIRTY.fetch_add(1, Relaxed);
+        }
+        if let Some(slot) = CLEANING_SEEN.get(CLEANING_CALLS.fetch_add(1, Relaxed)) {
+            slot.store(pa, Relaxed);
+        }
+    }
+}
+
+/// The frames of a test that marked free memory and holds their buddies.
+const MARKED: usize = 128;
+
+/// Fills frames with a mark and frees one of each pair of buddies among
+/// them, so that they stay single frames at the head of the allocator's list
+/// and the next takes get them. Returns the buddies the test holds.
+fn mark_free_frames() -> [u64; 2 * MARKED] {
+    let mut guard = phys::FRAMES.lock();
+    let frames = guard.as_mut().expect("frame allocator");
+    let mut taken = [0; 2 * MARKED];
+    for pa in &mut taken {
+        *pa = frames.alloc(0).expect("a free frame");
+        let page = (LINEAR_BASE + *pa as usize) as *mut u64;
+        for i in 0..PAGE_SIZE as usize / 8 {
+            // SAFETY: the frame is the test's.
+            unsafe { page.add(i).write_volatile(0x5A5A_5A5A_5A5A_5A5A) };
+        }
+    }
+    let all = taken;
+    for pa in &mut taken {
+        if pa.is_multiple_of(2 * PAGE_SIZE) && all.contains(&(*pa + PAGE_SIZE)) {
+            frames.free(*pa, 0);
+            *pa = 0;
+        }
+    }
+    taken
+}
+
+fn give_marked_back(held: [u64; 2 * MARKED]) {
+    let mut guard = phys::FRAMES.lock();
+    let frames = guard.as_mut().expect("frame allocator");
+    for pa in held.into_iter().filter(|&pa| pa != 0) {
+        frames.free(pa, 0);
+    }
+}
+
+/// Every page of a cleaned object is zeroed and then passed to the cleaning
+/// of the data cache, once, before a handle exists (spec 7.3), over frames
+/// that held a mark: for a call of 13 pages that goes at once and for one
+/// that an interrupt stops after each portion. The nodes of the list are not
+/// cleaned.
+pub fn every_cleaned_page_is_passed_to_the_cleaning(_: &Boot) -> Result<(), &'static str> {
+    use core::sync::atomic::Ordering::Relaxed;
+    with_caller(|c| {
+        for interrupted in [false, true] {
+            let held = mark_free_frames();
+            CLEANING_CALLS.store(0, Relaxed);
+            CLEANING_DIRTY.store(0, Relaxed);
+            CLEANING_ARMED.store(true, Relaxed);
+            let mut made = None;
+            let result = if interrupted {
+                with_interrupt_pending(|| {
+                    made = Some(make_cleaned(c, 13)?);
+                    Ok(())
+                })
+            } else {
+                make_cleaned(c, 13).map(|o| made = Some(o))
+            };
+            CLEANING_ARMED.store(false, Relaxed);
+            give_marked_back(held);
+            result?;
+            let (h, m) = made.ok_or("no object")?;
+            let calls = CLEANING_CALLS.load(Relaxed);
+            let dirty = CLEANING_DIRTY.load(Relaxed);
+            let once = (0..13).all(|i| {
+                let frame = memory::frame(m, i);
+                let seen = CLEANING_SEEN.iter().take(13);
+                seen.filter(|s| s.load(Relaxed) == frame).count() == 1
+            });
+            c.close(h)?;
+            cleanup::drain();
+            check(dirty == 0, "a page was cleaned before it was zero")?;
+            check(
+                calls == 13 && once,
+                "the pages of a cleaned object were not each cleaned once",
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// A cleaned object has no right to run (spec 7.3): mem_map of it RX and
+/// mem_protect of its mapping to RX are refused.
+pub fn cleaned_memory_has_no_right_to_run(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (t, th) = target_of(c)?;
+        let (h, _) = make_cleaned(c, 1)?;
+        let (va, rx) = (USER_VA as u64, Access::ReadExec.raw());
+        let map = [th.0, h.0, 0, PAGE_SIZE, va, rx];
+        let mapped = c.fails(Call::MemMap.number(), &map, Error::AccessDenied);
+        let result = mapped.and_then(|()| {
+            map_whole(c, th, h, 1, USER_VA, Access::ReadWrite)?;
+            let protect = [th.0, va, PAGE_SIZE, rx];
+            let refused = c.fails(Call::MemProtect.number(), &protect, Error::AccessDenied);
+            unmap_whole(c, th, 1, USER_VA)?;
+            refused
+        });
+        c.close(h)?;
+        c.close(th)?;
+        release_target(t);
+        cleanup::drain();
+        result
+    })
+}
+
+/// A cleaned mem_create goes in portions of memory::CLEANED_PORTION pages,
+/// two: with an interrupt pending all along, each entry of a call for 7
+/// pages takes one portion.
+pub fn cleaned_create_goes_two_pages_a_portion(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let n = Call::MemCreate.number();
+        let args = [7 * PAGE_SIZE, abi::MEM_CLEANED];
+        let mut filled = [0; 6];
+        let mut got = [0; 10];
+        with_interrupt_pending(|| {
+            got = c.call(n, &args);
+            for f in &mut filled {
+                let Some(Long::Create(m)) = thread::long(c.thread) else {
+                    break;
+                };
+                *f = memory::filled(m);
+                got = c.again(n);
+            }
+            Ok(())
+        })?;
+        while thread::long(c.thread).is_some() {
+            got = c.again(n);
+        }
+        check(got[0] == 0, "the cleaned mem_create failed")?;
+        c.close(Handle(got[1]))?;
+        cleanup::drain();
+        check(
+            filled == [0, 2, 4, 6, 7, 0],
+            "a cleaned object did not grow two pages an entry",
+        )
+    })
+}
+
+/// The longest entry of a cleaned mem_create of 1 024 pages, in counter
+/// ticks, with an interrupt pending all along so that each entry takes one
+/// portion; -icount sees no cache, so no number fails it (spec 15.3). The
+/// test prints `cleaned portions ticks: create=...`.
+pub fn cleaned_portions_are_timed(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let n = Call::MemCreate.number();
+        let args = [1024 * PAGE_SIZE, abi::MEM_CLEANED];
+        let (mut create, mut got) = (0, [0; 10]);
+        with_interrupt_pending(|| {
+            let start = timer::now();
+            got = c.call(n, &args);
+            create = timer::now() - start;
+            while thread::long(c.thread).is_some() {
+                let start = timer::now();
+                got = c.again(n);
+                create = create.max(timer::now() - start);
+            }
+            Ok(())
+        })?;
+        check(got[0] == 0, "the timed cleaned mem_create failed")?;
+        c.close(Handle(got[1]))?;
+        cleanup::drain();
+        kprintln!("cleaned portions ticks: create={create}");
+        Ok(())
+    })
+}
+
 /// mem_create goes in portions of memory::CREATE_PORTION pages and starts
 /// over at its `svc` when an interrupt is pending after a portion (spec
 /// 7.7): with the kernel's timer pending all along, each entry of a call

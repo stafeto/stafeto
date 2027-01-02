@@ -939,6 +939,15 @@ pub fn memory_info(memory: &Handle<Memory>) -> Result<MemoryInfo, Error> {
     Ok(MemoryInfo::from_words([x[1], x[2], x[3], x[4]]))
 }
 
+/// Whether `memory` was cleaned at its creation (abi::MEMORY_CLEANED): it was
+/// made with abi::MEM_CLEANED or abi::MEM_CONTIGUOUS. It says nothing of the
+/// cacheability of its mappings.
+pub fn memory_cleaned(memory: &Handle<Memory>) -> Result<bool, Error> {
+    let args = [memory.raw().0, abi::INFO_MEMORY, 0];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(x[5] & abi::MEMORY_CLEANED != 0)
+}
+
 /// object_info(MEMORY_PRESENT) x2: the touches of the pages of a lazy object that
 /// entered the kernel and took a descriptor, which a program that locked its
 /// memory reads before and after its deadline path (kernel decision lazy,
@@ -1499,6 +1508,16 @@ pub fn mem_create_contiguous(
     let flags = abi::MEM_CONTIGUOUS | if uncached { abi::MEM_UNCACHED } else { 0 };
     let x = call::<{ Call::MemCreate.number() }>(&[size, flags, resource.raw().0])?;
     Ok((returned(&x), x[2]))
+}
+
+/// mem_create with abi::MEM_CLEANED (spec 7.3): `size` bytes of whole pages
+/// that lie anywhere, each zeroed and out of the data cache before the
+/// handle exists, so that a device which reads past the cache sees zeros.
+/// The handle carries abi::DMA_MEMORY_RIGHTS. The program keeps the cache
+/// in order from then on (`rt::dma`).
+pub fn mem_create_cleaned(size: u64) -> Result<Handle<Memory>, Error> {
+    let x = call::<{ Call::MemCreate.number() }>(&[size, abi::MEM_CLEANED])?;
+    Ok(returned(&x))
 }
 
 /// mem_map: shows `len` bytes of `memory` from byte `offset` at `addr` of

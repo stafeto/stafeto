@@ -2315,7 +2315,8 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         let a = super::build(Variant::Normal)?;
         let objdump = super::llvm_tool("llvm-objdump")?;
         super::disasm::shipping(&a.elf, &objdump)?;
-        super::disasm::smp_order(&a.elf, &objdump)
+        super::disasm::smp_order(&a.elf, &objdump)?;
+        super::disasm::cleaning(&a.elf, &objdump)
     }));
 
     // Boots.

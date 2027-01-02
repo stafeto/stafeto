@@ -781,6 +781,26 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::contiguous_portions_are_timed,
     ),
     (
+        "object_info_tells_cleaned_memory",
+        calls::object_info_tells_cleaned_memory,
+    ),
+    (
+        "every_cleaned_page_is_passed_to_the_cleaning",
+        calls::every_cleaned_page_is_passed_to_the_cleaning,
+    ),
+    (
+        "cleaned_memory_has_no_right_to_run",
+        calls::cleaned_memory_has_no_right_to_run,
+    ),
+    (
+        "cleaned_create_goes_two_pages_a_portion",
+        calls::cleaned_create_goes_two_pages_a_portion,
+    ),
+    (
+        "cleaned_portions_are_timed",
+        calls::cleaned_portions_are_timed,
+    ),
+    (
         "create_resumes_where_it_stopped",
         calls::create_resumes_where_it_stopped,
     ),

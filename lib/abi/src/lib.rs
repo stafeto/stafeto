@@ -347,6 +347,14 @@ pub const MEM_UNCACHED: u64 = 1 << 1;
 /// of an unmapped page does.
 pub const MEM_LAZY: u64 = 1 << 2;
 
+/// Bit 3 of the flags of `mem_create`, alone (spec 7.3, kernel decision of
+/// 2027-01-02): every page is zeroed, then cleaned and invalidated out of
+/// the data cache to the point of coherency (`dc civac`), before a handle
+/// to the object exists, so a device that reads memory past the cache sees
+/// zeros. The pages lie anywhere and map as ordinary memory. The handle
+/// carries `DMA_MEMORY_RIGHTS`: no MAP_EXEC.
+pub const MEM_CLEANED: u64 = 1 << 3;
+
 /// Pins of memory objects an MSI device holds at most (`dma_pin`).
 pub const DMA_PINS_MAX: u64 = 16;
 
@@ -368,6 +376,12 @@ pub const WINDOW_WRITE_COMBINE: u64 = 1 << 0;
 /// The bit of x5 of `object_info` MEMORY that tells a device window
 /// made with `WINDOW_WRITE_COMBINE` (spec 11).
 pub const MEMORY_WRITE_COMBINE: u64 = 1 << 0;
+
+/// The bit of x5 of `object_info` MEMORY that tells an object cleaned at
+/// its creation: one made with `MEM_CLEANED` or `MEM_CONTIGUOUS` (spec 11).
+/// It says nothing of the cacheability of the mappings or of atomics on
+/// them: a contiguous uncached object has it too.
+pub const MEMORY_CLEANED: u64 = 1 << 1;
 
 /// Pages of the largest MEM_CONTIGUOUS object: 1 024, 4 MiB, the largest
 /// block of the frame allocator.
@@ -1200,8 +1214,8 @@ pub const INFO_PROCESS_HANDLES: u64 = 3;
 pub const INFO_KERNEL_STATS: u64 = 4;
 /// MEMORY takes a memory object's handle, a device window's too, with no
 /// right needed, and returns `MemoryInfo::to_words` in x1-x4 (x4 is the object's reference
-/// count) and in x5 `MEMORY_WRITE_COMBINE` for a write-combined device window, 0 for
-/// the rest.
+/// count) and in x5 `MEMORY_WRITE_COMBINE` for a write-combined device window,
+/// `MEMORY_CLEANED` for an object cleaned at its creation, 0 for the rest.
 pub const INFO_MEMORY: u64 = 5;
 /// THREAD_STATE takes a thread handle, with no right needed, and returns
 /// `ThreadInfo::to_words` in x1-x4 and in x5 the counter ticks the thread
@@ -3060,8 +3074,12 @@ mod tests {
     }
 
     #[test]
-    fn mem_create_flags_are_bits_0_and_1() {
-        assert_eq!((MEM_CONTIGUOUS, MEM_UNCACHED, MEM_LAZY), (1, 2, 4));
+    fn mem_create_flags_are_bits_0_to_3() {
+        assert_eq!(
+            (MEM_CONTIGUOUS, MEM_UNCACHED, MEM_LAZY, MEM_CLEANED),
+            (1, 2, 4, 8)
+        );
+        assert_eq!((MEMORY_WRITE_COMBINE, MEMORY_CLEANED), (1, 2));
         assert_eq!(MAX_CONTIGUOUS_PAGES, 1024);
     }
 
