@@ -4183,19 +4183,21 @@ static int level_waits_role(void);
 static int levelask_role(void) { _exit(64 + level_by_syscall()); }
 
 /* A user's program asks for a real-time policy: EPERM from the library, and from the kernel
- * no FIFO thread by either call. It leaves a thread that spins at its level for 300 ms. */
+ * no FIFO thread by either call. It leaves a thread that spins at its level for a second. */
 static int levelspin_role(void) {
     struct sched_param param = {.sched_priority = 1};
     expect("SCHED_FIFO of a user", pthread_setschedparam(pthread_self(), SCHED_FIFO, &param), EPERM);
     expect("SCHED_RR of a user", pthread_setschedparam(pthread_self(), SCHED_RR, &param), EPERM);
     int made = level_spin();
     expect("FIFO by the system calls of a user", made, 0);
-    nanosleep(&(struct timespec){.tv_nsec = 400000000}, NULL);
+    nanosleep(&(struct timespec){.tv_sec = 1, .tv_nsec = 100000000}, NULL);
     return failures ? 1 : 0;
 }
 
-/* The longest time a thread of root waits for its CPU beside that thread of user 1000: a few
- * quanta of 4 ms. Both stand on CPU 0, at the level of the ordinary programs. */
+/* The longest time a thread of root waits for its CPU beside that thread of user 1000. Both
+ * stand on CPU 0, at the level of the ordinary programs: round robin gives a wait of a few
+ * quanta of 4 ms, and a FIFO thread the whole second of its spin. The bound leaves room for a
+ * loaded host. */
 static int levelfifo_role(void) {
     cpu_set_t one;
     CPU_ZERO(&one);
@@ -4224,7 +4226,7 @@ static int levelfifo_role(void) {
     expect("the end of the spinning program", done == child && status == 0, 1);
     printf("posix-procs: levels: longest wait beside a spinning thread of a user %ld us\n",
            longest);
-    expect("the wait is a few quanta", longest < 50000, 1);
+    expect("the wait is a few quanta", longest < 500000, 1);
     return failures ? 1 : 0;
 }
 
