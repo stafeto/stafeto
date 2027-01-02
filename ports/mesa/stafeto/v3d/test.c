@@ -893,6 +893,25 @@ test_spoiled_replies_end_the_service(void)
    }
 }
 
+/* A STATE with more frames lost than resets is refused: the count Mesa asks
+ * for would wrap. */
+static void
+test_more_lost_than_reset_is_refused(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   draw_and_finish(&p);
+   stub_spoil_replies(stub, V3DW_STATE);
+   p.pipe->get_device_reset_status(p.pipe);
+   struct v3d_stafeto_counts counts;
+   v3d_stafeto_counts_of(p.screen, &counts);
+   CHECK(counts.dead);
+   CHECK(counts.lost == 0 && counts.resets == 0);
+   program_close(&p);
+   stub_delete(stub);
+}
+
 /* Lost frames are counted beside the resets, and a refused overflow pool is
  * not asked for again at every job. */
 static void
@@ -978,6 +997,7 @@ static const struct {
    { "device_error_is_a_dead_service", test_device_error_is_a_dead_service },
    { "spoiled_replies_end_the_service", test_spoiled_replies_end_the_service },
    { "lost_frames_and_a_refused_pool", test_lost_frames_and_a_refused_pool },
+   { "more_lost_than_reset_is_refused", test_more_lost_than_reset_is_refused },
    { "a_copy_marks_after_it_wrote", test_a_copy_marks_after_it_wrote },
 };
 

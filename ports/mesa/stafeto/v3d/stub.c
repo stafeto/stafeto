@@ -309,6 +309,8 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
          v3dw_put64(r + 8, 0x1001);
       else if (method == V3DW_SUBMIT)
          v3dw_put64(r + 16, v3dw_get64(r + 8) + 1);
+      else if (method == V3DW_STATE)
+         v3dw_put32(r + 24, v3dw_get32(r + 4) + 1);
    }
    return (int)reply;
 }
