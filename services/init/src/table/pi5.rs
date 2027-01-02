@@ -27,7 +27,13 @@ pub const CONSOLE_PA: u64 = 0x10_7d00_1000;
 /// Its line: SPI 0x78 of the tree's `interrupts`, level high; SPIs start at INTID 32.
 pub const CONSOLE_LINE: u32 = 32 + 0x78;
 
-#[cfg_attr(feature = "pi5-radio-probe", allow(dead_code))]
+#[cfg_attr(
+    any(
+        feature = "pi5-radio-probe",
+        all(feature = "pi5-wlan", feature = "pi5-qemu")
+    ),
+    allow(dead_code)
+)]
 const DIALOG: &[Record] = super::ramfs::BUSYBOX_DIALOG_TABLE;
 
 /// The driver of the PL011 with the board's port and line.
@@ -154,6 +160,55 @@ pub const RADIO_POWER: Record = Record {
     ..super::aws::CONSOLE
 };
 
+/// The page of the SDIO controller of the radio chip, with the block that chooses the SD mode
+/// of its pins at 0x400 of it.
+#[cfg(all(feature = "pi5-wlan", not(feature = "pi5-qemu")))]
+const WLAN_PA: u64 = 0x10_0110_0000;
+
+/// The Wi-Fi driver (services/wlan, stafeto#1925): it asks `radio-power` for its line,
+/// recognises the chip over SDIO and ends. It maps the registers of a controller that masters
+/// the bus with no SMMU, so it is in the trusted base, and it has no DMA object. On QEMU it
+/// drives the SD host controller of the virt machine, whose slot is empty.
+#[cfg(feature = "pi5-wlan")]
+pub const WLAN: Record = Record {
+    name: "wlan",
+    program: "wlan",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 8_000_000_000,
+    }),
+    priority: levels::WLAN.level,
+    ceiling: levels::WLAN.ceiling,
+    quota: 48 * crate::PAGE,
+    handle_limit: 32,
+    cpus: 0b100,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: true,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[super::Window::fixed("bar", WLAN_PA, crate::PAGE, false)],
+    #[cfg(feature = "pi5-qemu")]
+    windows: super::pkg::SD_BLK.windows,
+    bindings: &[],
+    connects: &[super::RADIO_SERVICE],
+    #[cfg(not(feature = "pi5-qemu"))]
+    args: b"board",
+    #[cfg(feature = "pi5-qemu")]
+    args: &[],
+    #[cfg(not(feature = "pi5-qemu"))]
+    start: &[],
+    #[cfg(feature = "pi5-qemu")]
+    start: &super::pkg::SD_START,
+    #[cfg(not(feature = "pi5-qemu"))]
+    quiesce: &[],
+    #[cfg(feature = "pi5-qemu")]
+    quiesce: &super::pkg::SD_STOP,
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
 /// A client of the probe on QEMU (tests/radio-power-probe), by the name of the record, which
 /// says which line init gives its sessions.
 #[cfg(feature = "pi5-radio-probe")]
@@ -181,7 +236,11 @@ const fn radio_client(name: &'static str, args: &'static [u8], restart: Restart)
     }
 }
 
-#[cfg(all(feature = "pi5-radio", not(feature = "pi5-radio-probe")))]
+#[cfg(all(
+    feature = "pi5-radio",
+    not(feature = "pi5-radio-probe"),
+    not(feature = "pi5-wlan")
+))]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
     let mut out = [BASE_TABLE[0]; N + 1];
@@ -193,6 +252,25 @@ pub const TABLE: &[Record] = &{
     out[N] = RADIO_POWER;
     out
 };
+
+/// The shell with the power service and the Wi-Fi driver.
+#[cfg(all(feature = "pi5-wlan", not(feature = "pi5-qemu")))]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RADIO_POWER;
+    out[N + 1] = WLAN;
+    out
+};
+
+/// On QEMU (`cargo xtask wlan-probe`): the console, the power service and the driver.
+#[cfg(all(feature = "pi5-wlan", feature = "pi5-qemu"))]
+pub const TABLE: &[Record] = &[CONSOLE, RADIO_POWER, WLAN];
 
 /// The probe's image: the console, the service and its clients, and nothing else.
 #[cfg(feature = "pi5-radio-probe")]
@@ -207,7 +285,11 @@ pub const TABLE: &[Record] = &[
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 #[cfg(not(any(feature = "pi5-shell-net", feature = "pi5-no-shell")))]
 #[cfg_attr(
-    any(feature = "pi5-fb-probe", feature = "pi5-radio-probe"),
+    any(
+        feature = "pi5-fb-probe",
+        feature = "pi5-radio-probe",
+        all(feature = "pi5-wlan", feature = "pi5-qemu")
+    ),
     allow(dead_code)
 )]
 const BASE_TABLE: &[Record] = &[

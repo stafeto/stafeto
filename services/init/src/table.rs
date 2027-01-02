@@ -6451,16 +6451,17 @@ mod tests {
         );
         // No other record names an exit code but the data file service's stuck exit, the early
         // stop of the Pi 5's `rp1`, the pin service that finds no bank and the SD card driver's
-        // controller that does not reset.
+        // controller that does not reset, and the power service of the radio chip, whose refusal
+        // a new start would repeat.
         let named: Vec<&str> = table()
             .iter()
             .filter(|r| r.broken_after.is_some())
             .map(|r| r.name)
             .collect();
         assert!(
-            named
-                .iter()
-                .all(|n| ["layerd", "datafs", "rp1", "gpio", "datadisk"].contains(n)),
+            named.iter().all(
+                |n| ["layerd", "datafs", "rp1", "gpio", "datadisk", "radio-power"].contains(n)
+            ),
             "{named:?}"
         );
     }

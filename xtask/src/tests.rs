@@ -614,11 +614,10 @@ fn no_release_image_has_the_radio() {
         crate::pi5::shell_net_programs(),
         crate::pi5::gpio_programs(),
     ] {
-        assert!(
-            programs
-                .iter()
-                .all(|p| p.1 != "radio-power" && !p.3.contains(&"pi5-radio"))
-        );
+        assert!(programs.iter().all(|p| p.1 != "radio-power"
+            && p.1 != "wlan"
+            && !p.3.contains(&"pi5-radio")
+            && !p.3.contains(&"pi5-wlan")));
     }
     assert!(
         crate::pi5::radio_programs()

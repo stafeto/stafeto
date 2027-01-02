@@ -239,6 +239,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("proto/radio/", SERVICE),
     ("services/radio-power/", SERVICE),
     ("tests/radio-power-probe/", SERVICE),
+    ("services/wlan/", SERVICE),
     ("services/gpio/", SERVICE),
     ("proto/gpio/", SERVICE),
     ("apps/gpio/", SERVICE),

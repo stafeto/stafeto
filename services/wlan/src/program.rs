@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2027 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The calls of the system: the window of the controller, the session of the power and the
+//! sleep between the looks at the controller.
+
+use core::fmt;
+use proto_init::ServiceArgs;
+use proto_radio::{BUSY, NAME, RAISE, VERSION};
+use proto_wire::{Header, Reader, Status, Writer};
+use rt::handle::{Channel, Memory, Resource, Timer};
+use rt::{Handle, sys, time};
+use sdhci::mmio::Window;
+use sdhci::sdio::{Bus, Config, Sdio};
+use sdhci::{Platform, Wake};
+
+rt::entry!(main);
+
+/// Where the page of the controller is mapped. On the board the block that chooses the SD mode
+/// of the pins stands in the same page.
+const HOST_AT: usize = 0x10_3000_0000;
+const CFG_OFFSET: usize = 0x400;
+const PAGE: u64 = 4096;
+const TIMER_LABEL: u64 = 1;
+/// How long `radio-power` may say that the line has another holder.
+const BUSY_NS: u64 = 1_000_000_000;
+const BUSY_PAUSE_NS: u64 = 5_000_000;
+
+const NO_START_DATA: u64 = 1;
+const NO_POWER: u64 = 2;
+const NOT_REGISTERED: u64 = 3;
+const NOT_MAPPED: u64 = 4;
+const NO_DEVICE: u64 = 6;
+const NOT_RECOGNISED: u64 = 7;
+
+fn now_ns() -> u64 {
+    time::ticks_to_ns(time::now())
+}
+
+/// A channel with a timer on it, for the waits between two looks.
+struct Sleeper {
+    channel: Handle<Channel>,
+    timer: Handle<Timer>,
+}
+
+impl Sleeper {
+    fn new(level: u8) -> Option<Sleeper> {
+        let channel = sys::channel_create(level).ok()?;
+        let view = sys::handle_label(&channel, abi::Rights::RECEIVE, TIMER_LABEL, level).ok()?;
+        let timer = sys::timer_create(&view, level).ok()?;
+        Some(Sleeper { channel, timer })
+    }
+
+    fn sleep_until(&self, at: u64) {
+        let _ = sys::timer_set(&self.timer, at);
+        let _ = sys::receive(&self.channel);
+    }
+}
+
+struct Hw<'a> {
+    host: Window,
+    cfg: Window,
+    sleeper: &'a Sleeper,
+}
+
+impl Platform for Hw<'_> {
+    fn read32(&self, offset: u32) -> u32 {
+        self.host.read32(offset)
+    }
+
+    fn write32(&self, offset: u32, value: u32) {
+        self.host.write32(offset, value);
+    }
+
+    fn now_ns(&self) -> u64 {
+        now_ns()
+    }
+
+    fn wmb(&self) {
+        rt::dma::wmb();
+    }
+
+    fn rmb(&self) {
+        rt::dma::rmb();
+    }
+
+    fn clean(&self, va: usize, len: usize) {
+        rt::dma::clean(va, len);
+    }
+
+    fn clean_invalidate(&self, va: usize, len: usize) {
+        rt::dma::clean_invalidate(va, len);
+    }
+
+    fn idle(&self, wake: Wake) {
+        self.sleeper.sleep_until(wake.at);
+    }
+
+    fn log(&self, line: fmt::Arguments<'_>) {
+        rt::println!("{line}");
+    }
+}
+
+impl Bus for Hw<'_> {
+    fn cfg_read32(&self, offset: u32) -> u32 {
+        self.cfg.read32(offset)
+    }
+
+    fn cfg_write32(&self, offset: u32, value: u32) {
+        self.cfg.write32(offset, value);
+    }
+}
+
+/// Asks for the line of this half. The answer comes once the half is ready. The session is
+/// given back: the line stays up while it lives.
+fn raise(parent: &Handle<Channel>, sleeper: &Sleeper) -> Option<Handle<Channel>> {
+    let until = now_ns() + BUSY_NS;
+    loop {
+        let session = rt::service::connect(parent, NAME).ok()?;
+        let mut w = Writer::new();
+        w.bytes(&Header::new(RAISE, VERSION).bytes()).ok()?;
+        let reply = sys::send(&session, w.as_bytes()).ok()?;
+        let mut buffer = [0; abi::MESSAGE_MAX];
+        let mut r = Reader::new(reply.bytes(&mut buffer));
+        let status = Status::from_code(r.u32().ok()?);
+        if status == Status::Ok {
+            return Some(session);
+        }
+        // The end of the session of an instance before this one is not heard yet.
+        if status != proto_radio::code(BUSY) || now_ns() >= until {
+            rt::println!("wlan: the power service says {status:?}");
+            return None;
+        }
+        drop(session);
+        sleeper.sleep_until(now_ns() + BUSY_PAUSE_NS);
+    }
+}
+
+fn main(_: u64) -> u64 {
+    let Ok(mut s) = rt::startup() else {
+        return NO_START_DATA;
+    };
+    if let Ok(console) = s.take::<Resource>("console") {
+        rt::console::set(console);
+    }
+    // The window of the controller comes in the answer of the registration.
+    let Ok(channel) = sys::channel_create(1) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(mut got) = rt::service::register(&s.parent, &channel) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(bar) = got.take::<Memory>("bar") else {
+        return NO_DEVICE;
+    };
+    // The record of the board says "board" in its arguments; a machine of QEMU has no block
+    // beside the controller.
+    let board = ServiceArgs::read(s.args()).is_ok_and(|a| a.own == b"board");
+    let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
+    let rw = abi::Access::ReadWrite;
+    if sys::mem_map(&s.process, &bar, 0, PAGE, HOST_AT, rw).is_err() {
+        return NOT_MAPPED;
+    }
+    let Some(sleeper) = Sleeper::new(level) else {
+        return NOT_MAPPED;
+    };
+    let Some(power) = raise(&s.parent, &sleeper) else {
+        rt::println!("wlan: no power, nothing is touched");
+        return NO_POWER;
+    };
+    let hw = Hw {
+        // SAFETY: the page of the controller is mapped at HOST_AT for the program's life, and
+        // the block at CFG_OFFSET lies in the same page.
+        host: unsafe { Window::new(HOST_AT) },
+        // SAFETY: as above.
+        cfg: unsafe { Window::new(HOST_AT + CFG_OFFSET) },
+        sleeper: &sleeper,
+    };
+    let config = Config {
+        irq: false,
+        cfg: board,
+    };
+    let mut power = Some(power);
+    if cfg!(feature = "break-wlan-early-close") {
+        power = None;
+    }
+    let result = Sdio::new(hw, config).identify();
+    // The clock of the card is stopped by now: the power may go.
+    drop(power);
+    match result {
+        Ok(found) => {
+            rt::println!(
+                "wlan: the chip: maker {:#06x} device {:#06x}, {} functions, word {:02x?}",
+                found.maker,
+                found.device,
+                found.functions,
+                found.word
+            );
+            0
+        }
+        Err(failure) => {
+            rt::println!("wlan: not recognised: {failure:?}");
+            NOT_RECOGNISED
+        }
+    }
+}

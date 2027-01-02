@@ -275,6 +275,8 @@ break-no-exit-timer = []
 all-cpus = []
 # The Raspberry Pi 5 image with the power service of the radio chip (`cargo xtask pi5 --radio`,
 # stafeto#1928).
+# The Wi-Fi driver beside the power service (`cargo xtask pi5 --wlan`, `cargo xtask wlan-probe`).
+pi5-wlan = ["pi5-radio"]
 pi5-radio = ["table-pi5"]
 # The probe of that service on QEMU, with `pi5-qemu` (`cargo xtask radio-power`).
 pi5-radio-probe = ["pi5-radio"]

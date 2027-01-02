@@ -78,6 +78,8 @@ tail step: pi5-dialog
 tail step: pi5-dialog-break
 tail step: radio-power
 tail step: radio-power break
+tail step: wlan-probe
+tail step: wlan-breaks
 tail step: gpio-probe
 tail step: gpio-probe break
 tail step: gpio-probe measure
