@@ -266,6 +266,8 @@ enum Phase<T, R> {
         recovery: R,
         entry: Option<EntryToken>,
         backend: Option<T>,
+        /// The errno the open of the owner failed with; 0 when no owner gave one.
+        errno: i32,
     },
 }
 
@@ -339,6 +341,7 @@ impl<T: Copy, R: Copy> OpenRecord<T, R> {
                 recovery,
                 entry: None,
                 backend: None,
+                errno: 0,
             },
             Phase::Reserved {
                 recovery, entry, ..
@@ -346,6 +349,7 @@ impl<T: Copy, R: Copy> OpenRecord<T, R> {
                 recovery,
                 entry: Some(entry),
                 backend: None,
+                errno: 0,
             },
             Phase::Committed {
                 recovery,
@@ -356,6 +360,7 @@ impl<T: Copy, R: Copy> OpenRecord<T, R> {
                 recovery,
                 entry: Some(entry),
                 backend: Some(backend),
+                errno: 0,
             },
             phase => phase,
         };
@@ -1703,16 +1708,43 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
         Ok(record.snapshot())
     }
 
+    /// `begin_cancel` of an open that failed with `errno`. The record keeps the first such
+    /// errno, and it is the result of the open whoever finishes the cancellation: another
+    /// thread may finish it for a live owner (a handler of the owner, a thread that waits for
+    /// the number, a thread that ends).
+    pub fn begin_failed_cancel(
+        &mut self,
+        claim: ClaimToken,
+        errno: i32,
+    ) -> Result<OpenSnapshot<R>, Error> {
+        let mut record = self.claimed(claim)?;
+        record.cancel();
+        if let Phase::Canceling { errno: kept, .. } = &mut record.phase
+            && *kept == 0
+        {
+            *kept = errno;
+        }
+        self.save(claim.open, record);
+        Ok(record.snapshot())
+    }
+
     /// Complete an idempotent exact cancellation after its remote confirmation.
     /// The returned value is a staged snapshot. The canonical remote outcome
     /// establishes whether a backend reference remains owned. The caller
-    /// releases only a separately proven, still-owned reference.
+    /// releases only a separately proven, still-owned reference. `errno` is the result of the
+    /// open when the record holds none of its owner's (`begin_failed_cancel`).
     pub fn finish_cancel(&mut self, token: OpenToken, errno: i32) -> Result<Option<T>, Error> {
         if errno <= 0 {
             return Err(Error::InvalidArgument);
         }
         let mut record = self.record(token)?;
-        let Phase::Canceling { entry, backend, .. } = record.phase else {
+        let Phase::Canceling {
+            entry,
+            backend,
+            errno: owners,
+            ..
+        } = record.phase
+        else {
             return Err(Error::BadFileDescriptor);
         };
         if let Some(entry) = entry {
@@ -1724,7 +1756,8 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
         if record.owner.is_none() {
             self.free_open(token);
         } else {
-            record.phase = Phase::Failed(errno);
+            let kept = owners != 0 && !cfg!(feature = "break-open-cancel-errno");
+            record.phase = Phase::Failed(if kept { owners } else { errno });
             self.save(token, record);
         }
         Ok(backend)
@@ -1788,6 +1821,7 @@ impl<T: Copy + Eq, const N: usize, R: Copy, S: Copy, C: Copy, const PAGES: usize
                 recovery,
                 entry: None,
                 backend: Some(backend),
+                errno: 0,
             };
             self.save(token, record);
             return Ok(Abandoned::Recover {
@@ -2951,6 +2985,95 @@ mod tests {
         );
         assert_eq!(table.entry_token(entry.fd), Ok(fresh));
         assert_eq!(table.get(entry.fd), Ok(40));
+    }
+
+    /// An open of owner 1 with its number reserved, and with a backend reference when
+    /// `committed`, whose cancellation its owner began with `errno` 2.
+    fn failing(committed: bool) -> (Table<u32, 2, u64>, OpenToken, ClaimToken) {
+        let mut table = Table::<u32, 2, u64>::default();
+        let (open, claim) = table.begin_open(owner(1), 70).unwrap();
+        table.reserve_open(claim, 0, Flags::default()).unwrap();
+        if committed {
+            table.stage_committed(claim, 10).unwrap();
+        }
+        table.begin_failed_cancel(claim, 2).unwrap();
+        (table, open, claim)
+    }
+
+    /// The owner reads the result and the number is free for one open.
+    fn ended_with(table: &mut Table<u32, 2, u64>, open: OpenToken, errno: i32) {
+        assert_eq!(
+            table.open_snapshot(open).unwrap().completion,
+            Some(Completion::Failed(errno))
+        );
+        assert!(table.finish_cancel(open, 5).is_err(), "finished once");
+        table.ack_open(open, owner(1)).unwrap();
+        assert!(table.open_snapshot(open).is_err());
+        let (_, claim) = table.begin_open(owner(2), 71).unwrap();
+        assert_eq!(
+            table.reserve_open(claim, 0, Flags::default()).unwrap().fd,
+            0
+        );
+    }
+
+    /// A handler of the owner, a waiter of any priority or an ending thread finishes the
+    /// cancellation while the owner is live: it does not wait for the owner, and the owner's
+    /// errno stands. A late success comes back once.
+    #[test]
+    fn a_helper_finishes_for_a_live_owner_and_the_owners_errno_stands() {
+        for committed in [false, true] {
+            let (mut table, open, claim) = failing(committed);
+            assert!(matches!(
+                table.claim_open(open, owner(3)),
+                Ok(Claim::Canceling(_))
+            ));
+            assert_eq!(
+                table.finish_cancel(open, 5),
+                Ok(committed.then_some(10)),
+                "committed {committed}"
+            );
+            // The owner comes back and begins again on its error path: nothing changes.
+            let _ = table.begin_failed_cancel(claim, 9);
+            ended_with(&mut table, open, 2);
+        }
+    }
+
+    #[test]
+    fn the_first_errno_of_the_owner_is_the_one_kept() {
+        let (mut table, open, claim) = failing(false);
+        let _ = table.begin_failed_cancel(claim, 9);
+        let _ = table.begin_cancel(claim);
+        assert_eq!(table.finish_cancel(open, 2), Ok(None));
+        ended_with(&mut table, open, 2);
+    }
+
+    /// The owner ends before anyone finishes: the record is an orphan, and one helper frees it.
+    #[test]
+    fn a_helper_frees_the_record_of_an_ended_owner_once() {
+        for committed in [false, true] {
+            let (mut table, open, _) = failing(committed);
+            assert!(matches!(
+                table.abandon_open(open),
+                Ok(Abandoned::Recover { .. })
+            ));
+            assert_eq!(table.finish_cancel(open, 5), Ok(committed.then_some(10)));
+            assert!(table.finish_cancel(open, 5).is_err());
+            assert!(table.open_snapshot(open).is_err());
+            let (_, claim) = table.begin_open(owner(2), 71).unwrap();
+            assert_eq!(
+                table.reserve_open(claim, 0, Flags::default()).unwrap().fd,
+                0
+            );
+        }
+    }
+
+    /// A fork child has no owner to wait for and no record to finish.
+    #[test]
+    fn a_fork_child_finds_no_record_to_cancel() {
+        let (mut table, open, _) = failing(true);
+        table.discard_open_after_fork();
+        assert!(table.finish_cancel(open, 5).is_err());
+        assert!(table.open_snapshot(open).is_err());
     }
 
     #[test]

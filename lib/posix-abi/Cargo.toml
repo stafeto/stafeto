@@ -12,6 +12,9 @@ test = false
 bench = false
 
 [features]
+# Deliberate breakage (`cargo xtask relibc-hello break`): an `open` whose cancellation another
+# thread finishes answers EIO and loses its own error.
+break-open-cancel-errno = ["posix-fs/break-open-cancel-errno"]
 # Deliberate break (`cargo xtask posix-ipc-break-fork-ended`): a fork copies the stacks and
 # blocks of the threads that ended into the child.
 break-fork-copies-ended = []
