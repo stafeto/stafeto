@@ -622,6 +622,44 @@ static int signal_scenario(enum wait wait, int spin, struct histogram *h) {
     return error;
 }
 
+/* --- S5, sigwait: kill of the process to the main thread in sigwait --- */
+
+#define SIGWAIT_ROUNDS 1000
+
+static struct histogram s5_sigwait;
+static volatile uint64_t s5_sigwait_sent;
+
+static void *sigwait_sender(void *argument) {
+    struct worker *w = argument;
+    if (enter(w)) return NULL;
+    for (int i = 0; i < SIGWAIT_ROUNDS; i++) {
+        /* The main thread, above, waits again before this thread runs. */
+        sleep_ns(1 * MS);
+        s5_sigwait_sent = ticks();
+        if (kill(getpid(), SIGUSR2)) fail("S5 kill of the process", errno);
+    }
+    return NULL;
+}
+
+/* A signal of the process goes through the process service and its router;
+ * the time is recorded, with no limit. */
+static int sigwait_scenario(void) {
+    sigset_t set;
+    struct worker sender;
+    if (sigemptyset(&set) || sigaddset(&set, SIGUSR2) || pthread_sigmask(SIG_BLOCK, &set, NULL)) return 1;
+    if (start(&sender, sigwait_sender, SENDER_LEVEL, NULL)) return 1;
+    for (int i = 0; i < SIGWAIT_ROUNDS; i++) {
+        int got = 0;
+        if (sigwait(&set, &got) || got != SIGUSR2) {
+            fail("S5 sigwait", got);
+            return 1;
+        }
+        record(&s5_sigwait, ticks_ns(ticks() - s5_sigwait_sent));
+    }
+    int error = finish(&sender);
+    return error | pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+}
+
 static int signals(void) {
     struct sigaction action = { .sa_handler = on_signal, .sa_mask = 0, .sa_flags = 0 };
     if (sigaction(SIGUSR1, &action, NULL)) {
@@ -634,6 +672,7 @@ static int signals(void) {
     if (!error) error = signal_scenario(READ, 0, &s5[1]);
     if (!error) error = signal_scenario(SLEEP, 1, &s5[2]);
     error |= rtbench_level(MAIN_LEVEL);
+    if (!error) error = sigwait_scenario();
     return error;
 }
 
@@ -1871,6 +1910,7 @@ static void report(void) {
     row("s5_kill_sleeping", &s5[0], 0);
     row("s5_kill_reading", &s5[1], 0);
     row("s5_kill_busy_25", &s5[2], 0);
+    row("s5_kill_main_sigwait", &s5_sigwait, 0);
     row("s6_read_ready", &s6, 0);
     row("s7_sleep_abs_1ms", &s7, 0);
     row("s8_futex_pair", &s8[0], 0);

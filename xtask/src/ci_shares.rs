@@ -889,11 +889,11 @@ mod tests {
         }
     }
 
-    /// A full run keeps the total of its groups: kernel, six of guests, the walks, two of the
+    /// A full run keeps the total of its groups: kernel, eight of guests, the walks, two of the
     /// network and the budgets.
     #[test]
     fn a_run_takes_the_retries_of_its_groups() {
-        assert_eq!(retry_limit(&all_areas()), MAX_RETRIES * 12);
+        assert_eq!(retry_limit(&all_areas()), MAX_RETRIES * 13);
         assert_eq!(retry_limit(&["host".to_owned()]), MAX_RETRIES);
     }
 

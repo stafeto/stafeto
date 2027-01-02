@@ -8,6 +8,9 @@ build (with the planted fault of dropping `opengl=false`), the cross file of
 meson, the stub of the C library's names, the patches (their names, their
 files and, when the pinned archive is in the cache, that they apply to it),
 the stamp that makes a change of the script or the port build again, the
+parts of `--v3d-test` (its files, its breaks, that its patches touch nothing
+the archive compiles, and the C messages of the lower layer against
+proto/v3d/golden.txt), the
 merge script of the archive, the check for names defined twice and for names
 left undefined (on samples of `llvm-nm` output with faults planted), and the
 licence texts of the notices."""
@@ -177,7 +180,9 @@ class PatchTests(unittest.TestCase):
             ["0001-detect-os-stafeto.patch", "0002-static-targets.patch",
              "0003-c11-threads-from-the-c-library.patch",
              "0004-softpipe-texture-caches-on-first-use.patch",
-             "0005-egl-platform-stafeto.patch"])
+             "0005-egl-platform-stafeto.patch", "0006-v3d-stafeto-system-calls.patch",
+             "0007-v3d-stafeto-fence-and-tfu.patch", "0008-v3d-stafeto-build.patch",
+             "0009-v3d-stafeto-cacheable-pools.patch"])
         for name in names:
             self.assertRegex(name, r"^\d{4}-[a-z0-9-]+\.patch$")
 
@@ -211,6 +216,16 @@ class PatchTests(unittest.TestCase):
             ["meson.build", "meson.options", "src/egl/drivers/dri2/egl_dri2.c",
              "src/egl/drivers/dri2/egl_dri2.h", "src/egl/main/egldisplay.c",
              "src/egl/main/egldisplay.h", "src/egl/meson.build"])
+        # The archive that ships has softpipe alone: the patches of v3d touch
+        # only files that driver never compiles, so it is built as before.
+        v3d = [name for name in touched if name[:4] >= "0006"]
+        self.assertEqual(len(v3d), 4)
+        for name in v3d:
+            for path in touched[name]:
+                self.assertTrue(path.startswith("src/gallium/drivers/v3d/")
+                                or path in ("src/broadcom/common/v3d_util.h",
+                                            "src/broadcom/common/v3d_tiling.c",
+                                            "src/broadcom/common/v3d_device_info.c"), path)
 
     def test_the_detect_os_patch_puts_stafeto_before_linux(self):
         text = (ROOT / "ports/mesa/patches/0001-detect-os-stafeto.patch").read_text()
@@ -815,6 +830,51 @@ class JointHeaderTests(unittest.TestCase):
         clash = JOINT % "typedef int EGLDisplay;"
         result = self.compile("clang", "c", "c11", clash)
         self.assertNotEqual(result.returncode, 0)
+
+
+class V3dTests(unittest.TestCase):
+    def test_the_files_of_the_lower_layer_are_copied_into_the_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builder.copy_v3d(Path(tmp))
+            for name, place in builder.V3D_FILES.items():
+                self.assertEqual((Path(tmp) / place).read_bytes(),
+                                 (builder.V3D_PORT / name).read_bytes(), name)
+        self.assertEqual(builder.V3D_FILES["v3d_fence.c"],
+                         Path("src/gallium/drivers/v3d/v3d_fence.c"))
+
+    def test_the_options_build_v3d_alone(self):
+        self.assertEqual(builder.V3D_OPTIONS["gallium-drivers"], "v3d")
+        self.assertEqual(builder.OPTIONS["gallium-drivers"], "softpipe")
+
+    def test_each_break_names_a_test_and_is_read_by_the_layer(self):
+        tests = (builder.V3D_PORT / "test.c").read_text()
+        code = (builder.V3D_PORT / "v3d_stafeto.c").read_text() + "".join(
+            p.read_text() for p in builder.patches() if "v3d" in p.name)
+        for name, test in builder.V3D_BREAKS.items():
+            self.assertIn(f'{{ "{test}", test_{test} }}', tests)
+            self.assertIn(f"V3D_STAFETO_BREAK_{name.upper()}", code)
+            self.assertIn(f"BREAK_{name.upper()}\n", builder.v3d_break_header(name))
+        self.assertNotIn("#define", builder.v3d_break_header(None))
+        with self.assertRaises(SystemExit):
+            builder.v3d_break_header("no_such_break")
+
+    @unittest.skipIf(host_c_compiler() is None, "no C compiler on the host")
+    def test_the_c_messages_are_those_of_the_protocol(self):
+        golden = ROOT / "proto" / "v3d" / "golden.txt"
+        with tempfile.TemporaryDirectory() as work:
+            out = Path(work) / "wire_test"
+            built = subprocess.run(
+                [host_c_compiler(), "-std=c11", "-Wall", "-Wextra", "-Werror",
+                 str(builder.V3D_PORT / "wire_test.c"), "-o", str(out)],
+                capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            ran = subprocess.run([str(out), str(golden)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            # The planted fault: one byte of the golden file changed.
+            other = Path(work) / "golden.txt"
+            other.write_text(golden.read_text().replace("open 01", "open 02", 1))
+            ran = subprocess.run([str(out), str(other)], capture_output=True, text=True)
+            self.assertNotEqual(ran.returncode, 0)
 
 
 class VersionTests(unittest.TestCase):

@@ -286,6 +286,68 @@ fn save(claim: ClaimToken, recovery: Recovery) -> Result<(), i32> {
     })
 }
 
+/// How often an ending thread asks for the lock of the files, and its pause in
+/// between.
+const END_TRIES: usize = 20;
+const END_PAUSE_NS: i64 = 100_000;
+
+/// The thread `owner`, the caller, ends: it pays the cancel of its opens while
+/// it still has its owner, so no writer meets a reader of a FIFO that is gone
+/// and no handler of `exit(0)` meets a number this thread reserved. The lock of
+/// the files is tried `END_TRIES` times: the thread may end where it must not
+/// wait for it. A record that stays after that waits for the collector, and
+/// until then a writer can pair with its reader.
+pub(crate) fn end_own(owner: u64) {
+    // The deliberate break `break-end-leaves-opens`: the records wait for the collector.
+    if cfg!(feature = "break-end-leaves-opens") {
+        return;
+    }
+    let Ok(token_owner) = OwnerToken::new(owner) else {
+        return;
+    };
+    // The records of the thread, known once they lost their owner.
+    let mut detached = None;
+    for _ in 0..END_TRIES {
+        if detached.is_none() {
+            let mine = crate::shared::try_with_files(|files| {
+                let mut tokens = [None; posix_fd::JOBS_MAX];
+                let mine = files.open_tokens().filter(|&token| {
+                    files
+                        .open_snapshot(token)
+                        .is_ok_and(|snapshot| snapshot.owner == Some(token_owner))
+                });
+                for (place, token) in tokens.iter_mut().zip(mine) {
+                    *place = Some(token);
+                }
+                Ok((tokens, files.transport()))
+            });
+            if let Ok((tokens, transport)) = mine {
+                if tokens.iter().all(Option::is_none) {
+                    return;
+                }
+                if detach(owner) {
+                    detached = Some((tokens, transport));
+                }
+            }
+        }
+        if let Some((tokens, transport)) = detached {
+            for token in tokens.into_iter().flatten() {
+                cancel_pending(transport, token);
+            }
+            let paid = crate::shared::try_with_files(|files| {
+                Ok(tokens
+                    .into_iter()
+                    .flatten()
+                    .all(|token| files.open_snapshot(token).is_err()))
+            });
+            if paid == Ok(true) {
+                return;
+            }
+        }
+        let _ = crate::threads::sleep::pause(END_PAUSE_NS);
+    }
+}
+
 /// Local lifetime detachment leaves every remote debt in its prepaid hold.
 pub(crate) fn detach(owner: u64) -> bool {
     let Ok(owner) = OwnerToken::new(owner) else {
@@ -450,6 +512,8 @@ fn send_cancel(transport: Transport, token: OpenToken) {
             let _snapshot = files.finish_open_cancel(token, EIO).map_err(crate::error)?;
             Ok(address)
         });
+        // The place of the job may be free: its waiters wake.
+        crate::change::wake_places();
         if let Ok(address) = address {
             posix_sync::futex_wake(address as *const core::sync::atomic::AtomicU32, u32::MAX);
         }
@@ -463,6 +527,16 @@ pub(crate) fn wait_pending(token: OpenToken) -> Result<(), i32> {
         return Ok(());
     };
     if let Some(owner) = snapshot.owner {
+        // The open of the calling thread itself cannot go on while it waits: a
+        // handler inside it, a jump out of it. EBUSY here tells the caller so; it
+        // answers by the part the number plays in its call.
+        // The deliberate break `break-own-open-waited`: it waits.
+        if !cfg!(feature = "break-own-open-waited")
+            && snapshot.phase != OpenPhase::Canceling
+            && crate::relibc::open_owner().is_ok_and(|me| me == owner.value())
+        {
+            return Err(EBUSY);
+        }
         let _ = crate::relibc::detach_ended_open_owner(owner.value());
     }
     if let Some(helper) = snapshot

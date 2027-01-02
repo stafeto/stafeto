@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "bthci"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Bluetooth HCI over H4: packets, commands, events and the check of a firmware file in the .hcd format"
+
+[lib]
+bench = false
+
+[features]
+# The deliberate breaks of the host tests (`cargo xtask crate-breaks`).
+break-bt-length = []
+break-bt-vendor-open = []
+break-bt-hcd-tail = []
+break-bt-deadline = []
+break-bt-credit-wait = []
+break-bt-gap = []
+break-bt-sum = []
+break-bt-status = []
+break-bt-scan-address = []
+
+[dependencies]
+sha2 = { version = "0.11", default-features = false }

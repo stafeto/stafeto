@@ -273,7 +273,7 @@ impl Server {
     }
 
     /// The node that grows, or has grown, for `job` of the session `owner`.
-    fn grown_for(&self, owner: u64, job: usize) -> Option<usize> {
+    pub(super) fn grown_for(&self, owner: u64, job: usize) -> Option<usize> {
         self.nodes
             .iter()
             .position(|n| n.used && n.grow.is_some_and(|g| g.job == job && g.owner == owner))

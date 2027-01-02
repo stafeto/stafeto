@@ -367,6 +367,8 @@ table-posix-procs = []
 # The probe of the `free` level of a record at its descendants, in the table of
 # `table-posix-procs` (`cargo xtask posix-procs free`).
 procs-free = []
+# The table of `posix-procs levels`: with `procs-free`, the record at level 33 and ceiling 34.
+procs-levels = ["procs-free"]
 # `cargo xtask posix-procs users`: the table of the probe with a pool past the 256 records of the
 # process service and the argument `users` (#719).
 procs-users = []

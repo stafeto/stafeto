@@ -41,7 +41,7 @@ pub mod shares;
 pub mod weights;
 
 /// Groups of the guest probes, balanced by expected time.
-const GUEST_GROUPS: usize = 7;
+const GUEST_GROUPS: usize = 8;
 const NET_GROUPS: usize = 2;
 /// Whether a probe is one of the long boots of a cold walk, which have the group `layer-walk`.
 fn is_walk(name: &str) -> bool {
@@ -545,8 +545,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("relibc-threads breaks", 75),
     ("sched-recipe", 40),
     ("sched-recipe break", 30),
-    ("sched-recipe signal", 40),
-    ("sched-recipe signal breaks", 60),
+    ("sched-recipe signal", 60),
+    ("sched-recipe signal breaks", 150),
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
@@ -556,6 +556,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-files", 52),
     ("posix-files steps", 62),
     ("posix-procs", 153),
+    ("posix-procs levels", 60),
+    ("posix-procs levels-break", 90),
     ("posix-procs EL2", 161),
     ("posix-map EL2", 73),
     ("posix-interrupt EL2", 10),
@@ -778,6 +780,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-slow-disk late", 140),
     ("layer-slow-disk never", 130),
     ("layer-slow-disk restart", 95),
+    ("layer-slow-disk limit", 170),
+    ("layer-slow-disk limit breaks", 170),
     ("layer-slow-disk breaks", 270),
     ("layer-slow-disk breaks restart", 85),
     ("layer-steps", 217),
@@ -2283,6 +2287,11 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     ));
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])
+    }));
+    // Mesa's v3d driver against a stub of the graphics service, so that a patch of ports/mesa that
+    // no longer applies or builds is seen.
+    steps.push(step("host", "v3d driver", &[], || {
+        xtask_again(&["v3d-test"])
     }));
     steps.push(step(
         "host",

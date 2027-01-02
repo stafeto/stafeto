@@ -280,7 +280,7 @@ pub unsafe fn make(
     // The copy runs at its level, and the thread goes back to the loop's
     // level for its next request.
     let copy_level = level.clamp(1, self::level());
-    let _ = sys::thread_set_priority(thread, copy_level, abi::Policy::Fifo);
+    super::jobs::set_level(thread, copy_level);
     // SAFETY: the caller's promise for `window`.
     let filled = unsafe {
         loader::fill(
@@ -293,7 +293,7 @@ pub unsafe fn make(
             abi::Policy::RoundRobin,
         )
     };
-    let _ = sys::thread_set_priority(thread, self::level(), abi::Policy::Fifo);
+    super::jobs::set_level(thread, self::level());
     let first = filled.map_err(|e| failed(Status::Kernel(e)))?;
     Ok(Made {
         label,

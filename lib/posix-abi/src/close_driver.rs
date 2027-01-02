@@ -56,7 +56,8 @@ enum Admission {
         Option<Asked>,
     ),
     Pending(CloseToken),
-    Open(posix_fs::open::OpenToken),
+    /// The errno for the number if the open is the calling thread's own.
+    Open(posix_fs::open::OpenToken, i32),
     Legacy(u32, Transport, Option<Target>),
     Full,
 }
@@ -93,14 +94,21 @@ fn operation(
         .ok()
         .and_then(|owner| OwnerToken::new(owner).ok());
     let frame = crate::change::frame();
+    // A number that an open reserved is not open yet. Where the open is the
+    // calling thread's own, `close` of it and a `dup` from it answer EBADF, and
+    // `dup2` onto it EBUSY.
+    let onto = if replacement.is_some() { EBUSY } else { EBADF };
     loop {
         let step = crate::shared::with_files(|files| {
-            for number in [replacement.map_or(fd, |(source, _)| source), fd] {
+            for (number, own) in [
+                (replacement.map_or(fd, |(source, _)| source), EBADF),
+                (fd, onto),
+            ] {
                 if let Some(token) = files.closing(number) {
                     return Ok(Admission::Pending(token));
                 }
                 if let Some(token) = files.pending_open(number) {
-                    return Ok(Admission::Open(token));
+                    return Ok(Admission::Open(token, own));
                 }
             }
             let backend = files.target(fd);
@@ -118,7 +126,7 @@ fn operation(
                     {
                         posix_fs::open::Replacement::Complete { fd, release } => (fd, release),
                         posix_fs::open::Replacement::Pending(token) => {
-                            return Ok(Admission::Open(token));
+                            return Ok(Admission::Open(token, onto));
                         }
                     },
                     None => (fd, files.take_close(fd).map_err(crate::error)?),
@@ -140,7 +148,7 @@ fn operation(
                     files.record_locks_question(),
                 )),
                 Ok(CloseAdmission::PendingClose(token)) => Ok(Admission::Pending(token)),
-                Ok(CloseAdmission::PendingOpen(token)) => Ok(Admission::Open(token)),
+                Ok(CloseAdmission::PendingOpen(token)) => Ok(Admission::Open(token, onto)),
                 Ok(CloseAdmission::Replaced(number)) => {
                     Ok(Admission::Legacy(number, files.transport(), None))
                 }
@@ -159,7 +167,10 @@ fn operation(
                 return Ok((number, Ok(())));
             }
             Admission::Pending(token) => drive(token)?,
-            Admission::Open(token) => crate::open_driver::wait_pending(token)?,
+            Admission::Open(token, own) => match crate::open_driver::wait_pending(token) {
+                Err(EBUSY) => return Err(own),
+                other => other?,
+            },
             Admission::Legacy(number, transport, release) => {
                 let data = matches!(release, Some(Target::Data(_)));
                 let released = match transport.release(release) {

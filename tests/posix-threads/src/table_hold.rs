@@ -70,8 +70,10 @@ pub(super) fn run() -> bool {
     let mut least = u64::MAX;
     for _ in 0..ROUNDS {
         let _ = abi::relibc::probe_collect_hold();
-        let mut children = [0; CHILDREN];
-        for child in &mut children {
+        // The routing thread of the library, where it was made, holds one place of the limit.
+        let mut all = [0; CHILDREN];
+        let children = &mut all[..CHILDREN - abi::relibc::routers()];
+        for child in children.iter_mut() {
             if unsafe { ffi::pthread_create(child, &small, Some(sender), ptr::null_mut()) } != 0 {
                 return failed(1902);
             }
@@ -85,16 +87,16 @@ pub(super) fn run() -> bool {
         }
         // The signals of the later children took earlier ones out of their wait, and they run their
         // handlers after this thread's slice: every one waits again before the first wake.
-        for child in &children {
+        for child in children.iter() {
             let native = unsafe { threads::probe_native(*child) }.expect("table-hold native");
             if !crate::capacity::receiving(&native) {
                 return failed(1908);
             }
         }
-        for _ in &children {
+        for _ in children.iter() {
             sys::notify(&release, 1).expect("table-hold release one");
         }
-        for child in children {
+        for child in children.iter().copied() {
             if unsafe { pthread_join(child, ptr::null_mut()) } != 0 {
                 return failed(1903);
             }

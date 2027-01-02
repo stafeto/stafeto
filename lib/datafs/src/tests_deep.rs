@@ -92,8 +92,10 @@ fn a_rename_from_a_deep_path_to_a_short_one_runs() {
     assert!(rig.stat(ROOT, b"/x/w/f").is_ok());
 }
 
-/// The short path is checked against the directories it names: an open directory an earlier job left
-/// at the same depth of a table does not stand for the closed one.
+/// A path with no directory above its parent's entry has no walk, and no table of a walk serves its
+/// lookup. One written there would leave the record of an open directory in a table whose chain
+/// knows a closed one at the same depth, and the next walk of that table, which begins where its
+/// chain knows, would take the open record for the closed directory (stafeto#1892).
 #[test]
 fn a_short_path_is_checked_against_the_directories_on_it() {
     let mut rig = Rig::new();
@@ -102,6 +104,8 @@ fn a_short_path_is_checked_against_the_directories_on_it() {
         &[
             ("/shut", 0o700),
             ("/shut/w", 0o777),
+            ("/shut/w/v", 0o777),
+            ("/shut/w/v/u", 0o777),
             ("/open", 0o755),
             ("/open/w", 0o777),
             ("/pub", 0o777),
@@ -116,11 +120,11 @@ fn a_short_path_is_checked_against_the_directories_on_it() {
     let (x, y) = (format!("{shut}/x"), format!("{shut}/y"));
     assert_eq!(rename(&mut rig, ROOT, &x, &y), Ok(()));
     assert_eq!(
-        rename(&mut rig, ROOT, &format!("{far}/f"), "/open/w/g"),
+        rename(&mut rig, ROOT, &format!("{far}/f"), "/open/g"),
         Ok(())
     );
     assert_eq!(
-        rename(&mut rig, OTHER, &format!("{far}/h"), "/shut/w/g"),
+        rename(&mut rig, OTHER, &format!("{far}/h"), "/shut/w/v/u/g"),
         Err(p::ACCESS),
         "a file was moved past a directory of mode 0700"
     );
@@ -294,6 +298,22 @@ fn a_directory_closed_between_the_walks_of_a_job_hides_the_names_below_it() {
         rig.chmod(ROOT, b"/p/s", 0o700).unwrap();
     });
     assert_eq!(got, Err(p::ACCESS));
+}
+
+/// The same the other way round: a walk that ended at the missing name is not made again, and the
+/// lookup of `from` takes the record of `/p/s` from what is newer than its table.
+#[test]
+fn a_directory_opened_after_a_walk_that_failed_shows_the_missing_name() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/p", 0o755)]);
+    let [x, y] = two_chains(&mut rig, "s", 0o700);
+    // The name is missing above the parent's entry, where the walk in steps goes.
+    let (from, to) = (format!("{x}/none/none/f"), format!("{y}/g"));
+    let job = |w: &mut Writer| p::rename(from.as_bytes(), to.as_bytes(), w);
+    let got = between(&mut rig, OTHER, &job, |rig| {
+        rig.chmod(ROOT, b"/p/s", 0o777).unwrap();
+    });
+    assert_eq!(got, Err(p::NO_ENTRY));
 }
 
 /// The directory is renamed away and another takes its name: the record of the new one counts.
@@ -486,4 +506,109 @@ fn the_walk_in_steps_answers_as_the_plain_walk_does() {
         }
     }
     assert!(between_steps > 500, "{between_steps}");
+}
+
+/// The volume mounted again, with nothing in the cache: a walk of a deep path reads enough to end
+/// its turn.
+fn cold(rig: &mut Rig) {
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    rig.call(ROOT, p::statfs).unwrap();
+    rig.fs.set_cache(true);
+}
+
+/// The worker's loop over `jobs`, the queued jobs of one run: a request (`None` is the end of the
+/// session), its owner, and the order it came in. A job that ends a step goes to the end of the
+/// queue, as the worker's does. The order the jobs ran in, by their place in the slice given.
+fn drain(rig: &mut Rig, jobs: &[(u64, Option<&[u8]>)], walked: usize) -> std::vec::Vec<usize> {
+    // The first `walked` jobs took their first step before the others came.
+    let mut ticket: std::vec::Vec<u64> = (0..jobs.len() as u64).collect();
+    let mut last = jobs.len() as u64;
+    for (id, (owner, request)) in jobs.iter().enumerate().take(walked) {
+        let more = rig
+            .server
+            .prewalk(&mut rig.fs, *owner, request.unwrap(), id);
+        assert_eq!(more, Prewalk::More);
+        ticket[id] = last;
+        last += 1;
+    }
+    let mut left: std::vec::Vec<usize> = (0..jobs.len()).collect();
+    let mut ran = std::vec::Vec::new();
+    let mut turns = 0;
+    while !left.is_empty() {
+        turns += 1;
+        assert!(turns < 1000, "a job waits for ever: {left:?}");
+        let seen: std::vec::Vec<_> = left
+            .iter()
+            .map(|&id| crate::server::Candidate {
+                id,
+                ticket: ticket[id],
+                owner: jobs[id].0,
+                queued_at: id as u64,
+                request: jobs[id].1.unwrap_or(crate::server::GONE_REQUEST),
+            })
+            .collect();
+        let id = rig.server.pick(&seen).run.expect("no job runs");
+        let (owner, request) = jobs[id];
+        match request {
+            None => rig.server.gone(&mut rig.fs, owner),
+            Some(request) => {
+                if rig.server.prewalk(&mut rig.fs, owner, request, id) == Prewalk::More {
+                    ticket[id] = last;
+                    last += 1;
+                    continue;
+                }
+                rig.server.handle(&mut rig.fs, owner, 0, request);
+                rig.server.prewalk_end(id);
+            }
+        }
+        ran.push(id);
+        left.retain(|&k| k != id);
+    }
+    ran
+}
+
+/// A client that goes between the steps of the walk of its job: the end of its session waits for
+/// the job, so that the job opens nothing after it.
+#[test]
+fn a_client_gone_between_the_steps_of_a_walk_leaves_no_session() {
+    let mut rig = Rig::new();
+    let far = format!("{}/f", deep(&mut rig, ""));
+    rig.put(ROOT, far.as_bytes(), 0o666, b"");
+    dirs(&mut rig, &[("/s", 0o755), ("/s/t", 0o755)]);
+    let client = p::SERVICE | 7;
+    let open = bytes(&|w| p::open(far.as_bytes(), p::READ, 0, w));
+    let short = bytes(&|w| p::path_call(p::Method::Stat, b"/s/t", w));
+    // The walk owns the chains; another client's deep job waits behind it, and that client goes.
+    let next = p::SERVICE | 8;
+    cold(&mut rig);
+    let ran = drain(
+        &mut rig,
+        &[
+            (client, Some(&open)),
+            (client, None),
+            (next, Some(&open)),
+            (next, None),
+        ],
+        1,
+    );
+    assert_eq!(ran, [0, 1, 2, 3]);
+    assert_eq!(
+        rig.server.test_sessions(client),
+        0,
+        "a session of a gone client"
+    );
+    assert_eq!(rig.server.test_sessions(next), 0);
+    // A client that comes under the label of one that is still to close runs after its end.
+    cold(&mut rig);
+    let ran = drain(
+        &mut rig,
+        &[
+            (client, Some(&open)),
+            (client, None),
+            (client, Some(&short)),
+        ],
+        1,
+    );
+    assert_eq!(ran, [0, 1, 2]);
 }

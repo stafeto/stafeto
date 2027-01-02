@@ -18,6 +18,15 @@ pub fn window_offered(kind: abi::ObjectKind, rights: abi::Rights) -> bool {
         && rights.contains(abi::Rights::MAP_WRITE)
 }
 
+/// The raw handle of the memory object a queued job holds: the `aux` of a client's WINDOW, which
+/// the request thread took from the message. Whoever ends the job closes it: the worker that runs
+/// it, or the request thread when a start past its limit refuses it (`datafs::start`). The `aux`
+/// of every other job is a number, and its handles are in the request thread's own tables.
+pub fn held_window(client: bool, request: &[u8], aux: u64) -> Option<u64> {
+    let window = p::Method::Window.number().to_le_bytes();
+    (client && request.get(..2) == Some(&window[..]) && aux != 0).then_some(aux)
+}
+
 /// The requests in flight at once, and the notice of a session that went.
 pub const JOBS: usize = 24;
 
@@ -423,6 +432,16 @@ pub fn lent_level(jobs: impl IntoIterator<Item = (bool, u8)>) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_queued_window_holds_the_handle_of_its_aux() {
+        let window = p::Method::Window.number().to_le_bytes();
+        assert_eq!(held_window(true, &window, 7), Some(7));
+        assert_eq!(held_window(true, &window, 0), None);
+        assert_eq!(held_window(false, &window, 7), None);
+        let read = p::Method::Read.number().to_le_bytes();
+        assert_eq!(held_window(true, &read, 7), None);
+    }
+
     #[test]
     fn the_figures_of_the_volume_wait_for_no_job() {
         use proto_data::Method;

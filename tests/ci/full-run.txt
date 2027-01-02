@@ -31,6 +31,7 @@ stream step: device window gate
 stream step: layer C names
 stream step: rp1-window-breaks
 stream step: interleave
+stream step: v3d driver
 stream step: cache generation breaks
 stream step: tools tests
 stream step: no Cyrillic
@@ -154,6 +155,8 @@ lane 0: posix-procs places-bind-break
 lane 0: posix-procs kept-break
 lane 0: posix-procs clock-break
 lane 0: posix-procs free
+lane 0: posix-procs levels
+lane 0: posix-procs levels-break
 lane 0: posix-procs fork-stop-break
 lane 0: posix-procs deferred-stop-break
 lane 0: posix-procs fork-lock-break
@@ -400,6 +403,8 @@ lane 0: layer-slow-disk
 lane 0: layer-slow-disk late
 lane 0: layer-slow-disk never
 lane 0: layer-slow-disk restart
+lane 0: layer-slow-disk limit
+lane 0: layer-slow-disk limit breaks
 lane 0: layer-slow-disk breaks
 lane 0: layer-slow-disk breaks restart
 lane 1: data-crash

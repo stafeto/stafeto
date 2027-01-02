@@ -828,6 +828,9 @@ pub fn jobs(lines: &[String]) -> Vec<(String, u64, u32)> {
 /// The row of `READS_PER_STEP` of the method the service calls `name` in its lines (`{method:?}`),
 /// or of the steps of the copy of a tail for `Tail`.
 pub fn reads_row(name: &str) -> Option<u32> {
+    if let Some(method) = name.strip_suffix(WALK_OF) {
+        return reads_row(method).map(|_| datafs::reads::WALK_STEP_READS);
+    }
     if name == "Tail" {
         return Some(datafs::reads::TAIL_STEP_READS);
     }
@@ -840,9 +843,13 @@ pub fn reads_row(name: &str) -> Option<u32> {
         .map(|(_, rows)| *rows)
 }
 
+/// What `step_reads` adds to the name of a method for the steps of its walks.
+const WALK_OF: &str = " walk";
+
 /// The most device reads a step of each method made, from the lines `datafs: job <method> longest
-/// <us> us (<reads> disk reads)` and `datafs: tail step longest <us> us (<reads> disk reads)`
-/// (the steps of a walk of a deep path and the job that follows them are steps of the method).
+/// <us> us (<reads> disk reads)`, `datafs: walk step <method> longest <us> us (<reads> disk reads)`
+/// (the steps of the walks before the job, told as `<method> walk`) and `datafs: tail step longest
+/// <us> us (<reads> disk reads)`.
 /// The service says a line when a step takes longer or reads more than the steps before it.
 pub fn step_reads(lines: &[String]) -> Vec<(String, u32)> {
     let mut out: Vec<(String, u32)> = Vec::new();
@@ -856,6 +863,12 @@ pub fn step_reads(lines: &[String]) -> Vec<(String, u32)> {
                 continue;
             }
             (name.to_owned(), rest)
+        } else if let Some(at) = line.find("datafs: walk step ") {
+            let rest = &line[at + "datafs: walk step ".len()..];
+            let Some((name, rest)) = rest.split_once(' ') else {
+                continue;
+            };
+            (format!("{name}{WALK_OF}"), rest)
         } else if let Some(at) = line.find("datafs: tail step longest ") {
             ("Tail".to_owned(), &line[at + "datafs: tail step ".len()..])
         } else {
@@ -1506,6 +1519,19 @@ mod tests {
         assert!(rows.contains(&("Rename".to_owned(), 192, 192)));
         assert!(rows.contains(&("Tail".to_owned(), 71, 80)));
         assert_eq!(job_totals(&ok), vec![("Rename".to_owned(), 963, 7)]);
+        // A step of the walk is told apart from the step that carries the job out, and each is held
+        // to its own row.
+        let split = reads_gate(&[
+            job("Fsync", 10, 70),
+            "datafs: walk step Fsync longest 5 us (190 disk reads)".to_owned(),
+        ])
+        .unwrap();
+        assert!(split.contains(&("Fsync".to_owned(), 70, 72)));
+        assert!(split.contains(&("Fsync walk".to_owned(), 190, 192)));
+        assert!(
+            reads_gate(&["datafs: walk step Rename longest 1 us (193 disk reads)".to_owned()])
+                .is_err()
+        );
         // A step over the row of its method, a tail step over its row, a step with no row and a run
         // with no step fail.
         let over = reads_gate(&[job("Rename", 9000, 664)]).unwrap_err();
