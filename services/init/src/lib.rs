@@ -21,6 +21,7 @@ pub mod die;
 pub mod ethernet;
 pub mod feed;
 pub mod framebuffer;
+pub mod holders;
 pub mod identity;
 pub mod labels;
 pub mod mirror;

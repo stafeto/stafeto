@@ -386,6 +386,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyw"
+version = "0.1.0"
+
+[[package]]
 name = "data-probe"
 version = "0.1.0"
 dependencies = [
@@ -931,6 +935,7 @@ dependencies = [
  "proto-tty",
  "proto-wire",
  "rt",
+ "sd-window",
  "textscreen",
  "trace",
  "uart",
@@ -2502,6 +2507,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-read"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-blk",
+ "proto-wire",
+ "rt",
+ "sha2",
+]
+
+[[package]]
 name = "sd-window"
 version = "0.1.0"
 dependencies = [
@@ -2859,6 +2875,15 @@ name = "uart16550"
 version = "0.1.0"
 
 [[package]]
+name = "uc-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "ucs2"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2967,6 +2992,10 @@ dependencies = [
  "proto-wire",
  "rt",
 ]
+
+[[package]]
+name = "v3d"
+version = "0.12.0-pre.0"
 
 [[package]]
 name = "valuable"
@@ -3241,6 +3270,18 @@ name = "wl-pair-server"
 version = "0.1.0"
 dependencies = [
  "posix-crt",
+]
+
+[[package]]
+name = "wlan"
+version = "0.12.0-pre.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "proto-radio",
+ "proto-wire",
+ "rt",
+ "sdhci",
 ]
 
 [[package]]

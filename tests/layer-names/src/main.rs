@@ -222,6 +222,40 @@ fn in_places(request: &[u8]) -> Option<Answer> {
     None
 }
 
+/// The longest wait of `export` for a pass that another thread of the probe gives back.
+const EXPORT_WITHIN_NS: u64 = 5_000_000_000;
+
+/// A pass of the filled place `handle`, or the status of the refusal. The threads of the probe are
+/// one process tree, which holds `PASSES_MAX` passes at most, and the place of a dropped pass is
+/// free when the service has run the end of it, so a refusal by a limit is asked again after a
+/// millisecond. The open itself is never sent again: it has made its file.
+fn export(handle: u32) -> Result<Handle<Any>, u32> {
+    let mut w = Writer::new();
+    p::handle_call(p::Method::Export, handle, &mut w).map_err(|_| u32::MAX - 3)?;
+    let began = quiesce::now_ns();
+    let mut waited = false;
+    loop {
+        let mut a = in_places(w.as_bytes()).ok_or(u32::MAX - 3)?;
+        let status = a.status();
+        if matches!(status, p::TOO_MANY_OPEN | p::TABLE_FULL)
+            && quiesce::now_ns() - began < EXPORT_WITHIN_NS
+        {
+            if !waited {
+                say(format_args!("an export waits for a pass: status {status}"));
+                waited = true;
+            }
+            // SAFETY: usleep takes a number and touches no memory of the program.
+            unsafe { usleep(1_000) };
+            continue;
+        }
+        return match a.reply.handles.take_any(0) {
+            Ok(pass) => Ok(pass),
+            Err(_) if status != 0 => Err(status),
+            Err(_) => Err(u32::MAX - 3),
+        };
+    }
+}
+
 /// OPEN_PLACE as the C library sends it: with no place, then with an empty one for a file of the
 /// layer. The file opened into the place comes back as a pass of it (EXPORT, then CLOSE).
 fn open(s: &Handle<Channel>, flags: u32, path: &str) -> Opened {
@@ -260,18 +294,10 @@ fn open(s: &Handle<Channel>, flags: u32, path: &str) -> Opened {
                     None => Opened::Status(u32::MAX - 2),
                 }
             }
-            Ok(OpenAnswer::Placed) => {
-                let pass = place.and_then(|handle| {
-                    let mut w = Writer::new();
-                    p::handle_call(p::Method::Export, handle, &mut w).ok()?;
-                    let mut a = in_places(w.as_bytes())?;
-                    a.reply.handles.take_any(0).ok()
-                });
-                match pass {
-                    Some(pass) => Opened::Pass(pass),
-                    None => Opened::Status(u32::MAX - 3),
-                }
-            }
+            Ok(OpenAnswer::Placed) => match place.map_or(Err(u32::MAX - 3), export) {
+                Ok(pass) => Opened::Pass(pass),
+                Err(status) => Opened::Status(status),
+            },
             Ok(_) => Opened::Status(u32::MAX - 4),
             Err(_) => Opened::Status(a.status()),
         };

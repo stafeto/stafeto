@@ -562,11 +562,17 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
             .collect();
         boot.shows(&flood, step)?;
         // Ctrl-C answers while a flood runs.
-        boot.types("while :;do echo flood;done\n")?;
-        boot.listen(Duration::from_secs(3));
-        boot.press("ctrl-c")?;
-        boot.types("echo stop-$((1+1)) >/dev/console\n")?;
-        boot.run.expect("stop-2", step)?;
+        // The signal comes at another point of the shell's loop each round: a lock of the C
+        // library a jump left taken hangs a later one (#1951).
+        for round in 0..20u64 {
+            boot.types("while :;do echo flood;done\n")?;
+            boot.listen(Duration::from_millis(1500 + round * 37));
+            boot.press("ctrl-c")?;
+            boot.types(&format!("echo stop-{round}-$((1+1)) >/dev/console\n"))?;
+            boot.run
+                .expect(&format!("stop-{round}-2"), step)
+                .map_err(|e| format!("round {round} of Ctrl-C in a flood: {e}"))?;
+        }
         // A program that asks where the cursor is, over and over, and reads no answer leaves
         // Ctrl-C its way to the terminal.
         boot.types("i=0;while [ $i -lt 1000 ];do printf '\\033[6n';i=$((i+1));done;sleep 100\n")?;

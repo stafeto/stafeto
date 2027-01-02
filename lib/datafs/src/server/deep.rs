@@ -16,8 +16,8 @@
 //! A lookup does not write the entries above the directory it begins at, so it reads a table only
 //! where the walk of that table made them: for the job that owns the chains while it is the job in
 //! hand, under a path that was walked, no deeper than the walk came (`deep_slot`, stafeto#1892). A
-//! change of the mode or the owner of a directory cuts the chains there (`write_changed`), so that
-//! no later job takes the record from before the change.
+//! change of the mode, the owner or the access time of a directory cuts the chains there
+//! (`write_changed`), so that no later job takes the record from before the change.
 //!
 //! One job at a time owns the chains (`Deep::job`): the jobs with a deep path that come while it
 //! walks wait in the queue (`Server::pick`), so the steps of two walks never undo each other.
@@ -103,13 +103,13 @@ impl JobPaths {
     }
 }
 
-/// Whether the path has a directory above the entry of its parent, which the walk in steps looks
-/// for before the job runs.
+/// Whether the path has a parent below the root, which the walk in steps looks for before the job
+/// runs: its lookup then begins at the parent (`Fs::path_attrs_chain`).
 fn walked(path: &[u8]) -> bool {
     if cfg!(feature = "break-datafs-walk-deep-only") {
         return components(path) > DEEP_COMPS;
     }
-    components(without_last(path, 2)) > 0
+    components(without_last(path, 1)) > 0
 }
 
 impl Server {
@@ -234,7 +234,7 @@ impl Server {
                 self.deep.again = 0;
                 self.deep.reach = [None; 2];
                 for i in 0..jp.n {
-                    let target = without_last(jp.get(i), 2);
+                    let target = without_last(jp.get(i), 1);
                     self.deep.targets[i].set(target);
                     // A path with nothing above its parent's entry needs no walk.
                     self.deep.done[i] = !walked(jp.get(i));
@@ -301,7 +301,8 @@ impl Server {
     /// A walk that ended at its target is made once more when the chain no longer reaches it: a
     /// change of the mode of a directory or of its name, or a pair that moved, cut it between the
     /// turns, and the job would walk everything below the cut in its own turn. `WALKS_AGAIN` times
-    /// at the most for a job.
+    /// at the most for a job. A walk whose target is a file never gets past its last directory
+    /// and is made again as often, to the same end.
     fn walk_again<D: Device>(&mut self, fs: &mut Fs<'_, D>) {
         for i in 0..self.deep.n {
             let comps = components(self.deep.targets[i].get());

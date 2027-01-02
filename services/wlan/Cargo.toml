@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "wlan"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The Wi-Fi driver of the Raspberry Pi 5: in this step it recognises the radio chip and ends"
+
+[features]
+# The session of the power is closed before the recognition (`cargo xtask wlan-breaks`).
+break-wlan-early-close = []
+
+[[bin]]
+name = "wlan"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+proto-init = { path = "../../proto/init" }
+proto-radio = { path = "../../proto/radio" }
+proto-wire = { path = "../../proto/wire" }
+rt = { path = "../../lib/rt" }
+sdhci = { path = "../../lib/sdhci" }

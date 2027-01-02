@@ -124,6 +124,11 @@ mod points {
     /// (process::maps::lazy_fault).
     #[inline(always)]
     pub fn lazy_refused(_: bool) {}
+
+    /// Before the pages of a portion of a cleaned object leave the data
+    /// cache (memory::fill).
+    #[inline(always)]
+    pub fn cleaning_pages(_: &[u64]) {}
 }
 
 /// The test build: each point goes to the tests.
@@ -265,5 +270,9 @@ mod points {
 
     pub fn lazy_refused(busy: bool) {
         el0::lazy_refused(busy);
+    }
+
+    pub fn cleaning_pages(frames: &[u64]) {
+        ktest::calls::cleaning_pages(frames);
     }
 }

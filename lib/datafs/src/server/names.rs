@@ -360,7 +360,9 @@ impl Server {
     /// The directory at `path` has its `mtime` and `ctime` set to now (rule 10): a name was added,
     /// removed or renamed in it. A record this service cannot rewrite is left as it is.
     /// `entry` is the record of the directory as the walk of the call read it: the call changed no
-    /// attribute of it since, so it is not read again.
+    /// attribute of it since, so it is not read again. A walk in steps may have read it turns ago:
+    /// a change of its mode, owner or access time cuts the chains (`write_changed`), and the
+    /// modification and change times are set here.
     pub(super) fn touch<D: Device>(&mut self, fs: &mut Fs<'_, D>, path: &[u8], entry: Record) {
         if entry.standing != Standing::Foreign {
             let mut attr = entry.attr;
@@ -783,11 +785,12 @@ impl Server {
         let mut attr = entry.attr;
         change(&mut attr, self.now);
         volume(fs.setattr(path, ATTR_TYPE, &attr.to_bytes()))?;
-        // Who may pass this directory changed: the tables of the walks in steps hold its old
-        // record, and no walk may begin at or below it.
-        let passes = |a: &Attr| (a.mode, a.uid, a.gid);
+        // Who may pass this directory or its access time changed: the tables of the walks in steps
+        // hold its old record, which decides a search and which `touch` writes back whole (the
+        // modification and change times it sets anew). No walk may begin at or below it.
+        let kept = |a: &Attr| (a.mode, a.uid, a.gid, a.atime);
         if kind == Kind::Directory
-            && passes(&attr) != passes(&entry.attr)
+            && kept(&attr) != kept(&entry.attr)
             && !cfg!(feature = "break-datafs-chain-stale-mode")
         {
             fs.forget_pairs_at(path);

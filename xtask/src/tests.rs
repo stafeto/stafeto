@@ -616,7 +616,9 @@ fn no_release_image_has_the_radio() {
     ] {
         assert!(programs.iter().all(|p| p.1 != "radio-power"
             && p.1 != "bthci-service"
-            && !p.3.contains(&"pi5-radio")));
+            && p.1 != "wlan"
+            && !p.3.contains(&"pi5-radio")
+            && !p.3.contains(&"pi5-wlan")));
     }
     assert!(
         crate::radio_power::board_programs()
@@ -671,6 +673,26 @@ fn no_release_image_has_the_log_burst_shell() {
             .iter()
             .any(|p| p.3.contains(&"log-burst"))
     );
+}
+
+/// The feature `whole-card` of the SD card service gives its clients every partition of the
+/// card: the images of `pi5 --sd-read` have it, and no release image does.
+#[test]
+fn no_release_image_serves_the_whole_sd_card() {
+    let lists: [&[super::ImageProgram]; 5] = [
+        super::base_image::programs(super::base_image::BASE_IMAGE),
+        super::base_image::programs(super::base_image::FULL_IMAGE),
+        super::aws_programs(),
+        super::pi5::shell_net_programs(),
+        &super::SHELL_SERVICES,
+    ];
+    for list in lists {
+        release_programs_check(list).unwrap();
+        for program in list {
+            assert!(!program.3.contains(&"whole-card"), "{}", program.0);
+        }
+    }
+    assert!(release_programs_check(super::pi5::sd_read_programs()).is_err());
 }
 
 /// The check of the burst of the console probes: whole and in order

@@ -128,6 +128,7 @@ pub const BLK: Record = Record {
     }],
     // As the console on VZ: the Virtio reset while the function decodes
     // its BAR, then the command word 0, which stops its bus mastering.
+    pin_holders: 0,
     quiesce: &[
         Write {
             window: "bar",
@@ -403,7 +404,7 @@ const SD_RESET_DAT: u32 = 1 << 26;
 /// The command word the service runs with: memory decoding and bus mastering, INTx on.
 const SD_COMMAND: u32 = pci::MEMORY | pci::BUS_MASTER;
 /// Before each load of the service: the BAR of its registers, then the command word.
-static SD_START: [Write; 2] = [
+pub(crate) static SD_START: [Write; 2] = [
     Write {
         window: "ecam",
         offset: BAR0,
@@ -449,7 +450,7 @@ const fn sd_reset(bit: u32) -> Write {
         }),
     }
 }
-static SD_STOP: [Write; 2] = [sd_reset(SD_RESET_CMD), sd_reset(SD_RESET_DAT)];
+pub(crate) static SD_STOP: [Write; 2] = [sd_reset(SD_RESET_CMD), sd_reset(SD_RESET_DAT)];
 /// The card's memory: the descriptor table and the short answers in one uncached page, and four
 /// cells of 16 KiB, cached (the service writes them back and drops them itself). The controller
 /// takes 32-bit addresses here: QEMU's machine has its memory below 4 GiB, and the library
@@ -469,10 +470,23 @@ const SD_DMA: &[Dma] = &[
     },
 ];
 
+/// The record's own bytes of a driver of the card: the type of the partition of this system,
+/// then 1 where the service turns the slot's power on (QEMU's firmware powers none).
+pub const fn sd_args(power_when_off: bool) -> [u8; 17] {
+    let mut args = [0; 17];
+    let mut at = 0;
+    while at < 16 {
+        args[at] = sd_window::TYPE_STAFETO[at];
+        at += 1;
+    }
+    args[16] = power_when_off as u8;
+    args
+}
+const QEMU_SD_ARGS: &[u8] = &sd_args(true);
+
 /// The disk service over one partition of the SD card of QEMU's `virt` (`-device sdhci-pci`
 /// and `sd-card`), under the name and at the level of the Virtio driver. The controller masters
-/// the bus with no SMMU, so it is trusted. The own arguments past the addresses name no type of
-/// partition: the service takes the one of this system.
+/// the bus with no SMMU, so it is trusted.
 pub const SD_BLK: Record = Record {
     program: "sd-blk",
     quota: 96 * PAGE,
@@ -500,7 +514,7 @@ pub const SD_BLK: Record = Record {
         edge: false,
         of: None,
     }],
-    args: &[],
+    args: QEMU_SD_ARGS,
     dma: SD_DMA,
     quiesce: &SD_STOP,
     start: &SD_START,
@@ -566,6 +580,7 @@ pub const BLK_PROBE: Record = Record {
     connects: &["blk"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -656,6 +671,7 @@ pub const DATAFS: Record = Record {
     connects: &["datadisk"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -783,6 +799,7 @@ pub const LAYERD: Record = Record {
     connects: &["ramfs", "datafs"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -844,6 +861,7 @@ pub const DATA_PROBE: Record = Record {
     connects: &["datafs"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -922,6 +940,7 @@ pub const DATAKEY: Record = Record {
     connects: &["datafs", "ramfs"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -1036,6 +1055,7 @@ pub const PKGD: Record = Record {
     connects: &["blk", "ramfs"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],

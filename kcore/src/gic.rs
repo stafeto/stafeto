@@ -200,6 +200,9 @@ pub const SGI_CMD: u32 = 4;
 /// A CPU sends it to itself when a record of the kernel log claimed the arming of the
 /// console driver's wake: the turn of this interrupt makes the post (kernel/src/log.rs).
 pub const SGI_LOG: u32 = 5;
+/// The watchdog asks a CPU for a sign of life: the turn of the interrupt stamps its word
+/// (watchdog.rs). A number of its own: the bell of the idle loop does not stand for it.
+pub const SGI_ALIVE: u32 = 6;
 
 /// GICD_SGIR for SGI `intid` to the CPU interfaces in `targets` (the
 /// bits `own_interface` reads): TargetListFilter 0, the list in [23:16],

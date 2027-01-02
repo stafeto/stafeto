@@ -310,6 +310,10 @@ pub struct BootInfo {
     /// `stafeto.watchdog=off` in `/chosen/bootargs`: the call `watchdog` arms
     /// nothing, so a debugger can stop the machine.
     pub watchdog_off: bool,
+    /// The planted hang of a probe of the board (stafeto#1905), from `stafeto.hold=` in
+    /// `/chosen/bootargs`: 1 for `obj`, 3 for `psci`, 0 with neither.
+    #[cfg(feature = "hold-cpu-probe")]
+    pub probe_hold: u8,
     pub cpus: CpuList,
     /// The first enabled ITS node (spec 9).
     pub its: Option<Its>,
@@ -651,6 +655,16 @@ fn classify(
         }
         info.panic_reset = has_argument(node.bootargs, "stafeto.panic=reset");
         info.watchdog_off = has_argument(node.bootargs, "stafeto.watchdog=off");
+        #[cfg(feature = "hold-cpu-probe")]
+        {
+            info.probe_hold = if has_argument(node.bootargs, "stafeto.hold=obj") {
+                1
+            } else if has_argument(node.bootargs, "stafeto.hold=psci") {
+                3
+            } else {
+                0
+            };
+        }
     }
     if top && node.named("psci") {
         info.psci = match node.method {
@@ -764,6 +778,8 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
         psci: PsciConduit::None,
         panic_reset: false,
         watchdog_off: false,
+        #[cfg(feature = "hold-cpu-probe")]
+        probe_hold: 0,
         cpus: CpuList::new(),
         its: None,
         msi_map: [MsiMapEntry::EMPTY; MSI_MAP_ENTRIES],

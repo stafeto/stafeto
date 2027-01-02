@@ -27,8 +27,23 @@ pub const CONSOLE_PA: u64 = 0x10_7d00_1000;
 /// Its line: SPI 0x78 of the tree's `interrupts`, level high; SPIs start at INTID 32.
 pub const CONSOLE_LINE: u32 = 32 + 0x78;
 
-#[cfg_attr(feature = "pi5-radio-probe", allow(dead_code))]
+#[cfg_attr(
+    any(
+        feature = "pi5-radio-probe",
+        all(feature = "pi5-wlan", feature = "pi5-qemu")
+    ),
+    allow(dead_code)
+)]
 const DIALOG: &[Record] = super::ramfs::BUSYBOX_DIALOG_TABLE;
+
+/// The table is that of a probe of the radio on QEMU (`cargo xtask radio-power` and
+/// `wlan-probe`): the console and the programs of the radio alone, with no shell and none of its
+/// services. Host tests of the shell's table say by this name where such a table departs.
+#[cfg(test)]
+pub(crate) const RADIO_PROBE_TABLE: bool = cfg!(any(
+    feature = "pi5-radio-probe",
+    all(feature = "pi5-wlan", feature = "pi5-qemu")
+));
 
 /// The driver of the PL011 with the board's port and line.
 #[cfg(not(feature = "pi5-qemu"))]
@@ -196,6 +211,56 @@ pub const BTHCI: Record = Record {
     ..super::aws::CONSOLE
 };
 
+/// The page of the SDIO controller of the radio chip, with the block that chooses the SD mode
+/// of its pins at 0x400 of it.
+#[cfg(all(feature = "pi5-wlan", not(feature = "pi5-qemu")))]
+const WLAN_PA: u64 = 0x10_0110_0000;
+
+/// The Wi-Fi driver (services/wlan, stafeto#1925): it asks `radio-power` for its line,
+/// recognises the chip over SDIO and ends. It maps the registers of a controller that masters
+/// the bus with no SMMU, so it is in the trusted base, and it has no DMA object. On QEMU it
+/// drives the SD host controller of the virt machine, whose slot is empty.
+#[cfg(feature = "pi5-wlan")]
+pub const WLAN: Record = Record {
+    name: "wlan",
+    program: "wlan",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 8_000_000_000,
+    }),
+    // One pass with no budget, beside `radio-power`. The data path brings level 44 and a budget.
+    priority: levels::WLAN.level,
+    ceiling: levels::WLAN.ceiling,
+    quota: 48 * crate::PAGE,
+    handle_limit: 32,
+    cpus: 0b100,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: true,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[super::Window::fixed("bar", WLAN_PA, crate::PAGE, false)],
+    #[cfg(feature = "pi5-qemu")]
+    windows: super::pkg::SD_BLK.windows,
+    bindings: &[],
+    connects: &[super::RADIO_SERVICE],
+    #[cfg(not(feature = "pi5-qemu"))]
+    args: b"board",
+    #[cfg(feature = "pi5-qemu")]
+    args: &[],
+    #[cfg(not(feature = "pi5-qemu"))]
+    start: &[],
+    #[cfg(feature = "pi5-qemu")]
+    start: &super::pkg::SD_START,
+    #[cfg(not(feature = "pi5-qemu"))]
+    quiesce: &[],
+    #[cfg(feature = "pi5-qemu")]
+    quiesce: &super::pkg::SD_STOP,
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
 /// A client of the probe on QEMU (tests/radio-power-probe), by the name of the record, which
 /// says which line init gives its sessions.
 #[cfg(feature = "pi5-radio-probe")]
@@ -310,9 +375,32 @@ pub const RADIO_TABLE: &[Record] = &{
 
 #[cfg(all(
     feature = "pi5-radio",
-    not(any(feature = "pi5-radio-probe", feature = "pi5-radio-board"))
+    not(any(
+        feature = "pi5-radio-probe",
+        feature = "pi5-radio-board",
+        feature = "pi5-wlan"
+    ))
 ))]
 pub const TABLE: &[Record] = RADIO_TABLE;
+
+/// The shell with the power service and the Wi-Fi driver.
+#[cfg(all(feature = "pi5-wlan", not(feature = "pi5-qemu")))]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RADIO_POWER;
+    out[N + 1] = WLAN;
+    out
+};
+
+/// On QEMU (`cargo xtask wlan-probe`): the console, the power service and the driver.
+#[cfg(all(feature = "pi5-wlan", feature = "pi5-qemu"))]
+pub const TABLE: &[Record] = &[CONSOLE, RADIO_POWER, WLAN];
 
 /// The probe's image: the console, the service and its clients, and nothing else.
 #[cfg(feature = "pi5-radio-probe")]
@@ -327,7 +415,12 @@ pub const TABLE: &[Record] = &[
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 #[cfg(not(any(feature = "pi5-shell-net", feature = "pi5-no-shell")))]
 #[cfg_attr(
-    any(feature = "pi5-fb-probe", feature = "pi5-radio-probe"),
+    any(
+        feature = "pi5-fb-probe",
+        feature = "pi5-uc-probe",
+        feature = "pi5-radio-probe",
+        all(feature = "pi5-wlan", feature = "pi5-qemu")
+    ),
     allow(dead_code)
 )]
 const BASE_TABLE: &[Record] = &[
@@ -374,9 +467,11 @@ const BASE_TABLE: &[Record] = &[
     feature = "pi5-rp1",
     feature = "pi5-rp1-phy",
     feature = "pi5-fb-probe",
+    feature = "pi5-uc-probe",
     feature = "pi5-screen",
     feature = "pi5-gpio",
     feature = "pi5-user-flood",
+    feature = "pi5-sd-read",
     feature = "pi5-radio"
 )))]
 pub const TABLE: &[Record] = BASE_TABLE;
@@ -843,6 +938,173 @@ pub const FB_PROBE: Record = Record {
 #[cfg(feature = "pi5-fb-probe")]
 pub const TABLE: &[Record] = &[CONSOLE, FB_PROBE];
 
+/// The registers of the SD card slot's host controller (`mmc@fff000` under `soc@107c000000`,
+/// the standard registers of SDHCI in the first 0x260 bytes of the page) and its line: SPI 273
+/// of the tree, level high.
+pub const SD_PA: u64 = 0x10_00ff_f000;
+pub const SD_LINE: u32 = 32 + 273;
+/// The writes that stop the controller of the slot before its memory goes: the reset of the
+/// command line, then of the data lines with the DMA, each confirmed (SD Host Controller 4.20,
+/// 3.10.1). The controller is no PCI function, so nothing gates them.
+const fn sd_reset(bit: u32) -> super::Write {
+    super::Write {
+        window: "bar",
+        offset: 0x2c,
+        bits: 32,
+        value: bit,
+        settled: 0,
+        only_if: None,
+        confirm: Some(super::Confirm {
+            window: "bar",
+            offset: 0x2c,
+            mask: bit,
+            value: 0,
+            named: false,
+            csts: false,
+        }),
+    }
+}
+static SD_STOP: [super::Write; 2] = [sd_reset(1 << 25), sd_reset(1 << 26)];
+const SD_ARGS: &[u8] = &super::pkg::sd_args(false);
+
+/// The driver of the SD card (services/sd-blk) on the board, under the name `datadisk`. The
+/// firmware leaves the slot powered and its clock source running, so no write of init prepares
+/// it and the service never turns the power on. The controller masters the bus with no SMMU.
+pub const SD_SLOT: Record = Record {
+    windows: &[super::Window {
+        name: "bar",
+        base: SD_PA,
+        len: crate::PAGE,
+        duplicate: false,
+        write_combine: false,
+        at: super::At::Fixed,
+    }],
+    bindings: &[super::Binding {
+        name: "irq",
+        line: SD_LINE,
+        edge: false,
+        of: None,
+    }],
+    args: SD_ARGS,
+    quiesce: &SD_STOP,
+    start: &[],
+    release: &[],
+    ..super::pkg::SD_DATADISK
+};
+
+/// The reader of the card (tests/sd-read): it prints checksums of ranges of the card and ends
+/// the driver twice under its reads.
+pub const SD_READ: Record = Record {
+    name: "sd-read",
+    program: "sd-read",
+    connects: &["datadisk"],
+    ..super::pkg::BLK_PROBE
+};
+
+/// The shell with the reading build of the SD card driver and its reader. On QEMU the driver
+/// drives the SD host controller of the virt machine.
+#[cfg(feature = "pi5-sd-read")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = if cfg!(feature = "pi5-qemu") {
+        super::pkg::SD_DATADISK
+    } else {
+        SD_SLOT
+    };
+    out[N + 1] = SD_READ;
+    out
+};
+
+/// One case of the probe of exclusives and atomics (tests/uc-probe, stafeto#1900): a client of
+/// init with the console and a contiguous object of one page, uncached or, with `pi5-uc-cached`,
+/// cacheable. `args` holds the number of the case.
+#[cfg(feature = "pi5-uc-probe")]
+const fn uc_probe(name: &'static str, args: &'static [u8]) -> Record {
+    Record {
+        name,
+        program: "uc-probe",
+        kind: super::Kind::Service(crate::watch::Watch {
+            period_ns: 20_000_000_000,
+            deadline_ns: 60_000_000_000,
+        }),
+        priority: 30,
+        ceiling: 40,
+        quota: 128 * crate::PAGE,
+        handle_limit: 64,
+        restart: Restart::Never,
+        console: true,
+        log: false,
+        cpus: super::ALL_CPUS,
+        trusted: true,
+        windows: &[],
+        bindings: &[],
+        connects: &[],
+        args,
+        dma: UC_DMA,
+        budgets: &[],
+        free: 0,
+        ..super::aws::CONSOLE
+    }
+}
+
+#[cfg(feature = "pi5-uc-probe")]
+const UC_DMA: &[super::Dma] = &[super::Dma {
+    name: "uc",
+    size: crate::PAGE,
+    uncached: !cfg!(feature = "pi5-uc-cached"),
+    duplicate: false,
+}];
+
+/// The console and the cases of the probe: nothing feeds the watchdog, so the board is back in its
+/// own system by itself after the run.
+#[cfg(all(
+    feature = "pi5-uc-probe",
+    not(any(feature = "pi5-uc-cached", feature = "pi5-uc-time"))
+))]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    uc_probe("uc0", &[0]),
+    uc_probe("uc1", &[1]),
+    uc_probe("uc2", &[2]),
+    uc_probe("uc3", &[3]),
+    uc_probe("uc4", &[4]),
+    uc_probe("uc5", &[5]),
+    uc_probe("uc6", &[6]),
+    uc_probe("uc7", &[7]),
+    uc_probe("uc8", &[8]),
+];
+
+#[cfg(feature = "pi5-uc-cached")]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    uc_probe("uc0", &[0]),
+    uc_probe("uc1", &[1]),
+    uc_probe("uc2", &[2]),
+    uc_probe("uc3", &[3]),
+    uc_probe("uc4", &[4]),
+    uc_probe("uc5", &[5]),
+    uc_probe("uc6", &[6]),
+    uc_probe("uc7", &[7]),
+    uc_probe("uc8", &[8]),
+    uc_probe("uc9", &[9]),
+];
+
+/// The program that measures: its quota holds a buffer of 16 MiB and three of 4 MiB.
+#[cfg(feature = "pi5-uc-time")]
+pub const TABLE: &[Record] = &[
+    CONSOLE,
+    Record {
+        quota: 9216 * crate::PAGE,
+        ..uc_probe("uc-time", &[255])
+    },
+];
+
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
 #[cfg(feature = "pi5-rp1")]
 pub const BRIDGE_PA: u64 = 0x10_0012_0000;
@@ -958,6 +1220,16 @@ const RP1_PROBE_END: u64 = 6;
 #[cfg(feature = "pi5-gem-net")]
 const NETD_CYCLED: u64 = 11;
 
+/// The budget of the `rp1` service; `probe-rp1-cpu1` moves it with the service to CPU 1.
+#[cfg(feature = "pi5-rp1-phy")]
+const RP1_BUDGET: crate::table::Budget = {
+    let mut budget = crate::table::Budget::of("serve", levels::DATAKEY.budget());
+    if cfg!(feature = "probe-rp1-cpu1") {
+        budget.cpu = 1;
+    }
+    budget
+};
+
 /// The RP1 service (services/rp1, `cargo xtask pi5 --rp1-phy`, stafeto#1230 step 2): a client of
 /// init with the console and four windows (the bridge's from 0x4000 to 0xa000 of its block). It ends by itself. On QEMU the windows lie over the
 /// second flash bank, backed by zeros: the link reads down and the service stops at once.
@@ -1069,12 +1341,17 @@ pub const RP1_SERVICE: Record = Record {
     budgets: if cfg!(feature = "break-rp1-plain") {
         &[]
     } else {
-        &[crate::table::Budget::of("serve", levels::DATAKEY.budget())]
+        &[RP1_BUDGET]
     },
     free: if cfg!(feature = "break-rp1-plain") {
         0
     } else {
         levels::ORDINARY
+    },
+    cpus: if cfg!(feature = "probe-rp1-cpu1") {
+        0b0010
+    } else {
+        super::aws::CONSOLE.cpus
     },
     ..super::aws::CONSOLE
 };
@@ -1610,6 +1887,49 @@ mod tests {
         assert!(ec2 + PROGRAMS_ROOM > BOARD_FRAMES);
     }
 
+    /// The controller of the board's slot: the registers, a line that is level high, no write
+    /// before the start, the two resets of the stop, and a driver that never powers the slot.
+    #[test]
+    fn the_record_of_the_boards_slot_powers_nothing_and_stops_the_controller() {
+        struct Regs(Vec<(u64, u32)>, u32);
+        impl crate::device::Regs for Regs {
+            fn write(&mut self, _: &Record, q: &Write) -> bool {
+                self.0.push((q.offset, q.value));
+                true
+            }
+            fn confirmed(&mut self, _: &Record, c: Confirm) -> bool {
+                c.mask != self.1
+            }
+            fn gate_open(&mut self, _: &Record, _: Gate) -> bool {
+                false
+            }
+        }
+        let [window] = SD_SLOT.windows else {
+            panic!("one window");
+        };
+        assert_eq!((window.name, window.base), ("bar", 0x10_00ff_f000));
+        let [line] = SD_SLOT.bindings else {
+            panic!("one line");
+        };
+        assert_eq!((line.line, line.edge), (305, false));
+        assert!(SD_SLOT.trusted && SD_SLOT.start.is_empty() && SD_SLOT.release.is_empty());
+        assert_eq!(SD_SLOT.args[..16], sd_window::TYPE_STAFETO);
+        assert_eq!(SD_SLOT.args[16..], [0]);
+        assert_eq!(super::super::pkg::SD_BLK.args[16..], [1]);
+        let mut good = Regs(Vec::new(), 0);
+        assert!(crate::device::stop(&SD_SLOT, &mut good));
+        assert_eq!(good.0, [(0x2c, 1 << 25), (0x2c, 1 << 26)]);
+        let mut stuck = Regs(Vec::new(), 1 << 26);
+        assert!(!crate::device::stop(&SD_SLOT, &mut stuck));
+        // The reading build stands on the shell's table, which the image with the network has
+        // none of.
+        #[cfg(not(feature = "pi5-shell-net"))]
+        {
+            let table = [BASE_TABLE, &[SD_SLOT, SD_READ]].concat();
+            assert!(crate::table::check(&table).is_ok());
+        }
+    }
+
     /// `rp1` takes these four from the reply to REGISTER and ends with no window when one is
     /// missing: then no Ethernet link comes up on the board.
     #[cfg(feature = "pi5-rp1-phy")]
@@ -1758,7 +2078,7 @@ mod tests {
     }
 
     /// The tables of the board pass init's checks: init refuses a bad table at boot.
-    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1"))]
+    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1", feature = "pi5-sd-read"))]
     #[test]
     fn the_table_of_the_board_passes_the_checks() {
         crate::table::check(TABLE).unwrap();

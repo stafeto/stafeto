@@ -70,3 +70,7 @@ The four rises that the probe timed:
 | `BT_ON`, again | 10,002 us | 150,003 us |
 
 After the probe ended the service with both lines up, the next instance read bits 28 and 29 set before its first write and lowered both. The firmware's watchdog reset the board 135 s after its boot, and the Linux that started then found Wi-Fi and Bluetooth. That image did not arm the kernel's watchdog over init; the images of the radio chip arm it since.
+
+## The Wi-Fi driver, first step
+
+The service `wlan` (`services/wlan`, stafeto#1925) raises `WL_ON` through `radio-power`, recognises the chip over SDIO (`sdhci::sdio`), prints one line and ends. The recognition stops the clock of the card on every path, and `wlan` closes the session of the power after it, so the line stays up while the controller is driven. It maps the page of the controller and has no DMA object. It prints what it reads on the way. On the board it holds the capabilities, the two words of the block beside the controller, Host Control and the clock against the values the board is known to show (`sdhci::sdio::PI5`), and stops before CMD5 when one differs. `cargo xtask wlan-probe` runs it on QEMU over the SD host controller of the virt machine, with the slot empty and with a memory card, which answers no command of SDIO; `cargo xtask wlan-breaks` closes the session early and must be caught. `cargo xtask pi5 --wlan --limit SECONDS` builds the board's image. Nothing of it has run on a board yet.

@@ -27,7 +27,10 @@ use kcore::maps::Mapping;
 /// whose frames are also cleaned out of the data cache, x2 names a system
 /// resource with DEVICE, the handle carries abi::DMA_MEMORY_RIGHTS and x2
 /// returns the block's physical address; with abi::MEM_UNCACHED as well
-/// its mappings are Normal Non-cacheable. The checks in the order of spec
+/// its mappings are Normal Non-cacheable. With abi::MEM_CLEANED alone the
+/// pages lie anywhere, each zeroed, then cleaned and invalidated out of the
+/// data cache, memory::CLEANED_PORTION a portion, and the handle carries
+/// abi::DMA_MEMORY_RIGHTS; x2 is not read. The checks in the order of spec
 /// 11: the size, then the flags, an unknown bit, MEM_UNCACHED alone, or a
 /// contiguous size other than a power of two of pages up to
 /// abi::MAX_CONTIGUOUS_PAGES (INVALID_ARGS); x2 with MEM_CONTIGUOUS alone
@@ -56,7 +59,9 @@ pub(super) fn mem_create(thread: NonNull<Thread>, a: &Args) {
             }
             process::reserve_handles(caller(thread), 1)?;
             match kind {
-                MemoryKind::Pages => memory::create(caller(thread), pages),
+                MemoryKind::Pages { cleaned } => {
+                    memory::create_pages(caller(thread), pages, cleaned)
+                }
                 MemoryKind::Lazy => memory::create_lazy(caller(thread), pages),
                 MemoryKind::Contiguous { order, uncached } => {
                     memory::create_contiguous(caller(thread), order, uncached)
@@ -113,7 +118,11 @@ pub(super) fn make(thread: NonNull<Thread>, m: NonNull<Memory>, entry: u64) {
     thread::end_long(thread);
     let _section = crate::obj::lock();
     let base = memory::contiguous_base(m);
-    let rights = if base.is_some() {
+    // A device writes past the instruction cache and past the rule of write
+    // or execute, so memory made for one has no MAP_EXEC.
+    let for_device =
+        base.is_some() || (memory::is_cleaned(m) && !cfg!(feature = "break-cleaned-exec"));
+    let rights = if for_device {
         DMA_MEMORY_RIGHTS
     } else if memory::is_lazy(m) && !cfg!(feature = "break-lazy-rights") {
         LAZY_MEMORY_RIGHTS

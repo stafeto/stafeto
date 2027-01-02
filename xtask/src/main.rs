@@ -9,6 +9,7 @@ mod build_paths;
 mod lint_lists;
 mod loader_watch;
 mod low_lpi;
+mod memory_breaks;
 #[macro_use]
 mod out;
 mod pi5;
@@ -91,6 +92,7 @@ mod comp_probe;
 mod console_flood;
 mod console_lines;
 mod core_dump;
+mod cpu_held;
 mod cpus_dialog;
 mod crate_breaks;
 mod ctl_loop;
@@ -248,6 +250,7 @@ mod safe_mode;
 mod scan_replay;
 mod script_exec;
 mod sd_probe;
+mod sd_read;
 mod service_budget;
 mod smp_check;
 mod smp_speedup;
@@ -281,6 +284,7 @@ mod window;
 mod window_gate;
 mod window_so;
 mod wl_pair;
+mod wlan;
 mod workflows;
 
 pub(crate) use host_breaks::{
@@ -2106,6 +2110,7 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || features.contains(&"obj-watch")
             || *pkg == "wake-latency"
             || features.contains(&"wake-latency")
+            || features.contains(&"whole-card")
             || features.contains(&"timeline")
             || features.contains(&"timeline-tail")
             || features.contains(&"pc-capture")
@@ -2690,6 +2695,11 @@ enum Variant {
     CpuOnRefused,
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
+    HoldCpuProbe,
+    HoldCpuNoProgress,
+    HoldCpuNoAsk,
+    HoldCpuPsciHangs,
+    Pi5HoldCpu,
     /// The reader of the queue of commands steps over a position not yet
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
@@ -2773,6 +2783,9 @@ enum Variant {
     Pi5Marks,
     /// The kernel of the Raspberry Pi 5 (kernel feature `stop-reset`, `cargo xtask pi5`).
     Pi5,
+    /// `Pi5` with the probe that times the portions of a memory object (kernel feature
+    /// `uc-portion-time`, `cargo xtask pi5 --uc-probe time --load portion`).
+    Pi5UcTime,
     /// The ITS with the ladder of page sizes from 64 KiB and the tables
     /// treated as non-shareable (kernel features `its-page-64k`,
     /// `its-nonshare`; `cargo xtask efi EFI its-64k`).
@@ -2816,6 +2829,11 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// A break of cleaned memory or of the pin holder (`memory_breaks::BREAKS`), and the
+    /// kernel whose cleaning drops `dc civac`, which the check of its disassembly fails
+    /// (`cargo xtask llq-kernel`).
+    TestMemory(u8),
+    CleanedNoClean,
     /// The kernel tests and probe kernels with the planted breaks of the
     /// watchdog over init, and the probe kernel of a report that sticks
     /// (`cargo xtask watchdog`).
@@ -3211,7 +3229,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 261] = [
+    const ALL: [Variant; 277] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3237,6 +3255,11 @@ impl Variant {
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
+        Variant::HoldCpuProbe,
+        Variant::HoldCpuNoProgress,
+        Variant::HoldCpuNoAsk,
+        Variant::HoldCpuPsciHangs,
+        Variant::Pi5HoldCpu,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
         Variant::TestFpSwitchSkipped,
@@ -3275,6 +3298,7 @@ impl Variant {
         Variant::EarlyMarks,
         Variant::Pi5Marks,
         Variant::Pi5,
+        Variant::Pi5UcTime,
         Variant::ItsProbe,
         Variant::ItsProbeKeepPieces,
         Variant::TestIcountItsSlow,
@@ -3294,6 +3318,16 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::TestMemory(0),
+        Variant::TestMemory(1),
+        Variant::TestMemory(2),
+        Variant::TestMemory(3),
+        Variant::TestMemory(4),
+        Variant::CleanedNoClean,
+        Variant::TestMemory(5),
+        Variant::TestMemory(6),
+        Variant::TestMemory(7),
+        Variant::TestMemory(8),
         Variant::WdogNoCheckTest,
         Variant::WdogFeedIgnoredTest,
         Variant::WdogNoSuspectTest,
@@ -3506,6 +3540,11 @@ impl Variant {
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
+            Variant::HoldCpuProbe => Some("hold-cpu-probe"),
+            Variant::HoldCpuNoProgress => Some("hold-cpu-probe,break-watchdog-no-progress"),
+            Variant::HoldCpuNoAsk => Some("hold-cpu-probe,break-watchdog-no-ask"),
+            Variant::HoldCpuPsciHangs => Some("hold-cpu-probe,break-psci-reset-hangs"),
+            Variant::Pi5HoldCpu => Some("stop-reset,rp1-usb-window,hold-cpu-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
             Variant::TestFpSwitchSkipped => Some("ktest,break-fp-switch-skipped"),
@@ -3544,6 +3583,7 @@ impl Variant {
             Variant::EarlyMarks => Some("early-marks"),
             Variant::Pi5Marks => Some("early-marks-pl011,stop-reset,rp1-usb-window"),
             Variant::Pi5 => Some("stop-reset,rp1-usb-window"),
+            Variant::Pi5UcTime => Some("stop-reset,rp1-usb-window,uc-portion-time"),
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::ItsProbeKeepPieces => Some("its-page-64k,its-nonshare,keep-pieces"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
@@ -3563,6 +3603,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::TestMemory(i) => Some(memory_breaks::BREAKS[usize::from(i)].0),
+            Variant::CleanedNoClean => Some("break-cleaned-no-clean"),
             Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
             Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
             Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
@@ -3769,6 +3811,11 @@ impl Variant {
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
+            Variant::HoldCpuProbe => "stafeto-hold-cpu",
+            Variant::HoldCpuNoProgress => "stafeto-hold-cpu-no-progress",
+            Variant::HoldCpuNoAsk => "stafeto-hold-cpu-no-ask",
+            Variant::HoldCpuPsciHangs => "stafeto-hold-cpu-psci",
+            Variant::Pi5HoldCpu => "stafeto-pi5-hold-cpu",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
             Variant::TestFpSwitchSkipped => "stafeto-ktest-fp-switch-skipped",
@@ -3807,6 +3854,7 @@ impl Variant {
             Variant::EarlyMarks => "stafeto-early-marks",
             Variant::Pi5Marks => "stafeto-pi5-marks",
             Variant::Pi5 => "stafeto-pi5",
+            Variant::Pi5UcTime => "stafeto-pi5-uc-time",
             Variant::ItsProbe => "stafeto-its-probe",
             Variant::ItsProbeKeepPieces => "stafeto-its-probe-keep-pieces",
             Variant::TestIcountItsSlow => "stafeto-ktest-icount-its-slow",
@@ -3826,6 +3874,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::TestMemory(i) => memory_breaks::BREAKS[usize::from(i)].1,
+            Variant::CleanedNoClean => "stafeto-cleaned-no-clean",
             Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
             Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
             Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
@@ -4112,7 +4162,7 @@ commands:
   smp-speedup-efi read FILE CPUS
                       judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
-  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing | break-malloc-no-collect] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
@@ -4310,6 +4360,7 @@ commands:
   os-test-headers compile and link the pinned include corpus and check namespace
   posix-tty run the C probe of the terminal: termios, isatty, ttyname and the
             names of terminals through the terminal service, with typed input
+  posix-tty break-malloc-plain-lock   a plain allocator lock (a local relibc clone)
   posix-tty clones-break-clock | clones-break-identity | clones-break-pipe |
   clones-break-terminal  the probe on a clock, pipe or terminal service without its share
                   of the clones of a user (#1835; must be caught)
@@ -4349,6 +4400,7 @@ commands:
   data-probe the data file service in QEMU: a table with store and data, littlefs formatted, a series of synced file operations, the same tree after a new start of QEMU
   data-crash [N] kill the data file service's machine in 12 places of its series of writes (or after sector N) and start it again on the same disk: every synced step is there and no file is torn
   sd-probe      the disk service over a partition of an SD card (services/sd-blk) on QEMU: the block probe, a restart under writes, a card taken out, refused cards, the data volume; `sd-breaks` its deliberate breaks
+  sd-read-probe the image of the first run of the SD card driver on a Raspberry Pi 5 (`pi5 --sd-read`) on QEMU: the driver cannot write, the card is read and compared with the host, the shell comes up with no card and no controller; `sd-read-breaks` its deliberate break
   data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe reconnect` crashes of the disk service that the data service follows, `data-probe reconnect breaks` its breaks; `data-probe walk` the disk service on NVMe finds the data volume among three controllers (before and after a third volume, which keeps every byte), `data-probe walk breaks` the same without the check of the name, which must fail; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
@@ -4670,6 +4722,8 @@ commands:
             hang stops the service inside a call, and init has to end it
   bthci [break]  the Bluetooth driver of the radio chip in QEMU, on models of the chip
   radio-power [break | board [break]] the power service of the radio chip of the Raspberry Pi 5 in QEMU, on a model
+  wlan-probe          the Wi-Fi driver of the Raspberry Pi 5 in QEMU, over an empty SD slot
+  wlan-breaks         the break of that probe, which must be caught
                of its words; with break a line stays up after its session, which the rows see
   gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
             gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service
@@ -4705,7 +4759,7 @@ commands:
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
-  llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  llq-kernel  the kernel tests with the breaks of the write-combined device window, of the pin of memory to a device, of memory cleaned at its creation and of the pin holder: each fails its own test
   debug-breaks [part]
                 the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
@@ -4827,9 +4881,12 @@ fn main() {
         Some("gpio-probe") => gpio_probe::command(&args[1..]),
         Some("radio-power") => radio_power::command(&args[1..]),
         Some("bthci") => bthci::command(&args[1..]),
+        Some("wlan-probe") => wlan::probe(),
+        Some("wlan-breaks") => wlan::breaks(),
         Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
+        Some("uc-probe") => pi5::uc_qemu(&args[1..]),
         Some("screen-probe") => screen_probe::run(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
@@ -4869,6 +4926,7 @@ fn main() {
         Some("its-mapped") => its_mapped(),
         Some("lpi-gate") => lpi_gate::run(),
         Some("llq-kernel") => llq_kernel(),
+        Some("cpu-held") => cpu_held::command(&args[1..]),
         Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
             Some("breaks") => watchdog_probe::breaks(),
@@ -5253,6 +5311,7 @@ fn main() {
         Some("posix-pty") => posix_pty_probe(),
         Some("posix-tty-control-steps") => posix_tty_control_steps(),
         Some("posix-pty-steps") => posix_pty_probe_in(true),
+        Some("posix-jobs") if args.get(1).is_some_and(|a| a == "breaks") => posix_jobs_breaks(),
         Some("posix-jobs") => posix_jobs_probe(),
         Some("process-steps") => match &args[1..] {
             [] => process_steps(&qemu::VIRT_2G, 7, false),
@@ -5281,6 +5340,7 @@ fn main() {
             Some("break-timer-gone") => relibc_threads_timer_break(TIMER_GONE_BREAK),
             Some("break-timer-section") => relibc_threads_timer_break(TIMER_SECTION_BREAK),
             Some("break-timer-firing") => relibc_threads_timer_break(TIMER_FIRING_BREAK),
+            Some("break-malloc-no-collect") => relibc_threads_timer_break(MALLOC_NO_COLLECT_BREAK),
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing]"
                 .to_owned()),
         },
@@ -5386,11 +5446,12 @@ fn main() {
         Some("doom") => doom::doom_window(&args[1..]),
         Some("ls") => ls_probe(),
         Some("posix-tty") => match args.get(1).map(String::as_str) {
-            None => posix_tty_probe(false, false),
+            None => posix_tty_probe(false, false, None),
+            Some("break-malloc-plain-lock") => posix_tty_malloc_break(),
             Some(name) => posix_tty_clones_break(name),
         },
-        Some("posix-tty-vz") => posix_tty_probe(true, false),
-        Some("posix-tty-steps") => posix_tty_probe(false, true),
+        Some("posix-tty-vz") => posix_tty_probe(true, false, None),
+        Some("posix-tty-steps") => posix_tty_probe(false, true, None),
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
         Some("console-flood") => console_flood::probe(),
@@ -5421,6 +5482,8 @@ fn main() {
         Some("blk-probe") => blk_probe::command(&args[1..]),
         Some("sd-probe") => sd_probe::probe(),
         Some("sd-breaks") => sd_probe::breaks(),
+        Some("sd-read-probe") => sd_read::probe(),
+        Some("sd-read-breaks") => sd_read::breaks(),
         Some("data-probe") => data_probe::command(&args[1..]),
         Some("data-crash") => data_probe::crash(&args[1..]),
         Some("store-probe") => store_probe::command(&args[1..]),
@@ -5763,12 +5826,13 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
     ),
     ("vpn", &["vpn_userdata"]),
     ("bt", &["bt_h4", "bt_hcd"]),
+    ("wifi", &["cyw_erom", "cyw_link"]),
     ("debug", &["gdb_session"]),
     ("usb", &["usb_descriptors", "hid_reports", "usb_session"]),
     ("screen", &["textscreen"]),
 ];
 
-/// The longest input of a target of the sets `formats`, `vpn`, `bt`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn`, `bt`, `wifi`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -5793,11 +5857,14 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "bt_h4" => 4096,
         // Above the 128 KiB of the place of a firmware file, so that the refusal is reached.
         "bt_hcd" => 132 << 10,
+        "cyw_erom" => 4096,
+        // Above a cell of the transfer, so that a frame of several can be cut anywhere.
+        "cyw_link" => 16 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `bt`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `bt`, `wifi`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -5823,13 +5890,29 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-bt-credit-wait", "bt_h4"),
     ("break-bt-scan-address", "bt_h4"),
     ("break-bt-sum", "bt_hcd"),
+    ("break-cyw-glom-sum", "cyw_link"),
+    ("break-cyw-event-len", "cyw_link"),
+    ("break-cyw-event-data", "cyw_link"),
+    ("break-cyw-credit", "cyw_link"),
+    ("break-cyw-deadline", "cyw_link"),
+    ("break-cyw-sticky", "cyw_link"),
+    ("break-cyw-stale-answer", "cyw_link"),
+    ("break-cyw-var-length", "cyw_link"),
+    ("break-cyw-long-frame", "cyw_link"),
+    ("break-cyw-scan-extends", "cyw_link"),
+    ("break-cyw-scan-evicts", "cyw_link"),
+    ("break-cyw-scan-address", "cyw_link"),
+    ("break-cyw-scan-drain", "cyw_link"),
+    ("break-cyw-data-faults", "cyw_link"),
+    ("break-cyw-auth-any", "cyw_link"),
+    ("break-cyw-erom-bounds", "cyw_erom"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats`, `vpn`, `bt`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn`, `bt`, `wifi`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -6337,7 +6420,7 @@ fn llq_kernel() -> Result<(), String> {
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
-    Ok(())
+    memory_breaks::run()
 }
 
 /// `cargo xtask quota-refund`: each break of the late refund is caught. With no
@@ -9154,7 +9237,10 @@ fn posix_tty_control_steps() -> Result<(), String> {
     Ok(())
 }
 
-fn posix_tty_probe(vz: bool, measure: bool) -> Result<(), String> {
+/// With `caught`, the run ends at that line of the jump rows (a break's).
+fn posix_tty_probe(vz: bool, measure: bool, caught: Option<&str>) -> Result<(), String> {
+    // The jump rows take thousands of rounds, each with a timer of its own.
+    const JUMP_ROWS: std::time::Duration = std::time::Duration::from_secs(300);
     relibc()?;
     let image = if measure {
         build_boot_image(
@@ -9231,6 +9317,11 @@ fn posix_tty_probe(vz: bool, measure: bool) -> Result<(), String> {
             "posix-tty: spawned child wrote through the descriptor of a file action",
             DIALOG_STEP,
         )?;
+        // A siglongjmp out of the C library leaves it usable, and a handler may allocate (#1951).
+        if let Some(line) = caught {
+            return run.expect(line, JUMP_ROWS).map(drop);
+        }
+        run.expect("posix-tty: jump rows ok", JUMP_ROWS)?;
         run.expect("posix-tty: foreground changed during read", DIALOG_STEP)?;
         run.send("r")?;
         run.expect("posix-tty: stopped reader resumed", DIALOG_STEP)?;
@@ -9746,6 +9837,7 @@ fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String
         ("fstack-probe", _) => "fstack-probe",
         ("fast-layer", _) => "fast-layer",
         ("openssl", _) => "openssl",
+        ("ccm-check", _) => "ccm-check",
         ("curl", _) => "curl",
         // The break of `cargo xtask net-ssh start-limit-break`.
         ("dropbear", _) if features.contains(&"no-start-limit") => "dropbear-break",
@@ -9959,6 +10051,7 @@ fn relibc_hello_probe() -> Result<(), String> {
         "relibc-hello: an input stream with no buffer ok",
         "relibc-hello: lines after a byte pushed back, and the end of a file ok",
         "relibc-hello: getentropy gives bytes from the service",
+        "relibc-hello: byteswap.h turns the bytes around",
         "relibc-hello: ok",
         "RELIBC PANIC: ",
     ] {
@@ -10594,27 +10687,76 @@ fn check_watch_steps(lines: &[String]) -> Result<(), String> {
     Ok(())
 }
 fn posix_jobs_probe() -> Result<(), String> {
+    let outcome = posix_jobs_boot(&POSIX_JOBS_PROGRAMS, 0)?;
+    qemu::expect_marker(&outcome, "posix-jobs: ok")
+}
+
+/// Each break of the return of signals around an exec, caught by its row of `posix-jobs`.
+fn posix_jobs_breaks() -> Result<(), String> {
+    for (name, programs, row) in [
+        (
+            "break-park-return-once",
+            &POSIX_JOBS_ONCE_PROGRAMS,
+            "multithread exec retries return and preserves sender",
+        ),
+        (
+            "break-exec-drops-held",
+            &POSIX_JOBS_DROPS_PROGRAMS,
+            "exec beside a thread that cannot return is refused and keeps the signal",
+        ),
+        (
+            "break-exec-skips-unstarted",
+            &POSIX_JOBS_UNSTARTED_PROGRAMS,
+            "exec returns what a thread not started holds",
+        ),
+        (
+            "break-park-again-kept",
+            &POSIX_JOBS_AGAIN_PROGRAMS,
+            "exec beside a thread that cannot return is refused and keeps the signal",
+        ),
+    ] {
+        let outcome = posix_jobs_boot(programs, 1)?;
+        let failed = format!("posix-procs: {row} ended with status");
+        qemu::expect_marker(&outcome, &failed)?;
+        println!("posix-jobs breaks: {name} is caught");
+    }
+    Ok(())
+}
+
+/// The image of the process probe with its job-control part, and with each break.
+const fn posix_jobs_programs(features: &'static [&'static str]) -> [ImageProgram; 10] {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = features;
+    programs
+}
+const POSIX_JOBS_PROGRAMS: [ImageProgram; 10] = posix_jobs_programs(&["jobs"]);
+const POSIX_JOBS_ONCE_PROGRAMS: [ImageProgram; 10] =
+    posix_jobs_programs(&["break-park-return-once"]);
+const POSIX_JOBS_DROPS_PROGRAMS: [ImageProgram; 10] =
+    posix_jobs_programs(&["break-exec-drops-held"]);
+const POSIX_JOBS_UNSTARTED_PROGRAMS: [ImageProgram; 10] =
+    posix_jobs_programs(&["break-exec-skips-unstarted"]);
+const POSIX_JOBS_AGAIN_PROGRAMS: [ImageProgram; 10] =
+    posix_jobs_programs(&["break-park-again-kept"]);
+
+fn posix_jobs_boot(
+    programs: &'static [ImageProgram; 10],
+    code: u32,
+) -> Result<qemu::Outcome, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     busybox_build()?;
-    let kernel = probe_kernel(&PROGRAMS)?;
-    const PROGRAMS: [ImageProgram; 10] = {
-        let mut programs = POSIX_PROCS_PROGRAMS;
-        programs[5].3 = &["jobs"];
-        programs
-    };
-    let image = build_boot_image("boot-posix-jobs.img", &PROGRAMS, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-posix-jobs.img", programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
-    let ended = run.expect_seen(
-        "init: posix-procs ended: exit code 0, not restarted",
-        BOOT_TIMEOUT,
-    );
+    let line = format!("init: posix-procs ended: exit code {code}, not restarted");
+    let ended = run.expect_seen(&line, BOOT_TIMEOUT);
     let outcome = run.stop();
     ended?;
-    qemu::expect_marker(&outcome, "posix-jobs: ok")
+    Ok(outcome)
 }
 
 fn loader_channels_probe() -> Result<(), String> {
@@ -12220,8 +12362,8 @@ fn posix_procs_share_caught(
     failed
 }
 
-/// The second boot of `cargo xtask posix-procs`: glob() below directories a user may search and
-/// not read (#1870).
+/// The second boot of `cargo xtask posix-procs` with one CPU: glob() below directories a user may
+/// search and not read (#1870).
 fn posix_procs_glob(machine: &qemu::Machine) -> Result<(), String> {
     let kernel = probe_kernel(&POSIX_GLOB_PROGRAMS)?;
     let image = build_boot_image("boot-posix-glob.img", &POSIX_GLOB_PROGRAMS, BOOT_PROFILE)?;
@@ -12672,7 +12814,13 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
         );
         verdict
     })?;
-    posix_procs_glob(machine)
+    // glob is code of one thread in the C library and depends on no CPU count, so its boot
+    // belongs to the run with one CPU. The run with several keeps the first boot, which is
+    // what it is for.
+    if qemu::cpus() == 1 {
+        posix_procs_glob(machine)?;
+    }
+    Ok(())
 }
 
 // Scoped host contention for #979. Dropping the senders stops every
@@ -15411,6 +15559,29 @@ const TIMER_SECTION_BREAK: (&str, &str) = (
 
 /// `break-timer-firing`: a call on a one-shot timer does not wait for the
 /// signal of its expiry.
+/// `cargo xtask relibc-threads break-malloc-no-collect`: a failed allocation is not made again
+/// after the memory of ended threads came back (a local clone of relibc, stafeto#1951).
+const MALLOC_NO_COLLECT_BREAK: (&str, &str) = (
+    "break-malloc-no-collect",
+    "allocations of 1 MiB fit before two joined threads",
+);
+
+/// `cargo xtask posix-tty break-malloc-plain-lock`: relibc's allocator takes its lock with no
+/// section (a local clone, stafeto#1951), and the row that jumps out of malloc waits for ever.
+fn posix_tty_malloc_break() -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
+        return Err("posix-tty break-malloc-plain-lock needs STAFETO_RELIBC_LOCAL".to_owned());
+    }
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-malloc-plain-lock") };
+    let caught = posix_tty_probe(false, false, Some("posix-tty: jump: malloc: exit 40"));
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
+    caught?;
+    println!("posix-tty break-malloc-plain-lock: caught: the call after the jump waits for ever");
+    Ok(())
+}
+
 const TIMER_FIRING_BREAK: (&str, &str) = (
     "break-timer-firing",
     "relibc-threads: a one-shot timer read as expired with no signal",
@@ -15609,6 +15780,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: malloc takes the frames of joined threads' stacks at the limit ok",
     )?;
     qemu::expect_marker(
         &output,
@@ -16460,7 +16635,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-shared", posix_shared_probe),
         job("posix-input", || posix_input_probe(false)),
         job("posix-interrupt", || posix_interrupt_probe(false)),
-        job("posix-tty", || posix_tty_probe(false, false)),
+        job("posix-tty", || posix_tty_probe(false, false, None)),
         job("posix-tty clones-break-clock", || {
             posix_tty_clones_break("clones-break-clock")
         }),
@@ -16474,7 +16649,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_tty_clones_break("clones-break-terminal")
         }),
         job("posix-tty-control-steps", posix_tty_control_steps),
-        job("posix-tty-steps", || posix_tty_probe(false, true)),
+        job("posix-tty-steps", || posix_tty_probe(false, true, None)),
         job("relibc-hello", relibc_hello_probe),
         job("relibc-hello break", relibc_hello_break),
         job("core-probe", core_probe),
@@ -16585,6 +16760,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_lifetimes_run(&qemu::VIRT, LifetimeProbe::Fifo)
         }),
         job("posix-jobs", posix_jobs_probe),
+        job("posix-jobs breaks", posix_jobs_breaks),
         job("loader-channels", loader_channels_probe),
         job("image-gates", || image_gates_probe(false, false)),
         job("ramfs-cleanup", ramfs_cleanup_probe),
@@ -16838,6 +17014,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("watchdog probe", watchdog_probe::probes),
         job("watchdog breaks", watchdog_probe::init_breaks),
         job("watchdog breaks kernel", watchdog_probe::kernel_breaks),
+        job("cpu held", || cpu_held::command(&[])),
+        job("cpu held breaks", || cpu_held::command(&["breaks".into()])),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -17017,6 +17195,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The disk service over a partition of the SD card, and the data volume on it.
         job("sd-probe", sd_probe::probe),
         job("sd-breaks", sd_probe::breaks),
+        job("sd-read-probe", sd_read::probe),
+        job("sd-read-breaks", sd_read::breaks),
         // A hostile call beside an honest one on a file (issue 1134), and the break it catches.
         job("data-probe lease", data_probe::lease),
         job("data-probe lease break", data_probe::lease_break),
@@ -17131,6 +17311,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             let [hold, end, kept, asked] = data_posix::BREAKS.map(|b| b.0);
             data_posix::atomic_break(&[hold, end, kept].join(","), &qemu::VIRT)?;
             data_posix::atomic_break(asked, &qemu::VIRT)
+        }),
+        job("data-posix atomic-ended-break", || {
+            data_posix::atomic_ended_break(&qemu::VIRT)
         }),
         job("data-posix walk", || data_posix::walk(false, &qemu::VIRT)),
         job("data-posix walk breaks", || {
@@ -17913,6 +18096,15 @@ fn host_tests() -> Result<(), String> {
         "--features",
         "table-pi5,pi5-shell-net",
     ]))?;
+    // The table of the reading build of the SD card driver stands on the shell's table.
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-pi5,pi5-sd-read",
+    ]))?;
     // The tables of the debug image of EC2 (`aws image --otel`) have a record more.
     run_cmd(cargo().args([
         "test",
@@ -17946,6 +18138,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "gpio-bank",
         "--package",
+        "v3d",
+        "--package",
         "radio-lines",
         "--package",
         "proto-radio",
@@ -17963,6 +18157,8 @@ fn host_tests() -> Result<(), String> {
         "uart16550",
         "--package",
         "bthci",
+        "--package",
+        "cyw",
         "--package",
         "traced",
         "--package",
@@ -19612,6 +19808,8 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::TestMemory(_)
+        | Variant::CleanedNoClean
         | Variant::WdogNoCheckTest
         | Variant::WdogFeedIgnoredTest
         | Variant::WdogNoSuspectTest
@@ -21974,6 +22172,8 @@ fn ci_lints() -> Result<(), String> {
         "uart16550",
         "--package",
         "bthci",
+        "--package",
+        "cyw",
         "--package",
         "abi",
         "--package",

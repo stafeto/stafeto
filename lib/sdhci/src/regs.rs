@@ -32,6 +32,8 @@ pub const SIGNAL_ENABLE: u32 = 0x38;
 pub const HOST2: u32 = 0x3C;
 /// Capabilities, the lower word, 2.2.26.
 pub const CAPS: u32 = 0x40;
+/// The upper word of the capabilities (2.2.26).
+pub const CAPS_1: u32 = 0x44;
 /// ADMA system address, two words, 2.2.31.
 pub const ADMA: u32 = 0x58;
 pub const ADMA_HIGH: u32 = 0x5C;
@@ -60,6 +62,8 @@ pub const PS_DAT_ACTIVE: u32 = 1 << 2;
 pub const PS_INSERTED: u32 = 1 << 16;
 pub const PS_DAT0: u32 = 1 << 20;
 pub const PS_DAT: u32 = 0xF << 20;
+/// The level of the command line.
+pub const PS_CMD_LEVEL: u32 = 1 << 24;
 
 pub const HC_WIDTH4: u32 = 1 << 1;
 pub const HC_HIGH_SPEED: u32 = 1 << 2;
