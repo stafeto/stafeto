@@ -73,9 +73,3 @@ extern "C" fn recipe_note_handlers() {
 extern "C" fn recipe_in_handler() -> bool {
     posix_abi::handlers::active()
 }
-
-/// Whether the program runs the rows of signal.c (`cargo xtask sched-recipe signal`).
-#[unsafe(no_mangle)]
-extern "C" fn recipe_signal_rows() -> bool {
-    cfg!(feature = "signal-rows")
-}

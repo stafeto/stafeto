@@ -64,7 +64,6 @@
 
 /* From the program's Rust side (src/main.rs). */
 unsigned recipe_level(void);
-_Bool recipe_signal_rows(void);
 /* signal.c. */
 int signal_rows(int argc, char **argv);
 
@@ -575,7 +574,9 @@ static int lent(int seconds, const char *dir, int count) {
 }
 
 int main(int argc, char **argv) {
-    if (recipe_signal_rows()) return signal_rows(argc, argv);
+#ifdef SIGNAL_ROWS
+    return signal_rows(argc, argv);
+#endif
     if (argc > 4 && strcmp(argv[1], "lent") == 0) return lent(atoi(argv[2]), argv[3], atoi(argv[4]));
     if (argc > 1 && strcmp(argv[1], "ceiling") == 0) return ceiling_child();
     if (argc > 4 && strcmp(argv[1], "loop") == 0) return alone_loop(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
