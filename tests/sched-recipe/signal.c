@@ -39,7 +39,8 @@
  * past-*: a thread of pthread_create ends by the call of rt, without pthread_exit: detached,
  * joinable, as the last thread, the only thread of a child of fork, beside the routing thread, as
  * the router of the signals, in a handler that interrupts its pthread_exit or its exit hook, and in
- * a handler that interrupts its open of a FIFO.
+ * a handler that interrupts its open of a FIFO. past-atexit-*: the handlers of exit(0) that the
+ * end of the last thread runs open and remove a file.
  *
  * On two CPUs: the six ways with the receiver on each CPU; high-router (the
  * receiver on a free CPU, a higher thread on a busy one, made first);
@@ -1539,6 +1540,31 @@ static void past_open_body(void) {
     pthread_exit(NULL);
 }
 
+#define PAST_ATEXIT_FILE "/tmp/past-atexit"
+
+/* A handler of exit(0) that the end of the last thread runs: it opens and removes a file. */
+static void past_files_at_exit(void) {
+    if (!past_armed) return;
+    int fd = open(PAST_ATEXIT_FILE, O_CREAT | O_WRONLY, 0600);
+    if (fd < 0 || close(fd) != 0 || unlink(PAST_ATEXIT_FILE) != 0) {
+        printf("signal: a handler of exit has no files, errno %d\n", errno);
+        fflush(stdout);
+        _exit(25);
+    }
+}
+
+static void past_atexit_end_body(void) {
+    CHECK(atexit(past_files_at_exit) == 0);
+    past_armed = 1;
+    recipe_end_thread();
+}
+
+static void past_atexit_exit_body(void) {
+    CHECK(atexit(past_files_at_exit) == 0);
+    past_armed = 1;
+    pthread_exit(NULL);
+}
+
 static int run(const char *row) {
     if (strcmp(row, "queued") == 0) return two_waiters(row, 1, SIGRTMIN, SIGRTMIN);
     if (strcmp(row, "two-signals") == 0) return two_waiters(row, 2, SIGRTMIN, SIGRTMIN + 1);
@@ -1580,6 +1606,8 @@ static int run(const char *row) {
     if (strcmp(row, "past-leaving") == 0) return past_ends(past_leaving_body);
     if (strcmp(row, "past-hook") == 0) return past_ends(past_hook_body);
     if (strcmp(row, "past-open") == 0) return past_ends(past_open_body);
+    if (strcmp(row, "past-atexit-end") == 0) return past_ends(past_atexit_end_body);
+    if (strcmp(row, "past-atexit-exit") == 0) return past_ends(past_atexit_exit_body);
     if (strcmp(row, "full") == 0) return full_row();
     if (strcmp(row, "high-router") == 0) return high_router_row();
     if (strcmp(row, "lowered") == 0) return lowered_row();
@@ -1600,6 +1628,8 @@ int signal_rows(int argc, char **argv) {
         "past-leaving",
         "past-hook",
         "past-open",
+        "past-atexit-end",
+        "past-atexit-exit",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

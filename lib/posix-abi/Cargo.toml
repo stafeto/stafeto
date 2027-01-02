@@ -297,6 +297,9 @@ break-attach-no-exit-hook = []
 router-claim-hook = []
 # A callback of the probes in a thread that leaves, before its signals are blocked; tests/sched-recipe.
 leaving-hook = []
+# Deliberate break (`cargo xtask sched-recipe signal breaks`): the last thread of the process gives
+# up its owner of opens before the handlers of exit(0) run.
+break-last-detaches-owner = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

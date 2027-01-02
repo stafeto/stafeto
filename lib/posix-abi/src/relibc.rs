@@ -1368,15 +1368,29 @@ pub fn leaving() {
     crate::signals::probe_queue_native_primary_after_intent(block);
     let own = current();
     leave_task_list(own);
-    if let Some(owner) = owner_token(own) {
-        detach_open_owner(owner);
-    }
+    detach_if_the_break_says(own);
     crate::signals::leaving();
     if !leave_table(own) {
         // No other thread lives: the process ends as exit(0) ends it
         // (POSIX: the last thread's pthread_exit), atexit handlers and
-        // stdio included.
+        // stdio included. The thread keeps its owner: they open and change files.
         end_process();
+    }
+    detach_own(own);
+}
+
+/// The records of opens and changes of thread `own` lose their owner.
+fn detach_own(own: u64) {
+    if let Some(owner) = owner_token(own) {
+        detach_open_owner(owner);
+    }
+}
+
+/// The deliberate break `break-last-detaches-owner`: the last thread gives its owner up too, and
+/// the handlers of `exit(0)` fail with EIO.
+fn detach_if_the_break_says(own: u64) {
+    if cfg!(feature = "break-last-detaches-owner") {
+        detach_own(own);
     }
 }
 
@@ -1649,11 +1663,7 @@ pub(crate) fn exit_hook() {
         crate::data::abandon_thread();
         crate::epoll::thread_ended(own);
         leave_task_list(own);
-        // A handler that ends the thread inside an open leaves its record: it loses its owner
-        // here and waits for the next `collect`, which pays its cancel and frees the place.
-        if let Some(owner) = owner_token(own) {
-            detach_open_owner(owner);
-        }
+        detach_if_the_break_says(own);
         crate::signals::leaving();
         if !leave_table(own) {
             // The last thread of the process ends it as `exit(0)` does
@@ -1661,6 +1671,9 @@ pub(crate) fn exit_hook() {
             // stdio included.
             end_process();
         }
+        // A handler that ends the thread inside an open leaves its record: it loses its owner
+        // here and waits for the next `collect`, which pays its cancel and frees the place.
+        detach_own(own);
     });
 }
 
