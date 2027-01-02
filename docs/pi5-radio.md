@@ -39,7 +39,7 @@ An orderly stop of the system lowers both lines.
 
 ## The Wi-Fi driver
 
-The service `wlan` (`services/wlan`, stafeto#1925) raises `WL_ON` through `radio-power`, recognises the chip over SDIO (`sdhci::sdio`), prints one line and ends. The recognition stops the clock of the card on every path, and `wlan` closes the session of the power after it, so the line stays up while the controller is driven. It maps the page of the controller and has no DMA object. It prints what it reads on the way. On the board it holds the capabilities, the two words of the block beside the controller, Host Control and the clock against the values the board is known to show (`sdhci::sdio::PI5`), and stops before CMD5 when one differs. `cargo xtask wlan-probe` runs it on QEMU over the SD host controller of the virt machine, with the slot empty and with a memory card, which answers no command of SDIO; `cargo xtask wlan-breaks` closes the session early and must be caught. `cargo xtask pi5 --wlan --limit SECONDS` builds the board's image, in which init arms the kernel's watchdog. Nothing of the load has run on a board yet.
+The service `wlan` (`services/wlan`, stafeto#1925) raises `WL_ON` through `radio-power`, recognises the chip over SDIO (`sdhci::sdio`), prints one line and ends. The recognition stops the clock of the card on every path, and `wlan` closes the session of the power after it, so the line stays up while the controller is driven. It maps the page of the controller and has no DMA object. It prints what it reads on the way. On the board it holds the capabilities, the two words of the block beside the controller, Host Control and the clock against the values the board is known to show (`sdhci::sdio::PI5`), and stops before CMD5 when one differs. `cargo xtask wlan-probe` runs it on QEMU over the SD host controller of the virt machine, with the slot empty and with a memory card, which answers no command of SDIO; `cargo xtask wlan-breaks` closes the session early and must be caught. `cargo xtask pi5 --wlan --limit SECONDS` builds the board's image, in which init arms the kernel's watchdog.
 
 ### The load of the firmware
 
@@ -49,4 +49,22 @@ With an empty slot `wlan` recognises the chip and ends. With a filled one it tak
 
 The load (`cyw::load`) raises the clock of the card to 25 MHz and moves the bytes with CMD53 through the buffer port, with no DMA. It asks for the chip's clock, requires the chip word of the board, reads the sleep register of function 1 and sets its keep-awake bit when that is clear, halts the chip's processor and holds the radio's core, writes both files to the chip's memory in pieces of 2 KiB with each piece read back, writes the reset vector, lets the processor go, forces the fast clock on, writes the protocol version to the mailbox and enables function 2. It stops after the first 4 KiB when the upload would take more than 20 s, and at any later piece that finds 20 s passed. A failure names a step, an offset or a number of a line, and no byte of a file. No command goes to the firmware, and no transmission is requested. The driver then closes the session of the power and prints how long the firmware ran.
 
-The load is tested on the host against a model of the chip; it has run on no chip.
+The load is tested on the host against a model of the chip.
+
+### The runs on the board
+
+2 January 2027, a warm start from the board's own Linux, an image with a limit of 120 s.
+
+The recognition took three runs, and two of the expected values were wrong. The first stopped before CMD5: Host Control read 0x00800f10 where 0x00000f10 was expected. Bit 23, the top bit of the block gap byte, was also in the reading of the read-only probe with the controller off; the expected value had left it out. The second reached the chip and refused it: the information structure says maker 0x02d0 and device 0x4345, and the driver expected the device 0xa9bf, a number that a driver table names for the part and that no reading of this board had shown. The third ended well: OCR 0x30ffff00, then 0xb0ffff00 at the second CMD5, CMD3 answer 0x00010000, three functions, and the chip word 0x15264345.
+
+The load passed at its first run, with the firmware written into the slot on the board:
+
+| What | Measured |
+|---|---|
+| Sleep register | 0x03: awake, no write of it |
+| First 4 KiB, written and read back | 5692 us |
+| The whole load | about 1 s |
+| The firmware ran before the power went | 95 ms |
+| Clock register after the stop, at 25 MHz | 0x00030403 |
+
+The firmware ran and function 2 was ready. No command went to the firmware and no transmission was requested. The session of `WL_ON` ended and the driver exited with 0. No byte of the firmware or of the settings left the board.

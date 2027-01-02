@@ -91,7 +91,8 @@ impl Model {
             said: Vec::new(),
             writes: 0,
             faults: Faults {
-                ns_per_byte: 100,
+                // The board moved the first 4 KiB, written and read back, in 5.7 ms.
+                ns_per_byte: 700,
                 ..Faults::default()
             },
         }
@@ -196,6 +197,7 @@ impl Target for Model {
                     self.faults.asleep = value & KEEP_AWAKE == 0;
                     self.awake_writes.push(value);
                 }
+                // Awake, the board reads 0x03.
                 Ok(u8::from(!self.faults.asleep) | 0x02)
             }
             (1, CLOCK_CSR) => {
