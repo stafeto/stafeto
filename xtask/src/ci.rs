@@ -1147,7 +1147,12 @@ const HEAVY: [&str; 15] = [
 ///
 /// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
 /// sound one after it.
-const SOLO: [&str; 10] = [
+///
+/// `smp-speedup` compares the work of two threads with that of one, so it needs two processors of
+/// the host for its guest alone: 1.06 and 1.12 in a share beside another probe, 1.88 to 1.90 alone
+/// on the same commit. A probe that waits for the lock of cargo can start its build on every
+/// processor at the moment this guest boots.
+const SOLO: [&str; 11] = [
     // The shares of CPU 0 and the times of the guest: no guest beside them.
     "user-flood",
     "user-flood timer",
@@ -1155,6 +1160,7 @@ const SOLO: [&str; 10] = [
     "user-flood ends",
     "user-flood ends breaks",
     "nvme-persist steps",
+    "smp-speedup",
     "layer-cli",
     "layer-cli breaks",
     "script-exec breaks",
