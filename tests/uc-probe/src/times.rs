@@ -12,10 +12,14 @@
 //! `busy` half, a thread on each of CPUs 0, 2 and 3 writes its own 4 MiB over and over, the one
 //! on CPU 3 in the time the loop leaves. `STAFETO_UC_LOAD=idle` or `busy` builds one half alone.
 //!
-//! `STAFETO_UC_LOAD=portion` times `mem_create` of the pages of one portion, 100 000 calls of
-//! each kind: cleaned (abi::MEM_CLEANED, 2 pages) and plain (6 pages). The frames a call takes
-//! are those the program just wrote and gave back, so their lines are dirty. A call is an entry,
-//! the portion and the handle, so its time is a bound on the portion from above.
+//! `STAFETO_UC_LOAD=portion` times `mem_create` of the pages of one object, 100 000 calls a row
+//! after a warm-up: plain (2 pages and 6 pages) and cleaned (abi::MEM_CLEANED, 2 pages), then
+//! the same rows in the reverse order; the six rows run beside the writers and again once the
+//! writers have ended. The frames a call takes are those the program just wrote and gave back,
+//! so their lines are dirty. A row says the calls over 35 us and its five longest calls, with
+//! their number in the row and the milliseconds since the program began. The kernel of the probe
+//! times the portions themselves (kernel feature `uc-portion-time`). `STAFETO_UC_FROM=N` begins
+//! at the row N of the twelve.
 //!
 //! `STAFETO_UC_LOAD=ranges` measures ranges the caches hold, dirty, with the loop of 1 ms on the
 //! CPU that cleans and writers of 256 KiB each, which stay in their own L2, and then the `clean`
@@ -42,8 +46,23 @@ const SMALL: [usize; 3] = [64 << 10, 256 << 10, MIB];
 const SMALL_ROUNDS: u32 = 1000;
 const SMALL_ROW_NS: u64 = 50_000_000;
 const SMALL_WRITER_LEN: usize = 256 << 10;
-/// The calls of each kind of a `portion` row.
+/// The calls of a `portion` row, and of its warm-up.
 const PORTIONS: u32 = 100_000;
+const WARM_UP: u32 = 3000;
+/// The rows of `portion`: the pages of the object and whether it is cleaned.
+const ROWS: [(usize, bool); 6] = [
+    (2, false),
+    (6, false),
+    (2, true),
+    (2, true),
+    (6, false),
+    (2, false),
+];
+/// The calls a `portion` row names, and the time a call may take before the row counts it.
+const LONGEST: usize = 5;
+const LIMIT_US: u64 = 35;
+/// The pages of the plain object that makes the kernel of the probe print and count anew.
+const TRIGGER_PAGES: usize = 5;
 /// Where a `portion` row maps the pages it dirties.
 const SCRATCH_AT: usize = 0x13_0000_0000;
 const PERIOD_NS: u64 = 1_000_000;
@@ -65,7 +84,9 @@ static OVER: AtomicBool = AtomicBool::new(false);
 /// The bytes each writer writes over and over.
 static WRITER_BYTES: AtomicUsize = AtomicUsize::new(WRITER_LEN);
 /// The times of a row, one count for each number of counter ticks; the last holds the longer.
-static SEEN: [AtomicU32; 4096] = [const { AtomicU32::new(0) }; 4096];
+static SEEN: [AtomicU32; 1 << 15] = [const { AtomicU32::new(0) }; 1 << 15];
+/// The writers that have ended.
+static ENDED: AtomicU32 = AtomicU32::new(0);
 
 fn now_ns() -> u64 {
     time::ticks_to_ns(time::now())
@@ -119,6 +140,7 @@ extern "C" fn write(number: u64) -> ! {
         value = value.wrapping_add(1);
         fill(at, WRITER_BYTES.load(SeqCst), value);
     }
+    ENDED.fetch_add(1, SeqCst);
     sys::thread_exit()
 }
 
@@ -231,48 +253,107 @@ fn below(part: u32) -> u64 {
     SEEN.len() as u64
 }
 
-/// One row of each kind of portion: `PORTIONS` calls of `mem_create`, each object written over
-/// its whole length before it goes, so the frames come back to the next call dirty.
-fn portions(process: &Handle<Process>, load: &str) {
-    let ns = |ticks: u64| ticks * 1_000_000_000 / time::frequency();
-    for (kind, pages) in [("cleaned", 2), ("plain", 6)] {
-        let len = pages * 4096;
-        SEEN.iter().for_each(|n| n.store(0, SeqCst));
-        let mut longest = 0;
-        for round in 0..PORTIONS {
-            let begun = time::now();
-            let object = if kind == "cleaned" {
-                sys::mem_create_cleaned(len as u64)
-            } else {
-                sys::mem_create(len as u64)
-            };
-            let took = time::now() - begun;
-            let written = object.and_then(|object| {
-                sys::mem_map(
-                    process,
-                    &object,
-                    0,
-                    len as u64,
-                    SCRATCH_AT,
-                    Access::ReadWrite,
-                )?;
-                fill(SCRATCH_AT, len, u64::from(round));
-                // SAFETY: the range is the mapping just made, which nothing else uses.
-                unsafe { sys::mem_unmap(process, SCRATCH_AT, len as u64) }
-            });
-            if let Err(e) = written {
-                println!("uc portion {load} {kind}: call {round} failed: {e:?}");
-                return;
-            }
-            longest = longest.max(took);
-            SEEN[(took as usize).min(SEEN.len() - 1)].fetch_add(1, SeqCst);
+/// One `mem_create` of `pages` pages, timed; the object is then written over its whole length
+/// and let go, so the frames come back to the next call dirty.
+fn made(process: &Handle<Process>, pages: usize, cleaned: bool, value: u64) -> Option<u64> {
+    let len = pages * 4096;
+    let begun = time::now();
+    let object = if cleaned {
+        sys::mem_create_cleaned(len as u64)
+    } else {
+        sys::mem_create(len as u64)
+    };
+    let took = time::now() - begun;
+    let written = object.and_then(|object| {
+        sys::mem_map(
+            process,
+            &object,
+            0,
+            len as u64,
+            SCRATCH_AT,
+            Access::ReadWrite,
+        )?;
+        fill(SCRATCH_AT, len, value);
+        // SAFETY: the range is the mapping just made, which nothing else uses.
+        unsafe { sys::mem_unmap(process, SCRATCH_AT, len as u64) }
+    });
+    match written {
+        Ok(()) => Some(took),
+        Err(e) => {
+            println!("uc portion: a call of {pages} pages failed: {e:?}");
+            None
         }
+    }
+}
+
+/// The row `row` of the twelve: rows 0 to 5 stand beside the writers, 6 to 11 without them.
+fn portion_row(process: &Handle<Process>, row: usize, began: u64) {
+    let us = |ticks: u64| ticks * 1_000_000 / time::frequency();
+    let ns = |ticks: u64| ticks * 1_000_000_000 / time::frequency();
+    let load = if row < ROWS.len() { "busy" } else { "idle" };
+    let (pages, cleaned) = ROWS[row % ROWS.len()];
+    let kind = if cleaned { "cleaned" } else { "plain" };
+    for round in 0..WARM_UP {
+        if made(process, pages, cleaned, u64::from(round)).is_none() {
+            return;
+        }
+    }
+    // The kernel counts anew.
+    if made(process, TRIGGER_PAGES, false, 0).is_none() {
+        return;
+    }
+    SEEN.iter().for_each(|n| n.store(0, SeqCst));
+    let mut over = 0;
+    // The longest calls: their ticks, number and milliseconds, longest first.
+    let mut longest = [(0u64, 0u32, 0u64); LONGEST];
+    for round in 0..PORTIONS {
+        let Some(took) = made(process, pages, cleaned, u64::from(round)) else {
+            return;
+        };
+        SEEN[(took as usize).min(SEEN.len() - 1)].fetch_add(1, SeqCst);
+        if us(took) >= LIMIT_US {
+            over += 1;
+        }
+        if took > longest[LONGEST - 1].0 {
+            let at = (now_ns() - began) / 1_000_000;
+            longest[LONGEST - 1] = (took, round, at);
+            longest.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        }
+    }
+    // The kernel prints what it counted in the row.
+    if made(process, TRIGGER_PAGES, false, 0).is_none() {
+        return;
+    }
+    println!(
+        "uc row {row} {load} {kind} {pages}: ns med {} p99.999 {} over {LIMIT_US} us {over} of {PORTIONS}",
+        ns(below(PORTIONS / 2)),
+        ns(below(PORTIONS - PORTIONS / 100_000)),
+    );
+    for (took, round, at) in longest {
         println!(
-            "uc portion {load} {kind} {pages} pages: ns med {} p99.999 {} max {} of {PORTIONS}",
-            ns(below(PORTIONS / 2)),
-            ns(below(PORTIONS - PORTIONS / 100_000)),
-            ns(longest),
+            "uc row {row} longest ns {} call {round} at {at} ms",
+            ns(took)
         );
+    }
+}
+
+/// The rows of `portion` from `STAFETO_UC_FROM` on.
+fn portions(process: &Handle<Process>) {
+    let began = now_ns();
+    let first = crate::first();
+    if first < ROWS.len() {
+        start_writers(process);
+        for row in first..ROWS.len() {
+            portion_row(process, row, began);
+        }
+        OVER.store(true, SeqCst);
+        while ENDED.load(SeqCst) < WRITERS as u32 {
+            core::hint::spin_loop();
+        }
+        println!("uc portion: the writers have ended");
+    }
+    for row in first.max(ROWS.len())..2 * ROWS.len() {
+        portion_row(process, row, began);
     }
 }
 
@@ -342,13 +423,7 @@ extern "C" fn measure(process: u64) -> ! {
     // SAFETY: `run` passes the process of its caller, which lives as long as the program.
     let process = unsafe { &*(process as *const Handle<Process>) };
     match load {
-        "portion" => {
-            // The rows beside the writers first: the image has a time limit.
-            start_writers(process);
-            portions(process, "busy");
-            OVER.store(true, SeqCst);
-            portions(process, "idle");
-        }
+        "portion" => portions(process),
         "ranges" => {
             small_rows("idle");
             WRITER_BYTES.store(SMALL_WRITER_LEN, SeqCst);
@@ -387,7 +462,12 @@ pub fn run(process: &Handle<Process>, channel: &Handle<Channel>) -> u64 {
     let Ok(timer) = sys::timer_create(channel, crate::PRIORITY) else {
         return 1;
     };
-    crate::sleep(channel, &timer, crate::START_MS);
+    let wait = if option_env!("STAFETO_UC_LOAD") == Some("portion") {
+        500
+    } else {
+        crate::START_MS
+    };
+    crate::sleep(channel, &timer, wait);
     let started = crate::spawn(
         process,
         every_millisecond,

@@ -75,6 +75,8 @@ pub const CREATE_PORTION: usize = FRAMES_PER_SECTION;
 /// time, and each page costs a `dc civac` of every line besides its zeros.
 pub const CLEANED_PORTION: usize = if cfg!(feature = "break-cleaned-portion") {
     FRAMES_PER_SECTION
+} else if cfg!(feature = "uc-portion-one") {
+    1
 } else {
     2
 };
@@ -335,9 +337,13 @@ pub fn fill(m: NonNull<Memory>) -> bool {
             } else {
                 CREATE_PORTION
             };
+            #[cfg(feature = "uc-portion-time")]
+            let begun = crate::arch::timer::now();
             // The frames come in one section, the zeroing, the links of
             // the list and the cleaning go outside it.
             let mut taken = Taken::for_step(list, budget, portion);
+            #[cfg(feature = "uc-portion-time")]
+            let taken_at = crate::arch::timer::now();
             let early = cleaned && cfg!(feature = "break-cleaned-order");
             if early {
                 clean_new_pages(&taken.frames[..taken.len]);
@@ -357,6 +363,8 @@ pub fn fill(m: NonNull<Memory>) -> bool {
                 list.frames(&Words, first, &mut new[..count]);
                 clean_new_pages(&new[..count]);
             }
+            #[cfg(feature = "uc-portion-time")]
+            crate::uc_time::portion(cleaned, list.filled() - first, begun, taken_at);
             whole
         }
         Backing::Contiguous {

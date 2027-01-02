@@ -2733,6 +2733,11 @@ enum Variant {
     Pi5Marks,
     /// The kernel of the Raspberry Pi 5 (kernel feature `stop-reset`, `cargo xtask pi5`).
     Pi5,
+    /// `Pi5` with the probe that times the portions of a memory object (kernel feature
+    /// `uc-portion-time`, `cargo xtask pi5 --uc-probe time --load portion`).
+    Pi5UcTime,
+    /// `Pi5UcTime` with one page a portion of a cleaned object (`--load portion1`).
+    Pi5UcTimeOne,
     /// The ITS with the ladder of page sizes from 64 KiB and the tables
     /// treated as non-shareable (kernel features `its-page-64k`,
     /// `its-nonshare`; `cargo xtask efi EFI its-64k`).
@@ -3187,7 +3192,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 271] = [
+    const ALL: [Variant; 273] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3251,6 +3256,8 @@ impl Variant {
         Variant::EarlyMarks,
         Variant::Pi5Marks,
         Variant::Pi5,
+        Variant::Pi5UcTime,
+        Variant::Pi5UcTimeOne,
         Variant::ItsProbe,
         Variant::ItsProbeKeepPieces,
         Variant::TestIcountItsSlow,
@@ -3530,6 +3537,10 @@ impl Variant {
             Variant::EarlyMarks => Some("early-marks"),
             Variant::Pi5Marks => Some("early-marks-pl011,stop-reset,rp1-usb-window"),
             Variant::Pi5 => Some("stop-reset,rp1-usb-window"),
+            Variant::Pi5UcTime => Some("stop-reset,rp1-usb-window,uc-portion-time"),
+            Variant::Pi5UcTimeOne => {
+                Some("stop-reset,rp1-usb-window,uc-portion-time,uc-portion-one")
+            }
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::ItsProbeKeepPieces => Some("its-page-64k,its-nonshare,keep-pieces"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
@@ -3803,6 +3814,8 @@ impl Variant {
             Variant::EarlyMarks => "stafeto-early-marks",
             Variant::Pi5Marks => "stafeto-pi5-marks",
             Variant::Pi5 => "stafeto-pi5",
+            Variant::Pi5UcTime => "stafeto-pi5-uc-time",
+            Variant::Pi5UcTimeOne => "stafeto-pi5-uc-time-one",
             Variant::ItsProbe => "stafeto-its-probe",
             Variant::ItsProbeKeepPieces => "stafeto-its-probe-keep-pieces",
             Variant::TestIcountItsSlow => "stafeto-ktest-icount-its-slow",

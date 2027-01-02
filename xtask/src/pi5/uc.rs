@@ -98,12 +98,21 @@ fn build_with(from: usize, load: Option<&str>) {
 }
 
 /// The words `--load` and `uc-probe time` take (`STAFETO_UC_LOAD`, tests/uc-probe/src/times.rs).
-const LOADS: [&str; 4] = ["idle", "busy", "portion", "ranges"];
+const LOADS: [&str; 5] = ["idle", "busy", "portion", "portion1", "ranges"];
 
-/// `cargo xtask uc-probe [hvf] [cached | time [idle | busy | portion | ranges]]`, on four CPUs.
+/// What the program reads for the word of `--load`, and the kernel of the board that the word
+/// asks for: `portion1` is `portion` on the kernel with one page a portion.
+fn load_of(word: Option<&str>) -> (Option<&str>, Variant) {
+    match word {
+        Some("portion") => (word, Variant::Pi5UcTime),
+        Some("portion1") => (Some("portion"), Variant::Pi5UcTimeOne),
+        _ => (word, Variant::Pi5),
+    }
+}
+
+/// `cargo xtask uc-probe [hvf] [cached | time [idle | busy | portion | portion1 | ranges]]`, on four CPUs.
 pub fn run(args: &[String]) -> Result<(), String> {
-    const USAGE: &str =
-        "uc-probe: usage: cargo xtask uc-probe [hvf] [cached | time [idle|busy|portion|ranges]]";
+    const USAGE: &str = "uc-probe: usage: cargo xtask uc-probe [hvf] [cached | time [idle|busy|portion|portion1|ranges]]";
     let (mut machine, mut part, mut load) = (A76, Part::Uncached, None);
     for word in args {
         match word.as_str() {
@@ -112,9 +121,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             word => part = Part::of(word).ok_or(USAGE)?,
         }
     }
+    let (load, variant) = load_of(load);
     build_with(0, load);
     let programs = part.programs(true);
-    let kernel = probe_kernel(programs)?;
+    let kernel = match variant {
+        Variant::Pi5 => probe_kernel(programs)?,
+        timed => build(timed)?,
+    };
     let image = build_boot_image(part.images().1, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -140,9 +153,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     driven
 }
 
-/// `cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle | busy | portion | ranges] [--out DIR]`.
+/// `cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle | busy | portion | portion1 | ranges] [--out DIR]`.
 pub(super) fn board(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "pi5: usage: cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle|busy|portion|ranges] [--out DIR]";
+    const USAGE: &str = "pi5: usage: cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle|busy|portion|portion1|ranges] [--out DIR]";
     let (mut from, mut out, mut load) = (0, None::<PathBuf>, None::<&str>);
     let mut part = Part::Uncached;
     let mut args = args.iter();
@@ -163,8 +176,9 @@ pub(super) fn board(args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.unwrap_or_else(|| target_dir().join("pi5-uc-probe"));
+    let (load, variant) = load_of(load);
     build_with(from, load);
-    let kernel = build(Variant::Pi5)?;
+    let kernel = build(variant)?;
     let initrd = build_boot_image(part.images().0, part.programs(false), BOOT_PROFILE)?;
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     for (from, to) in [(&kernel.image, KERNEL_NAME), (&initrd, INITRD_NAME)] {
