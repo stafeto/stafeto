@@ -15,19 +15,21 @@
 //! step stays bounded however many are due. A step walks records: each record
 //! holds the places of its armed timers and the instant of the next look at
 //! them, and two maps tell which records of root and of other users hold any
-//! (stafeto#1944). A step opens at most EXPIRY_BUDGET records, whose timers
-//! are at most OPENED_MOST places, whatever else is armed. No operation calls
-//! the kernel.
+//! (stafeto#1944). A step opens at most EXPIRY_BUDGET records, and none more
+//! once it has read STEP_PLACES places, root's and the others' together: it
+//! reads OPENED_MOST places at most, whatever else is armed. No operation
+//! calls the kernel.
 //!
 //! The records take turns, each class from its own cursor: one timer a record,
 //! its oldest due, then further rounds while places are free. Root's records go
 //! first. Those of all other users share one step of EXPIRY_BUDGET in each
 //! PACE_NS, with no catching up: their number and periods take a bounded share
-//! of the processor. With R records of other users due, each gets an expiry in
-//! every ceil(R / EXPIRY_BUDGET) steps while root's leave places free, and N due
-//! timers of one record take at most N times that. A record whose look came
-//! early, after a disarm or a later setting, counts among the R when a step
-//! opens it. A place of ROOT_SLOTS is never theirs.
+//! of the processor. With R records of other users due, a round of them takes
+//! at most ceil(R / EXPIRY_BUDGET) + 12 steps while root's leave places free (a
+//! round reads at most 160 + R places, and a step the cap ends has read
+//! STEP_PLACES of them), and N due timers of one record take at most N rounds.
+//! A record whose look came early, after a disarm or a later setting, counts
+//! among the R when a step opens it. A place of ROOT_SLOTS is never theirs.
 //!
 //! A timer on the processor time of its process has a place here as well
 //! (`create_external`): the helper of the library keeps its deadline, tells
@@ -53,8 +55,11 @@ pub const SLOTS: usize = 192;
 /// The alarm of each record has a place of its own after the table, so that
 /// no number of timers takes it (`alarm` has no error to give).
 pub const ALARMS: usize = 256;
-/// The places of the records a step opens, at most.
-pub const OPENED_MOST: usize = EXPIRY_BUDGET * (PER_PROCESS + 1);
+/// A step opens no record more once it has read this many places: one full
+/// record, its timers and its alarm.
+pub const STEP_PLACES: usize = PER_PROCESS + 1;
+/// The places a step reads, at most.
+pub const OPENED_MOST: usize = STEP_PLACES - 1 + STEP_PLACES;
 /// The places of SLOTS that only processes of root may fill, so that the
 /// timers of other users never leave root without one.
 pub const ROOT_SLOTS: usize = 32;
@@ -233,6 +238,8 @@ struct Opened {
     due: Oldest,
     /// The looks at its places that the step does not take.
     looks: Looks,
+    /// The armed places it holds, all read.
+    read: usize,
 }
 
 const NOT_OPENED: Opened = Opened {
@@ -240,6 +247,7 @@ const NOT_OPENED: Opened = Opened {
     class: ROOT,
     due: Oldest::EMPTY,
     looks: (None, None),
+    read: 0,
 };
 
 /// What one step finds.
@@ -252,6 +260,8 @@ pub struct Pass {
     from: [usize; EXPIRY_BUDGET],
     opened: [Opened; EXPIRY_BUDGET],
     open_count: usize,
+    /// The places of the opened records.
+    read: usize,
     /// The looks at the records of each class that were not opened.
     looks: [Looks; 2],
     /// The walk of the class ended with records left unseen.
@@ -781,6 +791,7 @@ impl Timers {
         let mut next = NEVER;
         let mut visit = |place: usize, opened: &mut Opened| {
             let key = self.key[place];
+            opened.read += usize::from(key != DISARMED);
             if key <= now.mono {
                 left |= opened.due.add(key, place).is_some();
             } else if key == CALENDAR {
@@ -817,7 +828,8 @@ impl Timers {
     }
 
     /// Walks the records of `class` from its cursor and opens those whose next
-    /// look has come, up to EXPIRY_BUDGET of both classes; the due places held.
+    /// look has come, up to EXPIRY_BUDGET of both classes and until they hold
+    /// STEP_PLACES places; the due places held.
     fn records_of(&self, class: usize, now: Now, pass: &mut Pass) -> usize {
         let mut held = 0;
         // The looks of the records passed by, NEVER for none.
@@ -830,12 +842,15 @@ impl Timers {
                 if r.mono > now.mono && r.calendar > now.calendar {
                     mono = mono.min(r.mono);
                     calendar = calendar.min(r.calendar);
-                } else if pass.open_count == EXPIRY_BUDGET {
+                } else if pass.open_count == EXPIRY_BUDGET
+                    || pass.read >= STEP_PLACES && !cfg!(feature = "break-timer-step-cap-off")
+                {
                     pass.stopped[class] = true;
                     break 'walk;
                 } else {
                     let opened = self.open(record as u8, class, now);
                     held += opened.due.count;
+                    pass.read += opened.read;
                     pass.opened[pass.open_count] = opened;
                     pass.open_count += 1;
                 }
@@ -870,6 +885,7 @@ impl Timers {
             from: [0; EXPIRY_BUDGET],
             opened: [NOT_OPENED; EXPIRY_BUDGET],
             open_count: 0,
+            read: 0,
             looks: [(None, None); 2],
             stopped: [false; 2],
             walked_others: false,
@@ -949,16 +965,15 @@ impl Timers {
     /// back, on the kernel's scale and on the calendar.
     pub fn nearest_after(
         &mut self,
-        pass: &Pass,
+        pass: &mut Pass,
         taken: usize,
         now: Now,
     ) -> (Option<u64>, Option<u64>) {
-        let mut opened = pass.opened;
         for (&place, &k) in pass.list.iter().zip(&pass.from).take(pass.count) {
-            self.look(place, now, &mut opened[k].looks);
+            self.look(place, now, &mut pass.opened[k].looks);
         }
         let mut looks = pass.looks;
-        for o in &opened[..pass.open_count] {
+        for o in &pass.opened[..pass.open_count] {
             let r = &mut self.next[usize::from(o.record)];
             r.mono = o.looks.0.unwrap_or(NEVER);
             r.calendar = o.looks.1.unwrap_or(NEVER);
@@ -977,14 +992,14 @@ impl Timers {
         // else behind the last: a record with nothing due has had its turn, so
         // that early looks take one each and no more (stafeto#1944).
         for class in [ROOT, OTHERS] {
-            let of_class = || (0..pass.open_count).filter(|&k| opened[k].class == class);
+            let of_class = || (0..pass.open_count).filter(|&k| pass.opened[k].class == class);
             let passed = of_class().find(|&k| {
-                opened[k].due.count > 0 && !pass.from[..taken.min(pass.count)].contains(&k)
+                pass.opened[k].due.count > 0 && !pass.from[..taken.min(pass.count)].contains(&k)
             });
             if let Some(k) = passed {
-                self.cursor[class] = opened[k].record;
+                self.cursor[class] = pass.opened[k].record;
             } else if let Some(k) = of_class().next_back() {
-                self.cursor[class] = opened[k].record.wrapping_add(1);
+                self.cursor[class] = pass.opened[k].record.wrapping_add(1);
             }
             // Records left unseen may be due.
             if pass.stopped[class] {
@@ -1257,19 +1272,19 @@ mod tests {
         let (mono, calendar) = (100 * second, 500 * second);
         t.set(1, id, Some(calendar), MS / 2, now(mono, calendar), true)
             .unwrap();
-        let pass = t.pass(now(mono, calendar));
+        let mut pass = t.pass(now(mono, calendar));
         t.expire(pass.list[0], now(mono, calendar));
         // Looked at again MIN_INTERVAL later at the soonest.
         assert_eq!(
-            t.nearest_after(&pass, 1, now(mono, calendar)),
+            t.nearest_after(&mut pass, 1, now(mono, calendar)),
             (Some(mono + MIN_INTERVAL), None)
         );
         // That instant passes with the calendar 10 s back: nothing is due, and the next
         // instant is the deadline on the calendar, which lies ahead.
         let later = now(mono + 2 * MIN_INTERVAL, calendar - 10 * second);
-        let pass = t.pass(later);
+        let mut pass = t.pass(later);
         assert_eq!(pass.count, 0);
-        let (kernel, on_calendar) = t.nearest_after(&pass, 0, later);
+        let (kernel, on_calendar) = t.nearest_after(&mut pass, 0, later);
         assert_eq!(kernel, None);
         assert!(
             on_calendar.is_some_and(|at| at > later.calendar),
@@ -1524,7 +1539,7 @@ mod tests {
     /// fails when a record with a due timer has a look that has not come.
     fn full_list(t: &Timers, now: Now) -> Vec<usize> {
         let mut list = Vec::new();
-        let mut opened = 0;
+        let (mut opened, mut read) = (0, 0);
         let mut all_root_seen = true;
         for class in [ROOT, OTHERS] {
             if class == OTHERS && (!all_root_seen || list.len() >= EXPIRY_BUDGET) {
@@ -1548,11 +1563,16 @@ mod tests {
                 if !(present && come) {
                     continue;
                 }
-                if opened == EXPIRY_BUDGET {
+                if opened == EXPIRY_BUDGET || read >= STEP_PLACES {
                     all_root_seen &= class != ROOT;
                     break;
                 }
                 opened += 1;
+                read += t
+                    .slots
+                    .iter()
+                    .filter(|s| s.used && s.armed && s.owner == record)
+                    .count();
                 held.push(due);
             }
             for round in 0..EXPIRY_BUDGET {
@@ -1666,13 +1686,13 @@ mod tests {
                 _ => {
                     // A step, which may leave some of its list for the next.
                     let want = full_list(&t, now);
-                    let pass = t.pass(now);
+                    let mut pass = t.pass(now);
                     assert_eq!(pass.list[..pass.count], want[..], "step {step}");
                     let taken = random(pass.count as u64 + 1) as usize;
                     for &place in &pass.list[..taken] {
                         t.expire(place, now);
                     }
-                    let given = t.nearest_after(&pass, taken, now);
+                    let given = t.nearest_after(&mut pass, taken, now);
                     // The looks of a record the step opened are the true ones.
                     for opened in &pass.opened[..pass.open_count] {
                         let record = opened.record;
@@ -1732,12 +1752,13 @@ mod tests {
     }
 
     fn take(t: &mut Timers, now: u64) -> Vec<u8> {
-        let pass = t.pass(both(now));
+        let mut pass = t.pass(both(now));
         let owners = pass.list[..pass.count]
             .iter()
             .map(|&slot| t.expire(slot, both(now)).owner)
             .collect();
-        t.nearest_after(&pass, pass.count, both(now));
+        let count = pass.count;
+        t.nearest_after(&mut pass, count, both(now));
         owners
     }
 
@@ -1799,6 +1820,49 @@ mod tests {
     }
 
     #[test]
+    fn full_records_are_read_one_a_step_and_a_round_stays_bounded() {
+        // R records of other users due, five of them full: a step reads
+        // OPENED_MOST places at most, and each record has its turn in every
+        // ceil(R / EXPIRY_BUDGET) + 12 steps.
+        for records in [8usize, 40, 208] {
+            let mut t = Timers::new();
+            for owner in 0..records {
+                let owner = owner as u8;
+                t.classify(owner, 7);
+                // The full ones stand apart, so that each ends a step.
+                if usize::from(owner) % (records / 5).max(1) == 0
+                    && t.used() + PER_PROCESS <= SLOTS - ROOT_SLOTS
+                {
+                    for _ in 0..PER_PROCESS {
+                        let id = t.create(owner, 10, 0, false).unwrap();
+                        t.set(owner, id, Some(1), MIN_INTERVAL, both(0), false)
+                            .unwrap();
+                    }
+                }
+                t.alarm(owner, Some(1), MIN_INTERVAL, both(0)).unwrap();
+            }
+            let round = records.div_ceil(EXPIRY_BUDGET) + 12;
+            let mut last = vec![0usize; records];
+            for step in 1..=8 * round {
+                let now = both(step as u64 * PACE_NS);
+                let mut pass = t.pass(now);
+                assert!(pass.read <= OPENED_MOST, "{} places read", pass.read);
+                for &place in &pass.list[..pass.count] {
+                    last[usize::from(t.expire(place, now).owner)] = step;
+                }
+                let count = pass.count;
+                t.nearest_after(&mut pass, count, now);
+                for (owner, &at) in last.iter().enumerate() {
+                    assert!(
+                        step - at <= round,
+                        "{records} records: record {owner} at step {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_due_record_waits_a_round_at_most() {
         // R records of other users that stay due: each gets an expiry in every
         // ceil(R / EXPIRY_BUDGET) steps, and each of its N timers in N times that.
@@ -1825,14 +1889,15 @@ mod tests {
             let mut of_record = [0usize; 256];
             for step in 1..=20 * round {
                 let now = both(step as u64 * PACE_NS);
-                let pass = t.pass(now);
+                let mut pass = t.pass(now);
                 for &place in &pass.list[..pass.count] {
                     let owner = t.expire(place, now).owner;
                     let at = places.iter().position(|&(_, p)| p == place).unwrap();
                     last[at] = step;
                     of_record[usize::from(owner)] = step;
                 }
-                t.nearest_after(&pass, pass.count, now);
+                let count = pass.count;
+                t.nearest_after(&mut pass, count, now);
                 for (at, &(owner, _)) in places.iter().enumerate() {
                     let n = places.iter().filter(|p| p.0 == owner).count();
                     assert!(

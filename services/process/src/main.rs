@@ -2896,7 +2896,7 @@ impl Processes {
         let now = self.timer_times();
         let mut budget = timers::EXPIRY_BUDGET;
         let mut taken = 0;
-        let pass = self.timers.pass(now);
+        let mut pass = self.timers.pass(now);
         #[cfg(feature = "cpu-report")]
         let root_due = pass.list[..pass.count]
             .iter()
@@ -2925,7 +2925,7 @@ impl Processes {
             let due = self.timers.expire(slot, now);
             self.timer_post(due);
         }
-        let looks = self.timers.nearest_after(&pass, taken, now);
+        let looks = self.timers.nearest_after(&mut pass, taken, now);
         let nearest = self.timer_instant_of(looks);
         self.timer_arm(nearest);
         #[cfg(feature = "cpu-report")]

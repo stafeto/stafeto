@@ -244,6 +244,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/break-budget-unbound",
     "posix-process-service/break-own-steps-above-services",
     "posix-process-service/break-timer-pacing-off",
+    "posix-process-service/break-timer-step-cap-off",
     "posix-process-service/break-reaper-level-by-process",
     "posix-process-service/break-reaper-number-zero",
     "posix-process-service/break-reaper-wait-exit-only",

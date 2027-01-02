@@ -24,6 +24,9 @@ break-budget-unbound = []
 break-own-steps-above-services = []
 # The timers of users other than root are not paced; cargo xtask timer-storm fails.
 break-timer-pacing-off = []
+# A step of the expired timers goes on opening records however many places it has read; a host
+# test of `timers` fails (xtask timer-storm breaks).
+break-timer-step-cap-off = []
 # For cargo xtask timer-storm: the loop prints the processor time it has run, at the first step of
 # the expired timers after each 50 ms.
 cpu-report = []

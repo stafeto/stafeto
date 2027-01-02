@@ -61,6 +61,18 @@ pub fn breaks() -> Result<(), String> {
         "and the own places at 52",
     )?;
     println!("timer-storm: break-own-steps-above-services fails the host test of the places");
+    crate::caught::host_break(
+        &[
+            "-p",
+            "posix-process-service",
+            "--lib",
+            "--features",
+            "break-timer-step-cap-off",
+        ],
+        "timers::tests::full_records_are_read_one_a_step_and_a_round_stays_bounded",
+        "places read",
+    )?;
+    println!("timer-storm: break-timer-step-cap-off fails the host test of the turns");
     Ok(())
 }
 
