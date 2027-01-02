@@ -635,6 +635,101 @@ static int jump_two_processes(void) {
     return 0;
 }
 
+/* A read of a pipe whose descriptor another thread closed, left by a jump while another signal
+ * keeps coming: the close of the description goes out all the same, and the writer learns of
+ * it. */
+static pthread_t jump_victim;
+static timer_t jump_storm;
+
+static int jump_storm_every(long ns) {
+    struct itimerspec every = {0};
+    every.it_value.tv_nsec = ns;
+    every.it_interval.tv_nsec = ns;
+    return timer_settime(jump_storm, 0, &every, NULL);
+}
+
+static void jump_ignore(int signal) { (void)signal; }
+
+static void *jump_closer(void *arg) {
+    int fd = *(int *)arg;
+    sigset_t storm;
+    sigemptyset(&storm);
+    sigaddset(&storm, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &storm, NULL);
+    struct timespec pause = {0, 5000000};
+    nanosleep(&pause, NULL);
+    close(fd);
+    /* A second signal, again and again, over the whole of the jump. */
+    jump_storm_every(100000);
+    pthread_kill(jump_victim, SIGINT);
+    return NULL;
+}
+
+static int jump_closed_read(void) {
+    struct sigaction action = {0};
+    action.sa_handler = jump_handler;
+    WAIT_CHECK(sigaction(SIGINT, &action, NULL) == 0);
+    action.sa_handler = jump_ignore;
+    action.sa_flags = SA_RESTART;
+    WAIT_CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    WAIT_CHECK(signal(SIGPIPE, SIG_IGN) != SIG_ERR);
+    jump_victim = pthread_self();
+    struct sigevent event = {0};
+    event.sigev_notify = SIGEV_SIGNAL;
+    event.sigev_signo = SIGUSR1;
+    WAIT_CHECK(timer_create(CLOCK_MONOTONIC, &event, &jump_storm) == 0);
+    for (jump_round = 0; jump_round < WAITS_ROUNDS; jump_round++) {
+        static int ends[2];
+        static pthread_t closer;
+        alarm(5);
+        WAIT_CHECK(pipe(ends) == 0);
+        jump_armed = 1;
+        jump_fired = 0;
+        if (sigsetjmp(jump_back, 1) == 0) {
+            char byte;
+            WAIT_CHECK(pthread_create(&closer, NULL, jump_closer, &ends[0]) == 0);
+            ssize_t got = read(ends[0], &byte, 1);
+            (void)got;
+            WAIT_CHECK(!"the read ended before the jump");
+        }
+        WAIT_CHECK(jump_storm_every(0) == 0);
+        WAIT_CHECK(pthread_join(closer, NULL) == 0);
+        errno = 0;
+        WAIT_CHECK(write(ends[1], "x", 1) == -1 && errno == EPIPE);
+        WAIT_CHECK(close(ends[1]) == 0);
+        alarm(0);
+    }
+    return 0;
+}
+
+/* `tcsetattr` with TCSADRAIN waits for the output as `tcdrain` does and keeps no record of
+ * recovery: a jump out of it gives its place back. The terminal is the slave of a pty whose
+ * master reads nothing. */
+static int jump_drains(void) {
+    timer_t timer;
+    WAIT_CHECK(jump_timer(&timer) == 0);
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    WAIT_CHECK(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+    int slave = open(ptsname(master), O_RDWR | O_NOCTTY);
+    WAIT_CHECK(slave >= 0);
+    struct termios settings;
+    WAIT_CHECK(tcgetattr(slave, &settings) == 0);
+    WAIT_CHECK(write(slave, "x", 1) == 1);
+    /* At every moment of the call, from its start on. */
+    for (jump_round = 0; jump_round < 300; jump_round++) {
+        jump_after = 0;
+        alarm(5);
+        if (sigsetjmp(jump_back, 1) == 0) {
+            WAIT_CHECK(jump_arm(timer) == 0);
+            tcsetattr(slave, TCSADRAIN, &settings);
+            WAIT_CHECK(!"the drain ended before the signal");
+        }
+        alarm(0);
+    }
+    /* The drain asks again while no place is free; a read is refused. */
+    return jump_still_waits(timer, slave);
+}
+
 /* Readers of the terminal on small stacks. */
 static int jump_readers(int *fd, int count) {
     pthread_attr_t small_stack;
@@ -719,6 +814,8 @@ static int sigjump(void) {
     red += jump_row("nested", jump_nested);
     red += jump_row("waitpid", jump_waitpid);
     red += jump_row("two-processes", jump_two_processes);
+    red += jump_row("closed-read", jump_closed_read);
+    red += jump_row("drain", jump_drains);
     red += jump_row("exec", jump_exec);
     CHECK(red == 0);
     say("posix-tty: jump rows ok\n");

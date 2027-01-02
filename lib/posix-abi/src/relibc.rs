@@ -1379,6 +1379,8 @@ pub fn leaving() {
     leave_task_list(own);
     detach_if_the_break_says(own);
     crate::signals::leaving();
+    // The records of the calls a handler's `pthread_exit` left, before the opens are paid.
+    crate::inflight::abandon_thread();
     end_own_opens(own);
     if !leave_table(own) {
         // No other thread lives: the process ends as exit(0) ends it

@@ -666,7 +666,13 @@ pub(crate) fn run_drain(
             carried: None,
             page: None,
             start_again: false,
-            left: Left::Stays,
+            // A drain with a record of recovery (tcdrain) is taken up by it; one without
+            // (tcsetattr) would keep its place in the service.
+            left: if custody.is_some() {
+                Left::Stays
+            } else {
+                Left::Cancel
+            },
         },
     )
     .map(drop)
