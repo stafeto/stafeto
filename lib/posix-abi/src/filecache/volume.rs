@@ -6,7 +6,7 @@
 //! it reaches the caller, even when the new file is shorter.
 
 use super::{FILLS, Guard, HITS, SHARED, active, make_piece, marked, verdict};
-use crate::inflight::{AT_FILL, AT_HIT, CACHE, Record, point, unforked};
+use crate::inflight::{AT_FILL, AT_HIT, CACHE, Node, Record, point};
 use crate::{allocation, data, datawin};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use posix_map::cache::{Data, FILE_MAX, MOUNTS, Plan, finish_fill, same_session, valid_fill};
@@ -52,11 +52,17 @@ pub(crate) fn release_for_exec() {
     }
 }
 
-fn snapshot(session: abi::Handle, handle: u32, record: &Record) -> Option<(Data, u32)> {
+fn snapshot(session: abi::Handle, handle: u32, record: &Record<'_>) -> Option<(Data, u32)> {
     let mut w = Writer::new();
     p::handle_call(p::Method::Generation, handle, &mut w).ok()?;
-    let channel = Handle::<Channel>::borrowed(session);
-    let mut reply = unforked(|| record.forked(), || sys::send(&channel, w.as_bytes()))?.ok()?;
+    // No handler forks from here to the page's mapping: the session and the reply's handle are
+    // numbers of this process. The service answers after the disk work ahead in its queue, so
+    // the send stays interruptible: a signal ends it, and the read goes to the service.
+    let _held = rt::upcall::defer_entries().ok()?;
+    if record.forked() {
+        return None;
+    }
+    let mut reply = sys::send(&Handle::<Channel>::borrowed(session), w.as_bytes()).ok()?;
     let mut buffer = [0; MESSAGE_MAX];
     let mut r = p::reply(reply.bytes(&mut buffer)).ok()?;
     let node = r.u32().ok()?;
@@ -124,9 +130,12 @@ fn read(
     if capacity == 0 || datawin::in_handler() || !active() {
         return None;
     }
-    let session = data::session()?;
-    let record = Record::enter(CACHE)?;
+    let node = Node::new();
+    let record = node.enter(CACHE)?;
     let generation = datawin::generation();
+    // The session comes last: a fork after the generation is read is seen by every check, and
+    // one before it leaves the child its own session here.
+    let session = data::session()?;
     let mut known = None;
     let mut made = 0;
     loop {
@@ -160,13 +169,23 @@ fn read(
                 drop(cache);
                 let len = e.len as usize;
                 let data = e.data.unwrap();
+                // A child that returned into the fill leaves the entry as failed in its copy.
+                let leave = || {
+                    record.unpins();
+                    SHARED.abandon(entry, true);
+                    None
+                };
                 if generation != datawin::generation() {
-                    return None;
+                    return leave();
                 }
                 // SAFETY: the filling entry pins these pages for this reader alone.
                 let result = unsafe { data::read_cache(handle, at, len) };
+                // The deliberate break `break-posix-fork-fill-kept`: the child keeps the pin.
                 if generation != datawin::generation() {
-                    return None;
+                    if cfg!(feature = "break-posix-fork-fill-kept") {
+                        return None;
+                    }
+                    return leave();
                 }
                 if let Some((_, dst)) = loan {
                     let pin = super::Pin { entry, at, len };

@@ -31,11 +31,13 @@
 //!   copy out of the arena runs outside the lock, with the entry pinned by a reader count.
 //! * `fork` leaves the child with no state (the arena is not inherited; the reset is in place and
 //!   makes no temporary, since the child runs on a copy of the caller's stack). A fork by a handler
-//!   inside a read gives the child copies of what the read uses, and the child's cache stays off
-//!   (`inflight`). `exec` starts a new image. `read` and `lseek` are untouched: the position of a description lives in the service.
+//!   inside a read gives the child copies of what the read uses, and the child's cache stays off;
+//!   so does the cache of a process that a jump took out of a read under the lock (`inflight`).
+//!   Every later child of such a process inherits that until `exec`, which starts a new image.
+//!   `read` and `lseek` are untouched: the position of a description lives in the service.
 
 use crate::inflight::{
-    AT_IMMUTABLE, AT_LOCK, AT_PORTION, CACHE as CACHED, Record, point, unforked,
+    AT_IMMUTABLE, AT_LOCK, AT_PORTION, CACHE as CACHED, Node, Record, point, unforked,
 };
 use core::cell::UnsafeCell;
 use core::ffi::c_char;
@@ -116,6 +118,11 @@ pub fn probe_pins() -> u64 {
         .sum()
 }
 
+/// Whether the cache of the process is off until `exec` (the guest probe).
+pub fn probe_off() -> bool {
+    MODE.load(Ordering::Acquire) == 2
+}
+
 /// A `pread` of a file of the service went to the service.
 pub fn note_service_read() {
     SERVICE_READS.fetch_add(1, Ordering::Relaxed);
@@ -172,7 +179,7 @@ struct Marked<'a> {
     _mark: Mark<'a>,
 }
 
-struct Mark<'a>(&'a Record);
+struct Mark<'a>(&'a Record<'a>);
 
 impl Drop for Mark<'_> {
     fn drop(&mut self) {
@@ -180,7 +187,7 @@ impl Drop for Mark<'_> {
     }
 }
 
-fn marked(record: &Record, take: fn() -> Option<Guard>) -> Option<Marked<'_>> {
+fn marked<'a>(record: &'a Record<'a>, take: fn() -> Option<Guard>) -> Option<Marked<'a>> {
     record.locking();
     let mark = Mark(record);
     let guard = take()?;
@@ -201,15 +208,14 @@ impl core::ops::DerefMut for Marked<'_> {
     }
 }
 
-/// A read that a jump or the end of its thread left gives back its pin of `entry`; the entry
-/// of a fill that no one finishes is marked as failed.
+/// A read that a jump or the end of its thread left gives back its pin of `entry`.
 pub(crate) fn abandoned(entry: u16, filling: bool) {
-    if filling {
-        SHARED.readers[usize::from(entry)].store(0, Ordering::Release);
-        verdict(entry, 2);
-    } else {
-        SHARED.readers[usize::from(entry)].fetch_sub(1, Ordering::AcqRel);
-    }
+    SHARED.abandon(entry, filling);
+}
+
+/// The cache of the process goes off until `exec`.
+pub(crate) fn turn_off() {
+    MODE.store(2, Ordering::Release);
 }
 
 unsafe extern "C" {
@@ -311,7 +317,8 @@ pub fn pread(
     if out.is_empty() || !active() || target.kind() != Ok(posix_fs::FileKind::Regular) {
         return None;
     }
-    let record = Record::enter(CACHED)?;
+    let node = Node::new();
+    let record = node.enter(CACHED)?;
     let pin = match immutable(transport, target, create, &record)? {
         Ok(pin) => pin,
         Err(error) => return Some(Err(error)),
@@ -347,7 +354,7 @@ fn immutable(
     transport: &Transport,
     target: RamTarget,
     create: bool,
-    record: &Record,
+    record: &Record<'_>,
 ) -> Option<Result<Pin, FsError>> {
     let (slot, generation) = (target.description_slot(), target.generation());
     let (mut asked, mut pieces) = (false, 0);
@@ -466,7 +473,8 @@ pub fn sendfile_pin(fd: u32, len: usize) -> Option<(usize, u16)> {
     if len == 0 || len > FILE_MAX || !crate::fast::claimed() || !active() {
         return None;
     }
-    let record = Record::enter(CACHED)?;
+    let node = Node::new();
+    let record = node.enter(CACHED)?;
     let pin = crate::shared::held(fd, |files, target| {
         Ok(match target {
             posix_fs::Target::Ram(t) if t.kind() == Ok(posix_fs::FileKind::Regular) => {
@@ -543,7 +551,7 @@ fn fill(
     handle: u64,
     first: usize,
     len: usize,
-    record: &Record,
+    record: &Record<'_>,
 ) -> Result<(), Option<FsError>> {
     let object = Handle::<Memory>::borrowed(rt::abi::Handle(handle));
     let mut done = 0;

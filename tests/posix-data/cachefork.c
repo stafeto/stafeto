@@ -15,13 +15,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 extern void stafeto_probe_read_hook(void (*hook)(int));
 extern void stafeto_probe_read_state(unsigned long long *out);
 extern void stafeto_probe_file_cache(unsigned long long *out);
+extern void stafeto_probe_file_cache_budget(unsigned long kib);
+extern void stafeto_probe_fork_fail_copy(unsigned int n);
 
 /* The places of inflight.rs. */
 enum { AT_LOCK = 1, AT_HIT, AT_IMMUTABLE, AT_FILL, AT_PORTION, AT_CELL, AT_BUFFER };
@@ -48,7 +49,7 @@ static unsigned char image_byte(long at) { return (unsigned char)(at % 251); }
 static unsigned char data_byte(long at) { return (unsigned char)(at * 7 + 3); }
 
 static unsigned char out[IMAGE_BYTES], given[PART];
-static int small_fd, big_fd, image_fd;
+static int small_fd, big_fd, image_fd, other_fd;
 
 static volatile int wanted, armed, depth, deeper, ended_badly, fork_errno, jumping;
 static sigjmp_buf jumped;
@@ -146,11 +147,42 @@ static int buffer_read(void) {
 }
 
 static int nothing_held(void) {
-    unsigned long long state[2];
+    unsigned long long state[3];
     stafeto_probe_read_state(state);
     if (state[0] != 0 || state[1] != 0)
         printf("posix-data: %llu records, %llu pins are left\n", state[0], state[1]);
     return state[0] == 0 && state[1] == 0;
+}
+
+static int cache_off(void) {
+    unsigned long long state[3];
+    stafeto_probe_read_state(state);
+    return state[2] != 0;
+}
+
+static unsigned long long fills(void) {
+    unsigned long long cache[6];
+    stafeto_probe_file_cache(cache);
+    return cache[1];
+}
+
+/* The copies the rows hit: a pread of the whole data file twice, and the image's file. */
+static int prime(void) {
+    return pread(small_fd, out, SMALL, 0) == SMALL && pread(small_fd, out, SMALL, 0) == SMALL &&
+           image_read();
+}
+
+/* No pin is left in the parent: with room for one copy of two pages, another file's copy takes
+ * the place of this one, which is then made anew with the right bytes. */
+static int evicted_and_filled(void) {
+    stafeto_probe_file_cache_budget(8);
+    CHECK(pread(other_fd, out, SMALL, 0) == SMALL && all(out, 0, SMALL, data_byte));
+    unsigned long long before = fills();
+    CHECK(pread(small_fd, out, SMALL, 0) == SMALL && all(out, 0, SMALL, data_byte));
+    CHECK(fills() == before + 1);
+    stafeto_probe_file_cache_budget(2048);
+    CHECK(prime());
+    return 0;
 }
 
 /* One fork at `place` inside `once`, and `more` forks inside the children. `strict`: the child's
@@ -174,13 +206,11 @@ static int forks_in(int place, int (*once)(void), int more, int strict) {
     CHECK(right);
     CHECK(nothing_held());
     CHECK(once());
+    CHECK(evicted_and_filled() == 0);
     return 0;
 }
 
-/* A jump out of the read at `place` gives its record and its pin back: a fork after it copies
- * nothing, and its child starts with an empty cache. */
-static int jump_out_of(int place, int (*once)(void)) {
-    unsigned long long cache[6];
+static int jump_at(int place, int (*once)(void)) {
     wanted = place;
     jumping = 1;
     if (sigsetjmp(jumped, 1) == 0) {
@@ -191,6 +221,14 @@ static int jump_out_of(int place, int (*once)(void)) {
     }
     jumping = 0;
     CHECK(nothing_held());
+    return 0;
+}
+
+/* A jump out of the read at `place` gives its record and its pin back: a fork after it copies
+ * nothing, and its child starts with an empty cache. */
+static int jump_out_of(int place, int (*once)(void)) {
+    unsigned long long cache[6];
+    CHECK(jump_at(place, once) == 0);
     pid_t pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
@@ -200,39 +238,51 @@ static int jump_out_of(int place, int (*once)(void)) {
     }
     CHECK(exit_of(pid) == 0);
     CHECK(once());
+    CHECK(evicted_and_filled() == 0);
     return 0;
 }
 
-/* A fork of a process with no room left: it succeeds or answers ENOMEM, and the read and the
- * process go on. A child has the quota of its parent less the image, so the parent that holds
- * the memory already can pay for a child's copy of it in most cases. */
-static int no_room(void) {
-    static void *taken[2048];
-    static size_t size[2048];
-    int count = 0;
-    for (size_t bytes = 64 * 4096; bytes >= 4096; bytes /= 2) {
-        while (count < 2048) {
-            void *at = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
-                            -1, 0);
-            if (at == MAP_FAILED) break;
-            memset(at, 1, bytes);
-            taken[count] = at;
-            size[count++] = bytes;
-        }
+/* More jumps than the read buffer has cells: each gives its cell back, and the next read still
+ * goes through the buffer. */
+static int jumps_out_of_the_buffer(void) {
+    for (int i = 0; i < 6; i++) CHECK(jump_at(AT_BUFFER, buffer_read) == 0);
+    CHECK(forks_in(AT_BUFFER, buffer_read, 0, 1) == 0);
+    return 0;
+}
+
+/* A jump out of a read under the lock of the copies turns the cache off, in this process and in
+ * its children; the reads go on by the service. In a child: the cache of the parent stays. */
+static int jump_under_the_lock(void) {
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        if (!prime() || cache_off()) _exit(41);
+        if (jump_at(AT_LOCK, hit_read) != 0) _exit(42);
+        if (!cache_off()) _exit(43);
+        if (!hit_read() || !fill_read()) _exit(44);
+        pid_t below = fork();
+        if (below == 0) _exit(cache_off() && hit_read() ? 0 : 45);
+        _exit(below > 0 && exit_of(below) == 0 ? 0 : 46);
     }
-    wanted = AT_HIT, deeper = 0, depth = 0, ended_badly = 0, fork_errno = 0, armed = 1;
-    int right = hit_read();
-    if (depth > 0) _exit(hit_read() ? 0 : 38);
-    int refused = fork_errno;
-    while (count > 0) {
-        count--;
-        munmap(taken[count], size[count]);
+    CHECK(exit_of(pid) == 0);
+    CHECK(!cache_off());
+    return 0;
+}
+
+/* A fork that gets no handle for a copy of a region answers ENOMEM, and the read and the process
+ * go on. */
+static int no_copy(void) {
+    for (unsigned int n = 1; n <= 6; n++) {
+        wanted = AT_HIT, deeper = 0, depth = 0, ended_badly = 0, fork_errno = 0, armed = 1;
+        stafeto_probe_fork_fail_copy(n);
+        int right = hit_read();
+        stafeto_probe_fork_fail_copy(0);
+        if (depth > 0) _exit(38);
+        CHECK(!armed && right);
+        CHECK(fork_errno == ENOMEM);
+        CHECK(!ended_badly);
+        CHECK(nothing_held());
     }
-    CHECK(!armed && right);
-    CHECK(refused == 0 || refused == ENOMEM);
-    CHECK(!ended_badly);
-    printf("posix-data: cache-fork: with no room the fork answered %d\n", refused);
-    CHECK(nothing_held());
     CHECK(forks_in(AT_HIT, hit_read, 0, 1) == 0);
     return 0;
 }
@@ -242,8 +292,10 @@ static int prepare(void) {
     small_fd = open("/data/cf-small", O_RDWR | O_CREAT | O_EXCL, 0644);
     big_fd = open("/data/cf-big", O_RDWR | O_CREAT | O_EXCL, 0644);
     image_fd = open("/etc/cache-fork", O_RDONLY);
-    CHECK(small_fd >= 0 && big_fd >= 0 && image_fd >= 0);
+    other_fd = open("/data/cf-other", O_RDWR | O_CREAT | O_EXCL, 0644);
+    CHECK(small_fd >= 0 && big_fd >= 0 && image_fd >= 0 && other_fd >= 0);
     CHECK(pwrite(small_fd, given, SMALL, 0) == SMALL);
+    CHECK(pwrite(other_fd, given, SMALL, 0) == SMALL);
     for (long at = 0; at < BIG; at += PART) {
         long count = BIG - at < PART ? BIG - at : PART;
         for (long i = 0; i < count; i++) out[i] = data_byte(at + i);
@@ -281,9 +333,12 @@ int cache_fork_run(void) {
     row("a jump out of a hit of a data file", jump_out_of(AT_HIT, hit_read));
     row("a fork before a fill is published", forks_in(AT_FILL, fill_read, 1, 1));
     row("a jump out of a fill", jump_out_of(AT_FILL, fill_read));
+    row("jumps out of reads through the buffer", jumps_out_of_the_buffer());
+    row("a jump with the lock of the copies held", jump_under_the_lock());
+    row("a fork inside the read of a fill", forks_in(AT_CELL, fill_read, 0, 1));
     row("a fork inside a cell of a read in parts", forks_in(AT_CELL, parts_read, 1, 0));
     row("a fork inside a cell of a pwrite", forks_in(AT_CELL, parts_write, 0, 0));
-    row("a fork with no room left", no_room());
+    row("a fork with no handle for a copy", no_copy());
     stafeto_probe_read_hook(NULL);
     if (failures != 0) return 20;
     printf("posix-data: cache-fork checks passed\n");

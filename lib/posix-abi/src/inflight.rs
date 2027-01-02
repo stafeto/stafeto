@@ -9,11 +9,28 @@
 //! at the records of its thread and gives the child private copies of the memory they name
 //! (`keeps`), so the interrupted code reads what the parent's read at the fork. Only the forking
 //! thread's records count: the child has no other thread.
+//!
+//! A record lies on the stack of its read, linked into the list of its thread's place, newest
+//! first; its own address is its frame. A jump out of a handler (`siglongjmp`, `longjmp`), the
+//! end of the thread and a fork walk the list while the frames are intact. A program that leaves
+//! a handler for another stack by `swapcontext` in the middle of a read and frees that stack
+//! without resuming it leaves a record that points into freed memory.
+//!
+//! A child that forked out of a read keeps the file cache as copied and turns it off; its own
+//! children inherit that until `exec`. A jump out of a read that takes or holds the lock of the
+//! cache turns the cache of the process off as well: the table under the lock may be half changed.
+//!
+//! The requests that a child does not send with the parent's handles are the ones made from
+//! these reads: SNAPSHOT_FD and the portions of a fill of the file cache, GENERATION of a data
+//! file, and the read through the buffer. Other requests of an interrupted frame still name the
+//! parent's handles (#1948).
 
-use crate::change::frame;
+use crate::change::frame_at;
 use crate::filecache;
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use entries::{Frame, nested};
+use core::marker::PhantomData;
+use core::ptr;
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use entries::nested;
 use posix_map::{Kind, PAGE};
 
 /// A record of a read through the file cache.
@@ -25,43 +42,35 @@ const LOCKED: u32 = 4;
 /// The entry the record pins is this call's to fill.
 const FILLING: u32 = 8;
 
-const NO_ENTRY: u32 = u32::MAX;
+/// No entry, no cell.
+const NONE: u32 = u32::MAX;
 
-struct Slot {
-    /// The thread of the read, 0 for a free slot.
-    owner: AtomicU64,
-    /// The frame of the read (its stack pointer and stack).
-    sp: AtomicU64,
-    alternate: AtomicU32,
+/// The record of one read, on the read's stack. All but `previous` is the reading thread's alone.
+pub(crate) struct Node {
+    previous: AtomicPtr<Node>,
     what: AtomicU32,
-    /// The entry of the cache the read pins, `NO_ENTRY` for none.
+    /// The entry of the cache the read pins, `NONE` for none.
     entry: AtomicU32,
+    /// The cell of the read buffer the read holds, `NONE` for none.
+    cell: AtomicU32,
     /// An address in the piece of the arena the read uses, 0 for none.
     at: AtomicUsize,
+    /// The forks that had made the process when the read began.
+    forks: AtomicU32,
 }
 
-impl Slot {
-    const fn new() -> Slot {
-        Slot {
-            owner: AtomicU64::new(0),
-            sp: AtomicU64::new(0),
-            alternate: AtomicU32::new(0),
-            what: AtomicU32::new(0),
-            entry: AtomicU32::new(NO_ENTRY),
-            at: AtomicUsize::new(0),
-        }
-    }
-}
-
-/// A read that finds no free slot goes by the service.
-const SLOTS: usize = 16;
-static READS: [Slot; SLOTS] = [const { Slot::new() }; SLOTS];
+/// The newest record of the thread of each place.
+static HEADS: [AtomicPtr<Node>; crate::relibc::PLACES] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; crate::relibc::PLACES];
 /// The forks that made this process, counted from the first program.
 static FORKS: AtomicU32 = AtomicU32::new(0);
 
-fn me() -> u64 {
-    let block = posix_thread::block() as usize as u64;
-    if block == 0 { 1 } else { block }
+fn head() -> Option<&'static AtomicPtr<Node>> {
+    HEADS.get(
+        usize::try_from(crate::relibc::current())
+            .ok()?
+            .checked_sub(1)?,
+    )
 }
 
 /// The forks that made this process.
@@ -69,142 +78,193 @@ pub(crate) fn forks() -> u32 {
     FORKS.load(Ordering::Relaxed)
 }
 
-/// A read's record, freed when the value drops. A jump out of a handler and the end of the
-/// thread free it from their hooks, with the entry it pins.
-pub(crate) struct Record {
-    index: usize,
-    forks: u32,
+impl Node {
+    pub(crate) const fn new() -> Node {
+        Node {
+            previous: AtomicPtr::new(ptr::null_mut()),
+            what: AtomicU32::new(0),
+            entry: AtomicU32::new(NONE),
+            cell: AtomicU32::new(NONE),
+            at: AtomicUsize::new(0),
+            forks: AtomicU32::new(0),
+        }
+    }
+
+    /// Links the record into the calling thread's list. None for a thread with no place, whose
+    /// read goes by the service. The borrow holds the record where it is until it leaves.
+    pub(crate) fn enter(&self, what: u32) -> Option<Record<'_>> {
+        let head = head()?;
+        self.what.store(what, Ordering::Relaxed);
+        self.forks.store(forks(), Ordering::Relaxed);
+        self.previous
+            .store(head.load(Ordering::Relaxed), Ordering::Relaxed);
+        // A handler of this thread sees a whole record once it sees it at all.
+        head.store(ptr::from_ref(self).cast_mut(), Ordering::Release);
+        Some(Record {
+            node: self,
+            head,
+            not_send: PhantomData,
+        })
+    }
 }
 
-impl Record {
-    pub(crate) fn enter(what: u32) -> Option<Record> {
-        let (me, frame): (u64, Frame) = (me(), frame());
-        let forks = FORKS.load(Ordering::Relaxed);
-        for (index, slot) in READS.iter().enumerate() {
-            if slot
-                .owner
-                .compare_exchange(0, me, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-            {
-                // A handler that forks between the claim and these stores finds a record with
-                // what the last one left: a copy too many.
-                slot.sp.store(frame.sp, Ordering::Relaxed);
-                slot.alternate.store(u32::from(frame.z), Ordering::Relaxed);
-                slot.entry.store(NO_ENTRY, Ordering::Relaxed);
-                slot.at.store(0, Ordering::Relaxed);
-                slot.what.store(what, Ordering::Release);
-                return Some(Record { index, forks });
-            }
+/// A linked record, unlinked when the value drops. A jump out of a handler and the end of the
+/// thread unlink it from their hooks, with what it holds.
+pub(crate) struct Record<'a> {
+    node: &'a Node,
+    head: &'static AtomicPtr<Node>,
+    not_send: PhantomData<*const ()>,
+}
+
+/// The link of the list of `head` that names `node`, None when none does.
+fn link_to(head: &'static AtomicPtr<Node>, node: *const Node) -> Option<&'static AtomicPtr<Node>> {
+    let mut link = head;
+    loop {
+        let next = link.load(Ordering::Acquire);
+        if ptr::eq(next, node) {
+            return Some(link);
         }
-        None
+        // SAFETY: a linked record lies in a frame that is still there (the module's contract);
+        // the link is used no longer than the walk.
+        link = unsafe { &next.as_ref()?.previous };
     }
+}
 
-    fn slot(&self) -> &'static Slot {
-        &READS[self.index]
-    }
-
+impl Record<'_> {
     /// Whether a fork happened since the read began: this is the child, and the handles and
     /// the shared memory the read started with are the parent's.
     pub(crate) fn forked(&self) -> bool {
-        self.forks != FORKS.load(Ordering::Relaxed)
+        self.node.forks.load(Ordering::Relaxed) != forks()
     }
 
+    fn set(&self, on: u32, off: u32) {
+        let what = self.node.what.load(Ordering::Relaxed);
+        self.node.what.store(what & !off | on, Ordering::Release);
+    }
+
+    /// The thread is about to take the lock of the cache. From here to `unlocked` a jump out of
+    /// the read counts the lock as held.
     pub(crate) fn locking(&self) {
-        self.slot().what.fetch_or(LOCKED, Ordering::AcqRel);
+        self.set(LOCKED, 0);
     }
 
     pub(crate) fn unlocked(&self) {
-        self.slot().what.fetch_and(!LOCKED, Ordering::AcqRel);
+        self.set(0, LOCKED);
     }
 
     /// The read uses the arena at `at`.
     pub(crate) fn reads(&self, at: usize) {
-        self.slot().at.store(at, Ordering::Release);
+        self.node.at.store(at, Ordering::Release);
     }
 
     /// The read holds a pin of `entry`; `filling` for the pin of a fill.
     pub(crate) fn pins(&self, entry: u16, filling: bool) {
-        let slot = self.slot();
         if filling {
-            slot.what.fetch_or(FILLING, Ordering::AcqRel);
+            self.set(FILLING, 0);
         } else {
-            slot.what.fetch_and(!FILLING, Ordering::AcqRel);
+            self.set(0, FILLING);
         }
-        slot.entry.store(u32::from(entry), Ordering::Release);
+        self.node.entry.store(u32::from(entry), Ordering::Release);
     }
 
     /// The pin is about to be given back or handed on. Said first: a jump in between leaves the
     /// pin where it is and gives it back once at most.
     pub(crate) fn unpins(&self) {
-        self.slot().entry.store(NO_ENTRY, Ordering::Release);
+        self.node.entry.store(NONE, Ordering::Release);
+    }
+
+    /// The read holds the cell `index` of the read buffer, None once it is about to give it back.
+    pub(crate) fn holds_cell(&self, index: Option<u32>) {
+        self.node
+            .cell
+            .store(index.unwrap_or(NONE), Ordering::Release);
     }
 }
 
-impl Drop for Record {
+impl Drop for Record<'_> {
     fn drop(&mut self) {
-        self.slot().owner.store(0, Ordering::Release);
+        // The newest record is this one, unless a handler switched stacks between reads.
+        if let Some(link) = link_to(self.head, self.node) {
+            link.store(
+                self.node.previous.load(Ordering::Relaxed),
+                Ordering::Release,
+            );
+        }
     }
 }
 
 /// `send`, which names the parent's handles by number, unless the process is a child that
 /// `forked` out of the middle of the call: there a number may name another object, and a service
 /// would write into it. The entries are masked from the look to the reply, so no handler forks in
-/// between. Handlers and cancellation wait for the one request: the queue of the service and one
-/// step of a read at most (these requests are answered from memory). A request the service had
-/// taken could not be interrupted before either, and SIGKILL ends the process all the same.
+/// between. `send` takes no lock of the layer: `stop_others` counts a masked thread that awaits a
+/// reply as stopped. Handlers and cancellation wait for the one request: the queue of the service
+/// and one step of a read at most. A request the service had taken could not be interrupted
+/// before either, and SIGKILL ends the process all the same.
 pub(crate) fn unforked<T>(forked: impl FnOnce() -> bool, send: impl FnOnce() -> T) -> Option<T> {
     let _masked = crate::open_driver::Masked::enter();
     (!forked()).then(send)
 }
 
-fn end(slot: &Slot) {
-    let entry = slot.entry.swap(NO_ENTRY, Ordering::AcqRel);
-    if entry != NO_ENTRY {
-        filecache::abandoned(
-            entry as u16,
-            slot.what.load(Ordering::Acquire) & FILLING != 0,
-        );
+/// Gives back what the record holds; the record is unlinked by the caller.
+fn release(node: &Node) {
+    let what = node.what.load(Ordering::Acquire);
+    // The deliberate break `break-posix-fork-lock-kept`: the cache stays on under its lock.
+    if what & LOCKED != 0 && !cfg!(feature = "break-posix-fork-lock-kept") {
+        filecache::turn_off();
     }
-    slot.owner.store(0, Ordering::Release);
+    let entry = node.entry.swap(NONE, Ordering::AcqRel);
+    if entry != NONE {
+        filecache::abandoned(entry as u16, what & FILLING != 0);
+    }
+    let cell = node.cell.swap(NONE, Ordering::AcqRel);
+    // A child's buffer is a new one: a cell of the parent's is not given to it.
+    if cell != NONE && node.forks.load(Ordering::Relaxed) == forks() {
+        crate::filebuf::give_back(cell);
+    }
+}
+
+/// Unlinks and releases the calling thread's records that `over` names.
+fn end(over: impl Fn(&Node) -> bool) {
+    let Some(head) = head() else {
+        return;
+    };
+    let mut link = head;
+    loop {
+        // SAFETY: as in `link_to`.
+        let Some(node) = (unsafe { link.load(Ordering::Acquire).as_ref() }) else {
+            return;
+        };
+        if over(node) {
+            release(node);
+            link.store(node.previous.load(Ordering::Relaxed), Ordering::Release);
+        } else {
+            link = &node.previous;
+        }
+    }
 }
 
 /// A jump of the calling thread to the frame `target`: its reads with frames below are over.
-pub(crate) fn abandon(target: Frame) {
+pub(crate) fn abandon(target: entries::Frame) {
     // The deliberate break `break-posix-fork-record-kept`: a jump leaves the records.
     if cfg!(feature = "break-posix-fork-record-kept") {
         return;
     }
-    let me = me();
-    for slot in &READS {
-        if slot.owner.load(Ordering::Acquire) == me
-            && nested(
-                Frame {
-                    z: slot.alternate.load(Ordering::Relaxed) as u8,
-                    sp: slot.sp.load(Ordering::Relaxed),
-                },
-                target,
-            )
-        {
-            end(slot);
-        }
-    }
+    end(|node| nested(frame_at(ptr::from_ref(node) as u64), target));
 }
 
 /// The calling thread ends: all its reads are over.
 pub(crate) fn abandon_thread() {
-    let me = me();
-    for slot in &READS {
-        if slot.owner.load(Ordering::Acquire) == me {
-            end(slot);
-        }
-    }
+    end(|_| true);
 }
 
-fn mine() -> impl Iterator<Item = &'static Slot> {
-    let me = me();
-    READS
-        .iter()
-        .filter(move |slot| slot.owner.load(Ordering::Acquire) == me)
+/// The calling thread's records, newest first.
+fn mine() -> impl Iterator<Item = &'static Node> {
+    // SAFETY: as in `link_to`; the walk ends before the caller's frame does.
+    let next = |at: *mut Node| unsafe { at.as_ref() };
+    core::iter::successors(
+        head().and_then(|head| next(head.load(Ordering::Acquire))),
+        move |node| next(node.previous.load(Ordering::Acquire)),
+    )
 }
 
 /// Whether the calling thread is inside a read through the file cache.
@@ -233,13 +293,13 @@ pub(crate) fn keeps(kind: Kind, address: usize, pages: usize) -> bool {
     }
 }
 
-/// A forked child has one thread: the records of the others are free.
+/// A forked child has one thread: the lists of the other places are empty.
 pub(crate) fn after_fork() {
     FORKS.fetch_add(1, Ordering::Relaxed);
-    let me = me();
-    for slot in &READS {
-        if slot.owner.load(Ordering::Relaxed) != me {
-            slot.owner.store(0, Ordering::Relaxed);
+    let own = head().map(ptr::from_ref);
+    for list in &HEADS {
+        if own != Some(ptr::from_ref(list)) {
+            list.store(ptr::null_mut(), Ordering::Relaxed);
         }
     }
 }

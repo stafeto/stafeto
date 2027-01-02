@@ -340,6 +340,9 @@ break-own-open-waited = []
 break-posix-fork-pieces = []
 break-posix-fork-cache-reset = []
 break-posix-fork-record-kept = []
+break-posix-fork-lock-kept = []
+break-posix-fork-cell-kept = []
+break-posix-fork-fill-kept = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []

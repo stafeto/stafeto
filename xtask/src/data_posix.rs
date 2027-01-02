@@ -218,7 +218,7 @@ impl Mode {
 }
 
 /// The checks of the cache-fork role.
-const CACHE_FORK_CHECKS: [&str; 13] = [
+const CACHE_FORK_CHECKS: [&str; 16] = [
     "a fork between the portions of a fill",
     "a fork inside a hit of a file of the image",
     "a jump out of a hit of a file of the image",
@@ -229,14 +229,17 @@ const CACHE_FORK_CHECKS: [&str; 13] = [
     "a jump out of a hit of a data file",
     "a fork before a fill is published",
     "a jump out of a fill",
+    "jumps out of reads through the buffer",
+    "a jump with the lock of the copies held",
+    "a fork inside the read of a fill",
     "a fork inside a cell of a read in parts",
     "a fork inside a cell of a pwrite",
-    "a fork with no room left",
+    "a fork with no handle for a copy",
 ];
 
 /// The deliberate breaks of the layer that `data-posix cache-fork` must catch, and the line each
 /// one fails.
-pub const CACHE_FORK_BREAKS: [(&str, &str); 3] = [
+pub const CACHE_FORK_BREAKS: [(&str, &str); 6] = [
     (
         "break-posix-fork-pieces",
         "a fork inside a hit of a data file FAILED",
@@ -247,7 +250,19 @@ pub const CACHE_FORK_BREAKS: [(&str, &str); 3] = [
     ),
     (
         "break-posix-fork-record-kept",
-        "a jump out of a hit of a data file FAILED",
+        "a jump out of a hit of a file of the image FAILED",
+    ),
+    (
+        "break-posix-fork-lock-kept",
+        "a jump with the lock of the copies held FAILED",
+    ),
+    (
+        "break-posix-fork-cell-kept",
+        "jumps out of reads through the buffer FAILED",
+    ),
+    (
+        "break-posix-fork-fill-kept",
+        "a fork inside the read of a fill FAILED",
     ),
 ];
 
