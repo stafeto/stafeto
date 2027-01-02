@@ -1497,7 +1497,8 @@ pub const POSIX_DISPLAY_TABLE: &[Record] = &[
 /// `PROCS_QUOTA`, 832 pages, fewer than 16 were free at its tightest point, and one more buffer of
 /// 64 KiB made four groups of rows fail with messages of something else. The rows of the lends print what
 /// the probe uses with its threads and caches (`posix-data: memory`), and the harness wants a tenth free.
-const DATA_POSIX_QUOTA: u64 = 1152 * PAGE;
+/// The most is 1081 pages, in `stuck-lend` with its three readers.
+const DATA_POSIX_QUOTA: u64 = 1280 * PAGE;
 
 /// The probe of the reading paths of `/data` in the POSIX layer (tests/posix-data): the RAM files, the
 /// process and clock services, the pipe service, the disk service of the data volume and the data
