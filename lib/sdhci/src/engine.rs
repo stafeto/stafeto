@@ -107,6 +107,17 @@ pub(crate) struct Data {
     pub(crate) auto_stop: bool,
 }
 
+/// The bytes one transfer through the buffer port may carry.
+pub(crate) const PIO_BYTES: usize = 64;
+
+/// A transfer of one block of `len` bytes, a multiple of 4, that the processor moves through the
+/// buffer port of the controller: no DMA.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pio {
+    pub(crate) len: u16,
+    pub(crate) read: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Cmd {
     pub(crate) index: u8,
@@ -115,6 +126,7 @@ pub(crate) struct Cmd {
     /// An application command: the prefix of the protocol goes first.
     pub(crate) app: bool,
     pub(crate) data: Option<Data>,
+    pub(crate) pio: Option<Pio>,
     /// The stop of a transfer (CMD12 of the recovery).
     pub(crate) abort: bool,
     /// Card status bits that are not an error here.
@@ -134,6 +146,7 @@ impl Cmd {
             response,
             app: false,
             data: None,
+            pio: None,
             abort: false,
             ignore: 0,
             timeout,
@@ -155,7 +168,13 @@ pub(crate) enum Phase {
     /// Waits for the inhibit bits to clear.
     Inhibit,
     /// Waits for the status bits `need`.
-    Wait { need: u32, seen: u32, checked: bool },
+    Wait {
+        need: u32,
+        seen: u32,
+        checked: bool,
+        /// The block of a transfer through the buffer port was moved.
+        moved: bool,
+    },
     /// Resets the lines after a fault.
     Clean(Fault),
 }
@@ -226,6 +245,8 @@ pub(crate) struct Engine<P: Platform> {
     version: u32,
     address_64: bool,
     removed: bool,
+    /// The block of the transfer through the buffer port in work: what goes out, or what came.
+    pub(crate) pio: [u8; PIO_BYTES],
     #[cfg(feature = "diagnose")]
     timing: Timing,
 }
@@ -243,6 +264,7 @@ impl<P: Platform> Engine<P> {
             version: 0,
             address_64: false,
             removed: false,
+            pio: [0; PIO_BYTES],
             #[cfg(feature = "diagnose")]
             timing: Timing::default(),
         }
@@ -325,6 +347,13 @@ impl<P: Platform> Engine<P> {
         let removal = if removal { INT_REMOVAL } else { 0 };
         self.p
             .write32(STATUS_ENABLE, INT_COMMAND | INT_TRANSFER | removal | ERRORS);
+    }
+
+    /// Lets the buffer port tell of its blocks as well: for an owner that moves data by PIO.
+    pub(crate) fn enable_buffer_status(&self) {
+        let enabled = self.p.read32(STATUS_ENABLE);
+        self.p
+            .write32(STATUS_ENABLE, enabled | INT_BUFFER_READ | INT_BUFFER_WRITE);
     }
 
     /// No interrupt while the lines are reset; the status bits latch.
@@ -554,6 +583,13 @@ impl<P: Platform> Engine<P> {
                 mode |= MODE_AUTO_CMD12;
             }
         }
+        if let Some(pio) = cmd.pio {
+            self.p.write32(BLOCK, u32::from(pio.len) | (1 << 16));
+            command |= CMD_DATA;
+            if pio.read {
+                mode = MODE_READ;
+            }
+        }
         self.p.write32(ARGUMENT, cmd.arg);
         self.p.write32(COMMAND, mode | (command << CMD_SHIFT));
     }
@@ -665,7 +701,8 @@ impl<P: Platform> Engine<P> {
         let fault = match run.phase {
             Phase::Inhibit => {
                 let mut inhibit = PS_CMD_INHIBIT;
-                if (cmd.data.is_some() || cmd.response == Response::R1b) && !cmd.abort {
+                let data = cmd.data.is_some() || cmd.pio.is_some();
+                if (data || cmd.response == Response::R1b) && !cmd.abort {
                     inhibit |= PS_DAT_INHIBIT;
                 }
                 if self.p.read32(PRESENT) & inhibit == 0 {
@@ -677,13 +714,14 @@ impl<P: Platform> Engine<P> {
                     }
                     protocol.issued(&self.p, &cmd);
                     let mut need = INT_COMMAND;
-                    if cmd.data.is_some() || cmd.response == Response::R1b {
+                    if data || cmd.response == Response::R1b {
                         need |= INT_TRANSFER;
                     }
                     run.phase = Phase::Wait {
                         need,
                         seen: 0,
                         checked: false,
+                        moved: false,
                     };
                     run.deadline = self.p.now_ns().saturating_add(cmd.timeout);
                     self.op = Op::Cmd(run);
@@ -695,6 +733,7 @@ impl<P: Platform> Engine<P> {
                 need,
                 mut seen,
                 mut checked,
+                mut moved,
             } => {
                 seen |= self.take_status();
                 let mut fault = None;
@@ -711,7 +750,22 @@ impl<P: Platform> Engine<P> {
                 } else if seen & ERRORS != 0 {
                     fault = Some(Fault::Host(seen & ERRORS));
                 }
-                if fault.is_none() && seen & need == need {
+                if fault.is_none()
+                    && !moved
+                    && let Some(pio) = cmd.pio
+                    && seen & INT_COMMAND != 0
+                    && seen
+                        & if pio.read {
+                            INT_BUFFER_READ
+                        } else {
+                            INT_BUFFER_WRITE
+                        }
+                        != 0
+                {
+                    self.move_block(pio);
+                    moved = true;
+                }
+                if fault.is_none() && seen & need == need && (cmd.pio.is_none() || moved) {
                     let response = self.response();
                     // The answer to Auto CMD12 lies in the last word (2.2.7), and no later
                     // status repeats its error bits: a controller of version 3.00 leaves
@@ -744,6 +798,7 @@ impl<P: Platform> Engine<P> {
                         need,
                         seen,
                         checked,
+                        moved,
                     };
                     self.op = Op::Cmd(run);
                     return None;
@@ -782,6 +837,17 @@ impl<P: Platform> Engine<P> {
             self.op = Op::Cmd(run);
         }
         None
+    }
+
+    /// The block of a PIO transfer between the buffer port and `pio`.
+    fn move_block(&mut self, pio: Pio) {
+        for word in self.pio[..usize::from(pio.len)].as_chunks_mut::<4>().0 {
+            if pio.read {
+                *word = self.p.read32(BUFFER).to_le_bytes();
+            } else {
+                self.p.write32(BUFFER, u32::from_le_bytes(*word));
+            }
+        }
     }
 
     #[cfg(feature = "diagnose")]

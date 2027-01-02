@@ -324,25 +324,144 @@ fn the_gate_lets_no_other_write_of_the_chip_through() {
         write(0, 0x07, 2),
         write(0, 0x06, 8),
         write(0, 0x02, 6),
-        write(1, 0x1000E, 1),
-        write(1, 0x1000F, 0),
+        write(1, 0x10010, 0),
         write(1, 0x10009, 0),
         write(1, 0x8000, 1),
         write(2, 0x1000A, 0),
     ];
     for arg in refused {
-        d.engine.issue(&Rules, &Cmd::new(52, arg, Response::R5));
+        d.engine
+            .issue(&Rules::default(), &Cmd::new(52, arg, Response::R5));
         assert_eq!(
             m.commands().len(),
             sent,
             "a write the gate must stop reached the card: {arg:#010x}"
         );
     }
-    d.engine.issue(&Rules, &Cmd::new(53, 0, Response::R5));
+    d.engine
+        .issue(&Rules::default(), &Cmd::new(53, 0, Response::R5));
     assert_eq!(m.commands().len(), sent, "CMD53 reached the card");
     d.engine
-        .issue(&Rules, &Cmd::new(52, 0x03 << 9, Response::R5));
+        .issue(&Rules::default(), &Cmd::new(52, 0x03 << 9, Response::R5));
     assert_eq!(m.commands().len(), sent + 1);
+}
+
+/// The argument of a CMD53 as the driver makes it.
+fn extended(write: bool, function: u32, block: u32, rising: u32, address: u32, count: u32) -> u32 {
+    (u32::from(write) << 31)
+        | (function << 28)
+        | (block << 27)
+        | (rising << 26)
+        | (address << 9)
+        | count
+}
+
+#[test]
+fn the_gate_lets_no_other_transfer_through() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    d.start().expect("recognised");
+    let mut rules = Rules {
+        window: [0, 0x19, 0],
+        ..Rules::default()
+    };
+    rules.open = Open {
+        memory: (0x19_8000, 0x1000),
+        registers: [0; REGISTERS],
+        vector: true,
+    };
+    rules.open.registers[0] = 0x18_1408;
+    let sent = m.commands().len();
+    // Across the window, outside the memory, past its end, longer than 4 bytes at a register
+    // and at 0, blocks, a fixed address, too long, no whole words, and another function.
+    let refused = [
+        extended(false, 1, 0, 1, 0xFFFC, 8),
+        extended(true, 1, 0, 1, 0x8000, 4),
+        extended(true, 1, 0, 1, 0x9000 - 4 + 0x1000, 8),
+        extended(true, 1, 0, 1, 0x8000 | 0x1408, 8),
+        extended(false, 1, 1, 1, 0x8000, 4),
+        extended(false, 1, 0, 0, 0x8000, 4),
+        extended(false, 1, 0, 1, 0x8000, 68),
+        extended(false, 1, 0, 1, 0x8000, 6),
+        extended(false, 2, 0, 1, 0x8000, 4),
+        extended(false, 1, 0, 1, 0x7FFC, 4),
+    ];
+    for arg in refused {
+        let mut cmd = Cmd::new(53, arg, Response::R5);
+        cmd.pio = Some(Pio {
+            len: (arg & 0x1FF) as u16,
+            read: arg >> 31 == 0,
+        });
+        d.engine.issue(&rules, &cmd);
+        assert_eq!(
+            m.commands().len(),
+            sent,
+            "a transfer the gate must stop reached the card: {arg:#010x}"
+        );
+    }
+    // The direction and the length of the port must be the argument's.
+    let read = extended(false, 1, 0, 1, 0x8000, 8);
+    for pio in [
+        Pio {
+            len: 8,
+            read: false,
+        },
+        Pio { len: 4, read: true },
+    ] {
+        let mut cmd = Cmd::new(53, read, Response::R5);
+        cmd.pio = Some(pio);
+        d.engine.issue(&rules, &cmd);
+        assert_eq!(m.commands().len(), sent, "the port differs: {pio:?}");
+    }
+}
+
+#[test]
+fn a_write_outside_what_is_open_is_refused() {
+    let m = raised();
+    let mut d = Sdio::new(&m, MACHINE);
+    let result = d.session(|d, _| {
+        d.open(Open {
+            memory: (0x19_8000, 0x100),
+            ..Open::default()
+        });
+        d.write_bus(0x19_8100, &[1; 4])
+    });
+    assert_eq!(
+        result.map(|_| ()),
+        Err(Failure::Refused { address: 0x19_8100 }),
+        "a write outside the memory"
+    );
+    assert!(!m.commands().contains(&53));
+}
+
+#[test]
+fn bytes_written_to_the_bus_are_read_back_in_pieces() {
+    let m = raised();
+    let mut d = Sdio::new(&m, BOARD);
+    // Across the edge of a window, and a single register.
+    let start = 0x1_FFC0;
+    let data: std::vec::Vec<u8> = (0..200u32).map(|i| (i * 7) as u8).collect();
+    let mut back = std::vec![0; data.len()];
+    let mut chip = [0; 4];
+    let result = d.session(|d, _| {
+        let mut open = Open {
+            memory: (start, 0x1000),
+            ..Open::default()
+        };
+        open.registers[0] = 0x1800_2000;
+        d.open(open);
+        d.fast_clock()?;
+        d.write_bus(start, &data)?;
+        d.read_bus(start, &mut back)?;
+        d.write_bus(0x1800_2000, &[1, 2, 3, 4])?;
+        d.read_bus(0x1800_0000, &mut chip)
+    });
+    assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
+    assert_eq!(back, data);
+    assert_eq!(u32::from_le_bytes(chip), 0x1526_4345);
+    assert_eq!(m.bus_bytes(0x1800_2000, 4), [1, 2, 3, 4]);
+    assert_eq!(m.bus_bytes(start, 200), data);
+    assert!(!m.clock_and_power().0);
 }
 
 #[test]

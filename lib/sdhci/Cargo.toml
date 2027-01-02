@@ -84,6 +84,10 @@ break-reset-no-restore = []
 break-sdio-write-open = []
 # The start goes on to CMD5 with registers that differ from the board's.
 break-sdio-no-expect = []
+# The gate lets CMD53 run across the edge of the window of the chip's bus.
+break-sdio-window-open = []
+# The gate lets CMD53 write anywhere on the chip's bus.
+break-sdio-memory-open = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

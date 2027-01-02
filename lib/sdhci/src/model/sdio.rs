@@ -13,11 +13,14 @@
 
 use super::*;
 use crate::sdio::{Bus, CFG_MODE, CFG_MODE_SD, CFG_PRESENT, CFG_PRESENT_CLEAR, CFG_PRESENT_SET};
+use std::collections::BTreeMap;
 
 /// The maker and device tuple, after a function tuple.
 const CIS: [u8; 11] = [0x21, 2, 0x0C, 0, 0x20, 4, 0xD0, 0x02, 0xBF, 0xA9, 0xFF];
 const CIS_AT: u32 = 0x1000;
 const CHIP: u32 = 0x1526_4345;
+/// Where the chip word stands on the chip's bus.
+const CHIP_BUS: u32 = 0x1800_0000;
 const RCA: u32 = 1;
 /// The OCR of the card: two functions, 2.7 to 3.6 V.
 const OCR: u32 = 0x20FF_8000;
@@ -87,6 +90,19 @@ pub(super) struct Sdio {
     enabled_at: u64,
     window: [u8; 3],
     op_conditions: u32,
+    /// The bytes of the chip's bus that were written.
+    pub(super) bus: BTreeMap<u32, u8>,
+    /// The block of CMD53 in the buffer of the controller.
+    block: Option<Block>,
+}
+
+#[derive(Clone, Debug)]
+struct Block {
+    at: u32,
+    read: bool,
+    len: usize,
+    done: usize,
+    bytes: [u8; 64],
 }
 
 impl Sdio {
@@ -108,13 +124,14 @@ impl Sdio {
 
 impl State {
     /// The command register was written with an SDIO card in the slot.
-    pub(super) fn sdio_command(&mut self, command: u32) {
+    pub(super) fn sdio_command(&mut self, command: u32, mode: u32) {
         let index = (command >> CMD_NUMBER_SHIFT) as u8 & 0x3F;
         assert!(
-            [3, 5, 7, 52].contains(&index),
+            [3, 5, 7, 52, 53].contains(&index),
             "CMD{index} is no command of the recognition"
         );
-        assert!(command & CMD_DATA == 0, "CMD{index} with data");
+        assert_eq!(command & CMD_DATA != 0, index == 53, "CMD{index} and data");
+        assert!(mode & MODE_DMA == 0, "CMD{index} with DMA");
         assert!(
             self.host2 & H2_SIGNAL_18 == 0,
             "CMD{index} with the lines at 1.8 V"
@@ -134,7 +151,8 @@ impl State {
         // A card that does not hear, no power, no clock, a clock too fast or too young.
         let heard = card.hears()
             && frequency != 0
-            && frequency <= 400_000
+            // A card that is selected takes the clock of the default speed.
+            && frequency <= if card.selected { 25_000_000 } else { 400_000 }
             && now >= self.clock_on_at + 100 * 1_000_000_000 / frequency;
         let response = if heard && !take(&mut self.faults.no_answer, index) {
             card.answer(index, argument, now)
@@ -155,6 +173,22 @@ impl State {
         }
         self.response[0] = response;
         self.command = Some((done, INT_COMMAND));
+        if index == 53 {
+            assert!(
+                mode & MODE_READ != 0 || argument >> 31 != 0,
+                "the direction of CMD53"
+            );
+            assert_eq!(mode & MODE_READ != 0, argument >> 31 == 0, "the direction");
+            let card = self.sdio.as_ref().expect("an SDIO card");
+            let block = card.block.as_ref().expect("a block of CMD53");
+            assert_eq!(self.block, block.len as u32 | 1 << 16, "the block register");
+            let ready = if block.read {
+                INT_BUFFER_READ
+            } else {
+                INT_BUFFER_WRITE
+            };
+            self.command = Some((done, INT_COMMAND | (ready & self.status_enable)));
+        }
         if command & 3 == CMD_RESP_48_BUSY {
             self.transfer = Some(Transfer {
                 at: done + 1_000,
@@ -196,8 +230,89 @@ impl Sdio {
                 Some(0)
             }
             52 if self.selected => Some(self.register(arg, now)),
+            53 if self.selected => Some(self.extended(arg)),
             _ => None,
         }
+    }
+
+    /// A byte of the chip's bus.
+    fn bus_byte(&self, address: u32) -> u8 {
+        if (CHIP_BUS..CHIP_BUS + 4).contains(&address) {
+            return self.faults.chip.to_le_bytes()[(address - CHIP_BUS) as usize];
+        }
+        self.bus.get(&address).copied().unwrap_or(0)
+    }
+
+    /// The base of the window of the bus.
+    fn base(&self) -> u32 {
+        let [low, middle, high] = self.window;
+        u32::from(low & 0x80) << 8 | u32::from(middle) << 16 | u32::from(high) << 24
+    }
+
+    /// CMD53: one block of at most 64 bytes inside the window.
+    fn extended(&mut self, arg: u32) -> u32 {
+        assert!(
+            self.enabled & 2 != 0,
+            "the backplane of a function that is off"
+        );
+        assert_eq!((arg >> 28) & 7, 1, "CMD53 of function 1");
+        assert_eq!(arg & (1 << 27), 0, "CMD53 in block mode");
+        assert!(arg & (1 << 26) != 0, "CMD53 at a fixed address");
+        let (address, count) = (((arg >> 9) & 0x1_FFFF), (arg & 0x1FF) as usize);
+        assert!(
+            count != 0 && count <= 64 && count % 4 == 0,
+            "a count of {count}"
+        );
+        assert!(
+            address >= 0x8000 && address as usize + count <= 0x10000,
+            "CMD53 across the window: {address:#x} and {count}"
+        );
+        let at = self.base() + (address - 0x8000);
+        let read = arg >> 31 == 0;
+        let mut bytes = [0; 64];
+        for (i, byte) in (0..).zip(&mut bytes[..count]) {
+            *byte = if read { self.bus_byte(at + i) } else { 0 };
+        }
+        self.block = Some(Block {
+            at,
+            read,
+            len: count,
+            done: 0,
+            bytes,
+        });
+        0
+    }
+
+    /// A word leaves the buffer of the controller. True when the block is through.
+    pub(super) fn buffer_read(&mut self) -> (u32, bool) {
+        let block = self.block.as_mut().expect("a read of an empty buffer");
+        assert!(
+            block.read && block.done < block.len,
+            "a read past the block"
+        );
+        let word = block.bytes[block.done..block.done + 4]
+            .try_into()
+            .expect("4");
+        block.done += 4;
+        (u32::from_le_bytes(word), block.done == block.len)
+    }
+
+    /// A word enters it. The block reaches the bus when it is whole.
+    pub(super) fn buffer_write(&mut self, value: u32) -> bool {
+        let block = self.block.as_mut().expect("a write with no block");
+        assert!(
+            !block.read && block.done < block.len,
+            "a write past the block"
+        );
+        block.bytes[block.done..block.done + 4].copy_from_slice(&value.to_le_bytes());
+        block.done += 4;
+        let whole = block.done == block.len;
+        if whole {
+            for (i, byte) in (0..).zip(&block.bytes[..block.len]) {
+                self.bus.insert(block.at + i, *byte);
+            }
+        }
+        whole
     }
 
     fn register(&mut self, arg: u32, now: u64) -> u32 {
@@ -229,6 +344,7 @@ impl Sdio {
                 .get((address - CIS_AT) as usize)
                 .copied()
                 .unwrap_or(0xFF),
+            (1, 0x1000D..=0x1000F, true) => value,
             (1, 0x1000A..=0x1000C, true) => {
                 assert!(
                     self.enabled & 2 != 0,

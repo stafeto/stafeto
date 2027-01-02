@@ -9,6 +9,8 @@ pub const WINDOW: u32 = 0x100;
 
 /// Block size (bits 11:0) and 16-bit block count (bits 31:16), 2.2.2 and 2.2.3.
 pub const BLOCK: u32 = 0x04;
+/// The port of the buffer of data, 4 bytes at a time.
+pub const BUFFER: u32 = 0x20;
 /// The argument of the command, 2.2.4.
 pub const ARGUMENT: u32 = 0x08;
 /// Transfer mode (bits 15:0) and command (bits 31:16), 2.2.5 and 2.2.6. A write of the upper
@@ -84,6 +86,9 @@ pub const RESETS: u32 = RESET_ALL | RESET_CMD | RESET_DAT;
 
 pub const INT_COMMAND: u32 = 1 << 0;
 pub const INT_TRANSFER: u32 = 1 << 1;
+/// The buffer of the controller takes a block, and holds one (2.2.18).
+pub const INT_BUFFER_WRITE: u32 = 1 << 4;
+pub const INT_BUFFER_READ: u32 = 1 << 5;
 pub const INT_REMOVAL: u32 = 1 << 7;
 pub const INT_ERROR: u32 = 1 << 15;
 pub const ERR_CMD_TIMEOUT: u32 = 1 << 16;

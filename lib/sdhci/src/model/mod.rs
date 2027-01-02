@@ -351,6 +351,15 @@ impl Model {
         self.state.borrow().sdio.as_ref().expect("SDIO").cfg
     }
 
+    /// What the SDIO card holds of the chip's bus.
+    pub fn bus_bytes(&self, address: u32, len: u32) -> std::vec::Vec<u8> {
+        let s = self.state.borrow();
+        let sdio = s.sdio.as_ref().expect("an SDIO card");
+        (address..address + len)
+            .map(|a| sdio.bus.get(&a).copied().unwrap_or(0))
+            .collect()
+    }
+
     /// Whether the clock of the card runs, and whether the bus has power.
     pub fn clock_and_power(&self) -> (bool, bool) {
         let s = self.state.borrow();
@@ -804,7 +813,7 @@ impl State {
         assert!(self.resetting.0 == 0, "CMD{index} while a reset is in work");
         if self.sdio.is_some() {
             self.point();
-            return self.sdio_command(command);
+            return self.sdio_command(command, mode);
         }
         assert!(
             abort || !(data || busy_kind) || self.transfer.is_none(),
@@ -958,9 +967,29 @@ impl State {
         self.resetting = (bits, self.now + 1_000);
     }
 
+    /// The block of CMD53 is through the buffer: the transfer completes.
+    fn end_of_block(&mut self) {
+        self.transfer = Some(Transfer {
+            at: self.now + 1_000,
+            payload: None,
+            mode: 0,
+            command: 53,
+            target: None,
+            bytes: Vec::new(),
+        });
+    }
+
     fn read(&mut self, offset: u32) -> u32 {
         match offset {
             BLOCK => self.block,
+            BUFFER => {
+                let sdio = self.sdio.as_mut().expect("the buffer of an SDIO card");
+                let (word, whole) = sdio.buffer_read();
+                if whole {
+                    self.end_of_block();
+                }
+                word
+            }
             ARGUMENT => self.argument,
             COMMAND => self.last_command,
             0x10..=0x1C => self.response[((offset - RESPONSE) / 4) as usize],
@@ -1063,6 +1092,12 @@ impl State {
                 }
             }
             STATUS => self.status &= !value,
+            BUFFER => {
+                let sdio = self.sdio.as_mut().expect("the buffer of an SDIO card");
+                if sdio.buffer_write(value) {
+                    self.end_of_block();
+                }
+            }
             STATUS_ENABLE => {
                 self.status_enable = value;
                 self.status &= value | ERRORS;

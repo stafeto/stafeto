@@ -2,10 +2,12 @@
 // Copyright (C) 2027 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! An SDIO card behind the controller (SDIO Simplified Specification 3.00): the start of the
-//! host and the card and the recognition of the radio chip of a Raspberry Pi 5, with CMD52
-//! alone, at 400 kHz and with no DMA. What is built here sends through the engine of the crate
-//! and has no way to the commands of a memory card: the gate before the command register lets
-//! CMD3, CMD5, CMD7 and CMD52 through.
+//! host and the card, the recognition of the radio chip of a Raspberry Pi 5 with CMD52, and
+//! transfers on the chip's bus with CMD53, all with no DMA. What is built here sends through the
+//! engine of the crate and has no way to the commands of a memory card: the gate before the
+//! command register lets CMD3, CMD5, CMD7, CMD52 and CMD53 through, and of CMD53 only a block
+//! of at most 64 bytes inside one window of the bus, whose writes fall into what the owner
+//! opened (`Open`).
 //!
 //! `Sdio::identify` runs once, from a Reset All to the end, and leaves the clock of the card
 //! stopped. Every wait ends by the clock of the platform. Each step tells its name before it
@@ -18,7 +20,9 @@
 //! and the word of the chip at 0x18000000) are those of the ISC-licensed driver of OpenBSD
 //! (`if_bwfm_sdio.c`, `bwfmreg.h`); `NOTICE` of this crate keeps the notice.
 
-use crate::engine::{Cmd, Engine, Fault, MS, Platform, Protocol, Region, Response, SEC, Unfit};
+use crate::engine::{
+    Cmd, Engine, Fault, MS, PIO_BYTES, Pio, Platform, Protocol, Region, Response, SEC, Unfit,
+};
 use crate::regs::*;
 
 /// What the owner of an SDIO slot gives on top of `Platform`: the block of the board beside the
@@ -69,6 +73,15 @@ const CHIP_BASE: u32 = 0x1800_0000;
 /// Set in an address of function 1 for an access of 4 bytes of the backplane.
 const ACCESS_4: u32 = 0x8000;
 
+/// The bytes one CMD53 carries at most.
+pub const PIECE: usize = PIO_BYTES;
+/// The clock of the transfers: the most a card of the default speed takes.
+const FAST_HZ: u64 = 25_000_000;
+/// A window of the chip's bus covers this many bytes.
+const WINDOW_BYTES: u32 = 0x8000;
+/// The registers `Open` holds.
+pub const REGISTERS: usize = 16;
+
 /// The error flags of R5 (SDIO 5.2): bad CRC, illegal command, general error, function number,
 /// out of range.
 const R5_ERRORS: u32 = 0xCB00;
@@ -78,7 +91,7 @@ const R6_ERRORS: u32 = 0xE000;
 const R1_ERRORS: u32 = (1 << 23) | (1 << 22) | (1 << 19);
 
 /// The commands of an SDIO card that this module sends.
-const SDIO_COMMANDS: [u8; 4] = [3, 5, 7, 52];
+const SDIO_COMMANDS: [u8; 5] = [3, 5, 7, 52, 53];
 
 /// The registers a board is known to show when the controller is ready for its first command.
 /// A start that reads others stops there, before CMD5.
@@ -197,6 +210,10 @@ pub enum Failure {
     Function,
     /// The information structure names no maker and device inside its bounds.
     Structure,
+    /// The gate refused a transfer at this address of the chip's bus.
+    Refused {
+        address: u32,
+    },
     /// Another chip: the maker and the device.
     Other {
         maker: u16,
@@ -225,6 +242,48 @@ pub struct Found {
     pub word: Word,
 }
 
+/// What CMD53 may write on the chip's bus. Nothing is open at the start, and reads are free.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Open {
+    /// The memory of the chip: where it begins and its size.
+    pub memory: (u32, u32),
+    /// Registers of 4 bytes, each written alone. Zero is an empty place.
+    pub registers: [u32; REGISTERS],
+    /// Address 0, where the reset vector of the firmware goes, with 4 bytes alone.
+    pub vector: bool,
+}
+
+impl Open {
+    /// Whether `len` bytes at `address` of the bus may be written.
+    fn allows(&self, address: u32, len: u32) -> bool {
+        let (base, size) = self.memory;
+        let in_memory = address >= base
+            && u64::from(address) + u64::from(len) <= u64::from(base) + u64::from(size);
+        let register = len == 4 && address != 0 && self.registers.contains(&address);
+        let vector = self.vector && address == 0 && len == 4;
+        in_memory || register || vector || cfg!(feature = "break-sdio-memory-open")
+    }
+}
+
+/// Whether the argument of CMD53 is a block of the bus that the window `base` may carry: a byte
+/// transfer of function 1 with a rising address, and a write into what is `open`.
+fn may_extend(arg: u32, base: u32, open: &Open) -> bool {
+    let write = arg >> 31 != 0;
+    let (function, block, rising) = ((arg >> 28) & 7, (arg >> 27) & 1, (arg >> 26) & 1);
+    let (address, count) = ((arg >> 9) & 0x1_FFFF, arg & 0x1FF);
+    let inside = address >= ACCESS_4
+        && (address + count <= ACCESS_4 + WINDOW_BYTES || cfg!(feature = "break-sdio-window-open"));
+    let shaped = function == 1
+        && block == 0
+        && rising == 1
+        && count != 0
+        && count as usize <= PIECE
+        && count.is_multiple_of(4)
+        && address.is_multiple_of(4)
+        && inside;
+    shaped && (!write || open.allows(base + (address - ACCESS_4), count))
+}
+
 /// Whether the argument of CMD52 reads, or writes one of the registers the recognition writes:
 /// the enable of function 1 with its bit alone, and the window of the backplane.
 fn may_write(arg: u32) -> bool {
@@ -234,14 +293,44 @@ fn may_write(arg: u32) -> bool {
     let (function, address) = ((arg >> 28) & 7, (arg >> 9) & 0x1_FFFF);
     match function {
         0 => address == CCCR_ENABLE && arg as u8 == FUNCTION_1,
-        1 => (WINDOW_LOW..WINDOW_LOW + 3).contains(&address),
+        1 => (WINDOW_LOW..WINDOW_LOW + 6).contains(&address),
         _ => false,
     }
 }
 
 /// What an SDIO card says about the engine's commands. No command is an application command and
 /// none moves data here.
-struct Rules;
+#[derive(Default)]
+struct Rules {
+    /// The three bytes of the window of the bus as they were last sent.
+    window: [u8; 3],
+    open: Open,
+}
+
+impl Rules {
+    /// The address of the chip's bus the window begins at.
+    fn base(&self) -> u32 {
+        let [low, middle, high] = self.window;
+        (u32::from(low & 0x80) << 8) | (u32::from(middle) << 16) | (u32::from(high) << 24)
+    }
+
+    /// Whether the command may reach the card.
+    fn permits(&self, cmd: &Cmd) -> bool {
+        let shape = match cmd.index {
+            52 => {
+                cmd.pio.is_none() && (cfg!(feature = "break-sdio-write-open") || may_write(cmd.arg))
+            }
+            53 => cmd.pio.is_some_and(|pio| {
+                let read = cmd.arg >> 31 == 0;
+                pio.read == read
+                    && u32::from(pio.len) == cmd.arg & 0x1FF
+                    && may_extend(cmd.arg, self.base(), &self.open)
+            }),
+            _ => cmd.pio.is_none(),
+        };
+        SDIO_COMMANDS.contains(&cmd.index) && cmd.data.is_none() && shape
+    }
+}
 
 impl<P: Platform> Protocol<P> for Rules {
     fn prefix(&self) -> Cmd {
@@ -262,12 +351,22 @@ impl<P: Platform> Protocol<P> for Rules {
     }
 
     fn allows(&self, cmd: &Cmd) -> bool {
-        SDIO_COMMANDS.contains(&cmd.index)
-            && cmd.data.is_none()
-            && (cmd.index != 52 || cfg!(feature = "break-sdio-write-open") || may_write(cmd.arg))
+        self.permits(cmd)
     }
 
-    fn issued(&mut self, _p: &P, _cmd: &Cmd) {}
+    fn issued(&mut self, _p: &P, cmd: &Cmd) {
+        let (write, function) = (cmd.arg >> 31, (cmd.arg >> 28) & 7);
+        let address = (cmd.arg >> 9) & 0x1_FFFF;
+        if cmd.index == 52
+            && write == 1
+            && function == 1
+            && let Some(byte) = address
+                .checked_sub(WINDOW_LOW)
+                .and_then(|i| self.window.get_mut(i as usize))
+        {
+            *byte = cmd.arg as u8;
+        }
+    }
 
     #[cfg(feature = "diagnose")]
     fn fault(&mut self, _p: &P, _after_ns: u64, _index: u8, _fault: Fault) {}
@@ -283,6 +382,9 @@ fn failed(index: u8, fault: Fault) -> Failure {
 pub struct Sdio<P: Bus> {
     engine: Engine<P>,
     config: Config,
+    rules: Rules,
+    /// The clock was raised: the register after its stop is another than the board's start.
+    fast: bool,
 }
 
 impl<P: Bus> Sdio<P> {
@@ -297,6 +399,8 @@ impl<P: Bus> Sdio<P> {
         Sdio {
             engine: Engine::new(p, config.irq, table),
             config,
+            rules: Rules::default(),
+            fast: false,
         }
     }
 
@@ -304,7 +408,19 @@ impl<P: Bus> Sdio<P> {
     /// of the chip and waited for it. The clock of the card is stopped at the end, whatever
     /// the end is.
     pub fn identify(&mut self) -> Result<Found, Failure> {
-        let mut result = self.start();
+        self.session(|_, _| Ok(())).map(|(found, ())| found)
+    }
+
+    /// As `identify`, with `work` on the card while it is up: function 1 is on, and the
+    /// window of the bus and CMD53 are ready for it (`read_bus`, `write_bus`).
+    pub fn session<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self, &Found) -> Result<T, Failure>,
+    ) -> Result<(Found, T), Failure> {
+        let mut result = self.start().and_then(|found| {
+            self.engine.enable_buffer_status();
+            work(self, &found).map(|done| (found, done))
+        });
         if let Err(failure) = result {
             self.tell(failure);
         }
@@ -316,6 +432,7 @@ impl<P: Bus> Sdio<P> {
             .log(format_args!("sdio: CLOCK after the stop {clock:#010x}"));
         if let Some(expect) = self.config.expect
             && result.is_ok()
+            && !self.fast
             && clock != expect.clock_stopped
         {
             let failure = Failure::Unexpected {
@@ -326,6 +443,87 @@ impl<P: Bus> Sdio<P> {
             result = Err(failure);
         }
         result
+    }
+
+    /// Raises the clock of the card for the transfers of `work`. The recognition runs at
+    /// 400 kHz; one data line stays.
+    pub fn fast_clock(&mut self) -> Result<(), Failure> {
+        self.step("25 MHz");
+        self.fast = true;
+        self.engine.set_clock(FAST_HZ);
+        self.wait().map_err(|_| Failure::ClockStuck)?;
+        Ok(())
+    }
+
+    /// What CMD53 may write from now on.
+    pub fn open(&mut self, open: Open) {
+        self.rules.open = open;
+    }
+
+    /// Reads `out` from the chip's bus at `address`. Both are multiples of 4.
+    pub fn read_bus(&mut self, address: u32, out: &mut [u8]) -> Result<(), Failure> {
+        let mut at = address;
+        let mut done = 0;
+        while done < out.len() {
+            let len = self.piece(at, out.len() - done);
+            self.extended(at, len, true)?;
+            out[done..done + len].copy_from_slice(&self.engine.pio[..len]);
+            done += len;
+            at = at.wrapping_add(len as u32);
+        }
+        Ok(())
+    }
+
+    /// Writes `data` to the chip's bus at `address`, within what is open. Both are multiples
+    /// of 4.
+    pub fn write_bus(&mut self, address: u32, data: &[u8]) -> Result<(), Failure> {
+        let mut at = address;
+        let mut done = 0;
+        while done < data.len() {
+            let len = self.piece(at, data.len() - done);
+            self.engine.pio[..len].copy_from_slice(&data[done..done + len]);
+            self.extended(at, len, false)?;
+            done += len;
+            at = at.wrapping_add(len as u32);
+        }
+        Ok(())
+    }
+
+    /// The bytes of the next piece: at most `PIECE`, and none past the window of `at`.
+    fn piece(&self, at: u32, left: usize) -> usize {
+        let room = (WINDOW_BYTES - at % WINDOW_BYTES) as usize;
+        left.min(PIECE).min(room)
+    }
+
+    /// One CMD53 of `len` bytes at `address`, with the window moved to it first.
+    fn extended(&mut self, address: u32, len: usize, read: bool) -> Result<(), Failure> {
+        let wanted = [
+            ((address >> 8) & 0x80) as u8,
+            (address >> 16) as u8,
+            (address >> 24) as u8,
+        ];
+        for (i, (byte, now)) in (0..).zip(wanted.into_iter().zip(self.rules.window)) {
+            if byte != now {
+                self.register(1, WINDOW_LOW + i, Some(byte))?;
+            }
+        }
+        let offset = ACCESS_4 | (address % WINDOW_BYTES);
+        let arg =
+            (u32::from(!read) << 31) | (1 << 28) | (1 << 26) | (offset << 9) | (len as u32 & 0x1FF);
+        let mut cmd = Cmd::new(53, arg, Response::R5);
+        cmd.pio = Some(Pio {
+            len: len as u16,
+            read,
+        });
+        if !self.rules.permits(&cmd) {
+            return Err(Failure::Refused { address });
+        }
+        let response = self.command(cmd).map_err(|fault| failed(53, fault))?;
+        let flags = response[0] & R5_ERRORS;
+        if flags != 0 {
+            return Err(Failure::Flags(flags));
+        }
+        Ok(())
     }
 
     fn step(&self, name: &str) {
@@ -348,7 +546,7 @@ impl<P: Bus> Sdio<P> {
     /// Runs the operation in work to its end.
     fn wait(&mut self) -> Result<[u32; 4], Fault> {
         loop {
-            if let Some(result) = self.engine.advance(&mut Rules) {
+            if let Some(result) = self.engine.advance(&mut self.rules) {
                 return result;
             }
             let now = self.engine.p.now_ns();

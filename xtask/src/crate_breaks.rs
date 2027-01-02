@@ -907,6 +907,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "capabilities: Ok(",
     ),
     (
+        "sdhci/break-sdio-window-open",
+        "sdio::tests::the_gate_lets_no_other_transfer_through",
+        "CMD53 across the window",
+    ),
+    (
+        "sdhci/break-sdio-memory-open",
+        "sdio::tests::the_gate_lets_no_other_transfer_through",
+        "a transfer the gate must stop reached the card",
+    ),
+    (
         "sdhci/break-read-only-open",
         "card::driver::read_only_tests::a_command_that_writes_does_not_reach_the_card",
         "CMD32 must never be sent",
