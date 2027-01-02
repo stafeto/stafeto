@@ -132,9 +132,9 @@ The kernel knows one ceiling for each process, and no thread of the process gets
 - a process whose real, effective or saved user ID is 0 has the limit of its line of descent: 31 for the programs of init's POSIX table, and one above its level for a child started below its parent's top;
 - any other process has 2, the level of the ordinary programs (`levels::ORDINARY`). Groups play no part.
 
-A set-user-ID root program that a user starts runs at 2 itself, since the service makes its process before the file service says what the file sets; the programs its root user makes have the limit. The scheduling its caller asked for goes with the caller: it starts SCHED_OTHER. A program of init's table that runs for a user other than root keeps the table's ceiling for its own `exec`, and its children have 2.
+A set-user-ID root program that a user starts runs at 2 itself, since the service makes its process before the file service says what the file sets; the programs its root user makes have the limit. The scheduling its caller asked for goes with the caller: it starts SCHED_OTHER, and its top is one below the limit of its line of descent, so SCHED_FIFO and SCHED_RR of the programs it starts have the levels they have from any other start. A program of init's table that runs for a user other than root keeps the table's ceiling for its own `exec`, and its children have 2.
 
-The kernel makes no FIFO thread there: `thread_create` and `thread_set_priority` answer ACCESS_DENIED for FIFO when the ceiling of the thread's process or of the caller is 2 or below. A thread with no quantum at that level would hold its CPU from every ordinary program.
+The kernel makes no FIFO thread there: `thread_create` and `thread_set_priority` answer ACCESS_DENIED for FIFO when the ceiling of the thread's process or of the caller is 2 or below. A thread with no quantum at that level would hold its CPU from every ordinary program. The C library answers EPERM to SCHED_FIFO and SCHED_RR in a process with that ceiling, and the child of `fork` of a real-time program that gave up root starts SCHED_OTHER. The rule is about the ceiling: a trusted service with a budget and `free` at 2 still runs FIFO at 2 once its budget is spent.
 
 What a user can still take of a CPU at its level, as on Linux without control groups:
 
@@ -142,7 +142,7 @@ What a user can still take of a CPU at its level, as on Linux without control gr
 - A thread that sleeps just before its quantum ends gets a new quantum when it wakes, at the tail of its level.
 - The kernel's cleanup of what ended at level 2 runs before the threads at 2 and is charged to nobody. This is a known rest.
 
-At the ceiling 2 every thread of a process stands at one round-robin level, so the locks of the C library raise no level and make no call of the kernel for it.
+At the ceiling 2 every thread of a process stands at one round-robin level, so the locks of the C library raise no level and make no call of the kernel for it. A thread that holds such a lock can lose its CPU at the end of its quantum, and the other threads of the program then wait; beside busy programs waits of up to 0.28 s were measured with four threads on one lock, and there is no bound.
 
 What stays open in this series:
 
