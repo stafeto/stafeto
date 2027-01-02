@@ -5733,12 +5733,13 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         ],
     ),
     ("vpn", &["vpn_userdata"]),
+    ("wifi", &["cyw_erom", "cyw_link"]),
     ("debug", &["gdb_session"]),
     ("usb", &["usb_descriptors", "hid_reports", "usb_session"]),
     ("screen", &["textscreen"]),
 ];
 
-/// The longest input of a target of the sets `formats`, `vpn`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn`, `wifi`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -5760,11 +5761,14 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "hid_reports" => 4096,
         "usb_session" => 1024,
         "textscreen" => 4096,
+        "cyw_erom" => 4096,
+        // Above a cell of the transfer, so that a frame of several can be cut anywhere.
+        "cyw_link" => 16 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `wifi`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -5782,13 +5786,29 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-usb-short-report", "hid_reports"),
     ("break-xhci-slot-reused-early", "usb_session"),
     ("break-text-split", "textscreen"),
+    ("break-cyw-glom-sum", "cyw_link"),
+    ("break-cyw-event-len", "cyw_link"),
+    ("break-cyw-event-data", "cyw_link"),
+    ("break-cyw-credit", "cyw_link"),
+    ("break-cyw-deadline", "cyw_link"),
+    ("break-cyw-sticky", "cyw_link"),
+    ("break-cyw-stale-answer", "cyw_link"),
+    ("break-cyw-var-length", "cyw_link"),
+    ("break-cyw-long-frame", "cyw_link"),
+    ("break-cyw-scan-extends", "cyw_link"),
+    ("break-cyw-scan-evicts", "cyw_link"),
+    ("break-cyw-scan-address", "cyw_link"),
+    ("break-cyw-scan-drain", "cyw_link"),
+    ("break-cyw-data-faults", "cyw_link"),
+    ("break-cyw-auth-any", "cyw_link"),
+    ("break-cyw-erom-bounds", "cyw_erom"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats`, `vpn`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn`, `wifi`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -18435,6 +18455,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "keymap",
         "--package",
+        "cyw",
+        "--package",
         "traced",
         "--package",
         "abi",
@@ -22439,6 +22461,8 @@ fn ci_lints() -> Result<(), String> {
         "keymap",
         "--package",
         "pbw",
+        "--package",
+        "cyw",
         "--package",
         "abi",
         "--package",

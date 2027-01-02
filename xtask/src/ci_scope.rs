@@ -223,6 +223,9 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // kernel boots judge them, and the probes of the diff run in the smoke job.
     ("tests/", TOOLING),
     ("fuzz/", TOOLING),
+    // The protocol of the Wi-Fi chip: no guest links it until its service is there, and the
+    // host tests judge it.
+    ("lib/cyw/", TOOLING),
     // The other services: a service with no row runs everything until it gets one (a host test).
     ("services/clock/", SERVICE),
     ("services/entropy/", SERVICE),

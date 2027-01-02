@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "cyw"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The protocol of the Wi-Fi chip of a Raspberry Pi 5 over SDIO: the list of the cores, the frames, the commands and the events"
+
+[lib]
+bench = false
+
+[features]
+# The deliberate breaks of the host tests (`cargo xtask crate-breaks`).
+break-glom-sum = []
+break-event-len = []
+break-event-data = []
+break-credit = []
+break-long-frame = []
+break-deadline = []
+break-sticky = []
+break-stale-answer = []
+break-var-length = []
+break-erom-bounds = []
+break-scan-extends = []
+break-scan-evicts = []
+break-scan-address = []
+break-scan-drain = []
+break-data-faults = []
+break-auth-any = []

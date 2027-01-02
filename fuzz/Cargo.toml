@@ -30,8 +30,25 @@ break-usb-endpoint-shared = ["usb/break-endpoint-shared"]
 break-usb-short-report = ["usb/break-short-report"]
 break-xhci-slot-reused-early = ["xhci/break-slot-reused-early"]
 break-text-split = ["textscreen/break-text-split"]
+break-cyw-glom-sum = ["cyw/break-glom-sum"]
+break-cyw-event-len = ["cyw/break-event-len"]
+break-cyw-event-data = ["cyw/break-event-data"]
+break-cyw-credit = ["cyw/break-credit"]
+break-cyw-long-frame = ["cyw/break-long-frame"]
+break-cyw-deadline = ["cyw/break-deadline"]
+break-cyw-sticky = ["cyw/break-sticky"]
+break-cyw-stale-answer = ["cyw/break-stale-answer"]
+break-cyw-var-length = ["cyw/break-var-length"]
+break-cyw-erom-bounds = ["cyw/break-erom-bounds"]
+break-cyw-scan-extends = ["cyw/break-scan-extends"]
+break-cyw-scan-evicts = ["cyw/break-scan-evicts"]
+break-cyw-scan-address = ["cyw/break-scan-address"]
+break-cyw-scan-drain = ["cyw/break-scan-drain"]
+break-cyw-data-faults = ["cyw/break-data-faults"]
+break-cyw-auth-any = ["cyw/break-auth-any"]
 
 [dependencies]
+cyw = { path = "../lib/cyw" }
 gpt = { path = "../lib/gpt" }
 sd-window = { path = "../lib/sd-window" }
 sdhci = { path = "../lib/sdhci" }
@@ -75,6 +92,20 @@ debug = 1
 opt-level = 3
 overflow-checks = true
 debug-assertions = true
+
+[[bin]]
+name = "cyw_erom"
+path = "fuzz_targets/cyw_erom.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cyw_link"
+path = "fuzz_targets/cyw_link.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "frames_rx"
