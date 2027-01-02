@@ -3227,17 +3227,9 @@ unsafe fn with_context(
     // The calls of the handler are operations of their own (`posix_thread::restart`).
     let depth = posix_thread::restart::suspend(&block.flags);
     crate::altstack::run(place, || {
-        if entered {
-            unsafe { upcall::enable() }.expect("nested signal entry");
-        }
-        marks::mark(4);
-        crate::handlers::call(|| unsafe {
+        call_handler(entered, || unsafe {
             callback(signal, &raw mut *info, (&raw mut context).cast())
-        });
-        marks::report();
-        if entered {
-            upcall::mask().expect("signal handler mask restoration");
-        }
+        })
     });
     posix_thread::restart::resume(&block.flags, depth);
     *preparation = Some(SignalPreparation::begin(entered));
