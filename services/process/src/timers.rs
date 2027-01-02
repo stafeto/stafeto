@@ -493,6 +493,22 @@ impl Timers {
         }
     }
 
+    /// For the row timer-storm: the instant the timer in `place` is due, when
+    /// it is one of root.
+    #[cfg(feature = "cpu-report")]
+    pub fn root_due(&self, place: usize) -> Option<u64> {
+        let s = &self.slots[place];
+        (self.is_root(s.owner) && !s.real).then_some(s.deadline)
+    }
+
+    /// For the row timer-storm: whether the timer `id` of `owner` has the value
+    /// that asks for the steps kept.
+    #[cfg(feature = "cpu-report")]
+    pub fn asks_for_steps(&self, owner: u8, id: u32) -> bool {
+        self.find(owner, id)
+            .is_some_and(|slot| self.slots[slot].value as u32 == 0x57EC_0000)
+    }
+
     /// The id of the timer in `slot`: its generation above 8 bits of place.
     fn id(&self, slot: usize) -> u32 {
         self.generation[slot] << 8 | slot as u32

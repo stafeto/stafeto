@@ -114,7 +114,7 @@ fn probe_with(broken: Option<&'static str>) -> Result<(), String> {
     let said: Vec<&String> = outcome
         .lines
         .iter()
-        .filter(|l| l.contains("storm: "))
+        .filter(|l| l.contains("storm: ") || l.contains("posix: tick due "))
         .collect();
     for line in &said {
         println!("{line}");
@@ -147,7 +147,7 @@ fn probe_with(broken: Option<&'static str>) -> Result<(), String> {
     println!(
         "timer-storm: the loop of the process service ran {quiet_share}% of the quiet window, {periodic_share}% of the periodic one"
     );
-    let mut quiet = [0; 3];
+    let mut quiet = [0; 4];
     let mut failed = Vec::new();
     if periodic_share > quiet_share + LOOP_PERCENT {
         failed.push(format!(
@@ -169,12 +169,13 @@ fn probe_with(broken: Option<&'static str>) -> Result<(), String> {
                 .and_then(|n| n.parse::<u64>().ok())
                 .ok_or_else(|| format!("timer-storm: no number after {after:?} in {line:?}"))
         };
-        let [worst, turns, late] = [number("worst ")?, number("ordinary ")?, number("ticker ")?];
+        let [worst, turns] = [number("worst ")?, number("ordinary ")?];
+        let late = [number("ticker ")?, number("mapping, ")?];
         if name == "quiet" {
-            quiet = [worst, turns, late];
+            quiet = [worst, turns, late[0], late[1]];
             continue;
         }
-        let [quiet_worst, quiet_turns, quiet_late] = quiet;
+        let [quiet_worst, quiet_turns, quiet_late @ ..] = quiet;
         if worst > quiet_worst * 3 / 2 + MAPPING_SLACK_US {
             failed.push(format!(
                 "{name}: a mapping took {worst} us, {quiet_worst} us with no timers"
@@ -185,10 +186,15 @@ fn probe_with(broken: Option<&'static str>) -> Result<(), String> {
                 "{name}: ordinary programs ran {turns} turns per ms, {quiet_turns} with no timers"
             ));
         }
-        if late > quiet_late + STEP_US {
-            failed.push(format!(
-                "{name}: root's timer came {late} us late, {quiet_late} us with no timers"
-            ));
+        for (part, (late, quiet_late)) in ["mapping", "sleeping"]
+            .iter()
+            .zip(late.into_iter().zip(quiet_late))
+        {
+            if late > quiet_late + STEP_US {
+                failed.push(format!(
+                    "{name}: root's timer came {late} us late with the caller {part}, {quiet_late} us with no timers"
+                ));
+            }
         }
     }
     let taken: u64 = said

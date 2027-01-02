@@ -5,8 +5,10 @@
  * hold 32 timers each, all due at one instant, once and then with a period of
  * 1 ms. This program maps a shared file meanwhile, a call the RAM file service
  * answers after one call of the process service, counts what an ordinary
- * thread of its own runs and takes a timer of 1 ms of its own, as root at
- * SCHED_FIFO 31. Each child deletes its timers at the end. */
+ * thread of its own runs and takes a timer of its own, as root at SCHED_FIFO
+ * 31. The period of that timer is a sixteenth over the 1 ms of the others, so
+ * that a window sees 16 offsets between them. Each child deletes its timers at
+ * the end. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -23,6 +25,10 @@
 
 #define TIMERS 32
 #define MS 1000000LL
+/* The period of the ticker, a sixteenth over 1 ms in whole ticks of the
+ * counter (16 ns): the library rounds an interval up to them, and an instant
+ * counted here with the rest would fall behind the timer's. */
+#define TICK 1062496LL
 /* The calls are made from the instant the timers are due for this long. */
 #define WINDOW (500 * MS)
 #define TIGHT (50 * MS)
@@ -94,10 +100,13 @@ int storm_child(void) {
     return 0;
 }
 
-/* The greatest lateness of the ticker since the phase last set it to 0. */
-static atomic_llong latest;
+/* The greatest lateness of the ticker in the phase that begins at `began`, while
+ * the caller maps and while it sleeps, with the instant the tick was due and the
+ * one it was taken. */
+enum { MAPPING, SLEEPING };
+static atomic_llong began, latest[2], latest_due[2], latest_back[2];
 
-/* A periodic timer of 1 ms of this program, root, taken at SCHED_FIFO 31. */
+/* A periodic timer of this program, root, taken at SCHED_FIFO 31. */
 static void *tick(void *arg) {
     (void)arg;
     sigset_t set;
@@ -110,18 +119,48 @@ static void *tick(void *arg) {
     timer_t id;
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &id) == 0);
     long long due = now() + 10 * MS;
-    struct itimerspec it = {spec(MS), spec(due)};
+    struct itimerspec it = {spec(TICK), spec(due)};
     CHECK(timer_settime(id, TIMER_ABSTIME, &it, NULL) == 0);
     for (;;) {
         siginfo_t info;
         CHECK(sigwaitinfo(&set, &info) == SIGRTMIN + 5);
-        long long at = now(), late = at - due;
+        long long at = now(), late = at - due, was = due;
         while (due <= at)
-            due += MS;
-        if (late > atomic_load(&latest))
-            atomic_store(&latest, late);
+            due += TICK;
+        long long start = atomic_load(&began);
+        if (was < start - 10 * MS || was >= start + WINDOW)
+            continue;
+        int part = was < start + CALLS ? MAPPING : SLEEPING;
+        if (late > atomic_load(&latest[part])) {
+            atomic_store(&latest[part], late);
+            atomic_store(&latest_due[part], was);
+            atomic_store(&latest_back[part], at);
+        }
     }
     return NULL;
+}
+
+/* Asks the process service of this row for its steps around the worst ticks of
+ * a phase: a timer of the value 0x57EC0000, set far ahead with the instant a
+ * tick was due as its interval. */
+static void steps_around(const char *name) {
+    struct sigevent event;
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_NONE;
+    event.sigev_value.sival_int = 0x57EC0000;
+    timer_t id;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &id) == 0);
+    for (int part = MAPPING; part <= SLEEPING; part++) {
+        long long due = atomic_load(&latest_due[part]);
+        if (due == 0) continue;
+        printf("storm: %s: worst tick %s due %lld, taken %lld\n", name,
+               part == MAPPING ? "mapping" : "sleeping", due, atomic_load(&latest_back[part]));
+        fflush(stdout);
+        struct itimerspec it = {spec(due), spec(100000 * MS)};
+        CHECK(timer_settime(id, 0, &it, NULL) == 0);
+        sleep_until(now() + 20 * MS);
+    }
+    CHECK(timer_delete(id) == 0);
 }
 
 static atomic_ulong turns;
@@ -148,7 +187,11 @@ static long long mapping(int fd) {
 static void phase(const char *name, int fd, long long start) {
     CHECK(now() < start - 100 * MS);
     sleep_until(start - 10 * MS);
-    atomic_store(&latest, 0);
+    atomic_store(&began, start);
+    for (int part = MAPPING; part <= SLEEPING; part++) {
+        atomic_store(&latest[part], 0);
+        atomic_store(&latest_due[part], 0);
+    }
     long long worst = 0;
     int calls = 0;
     /* Calls without a pause across the instant, so that one is under way when
@@ -170,10 +213,13 @@ static void phase(const char *name, int fd, long long start) {
     unsigned long before = atomic_load(&turns);
     sleep_until(start + WINDOW);
     unsigned long during = atomic_load(&turns) - before;
-    printf("storm: %s: %d calls, worst %lld us, ordinary %lu turns per ms, ticker %lld us late\n",
+    printf("storm: %s: %d calls, worst %lld us, ordinary %lu turns per ms, ticker %lld us late "
+           "mapping, %lld us late sleeping\n",
            name, calls, worst / 1000, during / (unsigned long)((now() - from) / MS),
-           (long long)atomic_load(&latest) / 1000);
+           (long long)atomic_load(&latest[MAPPING]) / 1000,
+           (long long)atomic_load(&latest[SLEEPING]) / 1000);
     fflush(stdout);
+    steps_around(name);
 }
 
 int storm(void) {

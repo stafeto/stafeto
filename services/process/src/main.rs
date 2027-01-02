@@ -268,6 +268,14 @@ fn arm_hang(channel: &Handle<Channel>, level: u8) -> Result<(), abi::Error> {
     Ok(())
 }
 
+/// The last steps of the expired timers: when each began and ended, how many
+/// timers it took and when the timer of root among them was due (0 for none).
+#[cfg(feature = "cpu-report")]
+static STEPS: [[core::sync::atomic::AtomicU64; 4]; 2048] =
+    [const { [const { core::sync::atomic::AtomicU64::new(0) }; 4] }; 2048];
+#[cfg(feature = "cpu-report")]
+static KEPT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 /// The real user of the record `owner`, whose timers the pace of `Timers` judges; a record that
 /// is gone counts as a user other than root.
 fn real_uid<P>(records: &Records<P>, owner: u8) -> u32 {
@@ -2889,6 +2897,11 @@ impl Processes {
         let mut budget = timers::EXPIRY_BUDGET;
         let mut taken = 0;
         let pass = self.timers.pass(now);
+        #[cfg(feature = "cpu-report")]
+        let root_due = pass.list[..pass.count]
+            .iter()
+            .find_map(|&slot| self.timers.root_due(slot))
+            .unwrap_or(0);
         #[cfg(feature = "steps")]
         let signals = pass.list[..pass.count]
             .iter()
@@ -2916,7 +2929,45 @@ impl Processes {
         let nearest = self.timer_instant_of(looks);
         self.timer_arm(nearest);
         #[cfg(feature = "cpu-report")]
-        self.report_cpu(now.mono);
+        {
+            self.keep_step(now.mono, taken, root_due);
+            self.report_cpu(now.mono);
+        }
+    }
+
+    /// Keeps the step that began at `began` for `report_steps`: how many
+    /// timers it took and the instant the timer of root among them was due.
+    #[cfg(feature = "cpu-report")]
+    fn keep_step(&self, began: u64, taken: usize, root_due: u64) {
+        let n = KEPT.fetch_add(1, Ordering::Relaxed);
+        let kept = &STEPS[n % STEPS.len()];
+        for (slot, value) in
+            kept.iter()
+                .zip([began, self.timer_times().mono, taken as u64, root_due])
+        {
+            slot.store(value, Ordering::Relaxed);
+        }
+    }
+
+    /// Prints the kept steps from 1 ms before `due`, when a tick of the row was
+    /// due, to the step that took it.
+    #[cfg(feature = "cpu-report")]
+    fn report_steps(&self, due: u64) {
+        let count = KEPT.load(Ordering::Relaxed);
+        for n in count.saturating_sub(STEPS.len())..count {
+            let [began, ended, taken, root_due] = STEPS[n % STEPS.len()]
+                .each_ref()
+                .map(|v| v.load(Ordering::Relaxed));
+            if ended + 1_000_000 < due {
+                continue;
+            }
+            rt::println!(
+                "posix: tick due {due}: step {began} to {ended}, {taken} timers, root's due {root_due}"
+            );
+            if root_due == due || began > due + 3_000_000 {
+                break;
+            }
+        }
     }
 
     /// Prints the processor time of the loop, at the first step after each
@@ -3023,6 +3074,10 @@ impl Processes {
                 } else {
                     self.timers.alarm(owner, deadline, interval, now)
                 };
+                #[cfg(feature = "cpu-report")]
+                if before.is_ok() && operation == op::SET && self.timers.asks_for_steps(owner, id) {
+                    self.report_steps(interval);
+                }
                 match before {
                     Ok(before) => {
                         // A nearer deadline arms the kernel's timer at it; a
