@@ -209,6 +209,7 @@ const BREAKS: [Break; 17] = [
         name: "break-jump-leaves-every-handler",
         image: "boot-sched-signal-jump.img",
         programs: &JUMP_PROGRAMS,
+        cpus: 1,
         caught: &["handler-jump"],
     },
     Break {
