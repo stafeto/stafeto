@@ -125,6 +125,23 @@ The slowest named machine for it is an EC2 t4g (Neoverse N1). It parses the root
 
 An ordinary program has the top level 30: its SCHED_OTHER threads stand at level 2 and its SCHED_FIFO and SCHED_RR priorities 1 to 32 are spread over the levels 3 to 30 (`posix_thread::levels`), so every real-time thread runs before every ordinary program. POSIX asks for at least 32 distinct priorities. There are 28 levels free for them, and the priorities 4 and 5, 12 and 13, 20 and 21, 28 and 29 share one: a known departure from the standard. Closing it takes a move of the levels of the services. A process with a top of 35 or more has a level for each priority. A busy real-time thread stops the ordinary programs of its CPU, SSH among them.
 
+## The ceiling of a user's processes
+
+The kernel knows one ceiling for each process, and no thread of the process gets a level above it, whatever calls the program makes. The process service sets it when it makes a process, at `fork`, `posix_spawn` and `exec`:
+
+- a process whose real, effective or saved user ID is 0 has the limit of its line of descent: 31 for the programs of init's POSIX table, and one above its level for a child started below its parent's top;
+- any other process has 2, the level of the ordinary programs (`levels::ORDINARY`). Groups play no part.
+
+A set-user-ID root program that a user starts runs at 2 itself, since the service makes its process before the file service says what the file sets; the programs its root user makes have the limit. The scheduling its caller asked for goes with the caller: it starts SCHED_OTHER. A program of init's table that runs for a user other than root keeps the table's ceiling for its own `exec`, and its children have 2.
+
+At the ceiling 2 every thread of a process stands at one round-robin level, so the locks of the C library raise no level and make no call of the kernel for it.
+
+What stays open in this series:
+
+- A process that gives up root and runs on with no `exec`, and a set-user-ID program of another user that root starts, keep the limit until their next `exec`.
+- A thread of SCHED_FIFO has no quantum at any level. The C library gives a user no SCHED_FIFO, but a program that asks the kernel itself can make such a thread at level 2, which holds its CPU from the other ordinary programs for as long as it runs.
+- There is no way yet for the administrator to allow a user real-time levels.
+
 ## Conditional response times
 
 <!-- claim:response-analysis -->
