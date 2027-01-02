@@ -5,12 +5,8 @@
 //! its response and data, the ADMA2 table and the bound on every wait (SD Host Controller
 //! Simplified Specification 4.20). It is private to the crate.
 
-#[cfg(feature = "diagnose")]
-use crate::card::Mode;
-use crate::card::{self, READING_COMMANDS, Sd};
 use crate::regs::*;
 use core::fmt;
-use gpt::SECTOR;
 
 /// What the controller and the owner give the driver.
 pub trait Platform {
@@ -109,7 +105,7 @@ pub(crate) struct Cmd {
     pub(crate) index: u8,
     pub(crate) arg: u32,
     pub(crate) response: Response,
-    /// CMD55 goes first.
+    /// An application command: the prefix of the protocol goes first.
     pub(crate) app: bool,
     pub(crate) data: Option<Data>,
     /// The stop of a transfer (CMD12 of the recovery).
@@ -141,7 +137,7 @@ impl Cmd {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Run {
     pub(crate) cmd: Cmd,
-    /// CMD55 of an application command is in work.
+    /// The prefix of an application command is in work.
     pub(crate) prefix: bool,
     pub(crate) phase: Phase,
     pub(crate) deadline: u64,
@@ -167,7 +163,225 @@ pub(crate) enum Op {
     Sleep { until: u64 },
 }
 
-impl<P: Platform> Sd<P> {
+/// What the owner of the engine decides about its commands: the card and the SDIO function
+/// each say it for themselves, so the engine knows no command number of either.
+pub(crate) trait Protocol<P: Platform> {
+    /// The command that goes before an application command (`Cmd::app`).
+    fn prefix(&self) -> Cmd;
+    /// The fault when the answer to that command refuses the application command.
+    fn prefix_refused(&self, response: u32) -> Option<Fault>;
+    /// The fault of a response of type R1; `ignore` are the bits of `Cmd::ignore`.
+    fn status(&mut self, status: u32, ignore: u32) -> Option<Fault>;
+    /// The fault of the answer to the stop the controller sent after several blocks.
+    fn stopped(&mut self, word: u32, read: bool) -> Option<Fault>;
+    /// Whether the command may reach the command register.
+    fn allows(&self, cmd: &Cmd) -> bool;
+    /// Called once the command register was written.
+    fn issued(&mut self, p: &P, cmd: &Cmd);
+    /// A command failed, before the lines are reset.
+    #[cfg(feature = "diagnose")]
+    fn fault(&mut self, p: &P, after_ns: u64, index: u8, fault: Fault);
+}
+
+/// Why a controller cannot be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unfit {
+    NoAdma,
+    NoBaseClock,
+    AddressReach,
+}
+
+/// When the clock and the last command were set, for the lines of the feature `diagnose`.
+#[cfg(feature = "diagnose")]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Timing {
+    /// The reads of CLOCK until CLK_STABLE, of the last change of the clock.
+    pub(crate) stable_reads: u32,
+    /// When CLK_SD was last set, and when the last command was written.
+    clock_on_at: u64,
+    command_at: u64,
+    /// From CLK_SD to the first command after it, of the last change of the clock.
+    pub(crate) gap_ns: u64,
+}
+
+/// The controller with one operation in work.
+pub(crate) struct Engine<P: Platform> {
+    pub(crate) p: P,
+    /// The status bits of commands and errors raise the interrupt line.
+    irq: bool,
+    /// The page of the descriptor table and the short data blocks.
+    table: Region,
+    op: Op,
+    /// The word of the clock register: divisor, enables and the data timeout.
+    clock: u32,
+    base_hz: u64,
+    clock_hz: u64,
+    version: u32,
+    address_64: bool,
+    removed: bool,
+    #[cfg(feature = "diagnose")]
+    timing: Timing,
+}
+
+impl<P: Platform> Engine<P> {
+    pub(crate) fn new(p: P, irq: bool, table: Region) -> Engine<P> {
+        Engine {
+            p,
+            irq,
+            table,
+            op: Op::None,
+            clock: 0,
+            base_hz: 0,
+            clock_hz: 0,
+            version: 0,
+            address_64: false,
+            removed: false,
+            #[cfg(feature = "diagnose")]
+            timing: Timing::default(),
+        }
+    }
+
+    pub(crate) fn clock_hz(&self) -> u64 {
+        self.clock_hz
+    }
+
+    pub(crate) fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub(crate) fn address_64(&self) -> bool {
+        self.address_64
+    }
+
+    /// A removal the controller saw.
+    pub(crate) fn removed(&self) -> bool {
+        self.removed
+    }
+
+    pub(crate) fn forget_removal(&mut self) {
+        self.removed = false;
+    }
+
+    #[cfg(feature = "diagnose")]
+    pub(crate) fn timing(&self) -> Timing {
+        self.timing
+    }
+
+    /// The address of the block for short data, as the controller sees it.
+    pub(crate) fn scratch_pa(&self) -> u64 {
+        self.table.pa + SCRATCH_AT as u64
+    }
+
+    /// Reads what the controller is and prepares the clock register. `end` is the address past
+    /// the last byte of DMA memory. The capabilities come back.
+    pub(crate) fn probe(&mut self, end: u64) -> Result<u32, Unfit> {
+        let caps = self.p.read32(CAPS);
+        self.version = (self.p.read32(VERSION) >> 16) & 0xFF;
+        if caps & CAP_ADMA2 == 0 {
+            return Err(Unfit::NoAdma);
+        }
+        let mask = if self.version >= VERSION_3 {
+            0xFF
+        } else {
+            0x3F
+        };
+        self.base_hz = u64::from((caps >> CAP_BASE_SHIFT) & mask) * 1_000_000;
+        if self.base_hz == 0 {
+            return Err(Unfit::NoBaseClock);
+        }
+        if end > 1 << 32 {
+            if self.version < VERSION_3 || caps & CAP_64BIT_V3 == 0 {
+                return Err(Unfit::AddressReach);
+            }
+            self.address_64 = true;
+        }
+        // The data timeout of the controller: at least 1 s when the capabilities name its
+        // clock (2.2.26: a frequency of zero means unknown), else the longest one. The clock of
+        // the platform bounds every wait either way.
+        let unit = if caps & CAP_TIMEOUT_MHZ != 0 {
+            1_000_000
+        } else {
+            1_000
+        };
+        let hz = u64::from(caps & CAP_TIMEOUT_FREQ) * unit;
+        let counter = (0..TIMEOUT_MAX)
+            .find(|n| hz != 0 && (1u64 << (13 + n)) >= hz)
+            .unwrap_or(TIMEOUT_MAX);
+        self.clock = (self.p.read32(CLOCK) & 0xFFFF) | (counter << TIMEOUT_SHIFT);
+        Ok(caps)
+    }
+
+    /// No interrupt while the lines are reset; the status bits latch.
+    pub(crate) fn reset_lines(&mut self) {
+        self.p.write32(SIGNAL_ENABLE, 0);
+        self.p.write32(
+            STATUS_ENABLE,
+            INT_COMMAND | INT_TRANSFER | INT_REMOVAL | ERRORS,
+        );
+        self.reset(RESET_CMD | RESET_DAT);
+    }
+
+    /// No interrupt from here on.
+    pub(crate) fn mute(&self) {
+        self.p.write32(SIGNAL_ENABLE, 0);
+    }
+
+    /// One bit of bus, the low speed, ADMA2 and no preset; the power as the firmware left it.
+    pub(crate) fn host_defaults(&mut self) {
+        let host = self.p.read32(HOST) & !0xFF;
+        let dma = if self.address_64 {
+            HC_DMA_ADMA64
+        } else {
+            HC_DMA_ADMA32
+        };
+        self.p.write32(HOST, host | dma);
+        let clear = H2_PRESET | H2_VERSION4 | H2_ADDRESS_64 | H2_ADMA2_26 | H2_TUNING | H2_UHS;
+        self.p.write32(HOST2, self.p.read32(HOST2) & !clear);
+        if self.irq {
+            self.p.write32(
+                SIGNAL_ENABLE,
+                INT_COMMAND | INT_TRANSFER | INT_REMOVAL | ERRORS,
+            );
+        }
+    }
+
+    /// Writes the clock register again: a slot without power stops the clock.
+    pub(crate) fn restore_clock(&self) {
+        self.p.write32(CLOCK, self.clock);
+    }
+
+    /// No operation is in work.
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(self.op, Op::None)
+    }
+
+    /// Forgets the operation in work.
+    pub(crate) fn drop_op(&mut self) {
+        self.op = Op::None;
+    }
+
+    /// Waits until DAT0 is free.
+    pub(crate) fn wait_dat0(&mut self, deadline: u64) {
+        self.op = Op::Dat0 { deadline };
+    }
+
+    /// When the operation in work is to be looked at again.
+    pub(crate) fn wake(&self, now: u64) -> Wake {
+        let at = |at, irq| Wake { at, irq };
+        match self.op {
+            Op::None => at(u64::MAX, false),
+            Op::Sleep { until } => at(until, false),
+            Op::Cmd(Run {
+                phase: Phase::Wait { .. },
+                deadline,
+                ..
+            }) if self.irq => at(deadline, true),
+            // The busy of a card is long.
+            Op::Dat0 { .. } => at(now + BUSY_PAUSE_NS, false),
+            _ => at(now + SPIN_NS, false),
+        }
+    }
+
     pub(crate) fn signal_18(&self) -> bool {
         self.p.read32(HOST2) & H2_SIGNAL_18 != 0
     }
@@ -186,7 +400,7 @@ impl<P: Platform> Sd<P> {
     /// A command that reads `size` bytes into the scratch block.
     pub(crate) fn read_scratch(&mut self, mut cmd: Cmd, size: u16, timeout: u64) {
         cmd.data = Some(Data {
-            pa: self.table.pa + SCRATCH_AT as u64,
+            pa: self.scratch_pa(),
             size,
             blocks: 1,
             read: true,
@@ -241,7 +455,7 @@ impl<P: Platform> Sd<P> {
         self.clock_hz = actual;
         #[cfg(feature = "diagnose")]
         {
-            self.diag.stable_reads = 0;
+            self.timing.stable_reads = 0;
         }
         self.p.write32(CLOCK, self.clock & !CLK_SD);
         let timeout = self.clock & (0xF << TIMEOUT_SHIFT);
@@ -267,13 +481,8 @@ impl<P: Platform> Sd<P> {
     }
 
     /// The registers of a command, the command last.
-    pub(crate) fn issue(&mut self, cmd: &Cmd) {
-        // A build that only reads sends nothing outside the commands of the start and of a
-        // read, and no data towards the card: the last gate before the command register.
-        if cfg!(feature = "read-only")
-            && !cfg!(feature = "break-read-only-open")
-            && !(READING_COMMANDS.contains(&cmd.index) && cmd.data.is_none_or(|d| d.read))
-        {
+    pub(crate) fn issue(&mut self, protocol: &impl Protocol<P>, cmd: &Cmd) {
+        if !protocol.allows(cmd) {
             return;
         }
         // Status left over from before is not this command's.
@@ -310,12 +519,12 @@ impl<P: Platform> Sd<P> {
         self.p.write32(COMMAND, mode | (command << CMD_SHIFT));
     }
 
-    pub(crate) fn descriptor_pa(&self) -> u64 {
+    fn descriptor_pa(&self) -> u64 {
         self.table.pa
     }
 
     /// The one line of the ADMA2 table: 8 bytes with 32-bit addresses, 12 with 64-bit ones.
-    pub(crate) fn describe(&mut self, data: Data) {
+    fn describe(&mut self, data: Data) {
         let len = u32::from(data.size) * u32::from(data.blocks);
         let words = [
             ADMA_TRAN_END | (len << 16),
@@ -324,7 +533,7 @@ impl<P: Platform> Sd<P> {
         ];
         let used = if self.address_64 { 3 } else { 2 };
         for (i, word) in words.iter().take(used).enumerate() {
-            // SAFETY: the table region is a page of the owner's memory, checked in `first`,
+            // SAFETY: the table region is a page of the owner's memory, checked by the owner,
             // and the device does not read it: no transfer runs while a command is prepared.
             unsafe { ((self.table.va + 4 * i) as *mut u32).write_volatile(*word) };
         }
@@ -333,12 +542,15 @@ impl<P: Platform> Sd<P> {
         }
     }
 
-    pub(crate) fn response(&self) -> [u32; 4] {
+    fn response(&self) -> [u32; 4] {
         core::array::from_fn(|i| self.p.read32(RESPONSE + 4 * i as u32))
     }
 
     /// The operation in progress: None while it waits.
-    pub(crate) fn advance(&mut self) -> Option<Result<[u32; 4], Fault>> {
+    pub(crate) fn advance(
+        &mut self,
+        protocol: &mut impl Protocol<P>,
+    ) -> Option<Result<[u32; 4], Fault>> {
         // A command takes the status itself; a wait of another kind only clears it.
         if !matches!(self.op, Op::Cmd(_)) {
             self.take_status();
@@ -363,14 +575,14 @@ impl<P: Platform> Sd<P> {
             Op::Clock { deadline } => {
                 #[cfg(feature = "diagnose")]
                 {
-                    self.diag.stable_reads += 1;
+                    self.timing.stable_reads += 1;
                 }
                 if self.p.read32(CLOCK) & CLK_STABLE != 0 {
                     self.clock |= CLK_SD;
                     self.p.write32(CLOCK, self.clock);
                     #[cfg(feature = "diagnose")]
                     {
-                        self.diag.clock_on_at = self.p.now_ns();
+                        self.timing.clock_on_at = self.p.now_ns();
                     }
                     if cfg!(feature = "break-clock-at-once") {
                         Ok([0; 4])
@@ -394,18 +606,20 @@ impl<P: Platform> Sd<P> {
                     return None;
                 }
             }
-            Op::Cmd(run) => return self.command(run),
+            Op::Cmd(run) => return self.command(protocol, run),
         };
         self.op = Op::None;
         Some(result)
     }
 
-    pub(crate) fn command(&mut self, mut run: Run) -> Option<Result<[u32; 4], Fault>> {
-        // The command on the wire: CMD55 before an application command.
+    fn command(
+        &mut self,
+        protocol: &mut impl Protocol<P>,
+        mut run: Run,
+    ) -> Option<Result<[u32; 4], Fault>> {
+        // The command on the wire: the prefix before an application command.
         let cmd = if run.prefix {
-            let mut prefix = Cmd::new(55, self.rca_arg(), Response::R1);
-            prefix.ignore = card::R1_PREVIOUS;
-            prefix
+            protocol.prefix()
         } else {
             run.cmd
         };
@@ -416,20 +630,13 @@ impl<P: Platform> Sd<P> {
                     inhibit |= PS_DAT_INHIBIT;
                 }
                 if self.p.read32(PRESENT) & inhibit == 0 {
-                    self.issue(&cmd);
+                    self.issue(protocol, &cmd);
                     #[cfg(feature = "diagnose")]
                     self.issued_now();
                     if cfg!(feature = "break-late-barrier") {
                         self.p.wmb();
                     }
-                    if cfg!(feature = "break-late-clean")
-                        && let Some(data) = cmd.data
-                        && !data.read
-                    {
-                        let at = (data.pa - self.cells.pa) as usize;
-                        let len = usize::from(data.blocks) * SECTOR;
-                        self.p.clean(self.cells.va + at, len);
-                    }
+                    protocol.issued(&self.p, &cmd);
                     let mut need = INT_COMMAND;
                     if cmd.data.is_some() || cmd.response == Response::R1b {
                         need |= INT_TRANSFER;
@@ -458,11 +665,7 @@ impl<P: Platform> Sd<P> {
                 {
                     checked = true;
                     let status = self.p.read32(RESPONSE);
-                    self.observe(status);
-                    let errors = status & card::R1_ERRORS & !cmd.ignore;
-                    if errors != 0 {
-                        fault = Some(Fault::Card(errors));
-                    }
+                    fault = protocol.status(status, cmd.ignore);
                 }
                 if self.removed {
                     fault = Some(Fault::Removed);
@@ -477,22 +680,12 @@ impl<P: Platform> Sd<P> {
                     if let Some(data) = cmd.data
                         && data.blocks > 1
                     {
-                        let stop = response[3];
-                        self.stop_word = Some(stop);
-                        self.observe(stop);
-                        let mut errors = card::R1_ERRORS;
-                        if data.read {
-                            errors &= !card::R1_OUT_OF_RANGE;
-                        }
-                        if stop & errors != 0 && !cfg!(feature = "break-stop-unchecked") {
-                            fault = Some(Fault::Card(stop & errors));
-                        }
+                        fault = protocol.stopped(response[3], data.read);
                     }
                     if fault.is_some() {
                     } else if run.prefix {
-                        if response[0] & card::R1_APP == 0 {
-                            fault = Some(Fault::Card(response[0]));
-                        } else {
+                        fault = protocol.prefix_refused(response[0]);
+                        if fault.is_none() {
                             run.prefix = false;
                             run.phase = Phase::Inhibit;
                             run.deadline = self.p.now_ns() + INHIBIT_NS;
@@ -533,8 +726,9 @@ impl<P: Platform> Sd<P> {
         };
         if let Some(fault) = fault {
             #[cfg(feature = "diagnose")]
-            if self.mode == Mode::Starting {
-                self.tell_fault(cmd.index, fault);
+            {
+                let after = self.p.now_ns() - self.timing.command_at;
+                protocol.fault(&self.p, after, cmd.index, fault);
             }
             let bits = if cfg!(feature = "break-reset-all") {
                 RESET_ALL
@@ -549,5 +743,15 @@ impl<P: Platform> Sd<P> {
             self.op = Op::Cmd(run);
         }
         None
+    }
+
+    #[cfg(feature = "diagnose")]
+    fn issued_now(&mut self) {
+        let now = self.p.now_ns();
+        self.timing.command_at = now;
+        let clock_on_at = core::mem::take(&mut self.timing.clock_on_at);
+        if clock_on_at != 0 {
+            self.timing.gap_ns = now - clock_on_at;
+        }
     }
 }

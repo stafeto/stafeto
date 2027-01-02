@@ -107,7 +107,7 @@ fn failed_start(silent: u32) -> Vec<String> {
                 return m.log_lines();
             }
             Event::Up => panic!("the start went on: {:?}", m.log_lines()),
-            Event::Idle => d.p.idle(d.wake()),
+            Event::Idle => d.engine.p.idle(d.wake()),
             Event::Working | Event::Done(_) => {}
         }
     }

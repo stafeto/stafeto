@@ -18,6 +18,35 @@
 //! The numbers are those of the SD Host Controller Simplified Specification 4.20 and the
 //! Physical Layer Simplified Specification 9.10; the section numbers are named beside them. No
 //! code of another system is part of this library.
+//!
+//! The controller is driven by an engine private to the crate (`engine`), and what may be sent
+//! is said by the module over it: `card` for an SD memory card, `sdio` for an SDIO card. An
+//! owner of one has no way to the engine, so a `card::Sd` sends the commands of a memory card
+//! alone, and with it the promise of `WriteBlocks` holds.
+//!
+//! What an owner can do compiles:
+//!
+//! ```
+//! fn free<P: sdhci::Platform>(sd: &sdhci::card::Sd<P>) -> bool {
+//!     sd.is_free()
+//! }
+//! ```
+//!
+//! The engine and its commands cannot be named, and a driver does not give its engine out:
+//!
+//! ```compile_fail,E0603
+//! use sdhci::engine::Engine;
+//! ```
+//!
+//! ```compile_fail,E0603
+//! use sdhci::engine::Cmd;
+//! ```
+//!
+//! ```compile_fail,E0616
+//! fn engine<P: sdhci::Platform>(sd: &sdhci::card::Sd<P>) {
+//!     let _ = &sd.engine;
+//! }
+//! ```
 
 #![cfg_attr(not(test), no_std)]
 
@@ -26,6 +55,7 @@ mod engine;
 #[cfg(target_os = "none")]
 pub mod mmio;
 pub mod regs;
+pub mod sdio;
 
 #[cfg(any(test, feature = "model"))]
 pub mod model;

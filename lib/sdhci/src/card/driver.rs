@@ -18,8 +18,8 @@
 
 use super::{self as card, Scr, Switch};
 use crate::engine::{
-    BUSY_PAUSE_NS, COMMAND_NS, Cmd, Data, Fault, MS, Op, Phase, Platform, Region, Response, Run,
-    SCRATCH_AT, SEC, SPIN_NS, TABLE_BYTES, US, Wake,
+    COMMAND_NS, Cmd, Data, Engine, Fault, MS, Platform, Protocol, Region, Response, SEC,
+    TABLE_BYTES, US, Unfit, Wake,
 };
 use crate::regs::*;
 use gpt::{DeviceError, SECTOR};
@@ -35,7 +35,7 @@ pub const CELLS_BYTES: usize = CELL * CELLS;
 /// The commands of a build that only reads (the feature `read-only`): the start of the card,
 /// its registers and state, the reads and the stop. ACMD6, ACMD41 and ACMD51 share their
 /// numbers with CMD6, CMD41 and CMD51.
-pub(crate) const READING_COMMANDS: [u8; 15] = [0, 2, 3, 6, 7, 8, 9, 12, 13, 17, 18, 41, 48, 51, 55];
+const READING_COMMANDS: [u8; 15] = [0, 2, 3, 6, 7, 8, 9, 12, 13, 17, 18, 41, 48, 51, 55];
 
 /// The tries of one request.
 pub const TRIES: u8 = 3;
@@ -179,7 +179,7 @@ pub enum Reject {
 
 /// What the operation in progress is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
+enum Step {
     // The start of the card.
     Lines,
     SlowClock,
@@ -225,7 +225,7 @@ pub(crate) enum Step {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Request {
+struct Request {
     kind: Kind,
     block: u32,
     count: u16,
@@ -239,7 +239,7 @@ pub(crate) struct Request {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
+enum Mode {
     New,
     Starting,
     Running,
@@ -250,22 +250,15 @@ pub(crate) enum Mode {
 /// stafeto#1616).
 #[cfg(feature = "diagnose")]
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Diag {
+struct Diag {
     entry_clock: u32,
     entry_present: u32,
-    /// The reads of CLOCK until CLK_STABLE, of the last change of the clock.
-    pub(crate) stable_reads: u32,
-    /// When CLK_SD was last set, and when the last command was written.
-    pub(crate) clock_on_at: u64,
-    pub(crate) command_at: u64,
-    /// From CLK_SD to the first command after it, of the last change of the clock.
-    pub(crate) gap_ns: u64,
     settled: bool,
 }
 
 /// The facts of one start of the card.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Found {
+struct Found {
     if_condition: bool,
     op_deadline: u64,
     cid: [u32; 4],
@@ -280,55 +273,45 @@ pub(crate) struct Found {
 }
 
 pub struct Sd<P: Platform> {
-    pub(crate) p: P,
-    pub(crate) config: Config,
-    pub(crate) table: Region,
-    pub(crate) cells: Region,
-    pub(crate) mode: Mode,
-    pub(crate) op: Op,
-    pub(crate) step: Step,
-    pub(crate) found: Found,
-    pub(crate) info: Option<Info>,
-    pub(crate) request: Option<Request>,
+    engine: Engine<P>,
+    config: Config,
+    cells: Region,
+    mode: Mode,
+    step: Step,
+    found: Found,
+    info: Option<Info>,
+    request: Option<Request>,
     /// An answer that waits for the next `poll`, and the end that follows it.
-    pub(crate) answer: Option<Completion>,
-    pub(crate) ending: Option<Failure>,
-    pub(crate) failure: Option<Failure>,
-    /// The word of the clock register: divisor, enables and the data timeout.
-    pub(crate) clock: u32,
-    pub(crate) base_hz: u64,
-    pub(crate) clock_hz: u64,
-    pub(crate) limit_hz: u64,
-    pub(crate) version: u32,
-    pub(crate) address_64: bool,
-    pub(crate) host_high_speed: bool,
-    pub(crate) removed: bool,
-    pub(crate) start_deadline: u64,
+    answer: Option<Completion>,
+    ending: Option<Failure>,
+    failure: Option<Failure>,
+    limit_hz: u64,
+    host_high_speed: bool,
+    start_deadline: u64,
     /// The times of the last two starts of a recovery.
-    pub(crate) starts: [Option<u64>; 2],
+    starts: [Option<u64>; 2],
     /// The next flush answers `Io`: the card was started again, or told of an error that no
     /// write made good.
-    pub(crate) flush_owed: bool,
+    flush_owed: bool,
     /// A card status of the request in work had one of `card::R1_LOST`.
-    pub(crate) lost: bool,
-    pub(crate) crc_streak: u8,
-    pub(crate) errors: u32,
+    lost: bool,
+    crc_streak: u8,
+    errors: u32,
     /// The last word of the response registers after the last transfer of several blocks.
-    pub(crate) stop_word: Option<u32>,
+    stop_word: Option<u32>,
+    table: Region,
     #[cfg(feature = "diagnose")]
-    pub(crate) diag: Diag,
+    diag: Diag,
 }
 
 impl<P: Platform> Sd<P> {
     /// A driver over the slot; nothing is touched before the first `poll`.
     pub fn new(p: P, config: Config, table: Region, cells: Region) -> Sd<P> {
         Sd {
-            p,
+            engine: Engine::new(p, config.irq, table),
             config,
-            table,
             cells,
             mode: Mode::New,
-            op: Op::None,
             step: Step::Lines,
             found: Found::default(),
             info: None,
@@ -336,14 +319,8 @@ impl<P: Platform> Sd<P> {
             answer: None,
             ending: None,
             failure: None,
-            clock: 0,
-            base_hz: 0,
-            clock_hz: 0,
             limit_hz: HIGH_HZ,
-            version: 0,
-            address_64: false,
             host_high_speed: false,
-            removed: false,
             start_deadline: 0,
             starts: [None; 2],
             flush_owed: false,
@@ -351,6 +328,7 @@ impl<P: Platform> Sd<P> {
             crc_streak: 0,
             errors: 0,
             stop_word: None,
+            table,
             #[cfg(feature = "diagnose")]
             diag: Diag::default(),
         }
@@ -418,7 +396,7 @@ impl<P: Platform> Sd<P> {
         if self.request.is_some() || self.answer.is_some() || self.ending.is_some() {
             return Err(Reject::Busy);
         }
-        let now = self.p.now_ns();
+        let now = self.engine.p.now_ns();
         self.request = Some(Request {
             kind,
             block,
@@ -430,17 +408,17 @@ impl<P: Platform> Sd<P> {
             crc: false,
         });
         // A card pulled out between two requests leaves its mark in the status.
-        self.take_status();
-        if self.removed || self.p.read32(PRESENT) & PS_INSERTED == 0 {
+        self.engine.take_status();
+        if self.engine.removed() || self.engine.p.read32(PRESENT) & PS_INSERTED == 0 {
             self.fail(Failure::CardGone);
         } else if kind == Kind::Flush && self.flush_owed {
             self.flush_owed = false;
             self.finish(Outcome::Io);
         } else if kind == Kind::Flush && cfg!(feature = "break-flush-early") {
             self.finish(Outcome::Ok);
-        } else if self.clock_hz > self.limit_hz {
+        } else if self.engine.clock_hz() > self.limit_hz {
             self.step = Step::Retune;
-            self.set_clock(self.limit_hz);
+            self.engine.set_clock(self.limit_hz);
         } else {
             self.attempt();
         }
@@ -449,23 +427,14 @@ impl<P: Platform> Sd<P> {
 
     /// When the next `poll` is due.
     pub fn wake(&self) -> Wake {
-        let now = self.p.now_ns();
-        let at = |at, irq| Wake { at, irq };
+        let now = self.engine.p.now_ns();
         if self.answer.is_some() || self.ending.is_some() || self.mode == Mode::New {
-            return at(now, false);
+            return Wake {
+                at: now,
+                irq: false,
+            };
         }
-        match self.op {
-            Op::None => at(u64::MAX, false),
-            Op::Sleep { until } => at(until, false),
-            Op::Cmd(Run {
-                phase: Phase::Wait { .. },
-                deadline,
-                ..
-            }) if self.config.irq => at(deadline, true),
-            // The busy of a card is long.
-            Op::Dat0 { .. } => at(now + BUSY_PAUSE_NS, false),
-            _ => at(now + SPIN_NS, false),
-        }
+        self.engine.wake(now)
     }
 
     /// Advances the driver by one step.
@@ -484,9 +453,9 @@ impl<P: Platform> Sd<P> {
             Mode::Down => Event::Idle,
             // Between requests the status is read so that no interrupt stays up, and a card
             // that was pulled out is told at once.
-            Mode::Running if matches!(self.op, Op::None) => {
-                self.take_status();
-                if !self.removed {
+            Mode::Running if self.engine.is_idle() => {
+                self.engine.take_status();
+                if !self.engine.removed() {
                     return Event::Idle;
                 }
                 self.fail(Failure::CardGone);
@@ -523,90 +492,37 @@ impl<P: Platform> Sd<P> {
         }
         #[cfg(feature = "diagnose")]
         {
-            self.diag.entry_clock = self.p.read32(CLOCK);
-            self.diag.entry_present = self.p.read32(PRESENT);
-        }
-        let caps = self.p.read32(CAPS);
-        self.version = (self.p.read32(VERSION) >> 16) & 0xFF;
-        if caps & CAP_ADMA2 == 0 {
-            return self.fail(Failure::NoAdma);
-        }
-        let mask = if self.version >= VERSION_3 {
-            0xFF
-        } else {
-            0x3F
-        };
-        self.base_hz = u64::from((caps >> CAP_BASE_SHIFT) & mask) * 1_000_000;
-        if self.base_hz == 0 {
-            return self.fail(Failure::NoBaseClock);
+            self.diag.entry_clock = self.engine.p.read32(CLOCK);
+            self.diag.entry_present = self.engine.p.read32(PRESENT);
         }
         let end = |r: &Region| r.pa.saturating_add(r.len as u64);
-        if end(&self.table).max(end(&self.cells)) > 1 << 32 {
-            if self.version < VERSION_3 || caps & CAP_64BIT_V3 == 0 {
-                return self.fail(Failure::AddressReach);
-            }
-            self.address_64 = true;
-        }
-        self.host_high_speed = caps & CAP_HIGH_SPEED != 0;
-        // The data timeout of the controller: at least 1 s when the capabilities name its
-        // clock (2.2.26: a frequency of zero means unknown), else the longest one. The clock of
-        // the platform bounds every wait either way.
-        let unit = if caps & CAP_TIMEOUT_MHZ != 0 {
-            1_000_000
-        } else {
-            1_000
+        let caps = match self.engine.probe(end(&self.table).max(end(&self.cells))) {
+            Ok(caps) => caps,
+            Err(Unfit::NoAdma) => return self.fail(Failure::NoAdma),
+            Err(Unfit::NoBaseClock) => return self.fail(Failure::NoBaseClock),
+            Err(Unfit::AddressReach) => return self.fail(Failure::AddressReach),
         };
-        let hz = u64::from(caps & CAP_TIMEOUT_FREQ) * unit;
-        let counter = (0..TIMEOUT_MAX)
-            .find(|n| hz != 0 && (1u64 << (13 + n)) >= hz)
-            .unwrap_or(TIMEOUT_MAX);
-        self.clock = (self.p.read32(CLOCK) & 0xFFFF) | (counter << TIMEOUT_SHIFT);
+        self.host_high_speed = caps & CAP_HIGH_SPEED != 0;
         self.mode = Mode::Starting;
         self.start();
     }
 
     /// The start of the card from the lines: at boot and again in a recovery.
     fn start(&mut self) {
-        self.start_deadline = self.p.now_ns() + START_NS;
+        self.start_deadline = self.engine.p.now_ns() + START_NS;
         self.found = Found::default();
-        // No interrupt while the lines are reset; the status bits latch.
-        self.p.write32(SIGNAL_ENABLE, 0);
-        self.p.write32(
-            STATUS_ENABLE,
-            INT_COMMAND | INT_TRANSFER | INT_REMOVAL | ERRORS,
-        );
         self.step = Step::Lines;
-        self.reset(RESET_CMD | RESET_DAT);
-    }
-
-    /// One bit of bus, the low speed, ADMA2 and no preset; the power as the firmware left it.
-    fn host_defaults(&mut self) {
-        let host = self.p.read32(HOST) & !0xFF;
-        let dma = if self.address_64 {
-            HC_DMA_ADMA64
-        } else {
-            HC_DMA_ADMA32
-        };
-        self.p.write32(HOST, host | dma);
-        let clear = H2_PRESET | H2_VERSION4 | H2_ADDRESS_64 | H2_ADMA2_26 | H2_TUNING | H2_UHS;
-        self.p.write32(HOST2, self.p.read32(HOST2) & !clear);
-        if self.config.irq {
-            self.p.write32(
-                SIGNAL_ENABLE,
-                INT_COMMAND | INT_TRANSFER | INT_REMOVAL | ERRORS,
-            );
-        }
+        self.engine.reset_lines();
     }
 
     /// A wait for the end of the card's busy, inside the time of the request in work.
-    fn busy_wait(&self) -> Op {
-        let deadline = self.p.now_ns() + PROGRAM_NS;
-        Op::Dat0 {
-            deadline: self.request.map_or(deadline, |r| deadline.min(r.deadline)),
-        }
+    fn busy_wait(&mut self) {
+        let deadline = self.engine.p.now_ns() + PROGRAM_NS;
+        self.engine
+            .wait_dat0(self.request.map_or(deadline, |r| deadline.min(r.deadline)));
     }
 
-    pub(crate) fn rca_arg(&self) -> u32 {
+    fn rca_arg(&self) -> u32 {
         self.found.rca << 16
     }
 
@@ -615,7 +531,7 @@ impl<P: Platform> Sd<P> {
         let mut cmd = Cmd::new(41, 0x40FF_8000, Response::R3);
         cmd.app = true;
         self.step = Step::OpCondition;
-        self.send(cmd);
+        self.engine.send(cmd);
     }
 
     fn card_status(&mut self, step: Step) {
@@ -625,13 +541,14 @@ impl<P: Platform> Sd<P> {
             cmd.ignore = u32::MAX;
         }
         self.step = step;
-        self.send(cmd);
+        self.engine.send(cmd);
     }
 
     fn switch_function(&mut self, step: Step, set: bool) {
         let arg = 0x00FF_FFF1 | (u32::from(set) << 31);
         self.step = step;
-        self.read_scratch(Cmd::new(6, arg, Response::R1), 64, SWITCH_NS);
+        self.engine
+            .read_scratch(Cmd::new(6, arg, Response::R1), 64, SWITCH_NS);
     }
 
     /// A card needs 8 clocks after the data of CMD6 before the clock may stop (Physical Layer
@@ -641,16 +558,18 @@ impl<P: Platform> Sd<P> {
         if cfg!(feature = "break-switch-at-once") {
             return self.fast_clock();
         }
-        self.pause(50 * US);
+        self.engine.pause(50 * US);
     }
 
     fn fast_clock(&mut self) {
-        let signal_18 = self.signal_18();
+        let signal_18 = self.engine.signal_18();
         if self.found.high_speed {
-            self.p.write32(HOST, self.p.read32(HOST) | HC_HIGH_SPEED);
+            self.engine
+                .p
+                .write32(HOST, self.engine.p.read32(HOST) | HC_HIGH_SPEED);
             if signal_18 {
-                let h2 = self.p.read32(HOST2) & !H2_UHS;
-                self.p.write32(HOST2, h2 | H2_UHS_SDR25);
+                let h2 = self.engine.p.read32(HOST2) & !H2_UHS;
+                self.engine.p.write32(HOST2, h2 | H2_UHS_SDR25);
             }
         }
         let hz = if self.found.high_speed {
@@ -659,45 +578,19 @@ impl<P: Platform> Sd<P> {
             DEFAULT_HZ
         };
         self.step = Step::FastClock;
-        self.set_clock(hz.min(self.limit_hz));
-    }
-
-    #[cfg(feature = "diagnose")]
-    pub(crate) fn issued_now(&mut self) {
-        let now = self.p.now_ns();
-        self.diag.command_at = now;
-        let clock_on_at = core::mem::take(&mut self.diag.clock_on_at);
-        if clock_on_at != 0 {
-            self.diag.gap_ns = now - clock_on_at;
-        }
-    }
-
-    /// The registers as a command of a start left them, before the lines are reset.
-    #[cfg(feature = "diagnose")]
-    pub(crate) fn tell_fault(&self, index: u8, fault: Fault) {
-        self.p.log(format_args!(
-            "sd-diag: {:?} CMD{index} {fault:?} after {} ns: STATUS {:#010x} PRESENT {:#010x} HOST {:#010x} CLOCK {:#010x} HOST2 {:#010x} COMMAND {:#010x} RESPONSE {:#010x}",
-            self.step,
-            self.p.now_ns() - self.diag.command_at,
-            self.p.read32(STATUS),
-            self.p.read32(PRESENT),
-            self.p.read32(HOST),
-            self.p.read32(CLOCK),
-            self.p.read32(HOST2),
-            self.p.read32(COMMAND),
-            self.p.read32(RESPONSE),
-        ));
+        self.engine.set_clock(hz.min(self.limit_hz));
     }
 
     #[cfg(feature = "diagnose")]
     fn tell_start(&self) {
         let d = self.diag;
-        self.p.log(format_args!(
+        let timing = self.engine.timing();
+        self.engine.p.log(format_args!(
             "sd-diag: start: high speed {}, {} Hz, CLK_STABLE after {} reads, {} ns from CLK_SD to CMD13, DAT0 settled {}, on entry CLOCK {:#010x} PRESENT {:#010x}",
             self.found.high_speed,
-            self.clock_hz,
-            d.stable_reads,
-            d.gap_ns,
+            self.engine.clock_hz(),
+            timing.stable_reads,
+            timing.gap_ns,
             d.settled,
             d.entry_clock,
             d.entry_present,
@@ -722,53 +615,56 @@ impl<P: Platform> Sd<P> {
             (Step::Status, Err(fault))
                 if !matches!(fault, Fault::ResetStuck | Fault::ClockStuck) =>
             {
-                self.p
+                self.engine
+                    .p
                     .log(format_args!("sd: start failed at Status: {fault:?}"));
                 self.tell_start();
                 self.step = Step::DiagPause;
-                self.pause(1_000 * US);
+                self.engine.pause(1_000 * US);
                 true
             }
             (Step::DiagPause, _) => {
                 self.step = Step::DiagStatus;
-                self.send(status_cmd(arg));
+                self.engine.send(status_cmd(arg));
                 true
             }
             (Step::DiagStatus, Ok(response)) => {
-                self.p.log(format_args!(
+                self.engine.p.log(format_args!(
                     "sd-diag: CMD13 again at {} Hz: R1 {:#010x}",
-                    self.clock_hz, response[0]
+                    self.engine.clock_hz(),
+                    response[0]
                 ));
                 self.fail(Failure::Start);
                 true
             }
             (Step::DiagStatus, Err(fault)) => {
-                self.p.log(format_args!(
+                self.engine.p.log(format_args!(
                     "sd-diag: CMD13 again at {} Hz: {fault:?}",
-                    self.clock_hz
+                    self.engine.clock_hz()
                 ));
-                let host = self.p.read32(HOST) & !HC_HIGH_SPEED;
-                self.p.write32(HOST, host);
-                let host2 = self.p.read32(HOST2) & !H2_UHS;
-                self.p.write32(HOST2, host2);
+                let host = self.engine.p.read32(HOST) & !HC_HIGH_SPEED;
+                self.engine.p.write32(HOST, host);
+                let host2 = self.engine.p.read32(HOST2) & !H2_UHS;
+                self.engine.p.write32(HOST2, host2);
                 self.step = Step::DiagSlowClock;
-                self.set_clock(SLOW_HZ);
+                self.engine.set_clock(SLOW_HZ);
                 true
             }
             (Step::DiagSlowClock, _) => {
                 self.step = Step::DiagSlowStatus;
-                self.send(status_cmd(arg));
+                self.engine.send(status_cmd(arg));
                 true
             }
             (Step::DiagSlowStatus, result) => {
                 match result {
-                    Ok(response) => self.p.log(format_args!(
+                    Ok(response) => self.engine.p.log(format_args!(
                         "sd-diag: CMD13 at {} Hz: R1 {:#010x}",
-                        self.clock_hz, response[0]
+                        self.engine.clock_hz(),
+                        response[0]
                     )),
-                    Err(fault) => self.p.log(format_args!(
+                    Err(fault) => self.engine.p.log(format_args!(
                         "sd-diag: CMD13 at {} Hz: {fault:?}",
-                        self.clock_hz
+                        self.engine.clock_hz()
                     )),
                 }
                 self.fail(Failure::Start);
@@ -780,13 +676,16 @@ impl<P: Platform> Sd<P> {
 
     /// The next step of a start after `result`; an error ends the driver.
     fn starting(&mut self, result: Result<[u32; 4], Fault>) {
-        if self.expired(self.start_deadline) {
+        if self.engine.expired(self.start_deadline) {
             return self.fail(Failure::Start);
         }
-        if self.request.is_some_and(|r| self.expired(r.deadline)) {
+        if self
+            .request
+            .is_some_and(|r| self.engine.expired(r.deadline))
+        {
             self.finish(Outcome::Io);
         }
-        if result.is_err() && self.p.read32(PRESENT) & PS_INSERTED == 0 {
+        if result.is_err() && self.engine.p.read32(PRESENT) & PS_INSERTED == 0 {
             let failure = if self.info.is_some() {
                 Failure::CardGone
             } else {
@@ -802,7 +701,7 @@ impl<P: Platform> Sd<P> {
             // A card that is busy programming is stopped by CMD0 below.
             (Step::Settle, _) => [0; 4],
             (Step::IfCondition, Err(Fault::Host(bits))) if bits & ERR_CMD_TIMEOUT != 0 => {
-                self.found.op_deadline = self.p.now_ns() + OP_COND_NS;
+                self.found.op_deadline = self.engine.p.now_ns() + OP_COND_NS;
                 return self.op_condition();
             }
             (_, Ok(response)) => response,
@@ -818,7 +717,8 @@ impl<P: Platform> Sd<P> {
                 return self.fail(failure);
             }
             (step, Err(fault)) => {
-                self.p
+                self.engine
+                    .p
                     .log(format_args!("sd: start failed at {step:?}: {fault:?}"));
                 return self.fail(Failure::Start);
             }
@@ -826,71 +726,72 @@ impl<P: Platform> Sd<P> {
         match self.step {
             Step::Lines => {
                 // A removal latched before this driver ran is not news.
-                self.take_status();
+                self.engine.take_status();
                 if self.info.is_none() {
-                    self.removed = false;
+                    self.engine.forget_removal();
                 }
-                self.host_defaults();
+                self.engine.host_defaults();
                 self.step = Step::SlowClock;
-                self.set_clock(SLOW_HZ);
+                self.engine.set_clock(SLOW_HZ);
             }
             Step::SlowClock => {
-                let host = self.p.read32(HOST);
+                let host = self.engine.p.read32(HOST);
                 if host & HC_POWER == 0 {
                     let allowed = self.config.power_when_off
-                        && !self.signal_18()
-                        && self.p.read32(CAPS) & CAP_33V != 0;
+                        && !self.engine.signal_18()
+                        && self.engine.p.read32(CAPS) & CAP_33V != 0;
                     if !allowed {
                         return self.fail(Failure::NoPower);
                     }
-                    self.p
+                    self.engine
+                        .p
                         .write32(HOST, (host & !0xF00) | HC_VOLTS_33 | HC_POWER);
                     // The clock is enabled again: a slot without power stops it.
-                    self.p.write32(CLOCK, self.clock);
+                    self.engine.restore_clock();
                 }
-                if self.p.read32(PRESENT) & PS_INSERTED == 0 {
+                if self.engine.p.read32(PRESENT) & PS_INSERTED == 0 {
                     return self.fail(Failure::NoCard);
                 }
                 self.step = Step::Power;
-                self.pause(POWER_NS);
+                self.engine.pause(POWER_NS);
             }
             Step::Power => {
                 self.step = Step::Settle;
-                self.op = self.busy_wait();
+                self.busy_wait();
             }
             Step::Settle => {
                 self.step = Step::GoIdle;
-                self.send(Cmd::new(0, 0, Response::None));
+                self.engine.send(Cmd::new(0, 0, Response::None));
             }
             Step::GoIdle => {
                 // 2.7 to 3.6 V and the check pattern (4.3.13).
                 self.step = Step::IfCondition;
-                self.send(Cmd::new(8, 0x1AA, Response::R7));
+                self.engine.send(Cmd::new(8, 0x1AA, Response::R7));
             }
             Step::IfCondition => {
                 if response[0] & 0xFFF != 0x1AA {
                     return self.fail(Failure::Unusable);
                 }
                 self.found.if_condition = true;
-                self.found.op_deadline = self.p.now_ns() + OP_COND_NS;
+                self.found.op_deadline = self.engine.p.now_ns() + OP_COND_NS;
                 self.op_condition();
             }
             Step::OpCondition => {
                 let ocr = response[0];
                 if ocr & (1 << 31) == 0 {
-                    if self.p.now_ns() >= self.found.op_deadline
+                    if self.engine.p.now_ns() >= self.found.op_deadline
                         && !cfg!(feature = "break-wait-forever")
                     {
                         return self.fail(Failure::Start);
                     }
                     self.step = Step::OpPause;
-                    return self.pause(OP_COND_PAUSE_NS);
+                    return self.engine.pause(OP_COND_PAUSE_NS);
                 }
                 if !self.found.if_condition || ocr & (1 << 30) == 0 {
                     return self.fail(Failure::NotHighCapacity);
                 }
                 self.step = Step::AllCid;
-                self.send(Cmd::new(2, 0, Response::R2));
+                self.engine.send(Cmd::new(2, 0, Response::R2));
             }
             Step::OpPause => self.op_condition(),
             Step::AllCid => {
@@ -903,7 +804,7 @@ impl<P: Platform> Sd<P> {
                 };
                 self.found.cid = [response[0], response[1], response[2], response[3] & above];
                 self.step = Step::Rca;
-                self.send(Cmd::new(3, 0, Response::R6));
+                self.engine.send(Cmd::new(3, 0, Response::R6));
             }
             Step::Rca => {
                 self.found.rca = response[0] >> 16;
@@ -911,7 +812,7 @@ impl<P: Platform> Sd<P> {
                     return self.fail(Failure::Unusable);
                 }
                 self.step = Step::Csd;
-                self.send(Cmd::new(9, self.rca_arg(), Response::R2));
+                self.engine.send(Cmd::new(9, self.rca_arg(), Response::R2));
             }
             Step::Csd => {
                 let Some(sectors) = card::csd_sectors(response) else {
@@ -919,7 +820,7 @@ impl<P: Platform> Sd<P> {
                 };
                 self.found.sectors = sectors;
                 self.step = Step::Select;
-                self.send(Cmd::new(7, self.rca_arg(), Response::R1b));
+                self.engine.send(Cmd::new(7, self.rca_arg(), Response::R1b));
             }
             Step::Select => {
                 if response[0] & card::R1_LOCKED != 0 {
@@ -928,10 +829,10 @@ impl<P: Platform> Sd<P> {
                 let mut cmd = Cmd::new(51, 0, Response::R1);
                 cmd.app = true;
                 self.step = Step::Scr;
-                self.read_scratch(cmd, 8, COMMAND_NS * 2);
+                self.engine.read_scratch(cmd, 8, COMMAND_NS * 2);
             }
             Step::Scr => {
-                let Some(scr) = Scr::parse(&self.scratch()) else {
+                let Some(scr) = Scr::parse(&self.engine.scratch()) else {
                     return self.fail(Failure::Unusable);
                 };
                 if !scr.wide {
@@ -943,10 +844,12 @@ impl<P: Platform> Sd<P> {
                 let mut cmd = Cmd::new(6, 2, Response::R1);
                 cmd.app = true;
                 self.step = Step::Width;
-                self.send(cmd);
+                self.engine.send(cmd);
             }
             Step::Width => {
-                self.p.write32(HOST, self.p.read32(HOST) | HC_WIDTH4);
+                self.engine
+                    .p
+                    .write32(HOST, self.engine.p.read32(HOST) | HC_WIDTH4);
                 if self.found.scr_switch && self.host_high_speed {
                     self.switch_function(Step::Check, false);
                 } else {
@@ -954,7 +857,7 @@ impl<P: Platform> Sd<P> {
                 }
             }
             Step::Check => {
-                let s = Switch::parse(&self.scratch());
+                let s = Switch::parse(&self.engine.scratch());
                 if s.supported && s.selected && !s.busy {
                     self.switch_function(Step::Switch, true);
                 } else {
@@ -962,7 +865,7 @@ impl<P: Platform> Sd<P> {
                 }
             }
             Step::Switch => {
-                self.found.high_speed = Switch::parse(&self.scratch()).selected;
+                self.found.high_speed = Switch::parse(&self.engine.scratch()).selected;
                 self.switched();
             }
             Step::Switched => self.fast_clock(),
@@ -974,23 +877,33 @@ impl<P: Platform> Sd<P> {
                 if self.found.scr_extension && !cfg!(feature = "break-cache-on") {
                     let arg = card::read_extension(0, 0, SECTOR as u32);
                     self.step = Step::General;
-                    self.read_scratch(Cmd::new(48, arg, Response::R1), SECTOR as u16, PROGRAM_NS);
+                    self.engine.read_scratch(
+                        Cmd::new(48, arg, Response::R1),
+                        SECTOR as u16,
+                        PROGRAM_NS,
+                    );
                 } else {
                     self.sector0();
                 }
             }
-            Step::General => match card::find_function(&self.scratch(), card::SFC_PERFORMANCE) {
-                Some((function, address)) => {
-                    self.found.function = function;
-                    self.found.address = address;
-                    let arg = card::read_extension(function, address + card::CACHE_ENABLE, 1);
-                    self.step = Step::Register;
-                    self.read_scratch(Cmd::new(48, arg, Response::R1), SECTOR as u16, PROGRAM_NS);
+            Step::General => {
+                match card::find_function(&self.engine.scratch(), card::SFC_PERFORMANCE) {
+                    Some((function, address)) => {
+                        self.found.function = function;
+                        self.found.address = address;
+                        let arg = card::read_extension(function, address + card::CACHE_ENABLE, 1);
+                        self.step = Step::Register;
+                        self.engine.read_scratch(
+                            Cmd::new(48, arg, Response::R1),
+                            SECTOR as u16,
+                            PROGRAM_NS,
+                        );
+                    }
+                    None => self.sector0(),
                 }
-                None => self.sector0(),
-            },
+            }
             Step::Register => {
-                if self.scratch::<1>()[0] & 1 != 0 {
+                if self.engine.scratch::<1>()[0] & 1 != 0 {
                     return self.fail(Failure::CacheOn);
                 }
                 self.sector0();
@@ -1007,7 +920,8 @@ impl<P: Platform> Sd<P> {
     /// The last step of a start: one block through ADMA2.
     fn sector0(&mut self) {
         self.step = Step::Sector0;
-        self.read_scratch(Cmd::new(17, 0, Response::R1), SECTOR as u16, PROGRAM_NS);
+        self.engine
+            .read_scratch(Cmd::new(17, 0, Response::R1), SECTOR as u16, PROGRAM_NS);
     }
 
     fn started(&mut self) {
@@ -1015,22 +929,23 @@ impl<P: Platform> Sd<P> {
         let info = Info {
             sectors: found.sectors,
             cid: found.cid,
-            clock_hz: self.clock_hz,
+            clock_hz: self.engine.clock_hz(),
             high_speed: found.high_speed,
-            signal_18: self.signal_18(),
-            address_64: self.address_64,
-            version: self.version,
+            signal_18: self.engine.signal_18(),
+            address_64: self.engine.address_64(),
+            version: self.engine.version(),
         };
         let first = self.info;
         if first.is_none() {
             self.lost = false;
         }
         self.mode = Mode::Running;
-        self.op = Op::None;
+        self.engine.drop_op();
         if let Some(first) = first {
             let same = first.cid == info.cid && first.sectors == info.sectors;
             if !same && !cfg!(feature = "break-other-card") {
-                self.p
+                self.engine
+                    .p
                     .log(format_args!("sd: another card answers, no more requests"));
                 return self.fail(Failure::CardChanged);
             }
@@ -1052,7 +967,7 @@ impl<P: Platform> Sd<P> {
         let Some(mut r) = self.request else {
             return;
         };
-        let now = self.p.now_ns();
+        let now = self.engine.p.now_ns();
         r.tries = r.tries.saturating_add(1);
         r.try_deadline = (now + TRY_NS).min(r.deadline);
         r.program_deadline = 0;
@@ -1065,9 +980,8 @@ impl<P: Platform> Sd<P> {
             Kind::Table => (None, true),
             Kind::Flush => {
                 self.step = Step::FlushIdle;
-                self.op = Op::Dat0 {
-                    deadline: (now + PROGRAM_NS).min(r.try_deadline),
-                };
+                self.engine
+                    .wait_dat0((now + PROGRAM_NS).min(r.try_deadline));
                 return;
             }
         };
@@ -1076,13 +990,13 @@ impl<P: Platform> Sd<P> {
                 let va = self.cells.va + usize::from(cell) * CELL;
                 if read {
                     // No dirty line may go back over what the card writes.
-                    self.p.clean_invalidate(va, len);
+                    self.engine.p.clean_invalidate(va, len);
                 } else if !cfg!(feature = "break-no-clean") && !cfg!(feature = "break-late-clean") {
-                    self.p.clean(va, len);
+                    self.engine.p.clean(va, len);
                 }
                 self.cells.pa + (usize::from(cell) * CELL) as u64
             }
-            None => self.table.pa + SCRATCH_AT as u64,
+            None => self.engine.scratch_pa(),
         };
         #[cfg(not(feature = "read-only"))]
         let index = match (read, r.count > 1) {
@@ -1102,7 +1016,7 @@ impl<P: Platform> Sd<P> {
         });
         cmd.timeout = r.try_deadline.saturating_sub(now);
         self.step = Step::Transfer;
-        self.send(cmd);
+        self.engine.send(cmd);
     }
 
     /// The end of the request in work.
@@ -1116,9 +1030,11 @@ impl<P: Platform> Sd<P> {
             let va = self.cells.va + usize::from(cell) * CELL;
             // The status that ended the transfer comes before the loads of the cell.
             if !cfg!(feature = "break-no-read-barrier") {
-                self.p.rmb();
+                self.engine.p.rmb();
             }
-            self.p.clean_invalidate(va, usize::from(r.count) * SECTOR);
+            self.engine
+                .p
+                .clean_invalidate(va, usize::from(r.count) * SECTOR);
         }
         // An error the card told once and no write of this request makes good is owed to a
         // flush; a flush that saw it fails itself.
@@ -1134,10 +1050,10 @@ impl<P: Platform> Sd<P> {
         if r.kind != Kind::Flush {
             self.crc_streak = if r.crc { self.crc_streak + 1 } else { 0 };
             if self.crc_streak >= 3
-                && self.clock_hz > DEFAULT_HZ
+                && self.engine.clock_hz() > DEFAULT_HZ
                 && !cfg!(feature = "break-crc-kept-fast")
             {
-                self.p.log(format_args!(
+                self.engine.p.log(format_args!(
                     "sd: data CRC errors in three requests, the clock goes down to 25 MHz"
                 ));
                 self.limit_hz = DEFAULT_HZ;
@@ -1151,24 +1067,45 @@ impl<P: Platform> Sd<P> {
     }
 
     fn fail(&mut self, failure: Failure) {
-        self.p.log(format_args!("sd: down: {failure:?}"));
-        self.p.write32(SIGNAL_ENABLE, 0);
+        self.engine.p.log(format_args!("sd: down: {failure:?}"));
+        self.engine.mute();
         self.finish(Outcome::Io);
         self.mode = Mode::Down;
-        self.op = Op::None;
+        self.engine.drop_op();
         self.failure = Some(failure);
         self.ending = Some(failure);
     }
 
-    /// Every card status that is read passes here.
-    pub(crate) fn observe(&mut self, status: u32) {
-        self.lost |= status & card::R1_LOST != 0 && !cfg!(feature = "break-error-forgotten");
+    fn advance(&mut self) -> Option<Result<[u32; 4], Fault>> {
+        let mut rules = Rules {
+            rca: self.found.rca,
+            cells: self.cells,
+            lost: &mut self.lost,
+            stop_word: &mut self.stop_word,
+            #[cfg(feature = "diagnose")]
+            starting: (self.mode == Mode::Starting).then_some(self.step),
+        };
+        self.engine.advance(&mut rules)
+    }
+
+    /// A command straight to the last gate.
+    #[cfg(all(test, feature = "read-only"))]
+    fn issue(&mut self, cmd: &Cmd) {
+        let rules = Rules {
+            rca: self.found.rca,
+            cells: self.cells,
+            lost: &mut self.lost,
+            stop_word: &mut self.stop_word,
+            #[cfg(feature = "diagnose")]
+            starting: None,
+        };
+        self.engine.issue(&rules, cmd);
     }
 
     fn log_fault(&mut self, what: &str, block: u32, fault: Fault) {
         self.errors = self.errors.saturating_add(1);
         if self.errors <= LOGGED {
-            self.p.log(format_args!(
+            self.engine.p.log(format_args!(
                 "sd: {what} failed at block {block}: {fault:?}"
             ));
         }
@@ -1181,7 +1118,7 @@ impl<P: Platform> Sd<P> {
         };
         self.log_fault("request", r.block, fault);
         if matches!(fault, Fault::Host(bits) if bits & ERR_DATA_CRC != 0)
-            && self.clock_hz > DEFAULT_HZ
+            && self.engine.clock_hz() > DEFAULT_HZ
         {
             r.crc = true;
             self.request = Some(r);
@@ -1189,8 +1126,8 @@ impl<P: Platform> Sd<P> {
         if fault == Fault::ResetStuck {
             return self.fail(Failure::ResetStuck);
         }
-        self.take_status();
-        if self.removed || self.p.read32(PRESENT) & PS_INSERTED == 0 {
+        self.engine.take_status();
+        if self.engine.removed() || self.engine.p.read32(PRESENT) & PS_INSERTED == 0 {
             return self.fail(Failure::CardGone);
         }
         if cfg!(feature = "break-no-stop") {
@@ -1200,20 +1137,20 @@ impl<P: Platform> Sd<P> {
         stop.abort = true;
         stop.ignore = u32::MAX;
         self.step = Step::Abort;
-        self.send(stop);
+        self.engine.send(stop);
     }
 
     /// Whether the request in work may be tried once more.
     fn may_retry(&self) -> bool {
         self.request.is_some_and(|r| {
             (r.tries < TRIES || cfg!(feature = "break-retry-forever"))
-                && (self.p.now_ns() < r.deadline || cfg!(feature = "break-wait-forever"))
+                && (self.engine.p.now_ns() < r.deadline || cfg!(feature = "break-wait-forever"))
         })
     }
 
     /// The second stage: the card from CMD0.
     fn restart(&mut self) {
-        let now = self.p.now_ns();
+        let now = self.engine.p.now_ns();
         let recent = |t: Option<u64>| t.is_some_and(|t| now - t < WINDOW_NS);
         if recent(self.starts[0])
             && recent(self.starts[1])
@@ -1230,10 +1167,10 @@ impl<P: Platform> Sd<P> {
 
     fn running(&mut self, result: Result<[u32; 4], Fault>) {
         let Some(mut r) = self.request else {
-            self.op = Op::None;
+            self.engine.drop_op();
             return;
         };
-        let now = self.p.now_ns();
+        let now = self.engine.p.now_ns();
         match (self.step, result) {
             (Step::Retune, Ok(_)) => self.attempt(),
             (Step::Transfer, Ok(_)) => match r.kind {
@@ -1258,7 +1195,7 @@ impl<P: Platform> Sd<P> {
                     self.finish(Outcome::Ok);
                 } else if now < r.program_deadline || cfg!(feature = "break-wait-forever") {
                     self.step = Step::ProgramPause;
-                    self.pause(STATUS_PAUSE_NS);
+                    self.engine.pause(STATUS_PAUSE_NS);
                 } else {
                     self.recover(Fault::Timeout);
                 }
@@ -1268,11 +1205,11 @@ impl<P: Platform> Sd<P> {
             // The answer to the stop depends on the state of the card: CMD13 tells it.
             (Step::Abort, _) => {
                 self.step = Step::AbortPause;
-                self.pause(50 * US);
+                self.engine.pause(50 * US);
             }
             (Step::AbortPause, _) => {
                 self.step = Step::AbortDat0;
-                self.op = self.busy_wait();
+                self.busy_wait();
             }
             (Step::AbortDat0, _) => self.card_status(Step::CardState),
             (Step::CardState, Err(Fault::ResetStuck)) => self.fail(Failure::ResetStuck),
@@ -1301,6 +1238,94 @@ impl<P: Platform> Sd<P> {
     }
 }
 
+/// What the card says about the engine's commands.
+struct Rules<'a> {
+    rca: u32,
+    cells: Region,
+    /// A card status had one of `card::R1_LOST`.
+    lost: &'a mut bool,
+    stop_word: &'a mut Option<u32>,
+    /// The step of a start in work, for the lines of a fault.
+    #[cfg(feature = "diagnose")]
+    starting: Option<Step>,
+}
+
+impl Rules<'_> {
+    /// Every card status that is read passes here.
+    fn observe(&mut self, status: u32) {
+        *self.lost |= status & card::R1_LOST != 0 && !cfg!(feature = "break-error-forgotten");
+    }
+}
+
+impl<P: Platform> Protocol<P> for Rules<'_> {
+    /// CMD55 goes before an application command.
+    fn prefix(&self) -> Cmd {
+        let mut prefix = Cmd::new(55, self.rca << 16, Response::R1);
+        prefix.ignore = card::R1_PREVIOUS;
+        prefix
+    }
+
+    fn prefix_refused(&self, response: u32) -> Option<Fault> {
+        (response & card::R1_APP == 0).then_some(Fault::Card(response))
+    }
+
+    fn status(&mut self, status: u32, ignore: u32) -> Option<Fault> {
+        self.observe(status);
+        let errors = status & card::R1_ERRORS & !ignore;
+        (errors != 0).then_some(Fault::Card(errors))
+    }
+
+    /// The answer to Auto CMD12 lies in the last word (2.2.7), and no later status repeats its
+    /// error bits: a controller of version 3.00 leaves them to the driver.
+    fn stopped(&mut self, word: u32, read: bool) -> Option<Fault> {
+        *self.stop_word = Some(word);
+        self.observe(word);
+        let mut errors = card::R1_ERRORS;
+        if read {
+            errors &= !card::R1_OUT_OF_RANGE;
+        }
+        (word & errors != 0 && !cfg!(feature = "break-stop-unchecked"))
+            .then_some(Fault::Card(word & errors))
+    }
+
+    /// A build that only reads sends nothing outside the commands of the start and of a read,
+    /// and no data towards the card: the last gate before the command register.
+    fn allows(&self, cmd: &Cmd) -> bool {
+        !cfg!(feature = "read-only")
+            || cfg!(feature = "break-read-only-open")
+            || (READING_COMMANDS.contains(&cmd.index) && cmd.data.is_none_or(|d| d.read))
+    }
+
+    fn issued(&mut self, p: &P, cmd: &Cmd) {
+        if cfg!(feature = "break-late-clean")
+            && let Some(data) = cmd.data
+            && !data.read
+        {
+            let at = (data.pa - self.cells.pa) as usize;
+            let len = usize::from(data.blocks) * SECTOR;
+            p.clean(self.cells.va + at, len);
+        }
+    }
+
+    /// The registers as a command of a start left them.
+    #[cfg(feature = "diagnose")]
+    fn fault(&mut self, p: &P, after_ns: u64, index: u8, fault: Fault) {
+        let Some(step) = self.starting else {
+            return;
+        };
+        p.log(format_args!(
+            "sd-diag: {step:?} CMD{index} {fault:?} after {after_ns} ns: STATUS {:#010x} PRESENT {:#010x} HOST {:#010x} CLOCK {:#010x} HOST2 {:#010x} COMMAND {:#010x} RESPONSE {:#010x}",
+            p.read32(STATUS),
+            p.read32(PRESENT),
+            p.read32(HOST),
+            p.read32(CLOCK),
+            p.read32(HOST2),
+            p.read32(COMMAND),
+            p.read32(RESPONSE),
+        ));
+    }
+}
+
 /// The partition table is read one block at a time, with CMD17 only, through the same path as
 /// every request. The driver polls itself here and waits with `Platform::idle`; the limits of a
 /// request bound the wait.
@@ -1318,14 +1343,14 @@ impl<P: Platform> CardRead for Sd<P> {
                     if c.outcome != Outcome::Ok {
                         return Err(DeviceError);
                     }
-                    *out = self.scratch();
+                    *out = self.engine.scratch();
                     return Ok(());
                 }
                 Event::Failed(failure) => {
                     self.ending = Some(failure);
                     return Err(DeviceError);
                 }
-                Event::Idle => self.p.idle(self.wake()),
+                Event::Idle => self.engine.p.idle(self.wake()),
                 Event::Working | Event::Up => {}
             }
         }
