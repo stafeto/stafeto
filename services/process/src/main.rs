@@ -1050,6 +1050,9 @@ impl Processes {
             }
             record.quota = create.quota;
             record.free = create.free;
+            if !create.root {
+                record.grant = create.ceiling;
+            }
             record.level = create.priority.clamp(1, create.ceiling.max(1));
             record.process_quota = create.quota;
             record.limits = proto_process::ResourceLimits::initial(create.quota);
@@ -3992,14 +3995,18 @@ impl Processes {
             })
         };
         // A child of a spawn with a scheduling below its parent's top has its
-        // level and one above it as its ceiling: all of its work, the load
+        // level and one above it as its limit: all of its work, the load
         // and the teardown among it, stays below the parent's own. A fork
-        // and a spawn with no such scheduling keep the parent's ceiling.
-        let ceiling = if birth.lowered {
-            parent.ceiling.min(birth.level.saturating_add(1))
+        // and a spawn with no such scheduling keep the parent's limit. The
+        // ceiling follows from the limit and the child's user.
+        let limit = if birth.lowered {
+            parent.limit.min(birth.level.saturating_add(1))
         } else {
-            parent.ceiling
+            parent.limit
         };
+        let ceiling = records::ceiling_for(birth.credentials, limit, 0);
+        // What the line of descent may have; the child's own is cut at its ceiling.
+        let free = inherited_free(parent.free, limit);
         let create = Create {
             quota: parent.quota,
             handle_limit: parent.handle_limit,
@@ -4012,7 +4019,7 @@ impl Processes {
             // The level of the parent for its threads with no budget; a
             // child with a lower ceiling has that at most (the kernel refuses
             // more).
-            free: inherited_free(parent.free, ceiling),
+            free: inherited_free(free, ceiling),
         };
         // A child of fork shares the code and the read-only data of its
         // parent and pays for none of them: its process needs the quota of
@@ -4103,7 +4110,8 @@ impl Processes {
             {
                 record.serial = sys::process_serial(&record.process).unwrap_or(0);
             }
-            record.free = create.free;
+            record.free = free;
+            record.limit = limit;
             record.quota = create.quota;
             record.level = create.priority;
             record.process_quota = process_quota;
@@ -4586,7 +4594,14 @@ impl Processes {
             return kernel(abi::Error::NoMemory);
         }
         let record = self.records.get(index).expect("the caller");
-        let (label, image, ceiling) = (record.label, record.tried + 1, record.ceiling);
+        let (label, image) = (record.label, record.tried + 1);
+        // The user of the new image before the file is read: a set-user-ID file
+        // runs at the caller's ceiling until its own next exec.
+        let ceiling = records::ceiling_for(
+            loaders::child_credentials(record.credentials, 0),
+            record.limit,
+            record.grant,
+        );
         let free = inherited_free(record.free, ceiling);
         let (quota, handle_limit, cpus) = (record.quota, record.handle_limit, record.cpus);
         // The number goes to this attempt whatever comes of it.
@@ -4594,6 +4609,7 @@ impl Processes {
             let record = self.records.get_mut(index).expect("the caller");
             record.tried = image;
             record.next_name = start.name;
+            record.next_ceiling = ceiling;
         }
         let priority = start.level.clamp(1, ceiling);
         let rights = Rights::SEND | Rights::TRANSFER;
@@ -4682,6 +4698,13 @@ impl Processes {
         if !exec {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         }
+        // Another thread may have given up root during the load: the new
+        // process has its ceiling already, which no call lowers.
+        let record = self.records.get(index).expect("the caller");
+        let now = loaders::child_credentials(record.credentials, 0);
+        if records::ceiling_for(now, record.limit, record.grant) < record.next_ceiling {
+            return refuse(proto_process::AGAIN);
+        }
         let Ok(set_id) = self.loaders.commit(index) else {
             return Answer::Status(Status::Kernel(abi::Error::BadState));
         };
@@ -4723,6 +4746,8 @@ impl Processes {
             .saturating_sub(record.base_kernel);
         record.base_ticks = 0;
         record.base_kernel = 0;
+        record.ceiling = record.next_ceiling;
+        record.level = record.level.min(record.ceiling);
         let level = record.level;
         let replaced = record.label.raw_at(record.image);
         record.image = image;
@@ -4738,6 +4763,16 @@ impl Processes {
             credentials = loaders::set_ids(credentials, ids);
         }
         record.credentials = credentials;
+        // The scheduling in the page is the word of the caller, which chose it
+        // without the rights of the file's user.
+        if set_id.is_some_and(|(uid, _)| uid != proto_process::NO_ID)
+            && let Some(page) = self.pages.page(index)
+        {
+            page.start_sched.store(
+                proto_process::start_word_set_id(record.limit),
+                core::sync::atomic::Ordering::Release,
+            );
+        }
         self.generations.raise(index);
         // The timers of timer_create go with the old image; the alarm goes on.
         // So do its mappings: it uses no shared memory any more.
@@ -5253,6 +5288,15 @@ impl Processes {
         record.execed = !fork;
         if let Some(ids) = set_id {
             record.credentials = loaders::set_ids(record.credentials, ids);
+        }
+        // As for exec: the caller's scheduling word goes with its rights.
+        if set_id.is_some_and(|(uid, _)| uid != proto_process::NO_ID)
+            && let Some(page) = self.pages.page(child)
+        {
+            page.start_sched.store(
+                proto_process::start_word_set_id(record.limit),
+                core::sync::atomic::Ordering::Release,
+            );
         }
         // The services that remember credentials see the new ones before
         // the child runs a request.

@@ -363,6 +363,12 @@ pub fn take_serve_budget() -> Option<Handle<Budget>> {
     }
 }
 
+/// The process's own handle, which the heap of the layer keeps for good; for
+/// a program that makes a system call of its own on its process.
+pub fn own_process() -> &'static Handle<Process> {
+    posix_abi::allocation::process()
+}
+
 /// The start's parent channel, for a program that connects to services by
 /// name beyond its files and clocks (the guest probes).
 pub fn parent() -> ManuallyDrop<Handle<Channel>> {

@@ -863,7 +863,13 @@ fn load(
         handle_limit: record.handle_limit,
         ceiling: record.ceiling,
         priority: record.priority,
-        policy: Policy::Fifo,
+        // The kernel gives no FIFO thread to a process of the ordinary
+        // ceiling (#1937).
+        policy: if record.ceiling <= levels::ORDINARY {
+            Policy::RoundRobin
+        } else {
+            Policy::Fifo
+        },
         // The driver of the console and its log (the record that has `log`)
         // runs on CPU 1 when the machine has one and its mask allows it: its
         // requests come from the shell on CPU 0 across CPUs (SMP stage 4);

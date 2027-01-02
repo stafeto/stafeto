@@ -1467,6 +1467,74 @@ fn set_priority_cases(c: &Caller, low: NonNull<Thread>, h: Handle) -> Result<(),
     )
 }
 
+/// No thread is FIFO where the lower of the ceilings of its process and of
+/// the caller is the level of the ordinary programs: thread_create and
+/// thread_set_priority answer ACCESS_DENIED, and round robin goes through
+/// (spec 8). The caller of ceiling 2 or 3 holds a process of ceiling 63.
+pub fn fifo_is_refused_at_the_ordinary_ceiling(_: &Boot) -> Result<(), &'static str> {
+    // The kernel makes the thread of each caller at 1, under every ceiling here.
+    let callers = [63, 3, 2].map(|ceiling| Caller::with_quota(QUOTA, LIMIT, ceiling, 1));
+    let result = match &callers {
+        [Ok(high), Ok(three), Ok(two)] => [
+            (high, three, true),
+            (three, high, true),
+            (three, three, true),
+            (high, two, false),
+            (two, high, false),
+            (two, two, false),
+        ]
+        .into_iter()
+        .enumerate()
+        .try_for_each(|(n, (caller, target, fifo))| fifo_cases(caller, target, n as u64, fifo)),
+        _ => Err("no process or thread"),
+    };
+    for caller in callers.into_iter().flatten() {
+        // The threads the calls made never started: they go with their
+        // process.
+        // SAFETY: the process is the test's, and nothing of it runs.
+        unsafe { process::end(caller.process, ProcessState::Killed, CAUSE) };
+        caller.release();
+    }
+    result
+}
+
+/// thread_create and thread_set_priority by `c` on `target`, with FIFO
+/// allowed as `fifo` says; `n` gives the threads buffers of their own.
+fn fifo_cases(c: &Caller, target: &Caller, n: u64, fifo: bool) -> Result<(), &'static str> {
+    let create = Call::ThreadCreate.number();
+    let set = Call::ThreadSetPriority.number();
+    let rr = Policy::RoundRobin as u64;
+    let process = c.insert(Object::Process(target.process), Rights::MANAGE)?;
+    for (k, policy) in [FIFO, rr].into_iter().enumerate() {
+        let buffer = BUFFER + (n * 2 + k as u64) * 4096;
+        let args = thread_args(process.0, USER_VA as u64, 0x80_1000, 1, policy, buffer);
+        if policy == FIFO && !fifo {
+            c.fails(create, &args, Error::AccessDenied)?;
+        } else {
+            c.close(c.created(create, &args)?)?;
+        }
+    }
+    let h = c.insert(Object::Thread(target.thread), Rights::MANAGE)?;
+    c.succeeds(set, &[h.0, 1, rr], &[])?;
+    for policy in [FIFO, FIFO | abi::POLICY_TAIL] {
+        if fifo {
+            c.succeeds(set, &[h.0, 1, policy], &[])?;
+        } else {
+            c.fails(set, &[h.0, 1, policy], Error::AccessDenied)?;
+        }
+    }
+    // SAFETY: the thread is the test's and never runs.
+    let t = unsafe { target.thread.as_ref() };
+    check(
+        (t.sched.policy() == Policy::Fifo) == fifo,
+        "the policy of the thread is not the one the calls left",
+    )?;
+    c.close(h)?;
+    c.close(process)?;
+    cleanup::drain();
+    Ok(())
+}
+
 /// process_create stops at the caller's limits (spec 7.5, 11): with the
 /// caller's table full the call fails with LIMIT_REACHED, and the new
 /// process goes again. A good call returns a handle with the owner's

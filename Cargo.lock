@@ -1001,6 +1001,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "kboot",
+ "levels",
  "loom",
 ]
 
@@ -1490,6 +1491,7 @@ dependencies = [
  "comp-client",
  "elfcore",
  "entries",
+ "levels",
  "posix-change",
  "posix-clock",
  "posix-fd",

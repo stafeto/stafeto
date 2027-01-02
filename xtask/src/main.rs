@@ -1356,6 +1356,24 @@ const POSIX_USER_POOL_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-user-pool"];
     programs
 };
+/// `posix-procs ceiling-break`: a process service that gives every user the limit of its line.
+const POSIX_CEILING_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[3].3 = &["break-user-ceiling"];
+    programs
+};
+/// `posix-procs locks`: the locks of the C library in a process of a user.
+const POSIX_LOCKS_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-locks"];
+    programs
+};
+/// `posix-procs free`: the same record for a user other than root.
+const POSIX_FREE_USER_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FREE_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-free-user"];
+    programs
+};
 const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_FREE_PROGRAMS;
     programs[3].3 = &["break-child-free"];
@@ -4214,6 +4232,11 @@ commands:
   posix-procs levels       signals to a process above the level of the services (levels-break)
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
+  posix-procs locks        the locks of the C library, cancel, fork and abort in a program
+                           of root and in one of user 1000 beside busy programs; STAFETO_SMP
+                           gives the machine CPUs
+  posix-procs ceiling-break  a process service that gives every user the limit 31: the
+                           program of user 1000 gets level 31
   posix-procs clock-break  the probe whose process clock stands still: the check of the
                            work fails by its name
   posix-procs fork-stop-break
@@ -5281,6 +5304,12 @@ fn main() {
                 }
                 if args[1..] == ["clock-break"] {
                     return posix_procs_clock_break(machine);
+                }
+                if args[1..] == ["locks"] {
+                    return posix_procs_locks(machine);
+                }
+                if args[1..] == ["ceiling-break"] {
+                    return posix_procs_ceiling_break(machine);
                 }
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
@@ -12509,6 +12538,72 @@ fn posix_procs_clock_break(machine: &qemu::Machine) -> Result<(), String> {
     failed.map(|_| println!("posix-procs clock-break: clock-stands is caught"))
 }
 
+/// `cargo xtask posix-procs ceiling-break`: a process service that leaves user 1000 at the
+/// limit of 31 gives its program the levels it asks the kernel for (`break-user-ceiling`,
+/// stafeto#1937).
+fn posix_procs_ceiling_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_CEILING_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-ceiling.img",
+        &POSIX_CEILING_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "a program of user 1000 to get level 31",
+        |line| {
+            line == "posix-procs: user 1000 after exec ended with status 0x4f00, expected exit 64"
+        },
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs ceiling-break: break-user-ceiling is caught"))
+}
+
+/// `cargo xtask posix-procs locks`: a program of root and one of user 1000, whose ceiling is
+/// the level of the ordinary programs, run threads on the locks of the C library, cancel, fork
+/// and abort beside busy programs of root (stafeto#1937); STAFETO_SMP gives the machine CPUs.
+fn posix_procs_locks(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_LOCKS_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-locks.img",
+        &POSIX_LOCKS_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let done = run.expect_line(
+        "the end of the locks",
+        |line| line == "posix-procs: levellocks: done" || line == "posix-procs: levellocks: failed",
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    for line in &outcome.lines {
+        if line.starts_with("posix-procs: ") {
+            println!("{line}");
+        }
+    }
+    done?;
+    if outcome
+        .lines
+        .iter()
+        .any(|l| l == "posix-procs: levellocks: failed")
+    {
+        return Err("posix-procs locks: a check failed".into());
+    }
+    println!("posix-procs locks: ok");
+    Ok(())
+}
+
 /// `cargo xtask posix-procs fork-stop-break`: on two CPUs, a stop that reads a waiter before it
 /// asks for the waiter's entry leaves the child of the fork on a held lock of the layer; the role
 /// forkstop finds it (`break-fork-late-ask`, #1289).
@@ -12705,13 +12800,34 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
         "lowered base 21 priority 21",
         "exec base 32 priority 30",
     ];
+    // A record of a user keeps its own level and ceiling across its exec;
+    // what it starts has the ceiling of the ordinary programs (#1937).
+    const USER: [&str; 5] = [
+        "record may 15",
+        "spawn may 0",
+        "fork may 0",
+        "fork-exec may 0",
+        "exec may 15",
+    ];
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    for (name, programs, broken) in [
-        ("boot-posix-procs-free.img", &POSIX_FREE_PROGRAMS, false),
+    for (name, programs, want, broken) in [
+        (
+            "boot-posix-procs-free.img",
+            &POSIX_FREE_PROGRAMS,
+            &WANT[..],
+            false,
+        ),
+        (
+            "boot-posix-procs-free-user.img",
+            &POSIX_FREE_USER_PROGRAMS,
+            &USER[..],
+            false,
+        ),
         (
             "boot-posix-procs-free-break.img",
             &POSIX_FREE_BREAK_PROGRAMS,
+            &WANT[..],
             true,
         ),
     ] {
@@ -12735,8 +12851,8 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
             .filter(|l| *l != "done")
             .collect();
         if !broken {
-            if got != WANT {
-                return Err(format!("posix-procs free: {got:?}, expected {WANT:?}"));
+            if got != want {
+                return Err(format!("posix-procs free: {got:?}, expected {want:?}"));
             }
             println!("posix-procs free: {got:?}: ok");
         } else {
@@ -15353,7 +15469,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 24] = [
+const CORE_MARKERS: [&str; 25] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core replaces a file of its name ok",
@@ -15363,6 +15479,7 @@ const CORE_MARKERS: [&str; 24] = [
     "core-probe: a limit inherited through fork and posix_spawn ok",
     "core-probe: no core after setuid ok",
     "core-probe: core of a user's own program ok",
+    "core-probe: core of a user's program with threads ok",
     "core-probe: no core of a program its caller cannot read ok",
     "core-probe: no core of a set-ID program ok",
     "core-probe: core from a handler on the least stack ok",
@@ -16781,7 +16898,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs clock-break", || {
             posix_procs_clock_break(&qemu::VIRT)
         }),
+        job("posix-procs ceiling-break", || {
+            posix_procs_ceiling_break(&qemu::VIRT)
+        }),
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
+        job("posix-procs locks", || posix_procs_locks(&qemu::VIRT)),
         job("posix-procs levels", || {
             posix_procs_levels(&qemu::VIRT, false)
         }),

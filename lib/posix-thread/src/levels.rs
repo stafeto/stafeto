@@ -90,11 +90,15 @@ pub fn level_for(
 ) -> Result<u8, i32> {
     let most = most(top, ceiling, inherited);
     match policy {
-        SCHED_OTHER if priority == 0 => Ok(other_level(top).min(most)),
+        // At the ordinary level, which a process with that ceiling has whole.
+        SCHED_OTHER if priority == 0 => Ok(other_level(top).min(ceiling)),
         SCHED_FIFO | SCHED_RR if (MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) => {
             // Above SCHED_OTHER, at most the top.
             let level = real_time_level(priority, top);
-            if level > i32::from(most) {
+            // A process of the ordinary ceiling has no policy of real time:
+            // the kernel gives it no FIFO thread, and a round robin thread at
+            // its one level is what SCHED_OTHER is.
+            if ceiling <= levels::ORDINARY || level > i32::from(most) {
                 Err(EPERM)
             } else {
                 Ok(level as u8)
@@ -213,6 +217,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_process_of_the_ordinary_ceiling_has_no_real_time_policy() {
+        assert_eq!(level_for(SCHED_FIFO, 1, 1, 2, false), Err(EPERM));
+        assert_eq!(level_for(SCHED_RR, 1, 1, 2, false), Err(EPERM));
+    }
+
+    #[test]
+    fn a_process_of_the_ordinary_ceiling_keeps_its_ordinary_level() {
+        // A user other than 0: ceiling 2, a top taken from a parent above it,
+        // or its own.
+        for inherited in [false, true] {
+            assert_eq!(level_for(SCHED_OTHER, 0, 30, 2, inherited), Ok(2));
+            assert_eq!(level_for(SCHED_OTHER, 0, 2, 2, inherited), Ok(2));
+        }
+        assert_eq!(level_for(SCHED_FIFO, 1, 30, 2, true), Err(EPERM));
+        assert_eq!(level_for(SCHED_RR, 32, 30, 2, true), Err(EPERM));
+    }
+
+    #[test]
     fn ordinary_stands_below_every_real_time_priority() {
         // Top 30, ceiling 31.
         assert_eq!(level_for(SCHED_OTHER, 0, 30, 31, false), Ok(2));
@@ -229,13 +251,13 @@ mod tests {
         assert_eq!(level_for(SCHED_OTHER, 0, 2, 3, false), Ok(2));
         assert_eq!(level_for(SCHED_RR, 1, 2, 3, false), Ok(2));
         assert_eq!(level_for(SCHED_OTHER, 0, 1, 2, false), Ok(1));
-        assert_eq!(level_for(SCHED_RR, 32, 1, 2, false), Ok(1));
+        assert_eq!(level_for(SCHED_RR, 32, 1, 2, false), Err(EPERM));
     }
 
     #[test]
     fn the_priorities_spread_over_the_levels_of_every_top() {
         for top in 1..=35u8 {
-            let at = |p| level_for(SCHED_FIFO, p, top, top + 1, false).unwrap();
+            let at = |p| level_for(SCHED_RR, p, top, (top + 1).max(3), false).unwrap();
             let levels: [u8; 32] = core::array::from_fn(|i| at(i as i32 + 1));
             assert!(levels.windows(2).all(|w| w[0] <= w[1]), "top {top}");
             assert_eq!(levels[31], top);

@@ -166,7 +166,9 @@ lane 0: posix-procs places-break
 lane 0: posix-procs places-bind-break
 lane 0: posix-procs kept-break
 lane 0: posix-procs clock-break
+lane 0: posix-procs ceiling-break
 lane 0: posix-procs free
+lane 0: posix-procs locks
 lane 0: posix-procs levels
 lane 0: posix-procs levels-break
 lane 0: posix-procs fork-stop-break

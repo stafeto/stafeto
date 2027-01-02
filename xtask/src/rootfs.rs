@@ -2697,6 +2697,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-user-pool.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
+    "boot-posix-procs-free-user.img",
     "boot-posix-procs-levels.img",
     "boot-posix-procs-levels-break.img",
     "boot-posix-procs-levels-router.img",
@@ -2704,6 +2705,8 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-deferred-stop.img",
     "boot-posix-procs-fork-lock.img",
     "boot-posix-procs-clock.img",
+    "boot-posix-procs-ceiling.img",
+    "boot-posix-procs-locks.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -3642,6 +3645,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-user-pool.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
+        | "boot-posix-procs-free-user.img"
         | "boot-posix-procs-levels.img"
         | "boot-posix-procs-levels-break.img"
         | "boot-posix-procs-levels-router.img"
@@ -3649,6 +3653,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-deferred-stop.img"
         | "boot-posix-procs-fork-lock.img"
         | "boot-posix-procs-clock.img"
+        | "boot-posix-procs-ceiling.img"
+        | "boot-posix-procs-locks.img"
         | "boot-sporadic.img"
         | "boot-sched-recipe.img"
         | "boot-sched-recipe-break.img"
@@ -5218,6 +5224,7 @@ mod tests {
                 "boot-net-steps-two.img" => &crate::net_probe::TWO_STEPS_PROGRAMS,
                 "boot-posix-procs-free.img" => &crate::POSIX_FREE_PROGRAMS,
                 "boot-posix-procs-free-break.img" => &crate::POSIX_FREE_BREAK_PROGRAMS,
+                "boot-posix-procs-free-user.img" => &crate::POSIX_FREE_USER_PROGRAMS,
                 "boot-posix-procs-levels.img" => &crate::POSIX_LEVELS_PROGRAMS,
                 "boot-posix-procs-levels-break.img" => &crate::POSIX_LEVELS_BREAK_PROGRAMS,
                 "boot-posix-procs-levels-router.img" => &crate::POSIX_LEVELS_ROUTER_PROGRAMS,
@@ -5225,6 +5232,8 @@ mod tests {
                 "boot-posix-procs-deferred-stop.img" => &crate::POSIX_DEFERRED_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs-fork-lock.img" => &crate::POSIX_FORK_LOCK_BREAK_PROGRAMS,
                 "boot-posix-procs-clock.img" => &crate::POSIX_CLOCK_BREAK_PROGRAMS,
+                "boot-posix-procs-ceiling.img" => &crate::POSIX_CEILING_BREAK_PROGRAMS,
+                "boot-posix-procs-locks.img" => &crate::POSIX_LOCKS_PROGRAMS,
                 "boot-posix-procs.img"
                 | "boot-posix-procs-cwd.img"
                 | "boot-posix-procs-kept.img"

@@ -865,7 +865,9 @@ fn greedy(s: &Start, quota: u64, per: u64, children: u64, at: usize) -> u64 {
                 0x10_0000,
                 0,
                 1,
-                Policy::Fifo as u64,
+                // Round robin: the child processes have the ceiling 1,
+                // where the kernel makes no FIFO thread.
+                Policy::RoundRobin as u64,
                 FIRST + i * 0x1000,
                 0,
                 0,

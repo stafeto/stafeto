@@ -598,6 +598,11 @@ static void as_other_user(void) {
     died(end, SIGSEGV, 1);
     file_of(end.child, OTHER_USER);
     printf("core-probe: core of a user's own program ok\n");
+    // Threads of a program whose ceiling is the ordinary level (#1937).
+    end = spawn("/bin/core-child", "threads", 0, -1);
+    died(end, SIGSEGV, 1);
+    file_of(end.child, OTHER_USER);
+    printf("core-probe: core of a user's program with threads ok\n");
     end = spawn("/bin/core-hidden", "crash", 0, -1);
     died(end, SIGSEGV, 0);
     no_file(end.child);

@@ -635,6 +635,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/break-user-loaders",
     "posix-process-service/break-user-loaders-each",
     "posix-process-service/break-user-pool",
+    "posix-process-service/break-user-ceiling",
     "ramfs/break-fastmem-step",
     "pipe/break-eventfd-no-sequence",
     "pipe/break-pipe-page-unchecked",

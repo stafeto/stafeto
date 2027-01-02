@@ -107,6 +107,23 @@ impl Orphans {
     }
 }
 
+/// The ceiling of a new process of the credentials `c`: the limit of its line of
+/// descent for one whose real, effective or saved user ID is 0, and the level of
+/// the ordinary programs for another, so that no program of such a user gets a
+/// level above theirs from the kernel (stafeto#1937). A record init's table made
+/// for such a user has the table's `grant` for its own exec. Groups play no part.
+pub fn ceiling_for(c: Credentials, limit: u8, grant: u8) -> u8 {
+    // Deliberate breakage (`cargo xtask posix-procs ceiling-break`): every user
+    // has the limit.
+    if cfg!(feature = "break-user-ceiling") || c.uid == 0 || c.euid == 0 || c.suid == 0 {
+        limit
+    } else if grant != 0 {
+        grant.min(limit)
+    } else {
+        limit.min(levels::ORDINARY)
+    }
+}
+
 pub struct Record<P> {
     /// Its process, which the service created and calls with later.
     pub process: P,
@@ -137,6 +154,15 @@ pub struct Record<P> {
     ready: bool,
     /// The ceiling of its process.
     pub ceiling: u8,
+    /// The most any process of the record and of its descendants gets: the
+    /// ceiling init's table gave, cut for a child that starts below its
+    /// parent's top (`ceiling_for`).
+    pub limit: u8,
+    /// The ceiling init's table gave a record of a user other than 0, which the
+    /// record's own exec keeps; 0 for every other record.
+    pub grant: u8,
+    /// The ceiling of the new process of an exec that loads.
+    pub next_ceiling: u8,
     /// The level a thread of its process with no budget works at most
     /// (process_create x2), 0 for the ceiling: that of its Create, and that
     /// of its parent up to its own ceiling for a child of fork or spawn.
@@ -717,6 +743,9 @@ impl<P> Records<P> {
             ready_next: None,
             ready: false,
             ceiling,
+            limit: ceiling,
+            grant: 0,
+            next_ceiling: ceiling,
             free: 0,
             level: ceiling,
             quota: 0,
@@ -1936,6 +1965,34 @@ mod tests {
         assert_eq!(t.find_pid(live.pid()), Some(usize::from(live.index)));
         assert_eq!(t.find_pid(stale.pid()), None);
         assert_eq!(t.find_pid(1), None);
+    }
+
+    /// A user other than 0 gets the level of the ordinary programs, one whose
+    /// real, effective or saved ID is 0 the limit of its line of descent.
+    #[test]
+    fn the_ceiling_follows_the_user_and_the_limit() {
+        let user = Credentials {
+            uid: 1000,
+            euid: 1000,
+            suid: 1000,
+            gid: 0,
+            egid: 0,
+            sgid: 0,
+        };
+        assert_eq!(ceiling_for(user, 31, 0), 2);
+        assert_eq!(ceiling_for(user, 1, 0), 1);
+        assert_eq!(ceiling_for(user, 33, 33), 33, "the grant of init's table");
+        assert_eq!(ceiling_for(Credentials::ROOT, 31, 0), 31);
+        assert_eq!(ceiling_for(Credentials::ROOT, 40, 0), 40);
+        for ids in [(0, 1000, 1000), (1000, 0, 1000), (1000, 1000, 0)] {
+            let c = Credentials {
+                uid: ids.0,
+                euid: ids.1,
+                suid: ids.2,
+                ..user
+            };
+            assert_eq!(ceiling_for(c, 31, 0), 31, "{ids:?}");
+        }
     }
 
     /// The end of a process is heard at its ceiling, below the loop's
