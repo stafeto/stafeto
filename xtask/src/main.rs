@@ -14551,7 +14551,10 @@ const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// the table of the handlers that wait for an open (`posix_abi::handlers::ROWS`, 8,840 bytes,
 /// #1864) and the table of the aio requests of relibc (4,096 bytes, #1882) are data of every
 /// program.
-const SNAPSHOT_SHARED_CODE_PAGES: u64 = 284;
+/// It is 285, measured with `process-steps 4` against 284 before f49e99f00: the heads of the lists
+/// of records of reads (`posix_abi::inflight::HEADS`, one for each of the 64 places of threads, 512
+/// bytes), which a fork inside a read walks, are data of every program and took the next page.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 285;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
