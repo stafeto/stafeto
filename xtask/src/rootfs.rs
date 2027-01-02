@@ -432,7 +432,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 124] = [
+const SYSTEM_PATHS: [&str; 125] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -537,8 +537,9 @@ const SYSTEM_PATHS: [&str; 124] = [
     // probe of the sockets.
     "/www",
     "/www/index.html",
-    // The large file of the probe of TLS (net_tls.rs).
+    // The large file of the probe of TLS (net_tls.rs), and its check of CCM.
     "/www/256k.bin",
+    "/bin/ccm-check",
     "/bin/net-sock",
     "/bin/net-dns",
     "/bin/posix-net",
@@ -3351,6 +3352,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         // and a large file for full TLS records.
         "boot-net-tls.img" | "boot-net-tls-steps.img" => {
             let mut files = net_files(name);
+            if name == crate::net_tls::IMAGE {
+                files.push(file(crate::net_tls::CCM_CHECK, 0o755, ROOT, "ccm-check"));
+            }
             for f in files
                 .iter_mut()
                 .filter(|f| f.path == crate::net_tls::CA_BUNDLE)
@@ -5132,7 +5136,7 @@ mod tests {
                 "boot-net-curl-steps.img" | "boot-net-tls-steps.img" => {
                     crate::net_curl::steps_programs()
                 }
-                "boot-net-tls.img" => crate::net::programs(),
+                "boot-net-tls.img" => crate::net_tls::programs(),
                 "boot-fast-nginx.img" => {
                     crate::fast_nginx::programs(crate::fast_nginx::Kind::Plain)
                 }
