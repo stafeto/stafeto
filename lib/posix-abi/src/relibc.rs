@@ -1016,7 +1016,12 @@ pub unsafe fn create(
         Some(_) => (
             crate::sched::pack(crate::sched::SCHED_FIFO, 32),
             router_level,
-            rt::abi::Policy::Fifo,
+            // The kernel gives no FIFO thread at the ceiling of a user.
+            if router_level <= levels::ORDINARY {
+                rt::abi::Policy::RoundRobin
+            } else {
+                rt::abi::Policy::Fifo
+            },
         ),
         None => (sched_word, base, policy),
     };

@@ -95,9 +95,9 @@ pub fn level_for(
         SCHED_FIFO | SCHED_RR if (MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) => {
             // Above SCHED_OTHER, at most the top.
             let level = real_time_level(priority, top);
-            // A process of the ordinary ceiling has no real-time policy: the
-            // kernel gives it no FIFO thread.
-            if ceiling <= levels::ORDINARY || level > i32::from(most) {
+            // The kernel gives no FIFO thread to a process of the ordinary
+            // ceiling.
+            if (policy == SCHED_FIFO && ceiling <= levels::ORDINARY) || level > i32::from(most) {
                 Err(EPERM)
             } else {
                 Ok(level as u8)
@@ -216,10 +216,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_process_of_the_ordinary_ceiling_has_no_real_time_policy() {
-        for policy in [SCHED_FIFO, SCHED_RR] {
-            assert_eq!(level_for(policy, 1, 1, 2, false), Err(EPERM));
-        }
+    fn a_process_of_the_ordinary_ceiling_has_no_fifo() {
+        assert_eq!(level_for(SCHED_FIFO, 1, 1, 2, false), Err(EPERM));
+        assert_eq!(level_for(SCHED_RR, 1, 1, 2, false), Ok(1));
     }
 
     #[test]
@@ -257,7 +256,7 @@ mod tests {
     #[test]
     fn the_priorities_spread_over_the_levels_of_every_top() {
         for top in 1..=35u8 {
-            let at = |p| level_for(SCHED_FIFO, p, top, top + 1, false).unwrap();
+            let at = |p| level_for(SCHED_RR, p, top, top + 1, false).unwrap();
             let levels: [u8; 32] = core::array::from_fn(|i| at(i as i32 + 1));
             assert!(levels.windows(2).all(|w| w[0] <= w[1]), "top {top}");
             assert_eq!(levels[31], top);
