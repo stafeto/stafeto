@@ -1177,20 +1177,23 @@ why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 byte
 [[loop]]
 function = "kernel::memory::fill"
 key = "0c4c464e92eaaa9668fd2dff8c620f22"
-basis = "FRAMES_PER_SECTION"
+review = "kcore/src/pagelist.rs:191 kernel/src/memory.rs:364 | add:0x1;add:0x8;add:0x8;cmp:0x1;guard:cmp:0x0;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x201;guard:cmp:0x7;guard:cmp:0x9;guard:tbnz:0x0;guard:tbz:0x0;post:str:#0x8;subs:0x8"
+basis = "CREATE_PORTION"
 bound = 6
 why = "the addresses of the pages one portion of a cleaned object added, read back from its list: CLEANED_PORTION = 1 page, 6 in the break of that size (kcore::pagelist::PageList::frames)"
 
 [[loop]]
 function = "karch::cache::clean_invalidate_frame_list"
 key = "e88c97df70514b4a3d800bbe3209ffa6"
-basis = "FRAMES_PER_SECTION"
+review = "karch/src/cache.rs:53 | add:0x2;init:add:3;post:ldr:#0x8;sub:0x1;subs:0x1"
+basis = "CREATE_PORTION"
 bound = 6
 why = "the pages of one portion of a cleaned object: CLEANED_PORTION = 1, 6 in the break of that size (memory::clean_new_pages)"
 
 [[loop]]
 function = "karch::cache::clean_invalidate_frame_list"
 key = "6b0945d83457fec19062de06b7d3127d"
+review = "karch/src/cache.rs:70 karch/src/cache.rs:55 | subs:0x1"
 basis = "PAGE_SIZE / 64"
 bound = 64
 why = "`dc civac` on the lines of one page, of 64 bytes at least on the processors the kernel runs on"
