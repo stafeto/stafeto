@@ -3,10 +3,19 @@
 
 //! The sessions, their waiting jobs and the time limits of a running job.
 //!
-//! The next job is that of the session that has used the GPU for the shortest time; a session
-//! that comes back after a rest starts level with the least served one that waits, so a rest
-//! earns nothing. The session of the compositor goes first, and never twice in a row while
-//! another one waits.
+//! The next job is that of the session that has used the GPU for the shortest time. The queue
+//! keeps a clock that only grows, the most used time a program had when a job of it was taken;
+//! a session that opens, comes back after a rest or leaves a hold is raised to it, so that the
+//! time it did not run earns nothing. The user of a program keeps the used time of the sessions
+//! that ended, so closing one session and opening another gains no turn. The session of the
+//! compositor goes first, and never twice in a row while another one waits; it moves no clock
+//! and counts for no user.
+//!
+//! What follows for the times: a released user may lead by one job of the leader, measured in
+//! time. One job is bounded by 500 ms only while the compositor waits, otherwise by 2 s, so
+//! with three such sessions a busy program may wait about 6 s. The time of a change of program
+//! (the cleaning job, the SMS reset and the hold of the empty table) is charged to the session
+//! that starts.
 //!
 //! Faults are counted for the user of a program, so a new session clears nothing.
 
@@ -14,14 +23,20 @@ use crate::service::Client;
 use crate::switch::{Job, Program};
 
 pub const SESSIONS: usize = 4;
+/// Sessions one user may hold at once. One place of [`SESSIONS`] is kept for the compositor.
+pub const USER_SESSIONS: usize = 2;
 /// Jobs one session can have waiting.
 pub const JOBS: usize = 8;
 /// Resets charged to one user within [`FAULT_WINDOW_US`] after which the jobs of all its
 /// sessions are held until the first of them is older than that.
 pub const FAULT_COUNT: usize = 2;
 pub const FAULT_WINDOW_US: u64 = 60_000_000;
-/// Users whose strikes are kept. A strike comes with a reset and there are at most six a
-/// minute, so the records of the sessions and of the recent strikes fit.
+/// Users whose records are kept: their strikes and their used time. A strike comes with a reset
+/// and there are at most six a minute, so the records of the sessions and of the recent strikes
+/// fit. A record goes to another user when its owner has no session, no strike counts and the
+/// clock has reached its used time, so that it says nothing a new session would not; when every
+/// place holds more than that, the one with the least used time and no strikes goes, and its
+/// owner gains at most the one job by which it led.
 pub const USERS: usize = 16;
 
 /// The limits of a running job.
@@ -121,7 +136,7 @@ pub(crate) struct Session {
     pub compositor: bool,
     pub closing: bool,
     pub state: State,
-    used_us: u64,
+    pub used_us: u64,
     jobs: [Job; JOBS],
     head: usize,
     len: usize,
@@ -154,6 +169,8 @@ impl Session {
 struct User {
     key: u32,
     strikes: [Option<u64>; FAULT_COUNT],
+    /// The most used time a session of the user had when it ended.
+    used_us: u64,
 }
 
 impl User {
@@ -186,10 +203,25 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
-    /// `None` when all places for sessions or for users are taken.
+    /// Whether the program of `client` may have one more session.
+    fn has_place(&self, client: Client) -> bool {
+        let programs = || self.sessions.iter().flatten().filter(|s| !s.compositor);
+        let own = programs().filter(|s| s.program.user == client.user).count();
+        if client.compositor {
+            return true;
+        }
+        (own < USER_SESSIONS || cfg!(feature = "break-no-user-places"))
+            && (programs().count() < SESSIONS - 1 || cfg!(feature = "break-no-compositor-place"))
+    }
+
+    /// `None` when all places for sessions or for users are taken, when the user has
+    /// [`USER_SESSIONS`] already, or when only the place of the compositor is free.
     pub fn open(&mut self, client: Client, now: u64) -> Option<usize> {
         let slot = self.sessions.iter().position(Option::is_none)?;
-        self.user(client.user, now)?;
+        if !self.has_place(client) {
+            return None;
+        }
+        let user_us = self.user(client.user, now)?.used_us;
         self.next_id += 1;
         self.sessions[slot] = Some(Session {
             program: Program {
@@ -202,8 +234,10 @@ impl Queue {
             state: State::default(),
             used_us: if cfg!(feature = "break-rest-unraised") {
                 0
-            } else {
+            } else if client.compositor {
                 self.clock
+            } else {
+                self.clock.max(user_us)
             },
             jobs: [Job::default(); JOBS],
             head: 0,
@@ -212,29 +246,53 @@ impl Queue {
         Some(slot)
     }
 
+    /// The session of `slot` ends: its user keeps its used time.
+    pub fn end(&mut self, slot: usize) {
+        let Some(session) = self.sessions[slot].take() else {
+            return;
+        };
+        if session.compositor || cfg!(feature = "break-user-time-dropped") {
+            return;
+        }
+        let key = session.program.user;
+        if let Some(user) = self.users.iter_mut().flatten().find(|u| u.key == key) {
+            user.used_us = user.used_us.max(session.used_us);
+        }
+    }
+
     /// The record of user `key`, made when there is none.
     fn user(&mut self, key: u32, now: u64) -> Option<&mut User> {
+        // A record with no session and no strike that counts.
+        let idle = |u: &Option<User>| {
+            u.is_some_and(|u| {
+                u.is_spent(now)
+                    && !self
+                        .sessions
+                        .iter()
+                        .flatten()
+                        .any(|s| s.program.user == u.key)
+            })
+        };
         let place = self
             .users
             .iter()
             .position(|u| u.is_some_and(|u| u.key == key))
             .or_else(|| self.users.iter().position(Option::is_none))
             .or_else(|| {
-                self.users.iter().position(|u| {
-                    u.is_some_and(|u| {
-                        u.is_spent(now)
-                            && !self
-                                .sessions
-                                .iter()
-                                .flatten()
-                                .any(|s| s.program.user == u.key)
-                    })
-                })
+                self.users
+                    .iter()
+                    .position(|u| idle(u) && u.is_some_and(|u| u.used_us <= self.clock))
+            })
+            .or_else(|| {
+                (0..USERS)
+                    .filter(|&i| idle(&self.users[i]))
+                    .min_by_key(|&i| self.users[i].map_or(0, |u| u.used_us))
             })?;
         if self.users[place].is_none_or(|u| u.key != key) {
             self.users[place] = Some(User {
                 key,
                 strikes: [None; FAULT_COUNT],
+                used_us: 0,
             });
         }
         self.users[place].as_mut()

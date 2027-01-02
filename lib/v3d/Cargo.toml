@@ -51,5 +51,13 @@ break-release-unraised = []
 break-compositor-in-clock = []
 # A session that starts or comes back after a rest is not raised to the clock.
 break-rest-unraised = []
+# A session that ends takes its used time with it.
+break-user-time-dropped = []
+# One user may hold every session.
+break-no-user-places = []
+# Programs may take the place of the compositor.
+break-no-compositor-place = []
+# The time of a change of program is charged to nobody.
+break-change-unpaid = []
 
 [dependencies]

@@ -1633,6 +1633,83 @@ fn a_new_session_takes_turns_with_a_long_running_one() {
     assert!(of(new) >= 2, "the new program got no turn: {turns:?}");
 }
 
+fn client(user: u32) -> Client {
+    Client {
+        table_pfn: 1,
+        compositor: user == 0,
+        user,
+    }
+}
+
+#[test]
+fn short_sessions_gain_no_turn_on_a_busy_program() {
+    let (mut q, s) = queue_of(&[8]);
+    let busy = s[0];
+    for _ in 0..3 {
+        q.submit(busy, queue_job(), 0).unwrap();
+        run_next(&mut q, 0, 1000);
+    }
+    let (mut short, mut of_busy) = (None, 0);
+    for _ in 0..12 {
+        let slot = *short.get_or_insert_with(|| {
+            let slot = q.open(client(7), 0).unwrap();
+            q.submit(slot, queue_job(), 0).unwrap();
+            slot
+        });
+        // A starved program fills its queue.
+        let _ = q.submit(busy, queue_job(), 0);
+        if run_next(&mut q, 0, 1000) == slot {
+            q.end(slot);
+            short = None;
+        } else {
+            of_busy += 1;
+        }
+    }
+    assert!(of_busy >= 4, "the busy program starved: {of_busy} of 12");
+}
+
+#[test]
+fn one_user_has_two_places_and_one_is_the_compositors() {
+    let mut q = Queue::default();
+    assert!(q.open(client(7), 0).is_some());
+    assert!(q.open(client(7), 0).is_some());
+    assert!(
+        q.open(client(7), 0).is_none(),
+        "a third session of one user"
+    );
+    assert!(q.open(client(8), 0).is_some());
+    assert!(
+        q.open(client(9), 0).is_none(),
+        "the place of the compositor was given away"
+    );
+    assert!(q.open(client(0), 0).is_some());
+}
+
+#[test]
+fn the_session_that_starts_pays_for_the_change_of_program() {
+    const HOLD_US: u32 = 5_000;
+    let mut r = Rig::configured(
+        Model::new(1),
+        Config {
+            empty_hold_us: HOLD_US,
+            ..config()
+        },
+    );
+    let (a, b) = (r.open(false), r.open(false));
+    r.render(a, good(&[1])).unwrap();
+    r.drain_closely();
+    r.render(b, good(&[2])).unwrap();
+    r.drain_closely();
+    let used = |r: &Rig, s: usize| r.d.queue.sessions[s].unwrap().used_us;
+    assert!(
+        used(&r, b) >= u64::from(HOLD_US),
+        "the change was paid by nobody: {}",
+        used(&r, b)
+    );
+    assert!(used(&r, a) < u64::from(HOLD_US), "{}", used(&r, a));
+    r.check();
+}
+
 #[test]
 fn the_compositor_may_leave_without_the_sms_reset() {
     for on in [true, false] {
@@ -1980,7 +2057,8 @@ fn a_seventh_reset_of_a_minute_is_never_asked() {
     let mut r = Rig::new();
     let first = r.open(false);
     let mut sessions = vec![first];
-    sessions.extend((1..4).map(|_| r.open(false)));
+    sessions.extend((1..3).map(|_| r.open(false)));
+    sessions.push(r.open(true));
     let start = r.m().now;
     // Two hangs each of three users and one job that waits.
     for &s in &sessions[..3] {
@@ -2185,8 +2263,11 @@ fn random_orders_of_jobs_ends_deaths_and_timeouts_keep_the_programs_apart() {
                     if live.iter().any(Option::is_none) {
                         let evil = r.m().random(2) == 0;
                         let compositor = r.m().random(4) == 0;
-                        let session = r.open(compositor);
-                        live[session] = Some((evil, false));
+                        let programs = r.d.queue.sessions.iter().flatten();
+                        if compositor || programs.filter(|s| !s.compositor).count() < 3 {
+                            let session = r.open(compositor);
+                            live[session] = Some((evil, false));
+                        }
                     }
                 }
                 (1..=4, Some((evil, false))) => {
