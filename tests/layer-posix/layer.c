@@ -1131,6 +1131,21 @@ static int lower_links(void) {
 
 /* ---- the write phase: the changes of names on the layer (the role "write") ---- */
 
+#define SLASH_PROBE "layer-posix"
+#include "../posix-data/slash.h"
+
+/* The layer of the user, a lower file of the root and the two services it passes on to. */
+static int refused_slashes_change_nothing(void) {
+    int failed = slash_refusals("/etc/w-slash") != 0;
+    slash_failures = 0;
+    slash_of_a_file("/etc/layer-lower", "lower of etc\n");
+    failed |= slash_failures != 0;
+    failed |= slash_refusals("/data/w-slash") != 0;
+    failed |= slash_refusals("/tmp/w-slash") != 0;
+    LP_CHECK(!failed);
+    return 0;
+}
+
 #define WRITE_BYTES "written through the layer\n"
 
 static int put_file(const char *path, const char *bytes, mode_t mode) {
@@ -2505,6 +2520,7 @@ static int write_first(void) {
     }
     run_check("a file is created and written", created_file);
     run_check("a file of the layer is rewritten", rewritten_file);
+    run_check("a refused slash changes nothing", refused_slashes_change_nothing);
     run_check("directories are made and removed", directories);
     run_check("names are deleted from the layer and from the lower set", deletions);
     run_check("directories are removed and made again opaque", removed_directories);

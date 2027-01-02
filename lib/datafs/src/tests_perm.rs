@@ -3776,3 +3776,38 @@ fn a_creation_refused_in_a_full_parent_that_has_to_split_leaves_no_name() {
         "{files} files and no split: the refusal was not the split's"
     );
 }
+
+/// CHMOD, CHOWN, UTIMENS and ACCESS of a file by its name with a slash: NOT_DIRECTORY and the
+/// file as it was (stafeto#1964). A directory takes them.
+#[test]
+fn a_change_of_a_file_named_with_a_slash_is_refused() {
+    let mut rig = Rig::new();
+    rig.put(ROOT, b"/f", 0o644, b"kept");
+    rig.mkdir(ROOT, b"/d", 0o755).unwrap();
+    let before = rig.stat(ROOT, b"/f").unwrap();
+    let not_a_directory = Err(p::code(p::NOT_DIRECTORY));
+    let refused = [
+        rig.chmod(ROOT, b"/f/", 0o600),
+        rig.call(ROOT, |w| p::chown(b"/f/", 1000, 1000, w))
+            .map(drop),
+        rig.call(ROOT, |w| {
+            p::utimens(b"/f/", p::TimeSpec::At(1), p::TimeSpec::At(1), w)
+        })
+        .map(drop),
+        rig.call(ROOT, |w| p::access(b"/f/", 0, 0, w)).map(drop),
+    ];
+    for (i, answer) in refused.into_iter().enumerate() {
+        assert_eq!(
+            answer, not_a_directory,
+            "call {i}: the slash was not looked at"
+        );
+    }
+    let after = rig.stat(ROOT, b"/f").unwrap();
+    assert_eq!(
+        (after.mode, after.uid, after.mtime),
+        (before.mode, before.uid, before.mtime)
+    );
+    rig.chmod(ROOT, b"/d/", 0o700).unwrap();
+    assert_eq!(rig.stat(ROOT, b"/d").unwrap().mode & 0o7777, 0o700);
+    assert_eq!(rig.chmod(ROOT, b"/none/", 0o600), Err(p::code(p::NO_ENTRY)));
+}

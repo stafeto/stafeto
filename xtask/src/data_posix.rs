@@ -423,7 +423,7 @@ pub const READ_CHECKS: [&str; 33] = [
 ];
 
 /// The checks of the write role.
-pub const WRITE_CHECKS: [&str; 27] = [
+pub const WRITE_CHECKS: [&str; 29] = [
     "rename between a deep path and a short one",
     "create with umask 027",
     "create owner is the effective uid",
@@ -451,6 +451,8 @@ pub const WRITE_CHECKS: [&str; 27] = [
     "scm_rights passes a data descriptor",
     "access W_OK utimensat and O_EXCL",
     "1,024 entries in a directory",
+    "a refused slash changes nothing on /data",
+    "a refused slash changes nothing on the RAM service",
 ];
 
 const PREFIX: &str = "posix-data: ";

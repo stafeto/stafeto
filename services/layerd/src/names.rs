@@ -1878,7 +1878,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
         }
         let is_dir = id == 0 || entry_kind == Some(Kind::Dir);
         if is_dir {
-            if writes {
+            if writes || creates && flags & proto_fs::DIRECTORY_ONLY == 0 {
                 return Err(st(proto_fs::IS_DIRECTORY));
             }
             let attr = self
