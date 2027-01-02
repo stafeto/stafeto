@@ -24,7 +24,7 @@
 
 use super::*;
 use crate::chain::{components, without_last};
-use crate::reads::{DEEP_COMPS, WALK_STEP_READS};
+use crate::reads::{DEEP_COMPS, TURN_READS, WALK_STEP_READS};
 
 /// The state of the walks in steps.
 pub(super) struct Deep {
@@ -95,6 +95,15 @@ impl JobPaths {
     pub fn get(&self, i: usize) -> &[u8] {
         &self.paths[i][..self.lens[i]]
     }
+}
+
+/// Whether the path has a directory above the entry of its parent, which the walk in steps looks
+/// for before the job runs.
+fn walked(path: &[u8]) -> bool {
+    if cfg!(feature = "break-datafs-walk-deep-only") {
+        return components(path) > DEEP_COMPS;
+    }
+    components(without_last(path, 2)) > 0
 }
 
 impl Server {
@@ -186,10 +195,11 @@ impl Server {
         jp
     }
 
-    /// Whether the job names a path that is walked in steps.
+    /// Whether the job waits while another owns the chains of the walks in steps: it names a path
+    /// that is walked.
     pub fn is_deep(&self, owner: u64, request: &[u8]) -> bool {
         let jp = self.job_paths(owner, request);
-        (0..jp.n).any(|i| components(jp.get(i)) > DEEP_COMPS)
+        (0..jp.n).any(|i| walked(jp.get(i)))
     }
 
     /// The step of a walk the job `job` needs before it runs, if any. Called by the worker before
@@ -205,7 +215,9 @@ impl Server {
     ) -> Prewalk {
         self.deep.in_hand = false;
         let jp = self.job_paths(owner, request);
-        if !(0..jp.n).any(|i| components(jp.get(i)) > DEEP_COMPS) {
+        // Every path is walked in steps, a short one too: a look through one directory can be
+        // hundreds of reads, and a short path can name several wide ones (stafeto#1894).
+        if !(0..jp.n).any(|i| walked(jp.get(i))) {
             return Prewalk::Run;
         }
         match self.deep.job {
@@ -217,8 +229,8 @@ impl Server {
                 for i in 0..jp.n {
                     let target = without_last(jp.get(i), 2);
                     self.deep.targets[i].set(target);
-                    // A short path of a job that has a deep one needs no walk of its own.
-                    self.deep.done[i] = components(jp.get(i)) <= DEEP_COMPS;
+                    // A path with nothing above its parent's entry needs no walk.
+                    self.deep.done[i] = !walked(jp.get(i));
                 }
             }
             Some(owner_job) if owner_job == job => {}
@@ -231,6 +243,11 @@ impl Server {
         } else {
             WALK_STEP_READS
         };
+        // A change of the mode of a directory or a pair that moved cuts the chains, and the walk
+        // goes on from above it: nothing limits how often.
+        // The paths of a job share the budget of the step.
+        let mut left = budget;
+        let mut used = 0;
         for i in 0..self.deep.n {
             if self.deep.done[i] {
                 continue;
@@ -241,24 +258,34 @@ impl Server {
                 i,
                 target.get(),
                 ATTR_TYPE,
-                budget,
+                left,
                 &mut walk.entries,
                 &mut walk.bytes,
                 WALK_EACH,
             );
-            if !(w.status.is_err() && fs.budget_spent()) {
-                // The walk reached its target or failed: it is over.
-                self.deep.done[i] = true;
-                // A walk that failed filled the entries it counted and no more.
-                self.deep.reach[i] = Some(if w.status.is_ok() {
-                    components(target.get())
-                } else {
-                    w.count.saturating_sub(1)
-                });
+            if w.status.is_err() && fs.budget_spent() {
+                break;
             }
-            break;
+            // The walk reached its target or failed: it is over.
+            self.deep.done[i] = true;
+            // A walk that failed filled the entries it counted and no more.
+            self.deep.reach[i] = Some(if w.status.is_ok() {
+                components(target.get())
+            } else {
+                w.count.saturating_sub(1)
+            });
+            used += fs.walk_used();
+            left = left.saturating_sub(fs.walk_used());
+            // A deep path has its call of `prewalk` to itself; short ones share one, so that a
+            // rename of two short paths does not go back to the queue between them.
+            if left == 0 || components(jp.get(i)) > DEEP_COMPS {
+                break;
+            }
         }
-        if (0..self.deep.n).all(|i| self.deep.done[i]) {
+        // A walk that read much ends its turn: the job, which may read as much again, runs at the
+        // next, after the jobs that came meanwhile.
+        let rest = used <= TURN_READS || cfg!(feature = "break-datafs-walk-turn-kept");
+        if rest && (0..self.deep.n).all(|i| self.deep.done[i]) {
             self.deep.in_hand = true;
             Prewalk::Run
         } else {
