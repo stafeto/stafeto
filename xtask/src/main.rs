@@ -17125,6 +17125,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             data_posix::atomic_break(&[hold, end, kept].join(","), &qemu::VIRT)?;
             data_posix::atomic_break(asked, &qemu::VIRT)
         }),
+        job("data-posix atomic-ended-break", || {
+            data_posix::atomic_ended_break(&qemu::VIRT)
+        }),
         job("data-posix walk", || data_posix::walk(false, &qemu::VIRT)),
         job("data-posix walk breaks", || {
             data_posix::walk(true, &qemu::VIRT)

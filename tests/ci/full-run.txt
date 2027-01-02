@@ -440,6 +440,7 @@ lane 0: data-fast
 lane 0: data-fast breaks
 lane 0: data-atomic
 lane 0: data-posix atomic-break
+lane 0: data-posix atomic-ended-break
 lane 0: data-posix walk
 lane 0: data-posix walk breaks
 lane 0: data-posix walk-lend
