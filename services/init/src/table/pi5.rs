@@ -109,19 +109,17 @@ pub const POWER: Record = Record {
 
 /// The page of the pin multiplexer of the SoC with the block `pinctrl@7d504100`, and that of
 /// `gio` with its block at 0x10_7d50_8500.
-#[cfg(all(feature = "pi5-radio", not(feature = "pi5-qemu")))]
+#[cfg(not(feature = "pi5-qemu"))]
 const RADIO_PINS_PA: u64 = 0x10_7d50_4000;
-#[cfg(all(feature = "pi5-radio", not(feature = "pi5-qemu")))]
+#[cfg(not(feature = "pi5-qemu"))]
 const RADIO_GIO_PA: u64 = 0x10_7d50_8000;
 /// The exit code of `radio-power` that says a new start would find the same.
-#[cfg(feature = "pi5-radio")]
 const RADIO_REFUSED: u64 = 5;
 
 /// The power service of the radio chip (services/radio-power, `cargo xtask pi5 --radio`,
 /// stafeto#1928): the one owner of the two power lines and of the pins of the chip's ports. Its
 /// pages hold pins of other devices, interrupt controllers and I2C, so it is in the trusted
 /// base. It runs on CPU 2. On QEMU it has no window and serves a model of the words.
-#[cfg(feature = "pi5-radio")]
 pub const RADIO_POWER: Record = Record {
     name: super::RADIO_SERVICE,
     program: "radio-power",
@@ -151,6 +149,50 @@ pub const RADIO_POWER: Record = Record {
     args: &[],
     budgets: &[],
     free: 0,
+    ..super::aws::CONSOLE
+};
+
+/// The UART of the radio chip (`serial@7d50c000` of the tree), and its line: SPI 276, level
+/// high.
+#[cfg_attr(feature = "pi5-qemu", allow(dead_code))]
+const RADIO_UART_PA: u64 = 0x10_7d50_c000;
+#[cfg_attr(feature = "pi5-qemu", allow(dead_code))]
+const RADIO_UART_LINE: u32 = 32 + 276;
+
+/// The Bluetooth driver (services/bthci): it starts the chip, prints its version and ends.
+pub const BTHCI: Record = Record {
+    name: "bthci",
+    program: "bthci",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 5_000_000_000,
+        deadline_ns: 15_000_000_000,
+    }),
+    priority: levels::BTHCI.level,
+    ceiling: levels::BTHCI.ceiling,
+    quota: 64 * crate::PAGE,
+    handle_limit: 32,
+    cpus: 0b001,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: false,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[Window::fixed("uart", RADIO_UART_PA, crate::PAGE, false)],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[],
+    #[cfg(not(feature = "pi5-qemu"))]
+    bindings: &[Binding {
+        name: "irq",
+        line: RADIO_UART_LINE,
+        edge: false,
+        of: None,
+    }],
+    #[cfg(feature = "pi5-qemu")]
+    bindings: &[],
+    connects: &[super::RADIO_SERVICE],
+    args: &[],
+    budgets: &[super::Budget::of("serve", levels::BTHCI.budget())],
+    free: levels::BTHCI.level - 1,
     ..super::aws::CONSOLE
 };
 
@@ -251,21 +293,26 @@ pub const TABLE: &[Record] = &{
     out
 };
 
-#[cfg(all(
-    feature = "pi5-radio",
-    not(any(feature = "pi5-radio-probe", feature = "pi5-radio-board"))
-))]
-pub const TABLE: &[Record] = &{
+/// The image of the power service of the radio chip with its Bluetooth driver (`pi5
+/// --radio`). The checks of the tables and the response analysis read it in every build.
+pub const RADIO_TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
-    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut out = [BASE_TABLE[0]; N + 2];
     let mut at = 0;
     while at < N {
         out[at] = BASE_TABLE[at];
         at += 1;
     }
     out[N] = RADIO_POWER;
+    out[N + 1] = BTHCI;
     out
 };
+
+#[cfg(all(
+    feature = "pi5-radio",
+    not(any(feature = "pi5-radio-probe", feature = "pi5-radio-board"))
+))]
+pub const TABLE: &[Record] = RADIO_TABLE;
 
 /// The probe's image: the console, the service and its clients, and nothing else.
 #[cfg(feature = "pi5-radio-probe")]

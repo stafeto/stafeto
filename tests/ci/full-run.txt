@@ -81,6 +81,8 @@ tail step: radio-power
 tail step: radio-power break
 tail step: radio-power board
 tail step: radio-power board break
+tail step: bthci
+tail step: bthci break
 tail step: gpio-probe
 tail step: gpio-probe break
 tail step: gpio-probe measure

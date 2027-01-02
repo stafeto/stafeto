@@ -701,8 +701,16 @@ pub fn radio_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = programs().to_vec();
-        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-radio"]);
+        // The kernel's watchdog over init is named here: no table of this machine asks for it
+        // by itself (`armed::ships`), and a held CPU is found by it.
+        programs[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pi5", "pi5-radio", "watchdog"],
+        );
         programs.push(("radio-power", "radio-power", SVC_STACK_SIZE, &[]));
+        programs.push(("bthci", "bthci-service", SVC_STACK_SIZE, &[]));
         programs
     })
 }

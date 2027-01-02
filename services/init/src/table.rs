@@ -2959,6 +2959,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     aws::TABLE,
     aws::QEMU_TABLE,
     pi5::TABLE,
+    pi5::RADIO_TABLE,
     net::NET_TABLE,
     net::NET_TRACED_TABLE,
     net::NET_RELAY_TABLE,
@@ -5207,8 +5208,8 @@ mod tests {
             }
         }
         assert_eq!(
-            seed_only, 3,
-            "EC2's image, the probe of the seed and the Raspberry Pi 5's image"
+            seed_only, 4,
+            "EC2's image, the probe of the seed, the Raspberry Pi 5's image and its radio's"
         );
     }
 

@@ -19,5 +19,6 @@ model = []
 break-uart-no-afe = []
 break-uart-false-timeout = []
 break-uart-line-forgotten = []
+break-uart-no-readback = []
 
 [dependencies]

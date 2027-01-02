@@ -4,6 +4,7 @@
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
 mod aio_close;
+mod bthci;
 mod build_paths;
 mod lint_lists;
 mod loader_watch;
@@ -4667,6 +4668,7 @@ commands:
   ctl-loop [break | kept | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
             a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times;
             hang stops the service inside a call, and init has to end it
+  bthci [break]  the Bluetooth driver of the radio chip in QEMU, on models of the chip
   radio-power [break | board [break]] the power service of the radio chip of the Raspberry Pi 5 in QEMU, on a model
                of its words; with break a line stays up after its session, which the rows see
   gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
@@ -4824,6 +4826,7 @@ fn main() {
         Some("pi5-dialog") => pi5::dialog(),
         Some("gpio-probe") => gpio_probe::command(&args[1..]),
         Some("radio-power") => radio_power::command(&args[1..]),
+        Some("bthci") => bthci::command(&args[1..]),
         Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),

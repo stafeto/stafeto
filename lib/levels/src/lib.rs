@@ -783,6 +783,16 @@ pub const RADIO_POWER: Row = row(
     How::Fixed,
     "services/init/src/table/pi5.rs",
 );
+/// The Bluetooth driver of the Raspberry Pi 5's radio chip: it starts the chip and ends.
+pub const BTHCI: Row = row(
+    "bthci",
+    31,
+    31,
+    0,
+    budget(0, 300, 10_000, 2),
+    How::Fixed,
+    "services/init/src/table/pi5.rs",
+);
 /// The measuring thread of the wake-up latency program (`cargo xtask aws image --wake`), the
 /// highest thread a table may name. Its budget is spent only by a fault; then it stands at the top
 /// of the programs, above its own load.
@@ -875,6 +885,7 @@ pub const TABLE: &[Row] = &[
     GPIO_BAND,
     CTL_LOOP,
     RADIO_POWER,
+    BTHCI,
     WAKE_LATENCY,
     POSIX_PROGRAM,
 ];

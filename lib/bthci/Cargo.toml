@@ -23,6 +23,14 @@ break-bt-gap = []
 break-bt-sum = []
 break-bt-status = []
 break-bt-scan-address = []
+break-bt-unmask-error = []
+break-bt-no-cts-wait = []
+# The model of the chip, for the tests and for the service on QEMU.
+model = ["uart16550/model"]
 
 [dependencies]
+uart16550 = { path = "../uart16550" }
 sha2 = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+uart16550 = { path = "../uart16550", features = ["model"] }

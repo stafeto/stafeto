@@ -88,6 +88,7 @@ The columns:
 | `gpio-band` | 60 | 60 | - | 100 | 1000 | 32 | 3 | fixed | services/init/src/table/pi5.rs |
 | `ctl-loop` | 59 | 59 | - | 100 | 1000 | 30 | 3 | fixed | services/init/src/table/pi5.rs |
 | `radio-power` | 31 | 31 | - | - | - | - | - | fixed | services/init/src/table/pi5.rs |
+| `bthci` | 31 | 31 | - | 300 | 10000 | 2 | 0 | fixed | services/init/src/table/pi5.rs |
 | `wake-latency` | 61 | 61 | - | 100 | 1000 | 30 | 0 | fixed | services/init/src/table/aws.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
 
@@ -175,6 +176,7 @@ Maximum conditional response across image sets, B = 390560 ns, C_spurious = 8000
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |
 |---|---:|---:|---:|---:|---|---:|---:|---|---:|
+| `bthci` | 0 | 1676560 | - | - | no deadline; if programs are quiet | 0 | - | - | 1973560 |
 | `clock` | 0 | 16049560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 238947560 |
 | `cwrelay` | 0 | 27129560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 1124943560 |
 | `datafs` | 0 | 20857560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 344901560 |
