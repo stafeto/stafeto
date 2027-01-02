@@ -100,6 +100,8 @@ pub struct Driver<B: Bus + Init + Overflow> {
     failed_starts: u32,
     sms_reset_at_switch: bool,
     sms_reset_after_compositor: bool,
+    /// When the change of program began whose time the next job to start pays.
+    change_since: Option<u64>,
     /// A reset inside [`Driver::released`] that the next step reports.
     unreported: Option<Fault>,
     dead: bool,
@@ -123,6 +125,7 @@ impl<B: Bus + Init + Overflow> Driver<B> {
             failed_starts: 0,
             sms_reset_at_switch: true,
             sms_reset_after_compositor: true,
+            change_since: None,
             unreported: None,
             dead: false,
         })
@@ -222,7 +225,7 @@ impl<B: Bus + Init + Overflow> Driver<B> {
         if !closing || !self.out_of_reach(session) {
             return false;
         }
-        self.queue.sessions[session] = None;
+        self.queue.end(session);
         true
     }
 
@@ -326,6 +329,7 @@ impl<B: Bus + Init + Overflow> Driver<B> {
         let now = self.now();
         self.queue.release(now);
         let Some((session, job)) = self.queue.peek(now) else {
+            self.change_since = None;
             return match self.queue.held_wake(now) {
                 Some(until_us) => self.rest(Step::Sleep { until_us }),
                 None => self.rest(Step::Idle),
@@ -342,6 +346,7 @@ impl<B: Bus + Init + Overflow> Driver<B> {
             return match self.engine.begin_clean() {
                 Ok(()) => {
                     let since = self.now();
+                    self.change_since.get_or_insert(since);
                     self.phase = Phase::Clean {
                         since,
                         check: false,
@@ -359,6 +364,11 @@ impl<B: Bus + Init + Overflow> Driver<B> {
                 self.failed_starts = 0;
                 let at = self.engine.progress();
                 let now = self.now();
+                if let Some(since) = self.change_since.take()
+                    && !cfg!(feature = "break-change-unpaid")
+                {
+                    self.queue.charge(session, now.saturating_sub(since));
+                }
                 let overflow = u64::from(job.bpos);
                 self.note_overflow(session, overflow);
                 self.phase = Phase::Job {
@@ -416,6 +426,7 @@ impl<B: Bus + Init + Overflow> Driver<B> {
     /// is not blamed for it. The program that ran last is charged with the reset.
     fn failed_start(&mut self, fault: Fault) -> Step {
         self.phase = Phase::Rest;
+        self.change_since = None;
         self.blame_dirty();
         self.failed_starts += 1;
         if self.failed_starts >= FAILED_STARTS {

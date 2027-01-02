@@ -1125,6 +1125,26 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "model_tests::a_new_session_takes_turns_with_a_long_running_one",
         "the old program got no turn",
     ),
+    (
+        "v3d/break-user-time-dropped",
+        "model_tests::short_sessions_gain_no_turn_on_a_busy_program",
+        "the busy program starved",
+    ),
+    (
+        "v3d/break-no-user-places",
+        "model_tests::one_user_has_two_places_and_one_is_the_compositors",
+        "a third session of one user",
+    ),
+    (
+        "v3d/break-no-compositor-place",
+        "model_tests::one_user_has_two_places_and_one_is_the_compositors",
+        "the place of the compositor was given away",
+    ),
+    (
+        "v3d/break-change-unpaid",
+        "model_tests::the_session_that_starts_pays_for_the_change_of_program",
+        "the change was paid by nobody",
+    ),
 ];
 
 /// The rows of the crates `named`, or every row. A name with no row is an error.
