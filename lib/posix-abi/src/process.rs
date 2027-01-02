@@ -1056,10 +1056,7 @@ impl Shadow {
         match held {
             ShadowHold::Fifo(token, owner) => crate::fifo_io::finish(token, owner),
             ShadowHold::Ordinary(target) => {
-                let release = crate::shared::with_files(|files| Ok(files.unhold(target)));
-                if let Ok(Some(target)) = release {
-                    let _ = crate::shared::release_target(target);
-                }
+                let _ = crate::close_record::released(|files| files.unhold(target));
             }
         }
     }
@@ -2621,6 +2618,11 @@ fn image_ready(
 /// Whether the Loader took them.
 fn move_files(c: &Handle<Channel>) -> bool {
     use proto_loader::Slot;
+    // The CLOSE requests that the stopped threads have not sent go now, and free their places
+    // for the closes below.
+    if !crate::close_record::send_all() {
+        return false;
+    }
     // One pass over the numbers in use (not the 1 024 a table may have).
     let mut from = 0;
     loop {
