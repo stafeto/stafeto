@@ -540,6 +540,9 @@ pub struct Init {
     stopping: Option<Stop>,
     /// The timer of the whole stop (`arm_overall`), which moves with `Stop::ends`.
     stop_timer: Option<Handle<Timer>>,
+    /// When init blocks for good, once the planted hang of a stop is told (`holds_stop`).
+    #[cfg(feature = "pi5-hang-stop")]
+    hang_at: Option<u64>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
     /// (feature `vpn-stop-probe`).
     #[cfg(feature = "vpn-stop-probe")]
@@ -687,6 +690,8 @@ impl Init {
             },
             stopping: None,
             stop_timer: None,
+            #[cfg(feature = "pi5-hang-stop")]
+            hang_at: None,
             #[cfg(feature = "vpn-stop-probe")]
             tunnel_ends: 0,
             pool: None,
@@ -1425,7 +1430,10 @@ impl Init {
 
     /// The planted long stop of the probe of the feed (`pi5-hold-stop`, `cargo xtask pi5-feed`):
     /// the wave of the RAM file service waits until 20 s of the stop, as it would behind a data
-    /// file service that writes out. With `pi5-hang-stop` init blocks for good 5 s into it.
+    /// file service that writes out. With `pi5-hang-stop` init tells the hang 5 s into it and blocks
+    /// for good `TOLD_BEFORE_HANG` later. The console driver sends its heartbeat to init and waits
+    /// for the answer, so a driver that beats a hung init puts out no more: init serves on while
+    /// the line goes out, and the line gives the moment of the block.
     #[cfg(feature = "pi5-hold-stop")]
     fn holds_stop(&mut self, wave: Mask, stopping: Stop) -> bool {
         let held = (0..table::table().len())
@@ -1436,14 +1444,26 @@ impl Init {
         let at = now();
         let over = stopping.began + 20 * S;
         let hang = stopping.began + 5 * S;
-        if cfg!(feature = "pi5-hang-stop") && at >= hang {
-            println!("init: the planted hang in the stop at {} ms", at / MS);
-            let hole = sys::channel_create(1);
-            loop {
-                if let Ok(hole) = &hole {
-                    let _ = sys::receive(hole);
+        #[cfg(feature = "pi5-hang-stop")]
+        if at >= hang {
+            const TOLD_BEFORE_HANG: u64 = S / 2;
+            let told = self.hang_at.is_some();
+            let blocks = *self.hang_at.get_or_insert(at + TOLD_BEFORE_HANG);
+            if !told {
+                println!("init: the planted hang in the stop at {} ms", blocks / MS);
+            }
+            if at >= blocks {
+                let hole = sys::channel_create(1);
+                loop {
+                    if let Ok(hole) = &hole {
+                        let _ = sys::receive(hole);
+                    }
                 }
             }
+            if let Some(timer) = self.stop_timer.as_ref() {
+                let _ = sys::timer_set(timer, blocks);
+            }
+            return true;
         }
         let wake = if at >= over {
             println!("init: the planted stop is over at {} ms", at / MS);
