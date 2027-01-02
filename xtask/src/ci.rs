@@ -775,6 +775,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-slow-disk late", 140),
     ("layer-slow-disk never", 130),
     ("layer-slow-disk restart", 95),
+    ("layer-slow-disk limit", 170),
+    ("layer-slow-disk limit breaks", 170),
     ("layer-slow-disk breaks", 270),
     ("layer-slow-disk breaks restart", 85),
     ("layer-steps", 217),

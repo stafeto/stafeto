@@ -17468,6 +17468,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-slow-disk restart", || {
             layer_slow_disk::command(Some("restart"))
         }),
+        job("layer-slow-disk limit", || {
+            layer_slow_disk::command(Some("limit"))
+        }),
+        job("layer-slow-disk limit breaks", || {
+            layer_slow_disk::command(Some("limit breaks"))
+        }),
         job("layer-slow-disk breaks", || {
             layer_slow_disk::command(Some("breaks"))
         }),
