@@ -21,6 +21,11 @@
 //! times the portions themselves (kernel feature `uc-portion-time`). `STAFETO_UC_FROM=N` begins
 //! at the row N of the twelve.
 //!
+//! `STAFETO_UC_LOAD=smp` makes cleaned objects of 2 pages in a loop on several CPUs at once,
+//! 3 s a phase: on all four, then on CPUs 0 to 2, which leaves CPU 3 to the loop of 1 ms alone.
+//! The loop stands on CPU 3 above the threads that make the objects. One object of 1025
+//! pages follows, made with nothing beside it.
+//!
 //! `STAFETO_UC_LOAD=ranges` measures ranges the caches hold, dirty, with the loop of 1 ms on the
 //! CPU that cleans and writers of 256 KiB each, which stay in their own L2, and then the `clean`
 //! rows of the large sizes again.
@@ -85,7 +90,18 @@ static OVER: AtomicBool = AtomicBool::new(false);
 static WRITER_BYTES: AtomicUsize = AtomicUsize::new(WRITER_LEN);
 /// The times of a row, one count for each number of counter ticks; the last holds the longer.
 static SEEN: [AtomicU32; 1 << 15] = [const { AtomicU32::new(0) }; 1 << 15];
-/// The writers that have ended.
+/// The process of the program, for the creators of `smp`.
+static PROCESS: AtomicUsize = AtomicUsize::new(0);
+/// The end of a phase of `smp`: its time and the word the other creators read.
+static STOP_AT: AtomicU64 = AtomicU64::new(0);
+static PHASE_OVER: AtomicBool = AtomicBool::new(false);
+/// The pages of the large object: the fewest above 1024 that the quota of the program holds
+/// beside its buffers.
+const LARGE_PAGES: usize = 1025;
+const PHASE_NS: u64 = 3_000_000_000;
+/// The calls, the longest ticks and the calls over `LIMIT_US` of the creator of each CPU.
+static CREATED: [[AtomicU64; 3]; 4] = [const { [const { AtomicU64::new(0) }; 3] }; 4];
+/// The writers, or the creators, that have ended.
 static ENDED: AtomicU32 = AtomicU32::new(0);
 
 fn now_ns() -> u64 {
@@ -424,6 +440,13 @@ extern "C" fn measure(process: u64) -> ! {
     let process = unsafe { &*(process as *const Handle<Process>) };
     match load {
         "portion" => portions(process),
+        "smp" => {
+            PROCESS.store(core::ptr::from_ref(process) as usize, SeqCst);
+            phase(process, 4);
+            // The thread of CPU 3 has ended, so its stack is free again.
+            phase(process, 3);
+            large(process);
+        }
         "ranges" => {
             small_rows("idle");
             WRITER_BYTES.store(SMALL_WRITER_LEN, SeqCst);
@@ -445,6 +468,115 @@ extern "C" fn measure(process: u64) -> ! {
     OVER.store(true, SeqCst);
     println!("uc time: done");
     sys::process_exit(0)
+}
+
+/// A thread that makes cleaned objects of 2 pages until the phase is over.
+extern "C" fn create(number: u64) -> ! {
+    // SAFETY: `smp` stores the process of its caller, which lives as long as the program,
+    // before it starts a creator.
+    let process = unsafe { &*(PROCESS.load(SeqCst) as *const Handle<Process>) };
+    creations(process, number as usize);
+    ENDED.fetch_add(1, SeqCst);
+    sys::thread_exit()
+}
+
+/// Creations on the calling CPU, number `number`, until the phase is over; what they took
+/// goes into `CREATED`.
+fn creations(process: &Handle<Process>, number: usize) {
+    let len = 2 * 4096;
+    let at = SCRATCH_AT + number * MIB;
+    let (mut calls, mut longest, mut over) = (0u32, 0, 0u32);
+    while !PHASE_OVER.load(SeqCst) {
+        if number == usize::from(MEASURE_CPU) && now_ns() >= STOP_AT.load(SeqCst) {
+            PHASE_OVER.store(true, SeqCst);
+            break;
+        }
+        let begun = time::now();
+        let object = sys::mem_create_cleaned(len as u64);
+        let took = time::now() - begun;
+        let written = object.and_then(|object| {
+            sys::mem_map(process, &object, 0, len as u64, at, Access::ReadWrite)?;
+            fill(at, len, u64::from(calls));
+            // SAFETY: the range is the mapping just made, which this thread alone uses.
+            unsafe { sys::mem_unmap(process, at, len as u64) }
+        });
+        if let Err(e) = written {
+            println!("uc smp: CPU {number}: call {calls} failed: {e:?}");
+            break;
+        }
+        calls += 1;
+        longest = longest.max(took);
+        if took * 1_000_000 / time::frequency() >= LIMIT_US {
+            over += 1;
+        }
+    }
+    CREATED[number][0].store(u64::from(calls), SeqCst);
+    CREATED[number][1].store(longest, SeqCst);
+    CREATED[number][2].store(u64::from(over), SeqCst);
+}
+
+/// The phase in which the first `cpus` CPUs make objects, CPU 1 being the caller's.
+fn phase(process: &Handle<Process>, cpus: usize) {
+    const OTHERS: [u8; 3] = [0, 2, 3];
+    CREATED.iter().flatten().for_each(|n| n.store(0, SeqCst));
+    ENDED.store(0, SeqCst);
+    PHASE_OVER.store(false, SeqCst);
+    // The kernel counts anew.
+    let _ = made(process, TRIGGER_PAGES, false, 0);
+    LATE_NS.store(0, SeqCst);
+    let ticks_before = TICKS.load(SeqCst);
+    for (n, &cpu) in OTHERS.iter().take(cpus - 1).enumerate() {
+        let number = usize::from(cpu);
+        if !crate::spawn(
+            process,
+            create,
+            number as u64,
+            &WRITER_STACKS[n],
+            MEASURE_PRIORITY,
+            cpu,
+        ) {
+            println!("uc smp: no thread on CPU {cpu}");
+            sys::process_exit(1)
+        }
+    }
+    // The caller's own creations, with the end of the phase looked for between them.
+    STOP_AT.store(now_ns() + PHASE_NS, SeqCst);
+    creations(process, usize::from(MEASURE_CPU));
+    while ENDED.load(SeqCst) < cpus as u32 - 1 {
+        core::hint::spin_loop();
+    }
+    let late = LATE_NS.load(SeqCst) / 1000;
+    let ticks = TICKS.load(SeqCst) - ticks_before;
+    // The kernel prints what it counted in the phase.
+    let _ = made(process, TRIGGER_PAGES, false, 0);
+    println!("uc smp {cpus} CPUs: loop late max {late} us of {ticks}");
+    let ns = |t: u64| t * 1_000_000_000 / time::frequency();
+    for (number, seen) in CREATED.iter().enumerate() {
+        if seen[0].load(SeqCst) > 0 {
+            println!(
+                "uc smp {cpus} CPUs: CPU {number} calls {} longest ns {} over {LIMIT_US} us {}",
+                seen[0].load(SeqCst),
+                ns(seen[1].load(SeqCst)),
+                seen[2].load(SeqCst),
+            );
+        }
+    }
+}
+
+/// One cleaned object of `LARGE_PAGES` pages, made with nothing beside it: the time of the
+/// whole call, and the portions of it that the kernel counted, the first of which takes two
+/// nodes of the list.
+fn large(process: &Handle<Process>) {
+    // The kernel counts anew.
+    let _ = made(process, TRIGGER_PAGES, false, 0);
+    let Some(took) = made(process, LARGE_PAGES, true, 0) else {
+        sys::process_exit(1)
+    };
+    let _ = made(process, TRIGGER_PAGES, false, 0);
+    println!(
+        "uc smp large: {LARGE_PAGES} pages, call {} us",
+        took * 1_000_000 / time::frequency()
+    );
 }
 
 /// Makes the buffers, starts the threads and waits: the measuring thread ends the process.
