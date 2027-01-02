@@ -983,6 +983,24 @@ impl Server {
                 parked |= 1 << i;
             }
         }
+        // The end of a session comes after every job that arrived before it: one that took a step
+        // of a walk or of a growth has a later ticket, and run after the end it would make a new
+        // session that nobody closes (stafeto#1894). A job of a client that came under the same
+        // label later waits behind that end.
+        for g in 0..n {
+            if jobs[g].request != GONE_REQUEST || cfg!(feature = "break-datafs-gone-ahead") {
+                continue;
+            }
+            let (owner, at) = (jobs[g].owner, jobs[g].queued_at);
+            let own = |k: usize| k != g && jobs[k].owner == owner;
+            if !(0..n).any(|k| own(k) && jobs[k].queued_at <= at) {
+                continue;
+            }
+            for k in (0..n).filter(|&k| k == g || (own(k) && jobs[k].queued_at > at)) {
+                held[k] = true;
+                parked |= 1 << k;
+            }
+        }
         let mut best: Option<(u64, u64, usize)> = None;
         // The lease whose part borrowed a place at the last choice, and the oldest job beside it.
         let turn = self
