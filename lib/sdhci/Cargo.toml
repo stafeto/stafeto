@@ -17,7 +17,7 @@ bench = false
 model = []
 # A build that only reads the card: no call, variant or command that writes it
 # (`cargo test -p sdhci --features read-only`).
-read-only = ["sd-window/read-only"]
+read-only = []
 # A start prints what its steps left and, when CMD13 fails after the fast clock, asks the card
 # again (stafeto#1616).
 diagnose = []
@@ -80,6 +80,10 @@ break-clock-at-once = []
 [dependencies]
 sd-window = { path = "../sd-window" }
 gpt = { path = "../gpt" }
+
+# The tests of the reading build read anywhere on the card of the model.
+[dev-dependencies]
+sd-window = { path = "../sd-window", features = ["whole-card"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
 rt = { path = "../rt" }

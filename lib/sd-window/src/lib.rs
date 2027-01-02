@@ -133,10 +133,10 @@ impl Extent {
         self.backup_differs
     }
 
-    /// The whole card of `sectors` sectors, for reading only: it makes no `WriteBlocks`. For a
-    /// build that only reads (the feature `read-only` of the SD card service), which lets its
-    /// client compare the card with what another system reads there.
-    #[cfg(any(test, feature = "read-only"))]
+    /// The whole card of `sectors` sectors, for reading only: it makes no `WriteBlocks`. For
+    /// the build of the SD card service with the feature `whole-card`, which lets its client
+    /// compare the card with what another system reads there.
+    #[cfg(any(test, feature = "whole-card"))]
     pub fn whole_for_reading(sectors: u64) -> Extent {
         Extent {
             first: 0,

@@ -168,7 +168,7 @@ pub fn sd_read_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| {
         sd_programs(
             &["table-pi5", "pi5-sd-read"],
-            &["read-only", "crash", "diagnose"],
+            &["whole-card", "crash", "diagnose"],
         )
     })
 }
@@ -179,7 +179,7 @@ pub fn sd_read_qemu_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| {
         sd_programs(
             &["table-pi5", "pi5-qemu", "pi5-sd-read"],
-            &["read-only", "crash", "diagnose"],
+            &["whole-card", "crash", "diagnose"],
         )
     })
 }
@@ -190,7 +190,7 @@ pub fn sd_read_break_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| {
         sd_programs(
             &["table-pi5", "pi5-qemu", "pi5-sd-read"],
-            &["read-only", "crash", "break-sd-blk-read-shift"],
+            &["whole-card", "crash", "break-sd-blk-read-shift"],
         )
     })
 }

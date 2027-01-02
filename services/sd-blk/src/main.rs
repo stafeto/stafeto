@@ -24,9 +24,10 @@
 //! requests in the queue the bound holds for one at a time.
 //!
 //! The feature `read-only` builds a service that cannot write the card (`lib/sdhci` has no call
-//! and no command for it): it says what partition it finds, serves the whole card for reading
-//! so that its client can compare it with what another system reads there, prints the word the
-//! controller kept after the first read of several blocks, and counts the interrupts.
+//! and no command for it): it serves its partition for reading, prints the word the controller
+//! kept after the first read of several blocks, and counts the interrupts. With the feature
+//! `whole-card` it says what partition it finds and serves the whole card for reading, so that
+//! its client can compare it with what another system reads there.
 //!
 //! A card that is missing or unusable, a disk without the partition, and a driver that goes
 //! down leave the service registered and refusing every operation with IO, so no client reads
@@ -333,18 +334,13 @@ fn main(_: u64) -> u64 {
             if info.signal_18 { "1.8 V" } else { "3.3 V" },
             if info.address_64 { "64-bit" } else { "32-bit" }
         );
-        // The reading build tells what the card holds too, and serves the whole of it.
         let found = find_window(&mut sd, &sd_blk::wanted(own));
         exit_if_stuck(&sd);
-        #[cfg(not(feature = "read-only"))]
-        {
-            window = found;
-        }
-        #[cfg(feature = "read-only")]
-        {
-            let _ = found;
-            window = Some(Extent::whole_for_reading(info.sectors));
+        window = sd_blk::served(found, info.sectors);
+        if cfg!(feature = "whole-card") {
             rt::println!("sd-blk: this build only reads: it serves the whole card for reading");
+        } else if cfg!(feature = "read-only") {
+            rt::println!("sd-blk: this build only reads");
         }
     }
     let mut sectors = window.as_ref().map_or(0, Extent::sectors);
@@ -352,7 +348,10 @@ fn main(_: u64) -> u64 {
         sectors += 4096;
     }
     let mut flags = FLAG_FLUSH;
-    if window.as_ref().is_some_and(|e| !e.writable()) {
+    if window
+        .as_ref()
+        .is_some_and(|e| cfg!(feature = "read-only") || !e.writable())
+    {
         flags |= FLAG_READ_ONLY;
     }
     let Ok(view) = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, level) else {

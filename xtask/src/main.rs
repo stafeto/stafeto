@@ -2081,6 +2081,7 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || features.contains(&"obj-watch")
             || *pkg == "wake-latency"
             || features.contains(&"wake-latency")
+            || features.contains(&"whole-card")
             || features.contains(&"timeline")
             || features.contains(&"timeline-tail")
             || features.contains(&"pc-capture")

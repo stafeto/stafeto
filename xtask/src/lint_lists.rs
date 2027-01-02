@@ -315,6 +315,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "virtio-blk/steps",
     "sd-blk/crash",
     "sd-blk/read-only",
+    "sd-blk/whole-card",
     "sd-blk/diagnose",
     "sd-blk/break-sd-blk-read-shift",
     "sd-blk/break-sd-blk-flush-unasked",

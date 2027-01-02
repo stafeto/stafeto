@@ -12,8 +12,9 @@ description = "The one partition of an SD card the system may write: found by it
 bench = false
 
 [features]
-# `Extent::whole_for_reading`, for the build of the SD card service that only reads.
-read-only = []
+# `Extent::whole_for_reading`, for the image that compares a whole card with what another
+# system reads there (`cargo xtask pi5 --sd-read`).
+whole-card = []
 # The deliberate breaks of the host tests (`cargo xtask crate-breaks`): each leaves out one check.
 # `break-sd-window`: `Extent` places a range that leaves the partition.
 break-sd-window = []
