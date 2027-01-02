@@ -90,7 +90,8 @@ pub fn level_for(
 ) -> Result<u8, i32> {
     let most = most(top, ceiling, inherited);
     match policy {
-        SCHED_OTHER if priority == 0 => Ok(other_level(top).min(most)),
+        // At the ordinary level, which a process with that ceiling has whole.
+        SCHED_OTHER if priority == 0 => Ok(other_level(top).min(ceiling)),
         SCHED_FIFO | SCHED_RR if (MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) => {
             // Above SCHED_OTHER, at most the top.
             let level = real_time_level(priority, top);
@@ -211,6 +212,18 @@ pub fn child_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_of_the_ordinary_ceiling_keeps_its_ordinary_level() {
+        // A user other than 0: ceiling 2, a top taken from a parent above it,
+        // or its own.
+        for inherited in [false, true] {
+            assert_eq!(level_for(SCHED_OTHER, 0, 30, 2, inherited), Ok(2));
+            assert_eq!(level_for(SCHED_OTHER, 0, 2, 2, inherited), Ok(2));
+        }
+        assert_eq!(level_for(SCHED_FIFO, 1, 30, 2, true), Err(EPERM));
+        assert_eq!(level_for(SCHED_RR, 32, 30, 2, true), Err(EPERM));
+    }
 
     #[test]
     fn ordinary_stands_below_every_real_time_priority() {

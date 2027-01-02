@@ -423,6 +423,7 @@ proto-wire = { path = "../../proto/wire" }
 proto-uart = { path = "../../proto/uart" }
 posix-clock = { path = "../posix-clock" }
 posix-sync = { path = "../posix-sync" }
+levels = { path = "../levels" }
 posix-thread = { path = "../posix-thread" }
 posix-time = { path = "../posix-time" }
 posix-timerfd = { path = "../posix-timerfd" }

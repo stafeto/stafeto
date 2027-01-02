@@ -57,6 +57,12 @@ static TOP: AtomicU32 = AtomicU32::new(0);
 /// The top came from the parent's start word (the process started below it).
 static TOP_INHERITED: AtomicBool = AtomicBool::new(false);
 
+/// The top is above what the ceiling of the process allows, as a top taken from
+/// a parent is: it cuts the levels at one below the ceiling.
+pub(crate) fn cut_top() {
+    TOP_INHERITED.store(true, Ordering::Relaxed);
+}
+
 /// The main thread's level, once it is attached (`attach_resources`).
 pub(crate) fn set_top(level: u8) {
     TOP.store(u32::from(level), Ordering::Relaxed);

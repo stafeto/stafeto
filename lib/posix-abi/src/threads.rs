@@ -54,13 +54,13 @@ pub unsafe fn init(main: Handle<Thread>) -> Result<(), Error> {
     // A process whose ceiling is its main thread's level puts the holders
     // of the layer's locks level with the application (init's POSIX record
     // gives main + 1): say so, since nothing else would.
-    if ceiling <= base {
+    if ceiling <= base && ceiling != levels::ORDINARY {
         rt::println!(
             "posix-abi: the process ceiling {} is not above main; the holders of the layer's locks compete with main",
             ceiling
         );
     }
-    posix_sync::configure(ceiling, crate::signals::deliver_deferred);
+    crate::configure_locks(ceiling);
     posix_sync::set_shared(crate::mmap::is_shared);
     posix_sync::set_remote(crate::mmap::wait_remote, crate::mmap::wake_remote);
     MAIN_SELF.store(main.into_raw().0, Ordering::Release);
@@ -82,6 +82,7 @@ pub unsafe fn after_fork(own: Handle<Thread>) -> Result<(), i32> {
     use posix_thread::flag;
     let block = own_block();
     let base = sys::thread_info(&own).map_err(|_| EIO)?.base;
+    crate::ceiling_after_fork(base);
     // The loader's thread runs round robin: the parent's thread's policy
     // comes back (FIFO for one that asked for it).
     let policy = rt::abi::Policy::from_raw(block.policy.load(Ordering::Relaxed));
@@ -193,7 +194,8 @@ pub unsafe fn attach_installed(tcb: *mut posix_thread::Tcb, id: u64) -> Result<(
 }
 
 /// Moves the calling thread to kernel level `level` with its policy (1 to one
-/// below the process's ceiling; EINVAL otherwise) through its own handle in
+/// below the process's ceiling, or the ceiling itself in a process at the level
+/// of the ordinary programs; EINVAL otherwise) through its own handle in
 /// its block, and makes it the thread's base level, which the lock of a
 /// bucket returns to. A Rust call for the measurements of rtbench 2
 /// (feature `rtbench`); the guest probes have it too.
@@ -202,7 +204,9 @@ pub fn set_level(level: u8) -> Result<(), i32> {
     let block = own_block();
     // Strictly below the ceiling, where the holders of the layer's locks
     // run: no application thread ties with them.
-    if level == 0 || level >= crate::ceiling().map_err(|_| EIO)? {
+    let ceiling = crate::ceiling().map_err(|_| EIO)?;
+    // A process with the ceiling of the ordinary programs has them all there.
+    if level == 0 || level > ceiling || (level == ceiling && ceiling != levels::ORDINARY) {
         return Err(EINVAL);
     }
     // The thread keeps its policy: round robin (SCHED_OTHER) unless it
