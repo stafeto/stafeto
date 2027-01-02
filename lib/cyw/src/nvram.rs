@@ -18,7 +18,7 @@ pub enum Bad {
     /// The text is longer than [`TEXT_MAX`] or holds no line with a setting.
     Size,
     /// The line of this number, counted from 1, is too long, holds another byte than printable
-    /// ASCII or names no value.
+    /// ASCII and tabs, or names no value.
     Line(u32),
 }
 
@@ -30,10 +30,12 @@ pub fn convert(text: &[u8], out: &mut [u8; OUT_MAX]) -> Result<usize, Bad> {
     let mut len = 0;
     for (number, line) in (1..).zip(text.split(|&b| b == b'\n')) {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        if line.is_empty() || line[0] == b'#' {
+        if line.trim_ascii().is_empty() || line.trim_ascii_start()[0] == b'#' {
             continue;
         }
-        let printable = line.iter().all(|&b| (0x20..0x7f).contains(&b));
+        let printable = line
+            .iter()
+            .all(|&b| b == b'\t' || (0x20..0x7f).contains(&b));
         let named = line
             .iter()
             .position(|&b| b == b'=')
@@ -69,7 +71,7 @@ mod tests {
     #[test]
     fn lines_are_ended_padded_and_counted() {
         // Made-up names and values.
-        let out = run(b"# a note\r\nab=1\r\n\ncd=22").unwrap();
+        let out = run(b"# a note\r\nab=1\r\n\n  \t\n  # more\ncd=22").unwrap();
         assert_eq!(&out[..12], b"ab=1\0cd=22\0\0");
         assert_eq!(out.len(), 16);
         assert_eq!(out[12..], [3, 0, 0xfc, 0xff]);

@@ -34,10 +34,6 @@ const BEAT_NS: u64 = 1_000_000_000;
 /// The place of the firmware's files in the image (`cargo xtask pi5 --wlan` says where).
 #[used]
 static SLOT: [u8; slot::BYTES] = slot::empty();
-/// The files that are taken, by length and SHA-256: none until the sums of the files of the
-/// board's own system are written here.
-const FIRMWARE: &[slot::Known] = &[];
-const SETTINGS: &[slot::Known] = &[];
 
 const NO_START_DATA: u64 = 1;
 const NO_POWER: u64 = 2;
@@ -252,7 +248,12 @@ fn main(_: u64) -> u64 {
     // The files are looked at before the chip gets its power.
     let mut converted = [0; nvram::OUT_MAX];
     let slot = core::hint::black_box(&SLOT);
-    let files = match slot::files(slot, FIRMWARE, SETTINGS, pkgfmt::sha::sha256) {
+    let files = match slot::files(
+        slot,
+        slot::KNOWN_FIRMWARE,
+        slot::KNOWN_SETTINGS,
+        pkgfmt::sha::sha256,
+    ) {
         Ok(files) => {
             let len = match nvram::convert(files.settings, &mut converted) {
                 Ok(len) => len,
@@ -268,7 +269,7 @@ fn main(_: u64) -> u64 {
             None
         }
         Err(bad) => {
-            rt::println!("wlan: the slot: no known file: {bad:?}: nothing is touched");
+            rt::println!("wlan: the slot holds an unknown file: {bad:?}: nothing is touched");
             return NO_FIRMWARE;
         }
     };
