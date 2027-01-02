@@ -24,7 +24,7 @@
 
 use super::*;
 use crate::chain::{components, without_last};
-use crate::reads::{DEEP_COMPS, WALK_STEP_READS};
+use crate::reads::{DEEP_COMPS, TURN_READS, WALK_STEP_READS};
 
 /// The state of the walks in steps.
 pub(super) struct Deep {
@@ -196,17 +196,10 @@ impl Server {
     }
 
     /// Whether the job waits while another owns the chains of the walks in steps: it names a path
-    /// that is walked. The worker walks no path of a native client, whose job waits only with a
-    /// path of more than `DEEP_COMPS` components.
+    /// that is walked.
     pub fn is_deep(&self, owner: u64, request: &[u8]) -> bool {
         let jp = self.job_paths(owner, request);
-        (0..jp.n).any(|i| {
-            if p::is_root(owner) {
-                components(jp.get(i)) > DEEP_COMPS
-            } else {
-                walked(jp.get(i))
-            }
-        })
+        (0..jp.n).any(|i| walked(jp.get(i)))
     }
 
     /// The step of a walk the job `job` needs before it runs, if any. Called by the worker before
@@ -250,8 +243,11 @@ impl Server {
         } else {
             WALK_STEP_READS
         };
+        // A change of the mode of a directory or a pair that moved cuts the chains, and the walk
+        // goes on from above it: nothing limits how often.
         // The paths of a job share the budget of the step.
         let mut left = budget;
+        let mut used = 0;
         for i in 0..self.deep.n {
             if self.deep.done[i] {
                 continue;
@@ -278,6 +274,7 @@ impl Server {
             } else {
                 w.count.saturating_sub(1)
             });
+            used += fs.walk_used();
             left = left.saturating_sub(fs.walk_used());
             // A deep path has its call of `prewalk` to itself; short ones share one, so that a
             // rename of two short paths does not go back to the queue between them.
@@ -285,7 +282,10 @@ impl Server {
                 break;
             }
         }
-        if (0..self.deep.n).all(|i| self.deep.done[i]) {
+        // A walk that read much ends its turn: the job, which may read as much again, runs at the
+        // next, after the jobs that came meanwhile.
+        let rest = used <= TURN_READS || cfg!(feature = "break-datafs-walk-turn-kept");
+        if rest && (0..self.deep.n).all(|i| self.deep.done[i]) {
             self.deep.in_hand = true;
             Prewalk::Run
         } else {

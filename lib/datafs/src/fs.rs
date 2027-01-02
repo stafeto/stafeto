@@ -2110,6 +2110,15 @@ impl<D: Device> Fs<'_, D> {
             self.budget = None;
             return w;
         }
+        // The whole path in one call when the cache holds all of it: no read is let through.
+        self.set_budget(Some(0));
+        let w = self.path_walk(target, attr, entries, bytes, each, false, Some(slot));
+        self.budget = None;
+        if !self.budget_spent {
+            self.walk_used = 0;
+            return w;
+        }
+        self.budget_spent = false;
         let comps = components(target);
         // One directory more at each turn, from the deepest the chain knows.
         let mut depth = self.chains[slot].known().max(1).min(comps);
