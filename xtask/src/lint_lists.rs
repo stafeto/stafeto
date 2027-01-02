@@ -113,6 +113,8 @@ pub const SERVICE_LINT_PACKAGES: &[&str] = &[
     "runas",
     "layerd",
     "layer-names",
+    "uart16550",
+    "bthci",
 ];
 
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
@@ -554,6 +556,11 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-protect-unprivileged",
     "posix-abi/break-no-raise-ceiling",
     "posix-abi/break-start-wait",
+    "uart16550/break-uart-no-afe",
+    "uart16550/break-uart-false-timeout",
+    "bthci/break-bt-length",
+    "bthci/break-bt-vendor-open",
+    "bthci/break-bt-hcd-tail",
 ];
 
 #[cfg(test)]

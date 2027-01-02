@@ -30,8 +30,12 @@ break-usb-endpoint-shared = ["usb/break-endpoint-shared"]
 break-usb-short-report = ["usb/break-short-report"]
 break-xhci-slot-reused-early = ["xhci/break-slot-reused-early"]
 break-text-split = ["textscreen/break-text-split"]
+break-bt-length = ["bthci/break-bt-length"]
+break-bt-vendor-open = ["bthci/break-bt-vendor-open"]
+break-bt-hcd-tail = ["bthci/break-bt-hcd-tail"]
 
 [dependencies]
+bthci = { path = "../lib/bthci" }
 gpt = { path = "../lib/gpt" }
 sd-window = { path = "../lib/sd-window" }
 sdhci = { path = "../lib/sdhci" }
@@ -75,6 +79,20 @@ debug = 1
 opt-level = 3
 overflow-checks = true
 debug-assertions = true
+
+[[bin]]
+name = "bt_h4"
+path = "fuzz_targets/bt_h4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bt_hcd"
+path = "fuzz_targets/bt_hcd.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "frames_rx"

@@ -8,6 +8,22 @@ use super::caught;
 
 /// The feature as `crate/feature`, the test and the words, the rows of a crate together.
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
+    // bthci
+    (
+        "bthci/break-bt-hcd-tail",
+        "hcd::tests::nothing_but_zeros_follows_the_start",
+        "a tail after the start was taken",
+    ),
+    (
+        "bthci/break-bt-length",
+        "h4::tests::data_past_the_limit_of_the_chip_is_refused",
+        "ACL past the limit was taken",
+    ),
+    (
+        "bthci/break-bt-vendor-open",
+        "filter::tests::the_commands_of_the_vendor_are_closed_to_a_client",
+        "the vendor command 0xfc18 is open",
+    ),
     // compositor
     (
         "compositor/break-link-raises",
@@ -967,6 +983,17 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "pkgd/break-record-moved",
         "format_pins_tests::the_bytes_of_each_format_are_the_pinned_ones",
         "the table of the store moved",
+    ),
+    // uart16550
+    (
+        "uart16550/break-uart-false-timeout",
+        "tests::a_timeout_with_nothing_received_ends",
+        "the line of the empty timeout stays up",
+    ),
+    (
+        "uart16550/break-uart-no-afe",
+        "tests::a_late_service_loses_no_byte",
+        "left: Err(Line)",
     ),
     // vpn-userdata
     (
