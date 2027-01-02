@@ -288,6 +288,8 @@ struct Ending {
     restart_at: Option<u64>,
     /// The stop of the whole system ended without waiting for this instance.
     abandoned: bool,
+    /// Init said that it has not ended.
+    told: bool,
 }
 
 /// How long a killed instance has to end before init says that it has not.
@@ -548,6 +550,8 @@ pub struct Init {
     stopping: Option<Stop>,
     /// The timer of the whole stop (`arm_overall`), which moves with `Stop::ends`.
     stop_timer: Option<Handle<Timer>>,
+    /// The timer of the killed instances (`arm_ending`), with its label; made at the first kill.
+    ending_timer: Option<(u64, Handle<Timer>)>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
     /// (feature `vpn-stop-probe`).
     #[cfg(feature = "vpn-stop-probe")]
@@ -695,6 +699,7 @@ impl Init {
             },
             stopping: None,
             stop_timer: None,
+            ending_timer: None,
             #[cfg(feature = "vpn-stop-probe")]
             tunnel_ends: 0,
             pool: None,
@@ -1383,6 +1388,60 @@ impl Init {
                 0
             }
         }
+    }
+
+    /// Arms the timer of the killed instances for the first that has neither ended nor been
+    /// told of. It is on init's channel at init's own level, above the worker's: a kill of a
+    /// process whose thread holds a CPU may keep the worker for ever.
+    fn arm_ending(&mut self) {
+        let due = |e: &Entry| {
+            e.ending
+                .as_ref()
+                .filter(|i| !i.ended && !i.told)
+                .map(|i| i.asked_at.saturating_add(END_LINE_NS))
+        };
+        let Some(at) = self.entries.iter().filter_map(due).min() else {
+            return;
+        };
+        if self.ending_timer.is_none() {
+            let Some(label) = self.labels.next() else {
+                return;
+            };
+            let made = sys::handle_label(&self.channel, Rights::RECEIVE, label, MAIN)
+                .and_then(|view| sys::timer_create(&view, MAIN).map(|timer| (view, timer)));
+            match made {
+                Ok((view, timer)) => {
+                    mem::forget(view);
+                    self.ending_timer = Some((label, timer));
+                }
+                Err(e) => {
+                    println!("init: no timer for the ends of killed services: {e:?}");
+                    return;
+                }
+            }
+        }
+        if let Some((_, timer)) = self.ending_timer.as_ref() {
+            // Init's own timer: timer_set has no error to give.
+            let _ = sys::timer_set(timer, at);
+        }
+    }
+
+    /// Says of each killed instance whose time is over that it has not ended.
+    fn say_not_ended(&mut self) {
+        for (place, entry) in self.entries.iter_mut().enumerate() {
+            if let Some(ending) = entry.ending.as_mut()
+                && !ending.ended
+                && !ending.told
+                && time::reached(ending.asked_at.saturating_add(END_LINE_NS))
+            {
+                ending.told = true;
+                println!(
+                    "init: {} has not ended, not restarted until it does",
+                    table::table()[place].name
+                );
+            }
+        }
+        self.arm_ending();
     }
 
     /// The records that still have to stop: those with an instance or a job
@@ -2870,6 +2929,7 @@ impl Init {
                 asked_at: now,
                 restart_at: None,
                 abandoned: false,
+                told: false,
             });
         }
         if let Some(instance) = gone {
@@ -2915,9 +2975,11 @@ impl Init {
         if let Some(ending) = self.entries[place].ending.as_mut()
             && teardown
         {
-            // The record's timer says the late end; the pause waits for the end.
+            // The pause waits for the end, and the record's timer has nothing to say until
+            // then: its level is below the worker's, which may stay in the kill.
             ending.restart_at = deadline;
-            self.set_deadline(place, now.saturating_add(END_LINE_NS));
+            self.entries[place].deadline = None;
+            self.arm_ending();
         } else if let Some(at) = deadline {
             self.set_deadline(place, at);
         }
@@ -3027,16 +3089,6 @@ impl Init {
         if let Some(gate) = entry.gate {
             if let Step::Start(why) = gate.expired(now) {
                 self.release(place, why);
-            }
-            return;
-        }
-        if let Some(ending) = entry.ending.as_ref() {
-            entry.deadline = None;
-            if !ending.ended {
-                println!(
-                    "init: {} has not ended, not restarted until it does",
-                    table::table()[place].name
-                );
             }
             return;
         }
@@ -4283,6 +4335,9 @@ impl Service<1> for Init {
             }
             Source::Timer if self.limit.timer.as_ref().is_some_and(|t| t.0 == n.label) => {
                 self.period();
+            }
+            Source::Timer if self.ending_timer.as_ref().is_some_and(|t| t.0 == n.label) => {
+                self.say_not_ended();
             }
             Source::Timer => {
                 if let Some(place) = self.timed(n.label) {

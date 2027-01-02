@@ -378,10 +378,12 @@ pub fn breaks(build_only: bool) -> Result<(), String> {
     )?;
     caught(
         "break-end-not-awaited with a held driver",
+        NOT_ENDED,
         end_never_comes(&END_HELD_BROKEN, build_only),
     )?;
     caught(
         "break-end-not-awaited with a silent driver",
+        ENDED,
         end_comes(&END_MUTE_BROKEN, build_only),
     )?;
     reset_call_stuck(build_only)
