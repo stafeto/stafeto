@@ -1211,6 +1211,9 @@ int main(int argc, char **argv) {
     if (status) return status;
     status = memory_streams();
     if (status) return status;
+    /* Before every row that ends a thread: under the break any later open may fail. */
+    status = opens_beside_ending_threads();
+    if (status) return status;
     status = long_transfers_and_aio();
     if (status) return status;
     status = thread_timers();
@@ -1218,8 +1221,6 @@ int main(int argc, char **argv) {
     status = constants();
     if (status) return status;
     status = locales();
-    if (status) return status;
-    status = opens_beside_ending_threads();
     if (status) return status;
     status = object_of_an_address();
     if (status) return status;
