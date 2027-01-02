@@ -46,6 +46,7 @@ break-posix-open-forked = ["posix-crt/break-posix-open-forked"]
 break-posix-lapsed-final = ["posix-crt/break-posix-lapsed-final"]
 break-posix-open-unheld = ["posix-crt/break-posix-open-unheld"]
 break-posix-record-first = ["posix-crt/break-posix-record-first"]
+break-posix-mark-first = ["posix-crt/break-posix-mark-first"]
 # The probe of the restarts of the layer service and the data file service in the middle of a call
 # (`cargo xtask layer-posix restart`).
 phase-restart = []

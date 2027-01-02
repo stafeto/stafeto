@@ -374,7 +374,7 @@ pub fn abandon_holds() -> bool {
     while let Ok(Some((transport, target))) =
         process_state(|files| Ok(files.abandon_hold().map(|t| (files.transport(), t))))
     {
-        let _ = transport.release(Some(target));
+        crate::close_record::release_to_the_end(transport, target);
     }
     crate::fifo_io::drain_for_exec()
 }

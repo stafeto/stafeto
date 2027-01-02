@@ -509,6 +509,7 @@ pub unsafe fn after_fork(id: u64, native: u64) {
     for pins in &PINS {
         pins.store(0, Ordering::Relaxed);
     }
+    crate::close_record::after_fork();
     PIN_WAIT.store(0, Ordering::Relaxed);
     // A thread of the parent that was made and not yet started has no
     // child of its own.
@@ -1392,6 +1393,7 @@ pub fn leaving() {
 /// Thread `own`, the caller, pays the cancel of the opens it still holds: after
 /// a handler ended it inside one.
 fn end_own_opens(own: u64) {
+    crate::close_record::pay_own();
     // A thread with no open in flight has nothing to pay and asks for no lock.
     if let Some(opens) = opens_of(own)
         && opens.load(Ordering::Relaxed) != 0
@@ -1431,7 +1433,6 @@ impl Drop for OpenInFlight {
             opens.fetch_sub(1, Ordering::Relaxed);
         }
     }
-    crate::close_record::pay_own();
 }
 
 /// The records of opens and changes of thread `own` lose their owner.

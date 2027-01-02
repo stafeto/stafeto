@@ -19,6 +19,18 @@ static ORPHANS: AtomicUsize = AtomicUsize::new(0);
 static SENDING: [AtomicU64; crate::relibc::PLACES] =
     [const { AtomicU64::new(0) }; crate::relibc::PLACES];
 
+/// The records of each thread whose send has not returned, by its place: a thread that ended
+/// inside one, or jumped out of it, leaves the count above zero.
+static IN_FLIGHT: [AtomicUsize; crate::relibc::PLACES] =
+    [const { AtomicUsize::new(0) }; crate::relibc::PLACES];
+
+fn place() -> Option<usize> {
+    // SAFETY: a block lives while its thread runs (posix-thread).
+    let block = unsafe { posix_thread::block().as_ref() }?;
+    let place = usize::try_from(block.thread_id).ok()?.checked_sub(1)?;
+    (place < crate::relibc::PLACES).then_some(place)
+}
+
 /// A record that was begun, and the owner that sends it.
 pub(crate) type Begun = Option<(ReleaseToken, OwnerToken)>;
 
@@ -29,9 +41,7 @@ pub(crate) fn owner() -> Option<OwnerToken> {
 }
 
 fn sending() -> Option<&'static AtomicU64> {
-    // SAFETY: a block lives while its thread runs (posix-thread).
-    let block = unsafe { posix_thread::block().as_ref() }?;
-    SENDING.get(usize::try_from(block.thread_id).ok()?.checked_sub(1)?)
+    place().map(|place| &SENDING[place])
 }
 
 /// Whether `release` is a request to a service whose answer the process waits for. A socket's
@@ -57,6 +67,9 @@ pub(crate) fn record(files: &mut PosixFs, release: Option<Target>) -> Begun {
     let token = files
         .releases()
         .begin(target, owner, crate::change::frame())?;
+    if let Some(place) = place() {
+        IN_FLIGHT[place].fetch_add(1, Ordering::Relaxed);
+    }
     Some((token, owner))
 }
 
@@ -78,10 +91,20 @@ pub(crate) fn send(
     #[cfg(feature = "probe-place-hook")]
     crate::data::probe_closing();
     let marker = sending();
-    let previous = marker.map_or(0, |marker| marker.swap(token.raw(), Ordering::SeqCst));
-    if !cfg!(feature = "break-posix-record-first") {
-        posix_sync::enter();
-    }
+    // The section first: no handler runs while the mark says a record is being sent, outside
+    // `again`, which takes the mark off before it lets one in.
+    let (previous, token_raw) = (marker, token.raw());
+    let previous = if cfg!(feature = "break-posix-mark-first") {
+        // The deliberate break: the mark first, and a handler may jump out before the section.
+        let previous = swap(previous, token_raw);
+        marking();
+        enter();
+        previous
+    } else {
+        enter();
+        marking();
+        swap(previous, token_raw)
+    };
     let result = if cfg!(feature = "break-posix-record-first") || live(token, owner) {
         loop {
             match transport.release(release) {
@@ -93,6 +116,12 @@ pub(crate) fn send(
         Ok(())
     };
     let mine = cfg!(feature = "break-posix-record-first") || finish(token, owner);
+    if let Some(place) = place() {
+        // A record of another thread, sent for it, was never counted here.
+        let _ = IN_FLIGHT[place].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            count.checked_sub(1)
+        });
+    }
     if let Some(marker) = marker {
         marker.store(previous, Ordering::SeqCst);
     }
@@ -100,6 +129,22 @@ pub(crate) fn send(
         posix_sync::leave();
     }
     if mine { result } else { Ok(()) }
+}
+
+fn enter() {
+    if !cfg!(feature = "break-posix-record-first") {
+        posix_sync::enter();
+    }
+}
+
+fn swap(marker: Option<&'static AtomicU64>, raw: u64) -> u64 {
+    marker.map_or(0, |marker| marker.swap(raw, Ordering::SeqCst))
+}
+
+/// The step of the probe between the section and the mark.
+fn marking() {
+    #[cfg(feature = "probe-place-hook")]
+    crate::data::probe_marking();
 }
 
 fn live(token: ReleaseToken, owner: OwnerToken) -> bool {
@@ -160,10 +205,12 @@ pub(crate) fn released(
 }
 
 /// Every place is taken: send one that no thread is sending (one with no owner, or one of the
-/// calling thread's own, whose call a handler interrupted), or let the others run.
+/// calling thread's own, whose call a handler interrupted), or sleep a moment, so that the
+/// threads that hold the places run, whatever their priority.
 pub(crate) fn wait_for_place() {
     if !pay_one(true) {
-        let _ = rt::sys::yield_now();
+        // A signal that cuts the sleep short is delivered, and the wait goes on.
+        let _ = crate::threads::sleep::pause(1_000_000);
     }
 }
 
@@ -217,9 +264,30 @@ pub(crate) fn detach(owner: u64) -> bool {
     .is_ok()
 }
 
-/// The ending thread sends its own records.
+/// The ending thread sends its own records. One with none in flight asks for no lock.
 pub(crate) fn pay_own() {
-    while pay_one(true) {}
+    let Some(place) = place() else {
+        return;
+    };
+    if IN_FLIGHT[place].load(Ordering::Relaxed) != 0 {
+        while pay_one(true) {}
+        IN_FLIGHT[place].store(0, Ordering::Relaxed);
+    }
+}
+
+/// Sends the release of `target` until the service has taken it: Interrupted says it has not,
+/// and the record is gone, so nobody else would send it.
+pub(crate) fn release_to_the_end(transport: Transport, target: Target) {
+    while let Err(FsError::Interrupted) = transport.release(Some(target)) {}
+}
+
+/// The child of a fork starts with no record (posix_fs drops them) and no thread sending one.
+pub(crate) fn after_fork() {
+    ORPHANS.store(0, Ordering::SeqCst);
+    for (sending, count) in SENDING.iter().zip(&IN_FLIGHT) {
+        sending.store(0, Ordering::SeqCst);
+        count.store(0, Ordering::Relaxed);
+    }
 }
 
 /// An exec, with the other threads stopped: every record goes before the sessions move. No
@@ -233,9 +301,7 @@ pub(crate) fn send_all() -> bool {
                 .map(|target| (files.transport(), target)))
         });
         match next {
-            Ok(Some((transport, target))) => {
-                let _ = transport.release(Some(target));
-            }
+            Ok(Some((transport, target))) => release_to_the_end(transport, target),
             Ok(None) => {
                 ORPHANS.store(0, Ordering::SeqCst);
                 return true;

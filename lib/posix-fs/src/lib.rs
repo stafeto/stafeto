@@ -2004,14 +2004,14 @@ impl PosixFs {
             .map_err(FsError::from)
     }
 
-    /// What `fd` names, held for a request outside the owner's lock.
-    /// RAM and pipe close waits for `unhold`; terminal last-fd close
-    /// releases its real hold immediately, while armed I/O keeps a pin.
     /// The releases under way (`release`).
     pub fn releases(&mut self) -> &mut release::Releases {
         &mut self.releases
     }
 
+    /// What `fd` names, held for a request outside the owner's lock.
+    /// RAM and pipe close waits for `unhold`; terminal last-fd close
+    /// releases its real hold immediately, while armed I/O keeps a pin.
     pub fn hold(&mut self, fd: u32) -> Result<Target, FsError> {
         self.descriptors.hold(fd).map_err(FsError::from)
     }

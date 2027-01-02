@@ -140,7 +140,7 @@ const PASSED_REREAD: &str = "layer-posix: reread checks passed";
 
 /// The checks of the write phase (`cargo xtask layer-posix write`): the changes of names on the
 /// layer, in the order the probe runs them.
-pub const WRITE_CHECKS: [&str; 29] = [
+pub const WRITE_CHECKS: [&str; 30] = [
     "a file is created and written",
     "a file of the layer is rewritten",
     "directories are made and removed",
@@ -161,6 +161,7 @@ pub const WRITE_CHECKS: [&str; 29] = [
     "a fork inside an open opens in both processes",
     "an exec or a spawn during an open takes no place of it",
     "a close left by an exec, a jump or a fork loses no description",
+    "a jump at the mark of a close leaves no mark behind",
     "an open goes on through a change of the user",
     "a fork inside a create makes no second open of it",
     "a fork inside a cut cuts once",
@@ -184,7 +185,7 @@ pub const REREAD_CHECKS: [&str; 5] = [
 /// The breaks of the layer service and of the C library (`break-posix-`) the write probe must catch: the feature, the phase whose probe
 /// must fail (the second boot reads what the first left) and the check that must be one of the
 /// failures.
-pub const WRITE_BREAKS: [(&str, bool, &str); 9] = [
+pub const WRITE_BREAKS: [(&str, bool, &str); 10] = [
     // The sticky bit of a directory is not looked at by a removal or a rename.
     ("break-layerd-sticky", false, "a sticky directory is kept"),
     // The mark of the deletion of a lower name is not written to the volume: the index hides the
@@ -228,6 +229,11 @@ pub const WRITE_BREAKS: [(&str, bool, &str); 9] = [
         "break-posix-record-first",
         false,
         "an exec or a spawn during an open takes no place of it",
+    ),
+    (
+        "break-posix-mark-first",
+        false,
+        "a jump at the mark of a close leaves no mark behind",
     ),
 ];
 
