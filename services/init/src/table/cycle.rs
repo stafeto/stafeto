@@ -31,6 +31,7 @@ const fn service(name: &'static str, connects: &'static [&'static str]) -> Recor
         connects,
         args: b"e",
         dma: &[],
+        pin_holders: 0,
         quiesce: &[],
         start: &[],
         release: &[],

@@ -160,6 +160,19 @@ class FileTests(unittest.TestCase):
         self.assertFalse(set(sources) - set(packages))
         osv.load_accepted(osv.ROOT / "packages" / "osv-accepted.txt")
 
+    def test_a_carried_repair_is_in_the_changes_of_the_package(self):
+        date = datetime.date(2026, 12, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "fix.patch").write_text("")
+            (root / "old.toml").write_text('name = "old"\nversion = "1"\nchanges = ["fix.patch"]\n')
+            carried = [("old", "CVE-1", date, "carried in fix.patch: upstream")]
+            self.assertEqual(osv.unbacked(carried, root, root), [])
+            (root / "old.toml").write_text('name = "old"\nversion = "1"\n')
+            self.assertEqual(len(osv.unbacked(carried, root, root)), 1)
+        real = osv.load_accepted(osv.ROOT / "packages" / "osv-accepted.txt")
+        self.assertEqual(osv.unbacked(real, osv.ROOT / "packages", osv.ROOT), [])
+
     def test_a_malformed_accepted_line_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "accepted.txt"

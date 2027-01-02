@@ -360,7 +360,9 @@ impl Server {
     /// The directory at `path` has its `mtime` and `ctime` set to now (rule 10): a name was added,
     /// removed or renamed in it. A record this service cannot rewrite is left as it is.
     /// `entry` is the record of the directory as the walk of the call read it: the call changed no
-    /// attribute of it since, so it is not read again.
+    /// attribute of it since, so it is not read again. A walk in steps may have read it turns ago:
+    /// a change of its mode, owner or access time cuts the chains (`write_changed`), and the
+    /// modification and change times are set here.
     pub(super) fn touch<D: Device>(&mut self, fs: &mut Fs<'_, D>, path: &[u8], entry: Record) {
         if entry.standing != Standing::Foreign {
             let mut attr = entry.attr;
@@ -448,28 +450,16 @@ impl Server {
         self.room_for_pair(fs)?;
         self.reserve_allows(fs, caller)?;
         let record = self.new_record(fs, caller, &parent_attr, Kind::Directory, mode, number)?;
-        volume(fs.mkdir(path))?;
+        // The record goes in the commit of the name (stafeto#1894): a power cut leaves the
+        // directory with its record or no name.
+        if cfg!(feature = "break-datafs-mkdir-two-commits") {
+            volume(fs.mkdir(path))?;
+            volume(fs.setattr(path, ATTR_TYPE, &record.to_bytes()))?;
+        } else {
+            volume(fs.mkdir_attr(path, ATTR_TYPE, &record.to_bytes()))?;
+        }
         self.pairs_added(2);
         self.dirs_changed(1);
-        // The record is written in the same job as the name; a cut between the two commits leaves
-        // an entry with no record, which reads as the closed default. When the record cannot be
-        // written the name goes again, and so does the directory from the count (a removal that
-        // failed leaves it in the count until the next recount, which tells the difference).
-        #[cfg(test)]
-        let written = if self.fail_record {
-            Err(Error::Io)
-        } else {
-            fs.setattr(path, ATTR_TYPE, &record.to_bytes())
-        };
-        #[cfg(not(test))]
-        let written = fs.setattr(path, ATTR_TYPE, &record.to_bytes());
-        if let Err(e) = written {
-            if fs.remove(path).is_ok() {
-                fs.note_freed_blocks(2);
-                self.dirs_changed(-1);
-            }
-            return Err(status_of(e));
-        }
         self.count_add(parent, 1);
         self.touch(fs, parent, parent_record);
         Ok(())
@@ -783,11 +773,12 @@ impl Server {
         let mut attr = entry.attr;
         change(&mut attr, self.now);
         volume(fs.setattr(path, ATTR_TYPE, &attr.to_bytes()))?;
-        // Who may pass this directory changed: the tables of the walks in steps hold its old
-        // record, and no walk may begin at or below it.
-        let passes = |a: &Attr| (a.mode, a.uid, a.gid);
+        // Who may pass this directory or its access time changed: the tables of the walks in steps
+        // hold its old record, which decides a search and which `touch` writes back whole (the
+        // modification and change times it sets anew). No walk may begin at or below it.
+        let kept = |a: &Attr| (a.mode, a.uid, a.gid, a.atime);
         if kind == Kind::Directory
-            && passes(&attr) != passes(&entry.attr)
+            && kept(&attr) != kept(&entry.attr)
             && !cfg!(feature = "break-datafs-chain-stale-mode")
         {
             fs.forget_pairs_at(path);

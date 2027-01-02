@@ -7,6 +7,7 @@ extern int stafeto_probe_assign_job(int);
 extern int stafeto_probe_return_job(int, unsigned long long);
 extern int stafeto_probe_return_job_info(int, unsigned long long, int, int);
 extern void stafeto_probe_return_failure(void);
+extern void stafeto_probe_return_stuck(int);
 extern int stafeto_probe_route_job(int);
 extern int stafeto_probe_zero_return(void);
 extern int stafeto_probe_assign_signal(int);
@@ -66,6 +67,17 @@ static void *job_exec_owner(void *unused) {
     while (read(job_owner_gate[0], &byte, 1) < 0 && errno == EINTR) {}
     return NULL;
 }
+
+/* Runs with the new thread made and not started: the signal of the process is routed to it, and
+ * the exec is made while it holds it. */
+static void job_exec_newborn(unsigned long long id) {
+    if (stafeto_probe_route_newborn(id, SIGTSTP) != 0) _exit(21);
+    char *next[] = {"procs-child", "jobexec-process", NULL};
+    char *env[] = {NULL};
+    execve("/bin/procs-child", next, env);
+    _exit(15);
+}
+static void *job_never_runs(void *unused) { return unused; }
 
 static pid_t job_process_sender(void) {
     pid_t parent = getpid(), sender = fork();
@@ -402,18 +414,25 @@ static int job_control(void) {
     expect("ignore origin local code", ignored_info.si_code, SI_USER);
     expect("ignore origin unblock", sigprocmask(SIG_UNBLOCK, &ignored_set, NULL), 0);
 
-    for (int local = 0; local < 4; local++) {
+    for (int local = 0; local < 6; local++) {
         pid_t image = fork();
         if (image == 0) {
             if (sigprocmask(SIG_BLOCK, &jobs, NULL) != 0 || kill(getpid(), SIGTSTP) != 0) _exit(13);
-            if (local == 2) {
+            if (local == 5) {
+                pthread_t newborn;
+                stafeto_probe_thread_start(job_exec_newborn);
+                if (pthread_create(&newborn, NULL, job_never_runs, NULL) != 0) _exit(16);
+                _exit(22);
+            }
+            if (local == 2 || local == 4) {
                 pthread_t owner;
                 if (pipe(job_owner_gate) != 0) _exit(18);
                 if (pthread_create(&owner, NULL, job_exec_owner, NULL) != 0) _exit(16);
                 while (__atomic_load_n(&job_assigned, __ATOMIC_SEQ_CST) == 0) sched_yield();
                 if (__atomic_load_n(&job_assigned, __ATOMIC_SEQ_CST) != 1) _exit(17);
                 pause_ms(20);
-                stafeto_probe_return_failure();
+                if (local == 2) stafeto_probe_return_failure();
+                else stafeto_probe_return_stuck(1);
             } else if (stafeto_probe_assign_job(SIGTSTP) != 0) _exit(13);
             if (local == 1 && (raise(SIGCONT) != 0 || raise(SIGTSTP) != 0)) _exit(14);
             char *next[] = {"procs-child", local == 1 ? "jobexec-local" : "jobexec-process", NULL};
@@ -428,11 +447,17 @@ static int job_control(void) {
                     || info.si_pid != getpid() || info.si_code != 0) _exit(20);
                 _exit(0);
             }
+            if (local == 4 && errno == EAGAIN) {
+                stafeto_probe_return_stuck(0);
+                execve("/bin/procs-child", next, env);
+            }
             _exit(15);
         }
         reap(local == 1 ? "exec discards fresh local stop after cancelled process stop"
                    : local == 2 ? "multithread exec retries return and preserves sender"
                    : local == 3 ? "failed exec return preserves assignment and mask"
+                   : local == 4 ? "exec beside a thread that cannot return is refused and keeps the signal"
+                   : local == 5 ? "exec returns what a thread not started holds"
                    : "exec preserves process-origin stop epoch", image, 0, 0);
     }
     printf("posix-jobs: late StopSelf give_back and exec origin passed\n");

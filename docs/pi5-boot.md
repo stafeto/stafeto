@@ -31,6 +31,10 @@ The shell starts again when it ends (`exit`): init restarts the launcher.
 
 `cargo xtask pi5 --break-init-hang` and `--break-power-hang` (one of them, never both) build the images that prove the ends the limit relies on. 40 s after the boot init blocks in a call in its answer to a heartbeat and answers none after that (a hang as a real one is: it waits and uses no CPU; the power service's send blocks, nothing feeds, the board resets within 20 s), or the power service spins in its step and feeds no more (the board resets within 20 s of the fault; a restarted instance spins in its first step and feeds nothing). Their files go to `target/pi5-break-init` and `target/pi5-break-power`, apart from the normal image's. They are for a board with the first partition's `tryboot.txt` only; never in a shipped image.
 
+## The cost of a call (`--call-cost`)
+
+`cargo xtask pi5 --call-cost --limit 120` builds the board's image with `tests/call-cost`, and init arms the kernel's watchdog in it. A client on CPU 2 sends the smallest request to a service on its own CPU, then to one on CPU 3, which is idle or runs a thread of level 5 that never waits, with gaps of 0, 50 us and 1 ms between the calls. Each row is 100,000 calls, and 20,000 with the gap of 1 ms. A row prints the median, the 99th percentile and the longest of the whole call, of the way to the service and of the way back, in nanoseconds of the counter. `call-cost done` ends the run, and a line with `call-cost error` means that it failed. `cargo xtask pi5-call-cost` runs the same rows with a few calls each on QEMU and checks that they print.
+
 ## The probe of the RP1 (stafeto#1230, step 1)
 
 `cargo xtask pi5 --rp1` builds an image of its own kind: the board's image with the record `rp1-probe` in init's table (feature `pi5-rp1`) and the program `tests/rp1-probe`, a limit of 120 s, and a `tryboot.txt` with the line `pciex4_reset=0` (this file only: the firmware then leaves the PCIe bridge and the RP1 as its bootloader brought them up; `config.txt` and the EEPROM are not touched). Its files go to `target/pi5-rp1`. The record has windows over the registers of the bridge (`pcie@1000120000`, 0xa000 bytes) and over 8 MiB at each of the two bases the notes name for the CPU side of the outbound window (0x1c_0000_0000, 0x1f_0000_0000).
@@ -97,6 +101,30 @@ The controller drives input 6 of the RP1. `rp1` sets the path up before its READ
 With `pciex4_reset=0` the firmware hands over the RP1 with both of its USB controllers running, and their structures lie in RAM at 0x3b000000..0x3b800000, behind inbound window 1 of the PCIe bridge (stafeto#1731). No driver of stafeto owns the controllers yet. The kernel of the Raspberry Pi 5 (feature `rp1-usb-window`) never hands that range out and says `withheld` on the console; the range is a constant of the kernel, so a changed `stafeto-cmdline.txt` cannot drop it. The service `rp1` then shuts window 1 before it writes anything else, and reads it back. A window that lay outside the range is shut too, and `rp1` prints a `WARNING`: RAM in use may have been written before that line. A window that still reads open gives a `STOP` line, and `netd` keeps the network down (it reads window 1 before it opens its own). The place of the window was read on one board with one bootloader version; a board with more RAM or another version has not been looked at.
 
 Until a driver owns the controllers, keep the USB ports empty while the board runs stafeto.
+
+## The reading build of the SD card driver
+
+`cargo xtask pi5 --sd-read` builds the board's shell with the SD card driver (`services/sd-blk`) built so that it cannot write the card (the feature `read-only`: the library has no write command and the driver answers a WRITE with READ_ONLY) and a reader (`tests/sd-read`). A build with `read-only` serves the partition of this system. The image of `--sd-read` also has the feature `whole-card`: its driver serves the whole card for reading, so a client of it reads every partition, the board's own system included. No release image has that feature. The driver leaves the card's power alone. The reader reads the first 64 MiB, ends the driver twice with reads in flight, and prints the SHA-256 of each 4 MiB; it prints no byte of a sector. `cargo xtask sd-read-probe` runs the same image on QEMU and compares the checksums with the card file, and `sd-read-breaks` shows that a read one sector off is caught.
+
+A controller that stays stuck (a reset that does not end, or too many starts) ends the driver with the code 8, and the requests that wait get no answer. Init starts the driver again. The second exit with the code 8 in a row, each instance having run under two minutes, marks the record broken until a reboot.
+
+### A run and its check
+
+The driver's lines to expect: `sd-blk: card of N sectors, H Hz, V, 32-bit descriptors`, no `sd-blk: no interrupt, polling`, `sd-blk: the last response word after several blocks: 0x00000b00`, `sd-blk: N requests, M interrupts; the last 1024: ...` with M about twice N on the board (a read gives one interrupt for the command and one for the data; 4097 for 2048; QEMU gives about one), and `init: datadisk device stopped and confirmed` twice, once at each end of the driver. A stop that is not confirmed prints `init: datadisk did not stop; broken, its DMA memory stays with init`, and the driver is not started again.
+
+The response word is the card's answer to the stop command the controller sends after several blocks (Auto CMD12). 0x00000b00 is a status with the state `data`, READY_FOR_DATA and no error bit, so this controller keeps that answer and the driver's check of it works for reads. Writes are still to be seen on the board; the expected state there is `rcv`. The driver takes 32-bit descriptors when its memory lies below 4 GiB, as on this board with 1 GiB. 64-bit descriptors have run on no board and stay open for boards with more memory.
+
+The reader prints 17 lines `sd-read: 8192 sectors from S: sha256 HEX` (16 ranges of the first 64 MiB and the last whole 4 MiB of the card) and then `sd-read: done:` with the time of the first 64 MiB and the part of it spent in SHA-256. The ranges cut short by an end of the driver are not in that time. The line of the driver at each 1024 requests also tells what the last 1024 cost: the time its thread ran and the part of it in the kernel (the kernel's own count), the time in its handlers on the clock, the time the kernel charged its budget, and the overruns. The kernel charges nothing that the thread runs below its own level after an overrun, so the charged time is a lower bound then.
+
+The board's own system writes its card, so its sums are taken twice around the run, and only a range on which the two agree tells anything about the driver. In Raspberry Pi OS:
+
+1. Copy the files of `cargo xtask pi5 --sd-read` to the boot partition.
+2. `sync; sudo umount /boot/firmware` (a mounted FAT volume is marked as in use in its boot sector).
+3. Take the sums: `for i in $(seq 0 15); do sudo dd if=/dev/mmcblk0 bs=512 skip=$((i*8192)) count=8192 iflag=direct status=none | sha256sum; done`, and the sum of the end of the card: `n=$(sudo blockdev --getsz /dev/mmcblk0); sudo dd if=/dev/mmcblk0 bs=512 skip=$(((n/8192-1)*8192)) count=8192 iflag=direct status=none | sha256sum`.
+4. `sudo reboot "0 tryboot"`, and keep the lines of the console.
+5. In the board's system again, unmount `/boot/firmware` and take the same 17 sums.
+
+Where the two sums of a range agree, the driver's sum must be equal to them: one difference fails the run. Where they differ, the range says nothing. The run passes when at least 14 of the 16 first ranges and the range at the end of the card can be compared and are equal; otherwise it is repeated. The range at the end must be one the board's system does not write between the two sums.
 
 ## The image of the release
 

@@ -1425,6 +1425,8 @@ static int spawned(int first, int second) {
 
 #include "clones.c"
 
+#include "jump.c"
+
 /* The role "run". */
 static int run(void) {
     say("posix-tty: begin\n");
@@ -1438,6 +1440,7 @@ static int run(void) {
     if ((status = flushing(&saved)) != 0) return status;
     if ((status = output()) != 0) return status;
     if ((status = names(&saved)) != 0) return status;
+    if ((status = sigjump()) != 0) return status;
     if ((status = spawn_terminal_actions()) != 0) return status;
     if ((status = sessions()) != 0) return status;
     if ((status = departed_leader()) != 0) return status;
@@ -1468,6 +1471,7 @@ int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "spawned") == 0) return spawned(atoi(argv[2]), atoi(argv[3]));
     if (argc == 2 && strcmp(argv[1], "nothing") == 0) return 0;
     if (argc == 2 && strcmp(argv[1], "run") == 0) return run();
+    if (argc == 2 && strcmp(argv[1], "noop") == 0) return 0;
     char *args[] = {"posix-tty", "run", NULL};
     char *no_environment[] = {NULL};
     pid_t child;

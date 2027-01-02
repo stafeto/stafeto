@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "bthci-service"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The Bluetooth driver of the Raspberry Pi 5's radio chip: it resets the chip and reads its version"
+
+[features]
+# A model of the chip and its port in the place of the registers: the probe on QEMU.
+model = ["bthci/model"]
+# The model's chip never answers, and answers bytes that are no packet.
+model-silent = ["model"]
+model-rubbish = ["model"]
+# A failed start keeps the session of the power (`cargo xtask bthci break`).
+break-bt-kept = []
+
+[[bin]]
+name = "bthci-service"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+bthci = { path = "../../lib/bthci" }
+levels = { path = "../../lib/levels" }
+proto-init = { path = "../../proto/init" }
+proto-radio = { path = "../../proto/radio" }
+proto-wire = { path = "../../proto/wire" }
+rt = { path = "../../lib/rt" }
+uart16550 = { path = "../../lib/uart16550" }

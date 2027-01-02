@@ -15,10 +15,18 @@ bench = false
 [features]
 # The model of the controller and the card for the tests of a service (`sdhci::model`).
 model = []
+# A build that only reads the card: no call, variant or command that writes it
+# (`cargo test -p sdhci --features read-only`).
+read-only = []
+# A start prints what its steps left and, when CMD13 fails after the fast clock, asks the card
+# again (stafeto#1616).
+diagnose = []
 # The deliberate breaks of the host tests (`cargo xtask crate-breaks sdhci`): each makes the
 # driver do one wrong thing that a named test of the model catches.
 # A cell is not written back before a write to the card.
 break-no-clean = []
+# A build that only reads lets a command that writes through to the card.
+break-read-only-open = ["read-only"]
 # A cell is not dropped from the cache after the card filled it.
 break-no-invalidate = []
 # The barrier between the descriptor and the command that reads it is missing.
@@ -68,10 +76,38 @@ break-no-dat-reset = []
 break-program-unwaited = []
 # The first command goes right after the card's clock is enabled.
 break-clock-at-once = []
+# The wait for an SDIO card that says "ready" has no end.
+break-sdio-no-limit = []
+# The bus is left without power after the reset of the whole controller of an SDIO slot.
+break-reset-no-restore = []
+# The gate lets any write of an SDIO register through.
+break-sdio-write-open = []
+# The start goes on to CMD5 with registers that differ from the board's.
+break-sdio-no-expect = []
+# The gate lets CMD53 run across the edge of the window of the chip's bus.
+break-sdio-window-open = []
+# The gate lets CMD53 write anywhere on the chip's bus.
+break-sdio-memory-open = []
+# The gate lets a write at address 0 be longer than the reset vector.
+break-sdio-vector-long = []
+# The gate lets function 2 be enabled before the owner opened it.
+break-sdio-function2-open = []
+# The gate lets any value into the sleep register of function 1.
+break-sdio-awake-open = []
+# The gate lets any value force the fast clock of the chip.
+break-sdio-force-ht-open = []
+# The gate lets frames of function 2 through before the owner opened them, and of any length.
+break-sdio-frames-open = []
+# The gate lets any value into the opened block size of function 2.
+break-sdio-block-open = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }
 gpt = { path = "../gpt" }
+
+# The tests of the reading build read anywhere on the card of the model.
+[dev-dependencies]
+sd-window = { path = "../sd-window", features = ["whole-card"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
 rt = { path = "../rt" }

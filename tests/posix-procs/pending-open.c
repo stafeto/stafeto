@@ -132,9 +132,10 @@ static int check_pending_claimant(void) {
     struct pending_owner helper = {0};
     pthread_t native_helper;
     if (pthread_create(&native_helper, NULL, pending_end_claimant, &helper)) return 4;
+    /* A thread that ends by rt gives its claim up on the way out (#1891). */
     int ended = 0;
     for (int retry = 0; retry < 500; ++retry) {
-        if (__atomic_load_n(&helper.ready, __ATOMIC_SEQ_CST) && files_pending_claimant_status() == 2) {
+        if (__atomic_load_n(&helper.ready, __ATOMIC_SEQ_CST) && files_pending_claimant_status() == 1) {
             ended = 1; break;
         }
         pending_pause();
@@ -187,7 +188,7 @@ static int check_pending_ended(void) {
         pending_pause();
     }
     if (!detached) return 4;
-    puts("posix-files: native Ended owner observed without detach");
+    puts("posix-files: native Ended owner gave its record up");
     if (files_pending_dup(source, owner.target, 0) != owner.target) return 4;
     puts("posix-files: native Ended owner duplicate completed");
     if (files_pending_ended_clean()) return 5;

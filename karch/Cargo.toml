@@ -18,6 +18,9 @@ kcore = { path = "../kcore" }
 [features]
 # The kernel tests read and steer the GIC (gic::test_access) and the timer.
 ktest = []
+# Deliberate breakage only (kernel feature break-cleaned-no-clean): the
+# cleaning of a list of frames keeps its barrier and drops `dc civac`.
+break-cleaned-no-clean = []
 # Stage marks on a 16550 for the first boot on a machine whose console the
 # kernel cannot write yet (marks.rs, head.S).
 early-marks = []

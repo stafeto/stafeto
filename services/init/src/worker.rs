@@ -29,6 +29,7 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use init::ethernet::ADDRESS_LEN;
 use init::framebuffer;
+use init::holders::{Holders, PIN_HOLDER_NAMES};
 use init::overrun;
 use init::resolve;
 use init::ssh_key;
@@ -223,7 +224,10 @@ enum Order {
 /// started yet, whose start data hold its process, its thread, the console
 /// when its record has one, its DMA objects and its arguments, with init's
 /// own handles to the DMA objects; or why not.
-pub type Loaded = Result<(Spawned, Kept, Option<Handle<MsiDevice>>), Error>;
+pub type Loaded = Result<(Spawned, Kept, Option<Handle<MsiDevice>>, PinHolders), Error>;
+
+/// Init's own handles to the pin holders of an instance (`Record::pin_holders`).
+pub type PinHolders = Holders<Handle<MsiDevice>>;
 
 // The check of the table counts the names of the start data against the
 // room of the giver.
@@ -869,7 +873,13 @@ fn load(
         handle_limit: record.handle_limit,
         ceiling: record.ceiling,
         priority: record.priority,
-        policy: Policy::Fifo,
+        // The kernel gives no FIFO thread to a process of the ordinary
+        // ceiling (#1937).
+        policy: if record.ceiling <= levels::ORDINARY {
+            Policy::RoundRobin
+        } else {
+            Policy::Fifo
+        },
         // The driver of the console and its log (the record that has `log`)
         // runs on CPU 1 when the machine has one and its mask allows it: its
         // requests come from the shell on CPU 0 across CPUs (SMP stage 4);
@@ -886,7 +896,7 @@ fn load(
     // SAFETY: only the worker maps and uses LOADER_WINDOW.
     let mut spawned = unsafe { loader::spawn(&view(OWN), program, LOADER_WINDOW, params) }?;
     match start_data(record, cpus, instance, &mut spawned) {
-        Ok((kept, msi)) => Ok((spawned, kept, msi)),
+        Ok((kept, msi, holders)) => Ok((spawned, kept, msi, holders)),
         Err(e) => {
             let _ = sys::process_kill(&spawned.process);
             Err(e)
@@ -1236,7 +1246,7 @@ fn start_data(
     cpus: u64,
     instance: u32,
     spawned: &mut Spawned,
-) -> Result<(Kept, Option<Handle<MsiDevice>>), Error> {
+) -> Result<(Kept, Option<Handle<MsiDevice>>, PinHolders), Error> {
     let resource = view::<Resource>(RESOURCE);
     resources(record, &mut spawned.giver, &resource)?;
     #[cfg(feature = "uart-mirror")]
@@ -1333,6 +1343,7 @@ fn start_data(
         kept[i] = Some(object);
     }
     let msi = write_combined(record, &mut spawned.giver, &resource)?;
+    let holders = pin_holders(record, &mut spawned.giver, &resource)?;
     msix_windows(record, &mut spawned.giver, &resource);
     framebuffer_window(record, &mut spawned.giver, &resource);
     // The RAM file service has no DMA: its extra arguments are the mount of the data volume.
@@ -1354,7 +1365,31 @@ fn start_data(
         _ => &own[..8 * record.dma.len()],
     };
     set_args(record, instance, &mut spawned.giver, first)?;
-    Ok((kept, msi))
+    Ok((kept, msi, holders))
+}
+
+/// The pin holders of `record` (`Record::pin_holders`), which init makes here
+/// and keeps for the instance: a copy of each with MANAGE and TRANSFER goes in
+/// the start data under its name.
+fn pin_holders(
+    record: &Record,
+    giver: &mut Giver,
+    resource: &Handle<Resource>,
+) -> Result<PinHolders, Error> {
+    let mut held = PinHolders::new();
+    for (at, name) in PIN_HOLDER_NAMES
+        .iter()
+        .take(record.pin_holders.into())
+        .enumerate()
+    {
+        let holder = sys::pin_holder_create(resource)?;
+        let copy = sys::handle_duplicate(&holder, Rights::MANAGE | Rights::TRANSFER)?;
+        // The checks of the table keep the names apart from the others of
+        // the start data and within the giver's room.
+        let _ = giver.give(name, copy.erase());
+        held.put(at, holder);
+    }
+    Ok(held)
 }
 
 /// The windows of `record` that map write-combined (`Window::write_combine`) in the start data,
@@ -1711,6 +1746,13 @@ fn framebuffer_handoff() -> Handoff {
     Handoff::from_bytes(&bytes).unwrap_or(Handoff::None(Refusal::Tree))
 }
 
+/// Whether the device tree names a D0 (`die::d0`); written once, before the worker starts.
+static D0: AtomicBool = AtomicBool::new(false);
+
+pub fn set_d0(d0: bool) {
+    D0.store(d0, Ordering::Release);
+}
+
 /// The line of the public key of the user (`ssh_key`), for the records that ask for it.
 /// `set_key` writes it once, before the worker starts, and `KEY_SET` publishes it.
 static KEY: [AtomicU8; ssh_key::LINE_LEN] = [const { AtomicU8::new(0) }; ssh_key::LINE_LEN];
@@ -1751,6 +1793,10 @@ pub fn set_args(
         let word = place.map_or(0, |p| ADDRESSES[p].load(Ordering::Acquire));
         end += ADDRESS_LEN;
         own[len..end].copy_from_slice(&word.to_le_bytes()[..ADDRESS_LEN]);
+    }
+    if record.name == table::RADIO_SERVICE {
+        own[end] = u8::from(D0.load(Ordering::Acquire));
+        end += 1;
     }
     if record.ssh_key && KEY_SET.load(Ordering::Acquire) {
         for byte in &KEY {
@@ -1906,7 +1952,7 @@ fn stop(place: usize, mut gone: Instance) {
     if cfg!(feature = "probe-walk-stuck") && resolve::looking(place) {
         stopped = false;
     }
-    if !record.release.is_empty() {
+    if !record.quiesce.is_empty() || !record.release.is_empty() {
         let what = if stopped {
             "stopped and confirmed"
         } else {

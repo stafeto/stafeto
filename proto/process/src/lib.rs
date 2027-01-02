@@ -305,6 +305,23 @@ pub const SPAWN_FLAGS: u32 =
 /// the child gets the ceiling of its level plus one.
 pub const START_LOWERED: u64 = 1 << 62;
 
+/// Where a scheduling word carries the top of the levels of the priorities, in
+/// bits 16 to 23 (0 for none).
+pub const START_TOP_SHIFT: u32 = 16;
+
+/// Bit 24 of a scheduling word: the top it carries is the child's own
+/// (`posix_thread::levels::Child`).
+pub const START_OWN_TOP: u64 = 1 << 24;
+
+/// The scheduling word the process service writes for the program of a
+/// set-user-ID file, whose caller's word goes with the caller's rights:
+/// SCHED_OTHER, with its own top one below `limit`, the limit of the record.
+/// The top keeps SCHED_FIFO and SCHED_RR of that program, and of the programs
+/// it starts, on the levels they have from any other start.
+pub const fn start_word_set_id(limit: u8) -> u64 {
+    1 << 63 | (limit.saturating_sub(1) as u64) << START_TOP_SHIFT | START_OWN_TOP
+}
+
 /// Records of the service at most: PID = index + RECORDS * generation.
 pub const RECORDS: usize = 256;
 /// How far below the process service's level its loop works while walks of

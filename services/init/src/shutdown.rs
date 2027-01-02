@@ -354,7 +354,15 @@ mod tests {
         let mut full = aws::TABLE.to_vec();
         let at = full.iter().position(|r| r.name == POWER_SERVICE).unwrap();
         full[at].program = FEEDER_PROGRAM;
-        for table in [crate::table::pi5::TABLE.to_vec(), full] {
+        // A table of a radio probe has no power service and no file service: its order is
+        // checked alone.
+        let shell = if crate::table::pi5::RADIO_PROBE_TABLE {
+            check_order(crate::table::pi5::TABLE);
+            None
+        } else {
+            Some(crate::table::pi5::TABLE.to_vec())
+        };
+        for table in shell.into_iter().chain([full]) {
             let waves = waves(&table);
             assert_eq!(index(&waves, POWER_SERVICE), waves.len() - 2, "{waves:?}");
             assert_eq!(waves[waves.len() - 2], [POWER_SERVICE], "{waves:?}");

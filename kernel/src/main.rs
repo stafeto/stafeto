@@ -52,6 +52,8 @@ mod syscall;
 mod testpoint;
 mod thread;
 mod timer;
+#[cfg(feature = "uc-portion-time")]
+mod uc_time;
 mod watchdog;
 #[cfg(feature = "window-probe")]
 mod window;

@@ -336,7 +336,8 @@ pub fn process_exit(code: u64) -> ! {
 
 /// thread_create: a stopped thread of `process`, the caller's own, that
 /// runs `entry(arg)` with stack pointer `stack`, at `priority` under
-/// `policy`, with its message buffer at page `buffer` of the process. The
+/// `policy`, with its message buffer at page `buffer` of the process. FIFO
+/// is ACCESS_DENIED under a ceiling of 2 or below (abi::Policy). The
 /// handle carries DUPLICATE, TRANSFER and MANAGE. A thread at an address
 /// of another process takes `raw`.
 ///
@@ -455,7 +456,7 @@ pub fn thread_exit() -> ! {
 }
 
 /// thread_set_priority: the thread's priority (1-63, no higher than both
-/// ceilings) and policy change; a thread raised above the caller, or one
+/// ceilings) and policy (no FIFO under a ceiling of 2 or below) change; a thread raised above the caller, or one
 /// the caller lowered itself below, runs before the call returns.
 pub fn thread_set_priority(
     thread: &Handle<Thread>,
@@ -947,6 +948,15 @@ pub fn memory_info(memory: &Handle<Memory>) -> Result<MemoryInfo, Error> {
     Ok(MemoryInfo::from_words([x[1], x[2], x[3], x[4]]))
 }
 
+/// Whether `memory` was cleaned at its creation (abi::MEMORY_CLEANED): it was
+/// made with abi::MEM_CLEANED or abi::MEM_CONTIGUOUS. It says nothing of the
+/// cacheability of its mappings.
+pub fn memory_cleaned(memory: &Handle<Memory>) -> Result<bool, Error> {
+    let args = [memory.raw().0, abi::INFO_MEMORY, 0];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(x[5] & abi::MEMORY_CLEANED != 0)
+}
+
 /// object_info(MEMORY_PRESENT) x2: the touches of the pages of a lazy object that
 /// entered the kernel and took a descriptor, which a program that locked its
 /// memory reads before and after its deadline path (kernel decision lazy,
@@ -1149,6 +1159,16 @@ pub fn msi_create(
     Ok(returned(&x))
 }
 
+/// msi_create of a pin holder (abi::MSI_NO_REQUESTER) through `resource`, a
+/// system resource with DEVICE: an MSI device with no events, on a machine
+/// with or without an ITS, which takes pins of objects that were cleaned at
+/// their creation (`memory_cleaned`). The handle carries abi::OWNER_RIGHTS.
+pub fn pin_holder_create(resource: &Handle<Resource>) -> Result<Handle<MsiDevice>, Error> {
+    let args = [resource.raw().0, abi::MSI_NO_REQUESTER, 0];
+    let x = call::<{ Call::MsiCreate.number() }>(&args)?;
+    Ok(returned(&x))
+}
+
 /// debug_attach through a process handle with DEBUG: a debug session on the
 /// process, with its notification on `channel` (NOTIFY) at `priority`. The
 /// process goes on running until `debug_stop`.
@@ -1317,6 +1337,17 @@ pub fn irq_bind_event(
 /// object (MAP_READ), so its frames stay out of the allocator as long as the device
 /// lives or until `dma_unpin`, whatever becomes of the handles and mappings of the
 /// object (spec 9). Returns the number of the pin, below abi::DMA_PINS_MAX.
+/// The kernel does not check that the device only reads: a driver whose device
+/// writes to the object checks MAP_WRITE on the handle it pins.
+///
+/// A driver that pins an object another program made closes its own handle
+/// to it right after this call. The unpin queues the cleanup no higher than
+/// the ceiling of the payer only where the pin is the last reference; a
+/// handle closed after the unpin queues it at the level of the driver.
+///
+/// A device with events pins any object, cleaned or not, so such a pin
+/// suits a device coherent with the caches alone, also on a board with an
+/// ITS.
 pub fn dma_pin(device: &Handle<MsiDevice>, memory: &Handle<Memory>) -> Result<u32, Error> {
     let x = call::<{ Call::DmaPin.number() }>(&[device.raw().0, memory.raw().0])?;
     Ok(x[1] as u32)
@@ -1507,6 +1538,16 @@ pub fn mem_create_contiguous(
     let flags = abi::MEM_CONTIGUOUS | if uncached { abi::MEM_UNCACHED } else { 0 };
     let x = call::<{ Call::MemCreate.number() }>(&[size, flags, resource.raw().0])?;
     Ok((returned(&x), x[2]))
+}
+
+/// mem_create with abi::MEM_CLEANED (spec 7.3): `size` bytes of whole pages
+/// that lie anywhere, each zeroed and out of the data cache before the
+/// handle exists, so that a device which reads past the cache sees zeros.
+/// The handle carries abi::DMA_MEMORY_RIGHTS. The program keeps the cache
+/// in order from then on (`rt::dma`).
+pub fn mem_create_cleaned(size: u64) -> Result<Handle<Memory>, Error> {
+    let x = call::<{ Call::MemCreate.number() }>(&[size, abi::MEM_CLEANED])?;
+    Ok(returned(&x))
 }
 
 /// mem_map: shows `len` bytes of `memory` from byte `offset` at `addr` of

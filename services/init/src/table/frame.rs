@@ -110,6 +110,7 @@ const LOAD: Record = Record {
     connects: &["gpu"],
     args: b"ctl",
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],

@@ -736,6 +736,10 @@ fn call_held(
             Ok(reply) => reply,
             Err(Error::Interrupted) => {
                 release(&mut held);
+                // A close lets the handler in here, or parks for a stop.
+                if !crate::close_record::again() {
+                    return Err(EINTR);
+                }
                 continue;
             }
             Err(Error::PeerClosed) => {
@@ -2027,6 +2031,9 @@ fn open_here(at: &Abs, wire: u32, flags: c_int) -> Result<Opened, Next> {
             match answer {
                 n::OpenAnswer::NeedPlace if place.is_none() => crate::data::empty_place(&number)?,
                 n::OpenAnswer::Placed => {
+                    // The service has done the open's work and the handlers are held still.
+                    #[cfg(feature = "probe-place-hook")]
+                    crate::data::probe_open_answered();
                     match number.opened(flags) {
                         Ok(fd) => return Ok(Opened::Fd(fd)),
                         Err(left) => {
@@ -2175,6 +2182,7 @@ pub fn close_description(handle: u32) {
     if n::write_handle(NameMethod::Close, handle, &mut w).is_ok()
         && session().is_some()
         && call_with(w.as_bytes(), false).is_err()
+        && !crate::close_record::sent_elsewhere()
     {
         // The description stays in the session: an exec must not hand the session to an image that
         // could read it by guessing the handle (`session_for_exec`).

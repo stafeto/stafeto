@@ -448,3 +448,13 @@ fn random_tables_give_a_window_exactly_when_one_partition_of_the_type_stands_apa
     }
     assert!(given > 100 && refused > 100, "{given} {refused}");
 }
+
+#[test]
+fn the_window_of_the_whole_card_reads_and_never_writes() {
+    let card = Extent::whole_for_reading(1000);
+    assert!(!card.writable());
+    assert_eq!(card.place_read(0, 32).map(|b| b.block()), Some(0));
+    assert_eq!(card.place_read(968, 32).map(|b| b.block()), Some(968));
+    assert!(card.place_read(969, 32).is_none());
+    assert!(card.place_write(0, 1).is_none());
+}

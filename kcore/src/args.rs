@@ -139,6 +139,20 @@ pub fn shares_arg(x6: u64, x7: u64, threads: u32, timers: u32) -> Result<(u32, u
     }
 }
 
+/// The ceiling of a process of the ordinary programs (levels::ORDINARY):
+/// at it or below no thread is FIFO.
+pub const ORDINARY_CEILING: u8 = 2;
+
+/// ACCESS_DENIED for FIFO under a ceiling of `ceilings` that is the level of
+/// the ordinary programs or below: a thread with no quantum at that level
+/// would keep its CPU from every ordinary program (spec 8).
+pub fn policy_under_ceilings(policy: Policy, ceilings: &[u8]) -> Result<(), Error> {
+    if policy == Policy::Fifo && ceilings.iter().any(|&c| c <= ORDINARY_CEILING) {
+        return Err(Error::AccessDenied);
+    }
+    Ok(())
+}
+
 /// ACCESS_DENIED when `priority` is above any of `ceilings` (spec 8):
 /// for `thread_create` and `thread_set_priority` the ceilings of the
 /// thread's process and of the caller's, for the ceiling of a child and a
@@ -348,8 +362,10 @@ pub fn memory_size_arg(raw: u64) -> Result<usize, Error> {
 /// What the flags of `mem_create` ask for (spec 7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryKind {
-    /// Pages whose frames lie anywhere (no flag).
-    Pages,
+    /// Pages whose frames lie anywhere (no flag), each zeroed and then
+    /// cleaned out of the data cache before a handle exists when `cleaned`
+    /// (abi::MEM_CLEANED).
+    Pages { cleaned: bool },
     /// One block of the frame allocator of 2^`order` pages
     /// (abi::MEM_CONTIGUOUS), Normal Non-cacheable in every mapping when
     /// `uncached` (abi::MEM_UNCACHED).
@@ -362,13 +378,15 @@ pub enum MemoryKind {
 /// The flags of `mem_create`, x1, for an object of `pages` pages, which
 /// `memory_size_arg` let through (spec 7.3): none, abi::MEM_CONTIGUOUS
 /// alone, or with abi::MEM_UNCACHED, for a power of two of pages up to
-/// abi::MAX_CONTIGUOUS_PAGES, or abi::MEM_LAZY alone. INVALID_ARGS for any
-/// other bit, for MEM_UNCACHED alone, for MEM_LAZY with another flag, and for
-/// a contiguous object of another size.
+/// abi::MAX_CONTIGUOUS_PAGES, or abi::MEM_LAZY alone, or abi::MEM_CLEANED
+/// alone. INVALID_ARGS for any other bit, for MEM_UNCACHED alone, for
+/// MEM_LAZY or MEM_CLEANED with another flag, and for a contiguous object of
+/// another size.
 pub fn memory_kind_arg(flags: u64, pages: usize) -> Result<MemoryKind, Error> {
     const UNCACHED: u64 = abi::MEM_CONTIGUOUS | abi::MEM_UNCACHED;
     let uncached = match flags {
-        0 => return Ok(MemoryKind::Pages),
+        0 => return Ok(MemoryKind::Pages { cleaned: false }),
+        abi::MEM_CLEANED => return Ok(MemoryKind::Pages { cleaned: true }),
         abi::MEM_LAZY => return Ok(MemoryKind::Lazy),
         abi::MEM_CONTIGUOUS => false,
         UNCACHED => true,
@@ -498,6 +516,19 @@ mod tests {
         for raw in [2, 0x102, 0x200, 0x300, 1 << 32, u64::MAX] {
             assert_eq!(policy_tail_arg(raw), Err(Error::InvalidArgs), "{raw:#x}");
         }
+    }
+
+    #[test]
+    fn no_fifo_at_the_ordinary_ceiling() {
+        assert_eq!(ORDINARY_CEILING, levels::ORDINARY);
+        for ceilings in [[2, 63], [63, 2], [1, 1]] {
+            assert_eq!(
+                policy_under_ceilings(Policy::Fifo, &ceilings),
+                Err(Error::AccessDenied)
+            );
+            assert_eq!(policy_under_ceilings(Policy::RoundRobin, &ceilings), Ok(()));
+        }
+        assert_eq!(policy_under_ceilings(Policy::Fifo, &[3, 63]), Ok(()));
     }
 
     #[test]
@@ -743,7 +774,16 @@ mod tests {
 
     #[test]
     fn contiguous_objects_are_powers_of_two_up_to_1024_pages() {
-        assert_eq!(memory_kind_arg(0, 3), Ok(MemoryKind::Pages));
+        assert_eq!(
+            memory_kind_arg(0, 3),
+            Ok(MemoryKind::Pages { cleaned: false })
+        );
+        for pages in [1, 3, 1 << 18] {
+            assert_eq!(
+                memory_kind_arg(8, pages),
+                Ok(MemoryKind::Pages { cleaned: true })
+            );
+        }
         assert_eq!(memory_kind_arg(4, 3), Ok(MemoryKind::Lazy));
         assert_eq!(memory_kind_arg(4, 1 << 18), Ok(MemoryKind::Lazy));
         let contiguous = |order, uncached| Ok(MemoryKind::Contiguous { order, uncached });
@@ -755,8 +795,12 @@ mod tests {
             (3, 12),
             (1, 2048),
             (2, 1),
-            (8, 1),
             (5, 1),
+            (9, 1),
+            (10, 1),
+            (11, 16),
+            (12, 1),
+            (16, 1),
             (6, 4),
             (7, 4),
             (1 << 63 | 1, 1),

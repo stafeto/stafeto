@@ -121,6 +121,7 @@ const RAM_BASE: Record = Record {
     connects: &[],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -185,6 +186,7 @@ pub const TABLE: &[Record] = &[
         connects: &["ramfs"],
         args: &[],
         dma: &[],
+        pin_holders: 0,
         quiesce: &[],
         start: &[],
         release: &[],
@@ -224,11 +226,9 @@ pub const LAYER_PROBE_TABLE: &[Record] = &[
         name: "layer-probe",
         program: "layer-probe",
         connects: &["ramfs"],
-        // The big layer of 32 MiB, and two copies of the layer `good` (the probe holds one from
-        // stage 1 and loads another in stage 4), each of which holds `layer-user`, the program
-        // that grows with the C library (8.05 MB with the memfd and signalfd calls: 7.90 MB
-        // before them, and the 48 MiB of 12 288 pages ran out in stage 4 with 8.02 MB), and 2 MiB
-        // of margin for the next growth of that program.
+        // The big layer of 32 MiB and one copy of the layer `good` at a time. That copy holds
+        // `layer-user`, the program that grows with the C library (8.05 MB with the memfd and
+        // signalfd calls); what is left is room for its growth.
         quota: 12800 * PAGE,
         ..TABLE[1]
     },
@@ -749,11 +749,13 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
             b"posix-procs\0free\0"
         } else if cfg!(feature = "procs-users") {
             b"posix-procs\0users\0"
+        } else if cfg!(feature = "procs-locks") {
+            b"posix-procs\0locks\0"
         } else {
             b"posix-procs\0"
         },
         connects: &["ramfs", "pipe", "clock", "posix", "entropy"],
-        root: true,
+        root: !cfg!(feature = "procs-free-user"),
         // A child from a file gets its parent's quota: room for BusyBox.
         quota: FORKTHREADS_QUOTA,
         // `procs-free`: level 32, ceiling 33, `free` 30, and a budget no
@@ -1497,7 +1499,8 @@ pub const POSIX_DISPLAY_TABLE: &[Record] = &[
 /// `PROCS_QUOTA`, 832 pages, fewer than 16 were free at its tightest point, and one more buffer of
 /// 64 KiB made four groups of rows fail with messages of something else. The rows of the lends print what
 /// the probe uses with its threads and caches (`posix-data: memory`), and the harness wants a tenth free.
-const DATA_POSIX_QUOTA: u64 = 1152 * PAGE;
+/// The most is 1081 pages, in `stuck-lend` with its three readers.
+const DATA_POSIX_QUOTA: u64 = 1280 * PAGE;
 
 /// The probe of the reading paths of `/data` in the POSIX layer (tests/posix-data): the RAM files, the
 /// process and clock services, the pipe service, the disk service of the data volume and the data
@@ -1766,8 +1769,10 @@ pub const POSIX_IPC_TABLE: &[Record] = &[
         // pages more in the parent and in each of the five children. With
         // 352 + 256 = 608 the probe passes; it fails with 576 and with 560
         // (the parent makes its 21 threads, the children make fewer than the
-        // wait needs).
-        quota: LOADER_CHANNELS_TABLE[6].quota + 608 * PAGE,
+        // wait needs). The C library of 0.12 took the last of those pages in
+        // the parent and its children: 608 fails, 624 passes, and 640 keeps
+        // one step of 16 pages.
+        quota: LOADER_CHANNELS_TABLE[6].quota + 640 * PAGE,
         ..LOADER_CHANNELS_TABLE[6]
     },
     LOADER_CHANNELS_TABLE[7],

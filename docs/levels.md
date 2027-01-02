@@ -87,6 +87,9 @@ The columns:
 | `gpio` | 31 | 60 | - | - | - | - | - | fixed | services/init/src/table/pi5.rs |
 | `gpio-band` | 60 | 60 | - | 100 | 1000 | 32 | 3 | fixed | services/init/src/table/pi5.rs |
 | `ctl-loop` | 59 | 59 | - | 100 | 1000 | 30 | 3 | fixed | services/init/src/table/pi5.rs |
+| `radio-power` | 31 | 31 | - | - | - | - | - | fixed | services/init/src/table/pi5.rs |
+| `bthci` | 31 | 31 | - | 300 | 10000 | 2 | 0 | fixed | services/init/src/table/pi5.rs |
+| `wlan` | 31 | 31 | - | - | - | - | - | fixed | services/init/src/table/pi5.rs |
 | `wake-latency` | 61 | 61 | - | 100 | 1000 | 30 | 0 | fixed | services/init/src/table/aws.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
 
@@ -124,6 +127,30 @@ The slowest named machine for it is an EC2 t4g (Neoverse N1). It parses the root
 ## The levels of a program's priorities
 
 An ordinary program has the top level 30: its SCHED_OTHER threads stand at level 2 and its SCHED_FIFO and SCHED_RR priorities 1 to 32 are spread over the levels 3 to 30 (`posix_thread::levels`), so every real-time thread runs before every ordinary program. POSIX asks for at least 32 distinct priorities. There are 28 levels free for them, and the priorities 4 and 5, 12 and 13, 20 and 21, 28 and 29 share one: a known departure from the standard. Closing it takes a move of the levels of the services. A process with a top of 35 or more has a level for each priority. A busy real-time thread stops the ordinary programs of its CPU, SSH among them.
+
+## The ceiling of a user's processes
+
+The kernel knows one ceiling for each process, and no thread of the process gets a level above it, whatever calls the program makes. The process service sets it when it makes a process, at `fork`, `posix_spawn` and `exec`:
+
+- a process whose real, effective or saved user ID is 0 has the limit of its line of descent: 31 for the programs of init's POSIX table, and one above its level for a child started below its parent's top;
+- any other process has 2, the level of the ordinary programs (`levels::ORDINARY`). Groups play no part.
+
+A set-user-ID root program that a user starts runs at 2 itself, since the service makes its process before the file service says what the file sets; the programs its root user makes have the limit. The scheduling its caller asked for goes with the caller: it starts SCHED_OTHER, and its top is one below the limit of its line of descent, so SCHED_FIFO and SCHED_RR of the programs it starts have the levels they have from any other start. A child it forks that runs on with no `exec` keeps the library's ceiling of 2 as well, and SCHED_FIFO answers EPERM there until its `exec`. A program of init's table that runs for a user other than root keeps the table's ceiling for its own `exec`, and its children have 2.
+
+The kernel makes no FIFO thread there: `thread_create` and `thread_set_priority` answer ACCESS_DENIED for FIFO when the ceiling of the thread's process or of the caller is 2 or below. A thread with no quantum at that level would hold its CPU from every ordinary program. The C library answers EPERM to SCHED_FIFO and SCHED_RR in a process with that ceiling, and the child of `fork` of a real-time program that gave up root starts SCHED_OTHER. The rule is about the ceiling: a trusted service with a budget and `free` at 2 still runs FIFO at 2 once its budget is spent.
+
+What a user can still take of a CPU at its level, as on Linux without control groups:
+
+- Many threads or processes: each gets a share, so ten of them get ten shares.
+- A thread that sleeps just before its quantum ends gets a new quantum when it wakes, at the tail of its level.
+- The kernel's cleanup of what ended at level 2 runs before the threads at 2 and is charged to nobody. This is a known rest.
+
+At the ceiling 2 every thread of a process stands at one round-robin level, so the locks of the C library raise no level and make no call of the kernel for it. A thread that holds such a lock can lose its CPU at the end of its quantum, and the other threads of the program then wait; beside busy programs waits of up to 0.28 s were measured with four threads on one lock, and there is no bound.
+
+What stays open in this series:
+
+- A process that gives up root and runs on with no `exec`, and a set-user-ID program of another user that root starts, keep the limit until their next `exec`.
+- There is no way yet for the administrator to allow a user real-time levels.
 
 ## Conditional response times
 
@@ -175,6 +202,7 @@ Maximum conditional response across image sets, B = 390560 ns, C_spurious = 8000
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |
 |---|---:|---:|---:|---:|---|---:|---:|---|---:|
+| `bthci` | 0 | 1676560 | - | - | no deadline; if programs are quiet | 0 | - | - | 1973560 |
 | `clock` | 0 | 16049560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 238947560 |
 | `cwrelay` | 0 | 27129560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 1124943560 |
 | `datafs` | 0 | 20857560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 344901560 |

@@ -1432,9 +1432,15 @@ files = [
         assert!(get("f-stack").notices.iter().any(|n| n.0 == "NOTICES"));
         assert_eq!(get("doomgeneric").provides, ["doom"]);
         assert_eq!(get("f-stack").notices.len(), 3);
-        // A second build of a version: BusyBox with a `vi` of the terminal's size (#1707).
+        // A second build of a version: BusyBox with a `vi` of the terminal's size (#1707), and
+        // what OpenSSL with the repair of CCM is linked into (#1810).
         for p in &packages {
-            let release = if p.name == "busybox" { "2" } else { "1" };
+            let rebuilt = ["busybox", "openssl", "curl", "nginx", "nginx-fast"];
+            let release = if rebuilt.contains(&p.name.as_str()) {
+                "2"
+            } else {
+                "1"
+            };
             assert_eq!(p.release, release, "{}", p.name);
         }
     }

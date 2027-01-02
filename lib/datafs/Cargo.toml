@@ -139,6 +139,26 @@ break-datafs-walk-file-whole = []
 # the sync; `break-datafs-lapse-sync-dropped`: the failure of the sync at a lapse is dropped (the
 # host tests).
 break-datafs-unsynced-unsaid = []
+# `break-datafs-part-one-sync`: a written part whose sync fails is not synced once more.
+break-datafs-part-one-sync = []
+# `break-datafs-part-stranded`: a part whose bytes stayed in the file unsynced ends the call with
+# the sum of the parts before it.
+break-datafs-part-stranded = []
+# `break-datafs-stranded-unnamed`: a part that left bytes in the file answers the error of its
+# sync or write, which the layer reads as a count of the parts before it.
+break-datafs-stranded-unnamed = []
+# `break-datafs-move-keeps-at`: as `break-datafs-sync-keeps-at`, for the sync before a rename or
+# an unlink of an open file.
+break-datafs-move-keeps-at = []
+# `break-datafs-stranded-space-lost`: a part that left bytes off a full volume does not say that
+# the volume is full.
+break-datafs-stranded-space-lost = []
+# `break-datafs-sync-keeps-at`: a failed sync of a file leaves the offset the service believes the
+# file has.
+break-datafs-sync-keeps-at = []
+# `break-datafs-write-error-counted`: a part whose write failed ends its call with the sum of the
+# parts before it, though blocks of it may be in the file.
+break-datafs-write-error-counted = []
 # `break-datafs-place-open`: an empty place (EMPTY) is a description like any other for every call.
 break-datafs-place-open = []
 # `break-datafs-place-pid`: OPEN_INTO fills the place of any process.
@@ -243,7 +263,7 @@ break-datafs-mount-once = []
 break-datafs-step-uncapped = []
 # The tables of the walks in steps (stafeto#1892, `tests_deep`): `break-datafs-slot-unwalked` lets
 # the table of a path that had no walk serve a lookup; `break-datafs-chain-stale-mode` leaves the
-# chains as they are when the mode or the owner of a directory changes.
+# chains as they are when the mode, the owner or the access time of a directory changes.
 break-datafs-slot-unwalked = []
 # The budget of a step of the walk fails a read within a look through a directory, and the next step
 # begins the directory again (stafeto#1894).
@@ -256,9 +276,19 @@ break-datafs-walk-deep-only = []
 break-datafs-walk-turn-kept = []
 # The end of a session runs ahead of a job of it that took a step of a walk (stafeto#1894).
 break-datafs-gone-ahead = []
+# A job of a label of the service's own that has no session makes one (stafeto#1894).
+break-datafs-gone-session = []
 # A walk whose chain was cut between two turns is not made again (stafeto#1894).
 break-datafs-walk-cut-kept = []
+# A job looks for the entry of the parent again, and so through the grandparent.
+break-datafs-parent-looked = []
 break-datafs-chain-stale-mode = []
+# MKDIR writes the record of a new directory in a commit of its own (stafeto#1894).
+break-datafs-mkdir-two-commits = []
+# OPEN with CREATE writes the record of a new file in a commit of its own (stafeto#1894).
+break-datafs-create-two-commits = []
+# The handle of a new file keeps the record of the creation, and its sync writes it again.
+break-datafs-create-record-kept = []
 # `break-datafs-hint-any-chain`: a lookup with the table of one walk begins at the deepest directory
 # of any chain.
 break-datafs-hint-any-chain = []

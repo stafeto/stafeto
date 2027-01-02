@@ -227,9 +227,13 @@ pub(crate) fn stop_self(signal: i32, ticket: u64) -> Result<(), i32> {
     ask(&w).map(|_| ())
 }
 
+/// 1 fails the next return, `u32::MAX` every return.
 static PROBE_RETURN_FAILURE: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn probe_return_failure() {
     PROBE_RETURN_FAILURE.store(1, Ordering::Release);
+}
+pub(crate) fn probe_return_stuck(on: bool) {
+    PROBE_RETURN_FAILURE.store(if on { u32::MAX } else { 0 }, Ordering::Release);
 }
 
 /// Return process information through its single publisher. Interrupted sends
@@ -239,7 +243,8 @@ pub(crate) fn return_signal(
     ticket: u64,
     info: &posix_types::SigInfo,
 ) -> Result<(), i32> {
-    if PROBE_RETURN_FAILURE.swap(0, Ordering::AcqRel) != 0 {
+    let failing = PROBE_RETURN_FAILURE.load(Ordering::Acquire);
+    if failing == u32::MAX || PROBE_RETURN_FAILURE.swap(0, Ordering::AcqRel) != 0 {
         return Err(crate::constants::EIO);
     }
     let mut w = request(proto_process::Method::ReturnSignal, &[signal as u32])?;
@@ -1051,10 +1056,7 @@ impl Shadow {
         match held {
             ShadowHold::Fifo(token, owner) => crate::fifo_io::finish(token, owner),
             ShadowHold::Ordinary(target) => {
-                let release = crate::shared::with_files(|files| Ok(files.unhold(target)));
-                if let Ok(Some(target)) = release {
-                    let _ = crate::shared::release_target(target);
-                }
+                let _ = crate::close_record::released(|files| files.unhold(target));
             }
         }
     }
@@ -2322,8 +2324,9 @@ fn exec_selected<'s>(
     }
     // A router on another CPU may have read the mask as it was and assigned a signal after
     // that return: with the others stopped, it comes back for good.
-    let stopped =
-        crate::signals::stop_others().and_then(|()| crate::signals::prepare_exec_signals());
+    let stopped = crate::signals::stop_others()
+        .and_then(|()| crate::signals::prepare_exec_signals())
+        .and_then(|()| crate::signals::stopped_threads_returned());
     let result = stopped.and_then(|()| {
         let pending = block.pending.load(Ordering::SeqCst) & !proto_process::job::MASK;
         exec_stopped(source, argv, envp, umask, mask, pending, Probe::None)
@@ -2615,6 +2618,11 @@ fn image_ready(
 /// Whether the Loader took them.
 fn move_files(c: &Handle<Channel>) -> bool {
     use proto_loader::Slot;
+    // The CLOSE requests that the stopped threads have not sent go now, and free their places
+    // for the closes below.
+    if !crate::close_record::send_all() {
+        return false;
+    }
     // One pass over the numbers in use (not the 1 024 a table may have).
     let mut from = 0;
     loop {
