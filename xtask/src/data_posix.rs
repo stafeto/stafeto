@@ -255,7 +255,7 @@ fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The checks of the atomic role, in the order the probe runs them.
-pub const ATOMIC_CHECKS: [&str; 20] = [
+pub const ATOMIC_CHECKS: [&str; 21] = [
     "1 MiB writes and reads never mix",
     "the service keeps no cell mapped",
     "O_APPEND 200 KiB records whole",
@@ -271,6 +271,7 @@ pub const ATOMIC_CHECKS: [&str; 20] = [
     "lease lapse waits for its tail",
     "siglongjmp out of a handler returns the cell",
     "thread exit mid-call returns the cell",
+    "an end by rt mid-call returns the cell",
     "handler write during a long write",
     "fork in a handler whose child returns",
     "fork and scm_rights with windows",

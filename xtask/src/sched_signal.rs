@@ -130,7 +130,9 @@ const BREAKS: [Break; 10] = [
             "past-joinable",
             "past-last",
             "past-fork",
+            "past-routed",
             "past-router",
+            "past-leaving",
         ],
     },
 ];

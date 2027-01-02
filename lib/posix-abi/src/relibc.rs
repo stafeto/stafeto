@@ -1340,9 +1340,6 @@ fn set_floating(environment: u64) {
 /// 5. the thread ends (ThreadExit), or the process does with the last one.
 pub fn leaving() {
     let block = crate::threads::own_block();
-    // This path hands the role over itself: the exit hook of a native
-    // thread has nothing left to do.
-    rt::upcall::set_exit_hook(None);
     // Native deferral survives libc retval publication/release until ThreadExit.
     // Managed exit preserves its existing interruptible cleanup path.
     if !exit_intent::hold_native(
@@ -1361,7 +1358,12 @@ pub fn leaving() {
     ) {
         sys::process_exit(127);
     }
+    #[cfg(feature = "leaving-hook")]
+    probe_leaving_window();
     block_signals(block);
+    // This path hands the role over itself: the exit hook has nothing left to do. A handler
+    // that ended the thread before the signals were blocked found the hook in place.
+    rt::upcall::set_exit_hook(None);
     #[cfg(feature = "thread-probe")]
     crate::signals::probe_queue_native_primary_after_intent(block);
     let own = current();
@@ -1375,6 +1377,27 @@ pub fn leaving() {
         // (POSIX: the last thread's pthread_exit), atexit handlers and
         // stdio included.
         end_process();
+    }
+}
+
+#[cfg(feature = "leaving-hook")]
+static LEAVING_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// Probes: a function that runs once, in the next thread that leaves, before its signals are
+/// blocked.
+#[cfg(feature = "leaving-hook")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_leaving_hook(hook: extern "C" fn()) {
+    LEAVING_HOOK.store(hook as usize, Ordering::SeqCst);
+}
+
+#[cfg(feature = "leaving-hook")]
+fn probe_leaving_window() {
+    let hook = LEAVING_HOOK.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only `stafeto_probe_leaving_hook` stores a value, such a function.
+        let hook: extern "C" fn() = unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook) };
+        hook();
     }
 }
 
@@ -1579,8 +1602,8 @@ fn successor(own: u64) -> Option<usize> {
 /// 1 to 4, for a thread that ends without pthread_exit. Cleanup handlers and key
 /// destructors do not run and a joiner gets no value. When no other thread
 /// lives the process ends as `exit(0)` ends it (atexit handlers, stdio).
-/// `leaving` removes the hook first, so the end of a thread that went through it
-/// runs nothing here, before its place, stack or TCB can go to another thread.
+/// `leaving` removes the hook once it blocked the signals, so the end of a thread that went
+/// through it runs nothing here, before its place, stack or TCB can go to another thread.
 pub(crate) fn exit_hook() {
     crate::tls::with_process(|| {
         let block = crate::threads::own_block();
@@ -1589,6 +1612,10 @@ pub(crate) fn exit_hook() {
             return;
         }
         block_signals(block);
+        // A handler that ends the thread inside a call on /data or a wait of epoll leaves them
+        // to be given up here.
+        crate::data::abandon_thread();
+        crate::epoll::thread_ended(own);
         leave_task_list(own);
         crate::signals::leaving();
         if !leave_table(own) {

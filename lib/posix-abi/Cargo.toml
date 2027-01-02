@@ -295,6 +295,8 @@ break-router-cpu = []
 break-attach-no-exit-hook = []
 # A hook of the rows of `cargo xtask sched-recipe signal` in the routing thread.
 router-claim-hook = []
+# A callback of the probes in a thread that leaves, before its signals are blocked; tests/sched-recipe.
+leaving-hook = []
 # Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
 # phase converts its deadline once, without the slew.
 break-sleep-once-converted = []
