@@ -267,8 +267,9 @@ static void *jump_allocator_thread(void *arg) {
 }
 
 /* Two threads in the allocator while a third forks, its child execs, and at the end the process
- * with its threads execs. The larger blocks stay small: with blocks of 256 KiB and more, execve in
- * the child of a second fork answers ENOMEM (#1956). */
+ * with its threads execs. The blocks stay small: this program is a child of fork with a quota of
+ * about 1 MiB, and blocks of 256 KiB and more leave less than the 68 KiB that execve takes from
+ * its caller, so it answers ENOMEM (#1956). */
 static int jump_threads_fork_exec(void) {
     struct sigaction action = {0};
     action.sa_handler = jump_alarm;
