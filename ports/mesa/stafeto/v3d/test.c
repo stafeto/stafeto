@@ -28,6 +28,9 @@
 #include "v3d/v3d_context.h"
 #include "v3d/v3d_screen.h"
 
+#include <stdatomic.h>
+
+#include "c11/threads.h"
 #include "stub.h"
 #include "v3d_stafeto_cache.h"
 
@@ -762,6 +765,159 @@ test_query_counts_survive(void)
    program_close(&p);
 }
 
+static atomic_bool stop_writing;
+
+static int
+writes_while_screens_come_and_go(void *unused)
+{
+   static char bytes[64];
+   while (!atomic_load(&stop_writing))
+      v3d_stafeto_wrote(bytes, sizeof(bytes));
+   return 0;
+}
+
+/* A thread tells of its writes (the caches of no pool) while another's
+ * screens are made and destroyed. */
+static void
+test_screens_come_and_go(void)
+{
+   thrd_t thread;
+   CHECK(thrd_create(&thread, writes_while_screens_come_and_go, NULL) == thrd_success);
+   for (unsigned i = 0; i < 100; i++) {
+      struct stub *stub = stub_new();
+      struct program p;
+      program_open(&p, stub);
+      program_close(&p);
+      stub_delete(stub);
+   }
+   atomic_store(&stop_writing, true);
+   CHECK(thrd_join(thread, NULL) == thrd_success);
+}
+
+static unsigned
+invalidations_since(struct stub *stub, unsigned before)
+{
+   return stub_counts_of(stub).invalidations - before;
+}
+
+/* A write map of a buffer no job has written needs nothing read anew; one a
+ * job wrote does, until the buffer is replaced. A copy of part of a tile
+ * reads each line anew once. */
+static void
+test_only_what_the_gpu_wrote_is_read_anew(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   draw_and_finish(&p);
+   static uint8_t bytes[1 << 20];
+   struct pipe_resource *buffer = pipe_buffer_create(p.screen, PIPE_BIND_VERTEX_BUFFER,
+                                                     PIPE_USAGE_DEFAULT, sizeof(bytes));
+   unsigned before = stub_counts_of(stub).invalidations;
+   pipe_buffer_write(p.pipe, buffer, 0, 64, bytes);
+   CHECK(invalidations_since(stub, before) == 0);
+   v3d_resource(buffer)->gpu_written = true;
+   pipe_buffer_write(p.pipe, buffer, 0, 64, bytes);
+   CHECK(invalidations_since(stub, before) == 1);
+   /* The whole of it: a new buffer, which no job has written. */
+   before = stub_counts_of(stub).invalidations;
+   pipe_buffer_write(p.pipe, buffer, 0, sizeof(bytes), bytes);
+   CHECK(!v3d_resource(buffer)->gpu_written);
+   CHECK(invalidations_since(stub, before) == 0);
+
+   static uint32_t pixels[3 * 3];
+   struct pipe_box box;
+   u_box_2d(0, 0, 3, 3, &box);
+   before = stub_counts_of(stub).invalidations;
+   p.pipe->texture_subdata(p.pipe, p.target, 0, PIPE_MAP_WRITE, &box, pixels, 12, 0);
+   CHECK(invalidations_since(stub, before) == 1);
+   before = stub_counts_of(stub).invalidations;
+   read_pixel(&p, 1);
+   CHECK(invalidations_since(stub, before) == 1);
+   pipe_resource_reference(&buffer, NULL);
+   program_close(&p);
+}
+
+/* A service that says the processor is out of use is a service that is gone:
+ * the waits end, the program goes on, one reset nobody is guilty of. */
+static void
+test_device_error_is_a_dead_service(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   draw_and_finish(&p);
+   stub_out_of_use(stub);
+   draw_and_finish(&p);
+   struct v3d_stafeto_counts counts;
+   v3d_stafeto_counts_of(p.screen, &counts);
+   CHECK(counts.dead);
+   CHECK(p.pipe->get_device_reset_status(p.pipe) != PIPE_NO_RESET);
+   /* A buffer the driver cannot go without is still to be had. */
+   struct pipe_resource *large = texture(p.screen, 1024, 1024);
+   CHECK(large);
+   pipe_resource_reference(&large, NULL);
+   program_close(&p);
+}
+
+/* A reply whose values the protocol refuses ends the service too. */
+static void
+test_spoiled_replies_end_the_service(void)
+{
+   for (unsigned method = V3DW_OPEN; method <= V3DW_SUBMIT; method++) {
+      if (method != V3DW_OPEN && method != V3DW_POOL_ADD && method != V3DW_SUBMIT)
+         continue;
+      struct stub *stub = stub_new();
+      stub_spoil_replies(stub, method);
+      if (method == V3DW_OPEN) {
+         const struct v3d_stafeto_transport transport = stub_connect(stub);
+         CHECK(!v3d_stafeto_screen_create(&transport));
+         stub_delete(stub);
+         continue;
+      }
+      if (method == V3DW_POOL_ADD) {
+         /* The first pool is the overflow pool of the screen. */
+         const struct v3d_stafeto_transport transport = stub_connect(stub);
+         CHECK(!v3d_stafeto_screen_create(&transport));
+         stub_delete(stub);
+         continue;
+      }
+      struct program p;
+      program_open(&p, stub);
+      draw_and_finish(&p);
+      struct v3d_stafeto_counts counts;
+      v3d_stafeto_counts_of(p.screen, &counts);
+      CHECK(counts.dead);
+      program_close(&p);
+      stub_delete(stub);
+   }
+}
+
+/* Lost frames are counted beside the resets, and a refused overflow pool is
+ * not asked for again at every job. */
+static void
+test_lost_frames_and_a_refused_pool(void)
+{
+   struct stub *stub = stub_new();
+   struct program p;
+   program_open(&p, stub);
+   draw_and_finish(&p);
+   stub_lose_frame(stub, 0);
+   CHECK(p.pipe->get_device_reset_status(p.pipe) == PIPE_GUILTY_CONTEXT_RESET);
+   struct v3d_stafeto_counts counts;
+   v3d_stafeto_counts_of(p.screen, &counts);
+   CHECK(counts.resets == 1 && counts.lost == 1);
+
+   stub_set_overflow_peak(stub, 0, 4u << 20);
+   stub_refuse_pools(stub, true);
+   draw_and_finish(&p);
+   const unsigned refused = stub_counts_of(stub).pool_refusals;
+   for (unsigned i = 0; i < 3; i++)
+      draw_and_finish(&p);
+   CHECK(stub_counts_of(stub).pool_refusals <= refused + 1);
+   program_close(&p);
+}
+
 static const struct {
    const char *name;
    void (*run)(void);
@@ -784,6 +940,11 @@ static const struct {
    { "tiled_stores_are_seen", test_tiled_stores_are_seen },
    { "a_job_cleans_ranges", test_a_job_cleans_ranges },
    { "query_counts_survive", test_query_counts_survive },
+   { "screens_come_and_go", test_screens_come_and_go },
+   { "only_what_the_gpu_wrote_is_read_anew", test_only_what_the_gpu_wrote_is_read_anew },
+   { "device_error_is_a_dead_service", test_device_error_is_a_dead_service },
+   { "spoiled_replies_end_the_service", test_spoiled_replies_end_the_service },
+   { "lost_frames_and_a_refused_pool", test_lost_frames_and_a_refused_pool },
 };
 
 int

@@ -164,6 +164,11 @@ V3D_BREAKS = {
     "tile_unmarked": "tiled_stores_are_seen",
     "no_invalidate": "results_are_read_back",
     "query_slots": "query_counts_survive",
+    "civac_all_writes": "only_what_the_gpu_wrote_is_read_anew",
+    "per_pixel": "only_what_the_gpu_wrote_is_read_anew",
+    "device_not_dead": "device_error_is_a_dead_service",
+    "replies_unchecked": "spoiled_replies_end_the_service",
+    "refusal_repeated": "lost_frames_and_a_refused_pool",
 }
 V3D_TEST = V3D_DRIVER.relative_to("src") / "stafeto" / "v3d_stafeto_test"
 # The Python packages the generators of Mesa import, and meson for a host

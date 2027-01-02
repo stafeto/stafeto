@@ -26,6 +26,7 @@
  * so the program lives to see the reset and to open a display again. */
 #include <errno.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -85,14 +86,21 @@ struct syncobj {
 };
 
 struct session {
-   bool used;
+   /* Made once and never destroyed: any thread may ask a session whose
+    * pool holds an address. */
    mtx_t lock;
+   bool used;
    struct v3d_stafeto_transport transport;
    bool dead;
    uint32_t id;
    uint64_t last_seq, completed, overflow_peak;
-   uint32_t resets;
+   uint32_t resets, lost;
    uint64_t overflow_size;
+   /* A pool the service or the program refused: what it was asked for, so
+    * that the same peak does not ask again at every job. */
+   bool overflow_refused;
+   uint64_t refused_peak;
+   uint32_t refused_lost;
    /* Addresses of pools made after the service was gone. */
    uint32_t dead_address;
    struct pool pools[V3DW_POOLS];
@@ -110,6 +118,16 @@ static void
 sessions_init(void)
 {
    mtx_init(&sessions_lock, mtx_plain);
+   for (unsigned i = 0; i < SESSIONS; i++)
+      mtx_init(&sessions[i].lock, mtx_plain);
+}
+
+/* A lock that cannot be taken is a lock that is gone: nothing goes on. */
+static void
+lock_session(struct session *s)
+{
+   if (mtx_lock(&s->lock) != thrd_success)
+      abort();
 }
 
 static struct session *
@@ -137,8 +155,32 @@ service_gone(struct session *s)
    mesa_loge("v3d: the graphics service is gone, drawing is dropped");
 }
 
+/* The checks of proto/v3d on a reply of success. */
+static bool
+reply_is_sound(const uint8_t *request, const uint8_t *reply)
+{
+#ifndef V3D_STAFETO_BREAK_REPLIES_UNCHECKED
+   switch (request[0]) {
+   case V3DW_OPEN: {
+      uint64_t limit = v3dw_get64(reply + 8);
+      return v3dw_get32(reply + 4) != 0 && limit != 0 && limit <= V3DW_ADDRESS_END;
+   }
+   case V3DW_POOL_ADD: {
+      uint64_t address = v3dw_get64(reply + 8), length = v3dw_get64(request + 16);
+      return address != 0 && address % V3DW_PAGE == 0 &&
+             address < V3DW_ADDRESS_END && length <= V3DW_ADDRESS_END - address;
+   }
+   case V3DW_SUBMIT:
+      return v3dw_get64(reply + 8) != 0 &&
+             v3dw_get64(reply + 16) <= v3dw_get64(reply + 8);
+   }
+#endif
+   return true;
+}
+
 /* One request; the lock is held by the caller when `locked`. The result is
- * the status of the reply, or -1 when the service is gone. */
+ * the status of the reply, or -1 when the service is gone: its channel has
+ * closed, it says the processor is out of use, or its reply is not one. */
 static int
 call(struct session *s, const uint8_t *request, size_t len,
      const struct v3d_stafeto_object *object, uint8_t *reply)
@@ -146,8 +188,13 @@ call(struct session *s, const uint8_t *request, size_t len,
    uint16_t method = request[0];
    int n = s->dead ? -1 : s->transport.call(s->transport.ctx, request, len, object,
                                             reply, V3DW_MESSAGE);
-   if (n < 8 || (v3dw_get32(reply) == V3DW_OK && (size_t)n < v3dw_reply_len(method)))
+   if (n < 8 || (v3dw_get32(reply) == V3DW_OK &&
+                 ((size_t)n < v3dw_reply_len(method) || !reply_is_sound(request, reply))))
       return -1;
+#ifndef V3D_STAFETO_BREAK_DEVICE_NOT_DEAD
+   if (v3dw_get32(reply) == V3DW_DEVICE)
+      return -1;
+#endif
    return (int)v3dw_get32(reply);
 }
 
@@ -176,6 +223,7 @@ refresh_state(struct session *s)
       s->resets = v3dw_get32(r + 4);
       note_completed(s, v3dw_get64(r + 8));
       s->overflow_peak = v3dw_get64(r + 16);
+      s->lost = v3dw_get32(r + 24);
    }
 }
 
@@ -195,15 +243,15 @@ mark_lines(struct pool *p, size_t offset, size_t len)
       p->dirty[at / 64] |= UINT64_C(1) << at % 64;
 }
 
-/* The pool whose map holds `ptr`, with its session's lock taken. */
+/* The pool whose map holds `ptr`, with its session's lock taken. A session
+ * with no screen has no pool. */
 static struct pool *
 pool_of(const void *ptr, struct session **session)
 {
+   call_once(&sessions_once, sessions_init);
    for (unsigned i = 0; i < SESSIONS; i++) {
       struct session *s = &sessions[i];
-      if (!s->used)
-         continue;
-      mtx_lock(&s->lock);
+      lock_session(s);
       for (unsigned j = 0; j < V3DW_POOLS; j++) {
          struct pool *p = &s->pools[j];
          const char *map = p->object.map;
@@ -250,7 +298,7 @@ wait_locked(struct session *s, uint64_t seq, uint64_t timeout_ns)
    size_t len = v3dw_wait(m, V3DW_WAIT_NUMBER, seq, timeout_ns);
    mtx_unlock(&s->lock);
    int status = call(s, m, len, NULL, r);
-   mtx_lock(&s->lock);
+   lock_session(s);
    if (status == V3DW_OK) {
       note_completed(s, v3dw_get64(r + 8));
       return 0;
@@ -278,7 +326,7 @@ v3d_stafeto_wait_seq(int fd, uint64_t seq, uint64_t timeout_ns)
    struct session *s = session_of(fd);
    if (!s)
       return -EINVAL;
-   mtx_lock(&s->lock);
+   lock_session(s);
    int error = wait_locked(s, seq, timeout_ns);
    mtx_unlock(&s->lock);
    return -error;
@@ -596,8 +644,19 @@ grow_overflow(struct session *s)
 {
    if (s->dead || s->overflow_peak < s->overflow_size / 2)
       return;
-   if (pool_add(s, V3DW_PURPOSE_OVERFLOW, OVERFLOW_STEP))
+#ifndef V3D_STAFETO_BREAK_REFUSAL_REPEATED
+   if (s->overflow_refused && s->overflow_peak <= s->refused_peak &&
+       s->lost == s->refused_lost)
+      return;
+#endif
+   if (pool_add(s, V3DW_PURPOSE_OVERFLOW, OVERFLOW_STEP)) {
       s->overflow_size += OVERFLOW_STEP;
+      s->overflow_refused = false;
+   } else {
+      s->overflow_refused = true;
+      s->refused_peak = s->overflow_peak;
+      s->refused_lost = s->lost;
+   }
 }
 
 static int
@@ -644,7 +703,7 @@ submit_cl(struct session *s, struct drm_v3d_submit_cl *submit)
          size_t wlen = v3dw_wait(w, V3DW_WAIT_ROOM, 0, V3DW_NO_LIMIT);
          mtx_unlock(&s->lock);
          int waited = call(s, w, wlen, NULL, wr);
-         mtx_lock(&s->lock);
+         lock_session(s);
          if (waited == V3DW_OK)
             note_completed(s, v3dw_get64(wr + 8));
          else if (waited < 0)
@@ -671,7 +730,7 @@ v3d_stafeto_ioctl(int fd, unsigned long request, void *arg)
    struct session *s = session_of(fd);
    if (!s)
       return fail(EBADF);
-   mtx_lock(&s->lock);
+   lock_session(s);
    int result;
    switch (request) {
    case DRM_IOCTL_V3D_GET_PARAM:
@@ -716,7 +775,7 @@ v3d_stafeto_bo_map(int fd, uint32_t handle)
    struct session *s = session_of(fd);
    if (!s)
       return NULL;
-   mtx_lock(&s->lock);
+   lock_session(s);
    struct buffer *b = buffer_of(s, handle);
    void *map = b ? pages_of(s, b, 0) : NULL;
    mtx_unlock(&s->lock);
@@ -750,7 +809,7 @@ v3d_stafeto_syncobj_create(int fd, uint32_t flags, uint32_t *handle)
    struct session *s = session_of(fd);
    if (!s)
       return fail(EBADF);
-   mtx_lock(&s->lock);
+   lock_session(s);
    int result = fail(ENOMEM);
    for (uint32_t i = 0; i < SYNCOBJS; i++) {
       if (!s->syncobjs[i].used) {
@@ -771,7 +830,7 @@ v3d_stafeto_syncobj_destroy(int fd, uint32_t handle)
    struct session *s = session_of(fd);
    if (!s)
       return fail(EBADF);
-   mtx_lock(&s->lock);
+   lock_session(s);
    struct syncobj *o = syncobj_of(s, handle);
    if (o)
       o->used = false;
@@ -785,7 +844,7 @@ v3d_stafeto_syncobj_seq(int fd, uint32_t handle)
    struct session *s = session_of(fd);
    if (!s)
       return 0;
-   mtx_lock(&s->lock);
+   lock_session(s);
    struct syncobj *o = syncobj_of(s, handle);
    uint64_t seq = o ? o->seq : 0;
    mtx_unlock(&s->lock);
@@ -846,7 +905,7 @@ v3d_stafeto_close(int fd)
       return fail(EBADF);
    /* The service drops the session and its pins when the program's channel
     * closes; the objects go after the POOL_DROPs. */
-   mtx_lock(&s->lock);
+   lock_session(s);
    for (int i = 0; i < V3DW_POOLS; i++) {
       struct pool *p = &s->pools[i];
       if (!p->used)
@@ -859,11 +918,13 @@ v3d_stafeto_close(int fd)
    }
    free(s->buffers);
    mtx_unlock(&s->lock);
-   mtx_destroy(&s->lock);
    driDestroyOptionCache(&s->options);
    driDestroyOptionInfo(&s->options_info);
    mtx_lock(&sessions_lock);
-   memset(s, 0, sizeof(*s));
+   lock_session(s);
+   memset((char *)s + offsetof(struct session, used), 0,
+          sizeof(*s) - offsetof(struct session, used));
+   mtx_unlock(&s->lock);
    mtx_unlock(&sessions_lock);
    return 0;
 }
@@ -875,7 +936,7 @@ v3d_stafeto_counts_of(struct pipe_screen *screen, struct v3d_stafeto_counts *out
    memset(out, 0, sizeof(*out));
    if (!s)
       return;
-   mtx_lock(&s->lock);
+   lock_session(s);
    for (int i = 0; i < V3DW_POOLS; i++) {
       out->pools += s->pools[i].used;
       out->overflow_pools += s->pools[i].used && s->pools[i].purpose == V3DW_PURPOSE_OVERFLOW;
@@ -885,6 +946,8 @@ v3d_stafeto_counts_of(struct pipe_screen *screen, struct v3d_stafeto_counts *out
       out->waiting_ranges += s->buffers[i].used && s->buffers[i].freed;
    }
    out->dead = s->dead;
+   out->resets = s->resets;
+   out->lost = s->lost;
    mtx_unlock(&s->lock);
 }
 
@@ -914,6 +977,7 @@ v3d_stafeto_screen_create(const struct v3d_stafeto_transport *transport)
       if (!sessions[i].used)
          s = &sessions[i];
    if (s) {
+      lock_session(s);
       s->used = true;
       s->transport = *transport;
       if (!s->transport.cache_clean)
@@ -921,7 +985,7 @@ v3d_stafeto_screen_create(const struct v3d_stafeto_transport *transport)
       if (!s->transport.cache_clean_invalidate)
          s->transport.cache_clean_invalidate = clean_invalidate;
       s->dead_address = POOL_FIRST;
-      mtx_init(&s->lock, mtx_plain);
+      mtx_unlock(&s->lock);
    }
    mtx_unlock(&sessions_lock);
    if (!s)
@@ -932,7 +996,7 @@ v3d_stafeto_screen_create(const struct v3d_stafeto_transport *transport)
 
    uint8_t m[V3DW_MESSAGE], r[V3DW_MESSAGE];
    size_t len = v3dw_open(m, OVERFLOW_STEP);
-   mtx_lock(&s->lock);
+   lock_session(s);
    bool ok = call(s, m, len, NULL, r) == V3DW_OK;
    if (ok) {
       s->id = v3dw_get32(r + 4);

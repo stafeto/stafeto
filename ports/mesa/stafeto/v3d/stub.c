@@ -62,7 +62,7 @@ struct connection {
    uint64_t hung;      /* the number of the hung job, or 0 */
    bool hang_next;
    bool resetting;
-   uint32_t resets;
+   uint32_t resets, lost;
    uint64_t overflow_peak;
    struct v3dw_submit job;
 };
@@ -71,7 +71,8 @@ struct stub {
    struct connection connections[CONNECTIONS];
    unsigned connected;
    unsigned depth;
-   bool automatic, dead, refuse_pools;
+   bool automatic, dead, refuse_pools, out_of_use;
+   unsigned spoiled; /* the method whose replies are spoiled */
    size_t quota;
    uint32_t next_address;
    struct stub_object objects[CONNECTIONS * V3DW_POOLS];
@@ -174,6 +175,8 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
    }
    memset(r, 0, V3DW_MESSAGE);
    size_t reply = v3dw_reply_len(method);
+   if (stub->out_of_use)
+      return status_reply(r, V3DW_DEVICE);
    switch (method) {
    case V3DW_OPEN:
       if (c->open)
@@ -207,8 +210,10 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
       for (int i = 0; i < V3DW_POOLS && !p; i++)
          if (!c->pools[i].used)
             p = &c->pools[i];
-      if (stub->refuse_pools || !p)
+      if (stub->refuse_pools || !p) {
+         stub->counts.pool_refusals++;
          return status_reply(r, V3DW_LIMIT);
+      }
       if (purpose > V3DW_PURPOSE_OVERFLOW || length == 0 || length % 4096 ||
           length > V3DW_POOL_MAX || object->size < length)
          return status_reply(r, V3DW_INVALID);
@@ -289,7 +294,16 @@ stub_call(void *ctx, const uint8_t *m, size_t len,
       v3dw_put32(r + 4, c->resets);
       v3dw_put64(r + 8, c->completed);
       v3dw_put64(r + 16, c->overflow_peak);
+      v3dw_put32(r + 24, c->lost);
       break;
+   }
+   if (method == stub->spoiled) {
+      if (method == V3DW_OPEN)
+         v3dw_put32(r + 4, 0);
+      else if (method == V3DW_POOL_ADD)
+         v3dw_put64(r + 8, 0x1001);
+      else if (method == V3DW_SUBMIT)
+         v3dw_put64(r + 16, v3dw_get64(r + 8) + 1);
    }
    return (int)reply;
 }
@@ -370,6 +384,9 @@ stub_clean(void *ctx, void *start, size_t len)
 static void
 stub_clean_invalidate(void *ctx, void *start, size_t len)
 {
+   struct stub *stub = ((struct connection *)ctx)->stub;
+   stub->counts.invalidations++;
+   stub->counts.invalidated += len;
    maintain(ctx, start, len, true);
 }
 
@@ -419,6 +436,15 @@ void stub_set_depth(struct stub *stub, unsigned depth) { stub->depth = depth; }
 void stub_auto_reset(struct stub *stub, bool automatic) { stub->automatic = automatic; }
 void stub_kill(struct stub *stub) { stub->dead = true; }
 void stub_refuse_pools(struct stub *stub, bool refuse) { stub->refuse_pools = refuse; }
+void stub_out_of_use(struct stub *stub) { stub->out_of_use = true; }
+void stub_spoil_replies(struct stub *stub, unsigned method) { stub->spoiled = method; }
+
+void
+stub_lose_frame(struct stub *stub, unsigned n)
+{
+   stub->connections[n].resets++;
+   stub->connections[n].lost++;
+}
 void stub_set_quota(struct stub *stub, size_t bytes) { stub->quota = bytes; }
 
 void

@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT
 Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 diff --git a/src/broadcom/common/v3d_tiling.c b/src/broadcom/common/v3d_tiling.c
-index f6fbcf9..ea1708b 100644
+index f6fbcf9..ff4773a 100644
 --- a/src/broadcom/common/v3d_tiling.c
 +++ b/src/broadcom/common/v3d_tiling.c
 @@ -32,6 +32,9 @@
@@ -24,13 +24,36 @@ index f6fbcf9..ea1708b 100644
  
  /** Return the width in pixels of a 64-byte microtile. */
  uint32_t
-@@ -239,6 +242,14 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
+@@ -225,6 +228,24 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
+                                                        uint32_t x, uint32_t y),
+                           bool is_load)
+ {
++#if defined(V3D_STAFETO) && !defined(V3D_STAFETO_BREAK_PER_PIXEL)
++        /* Once for each line of 64 bytes (a utile) the box reaches into:
++         * beside what is not copied it holds what the GPU wrote, so it is
++         * fetched anew before the copy. */
++        const uint32_t utile_w = v3d_utile_width(cpp);
++        const uint32_t utile_h = v3d_utile_height(cpp);
++        for (uint32_t y = box->y - box->y % utile_h;
++             box->width && y < box->y + box->height; y += utile_h) {
++                for (uint32_t x = box->x - box->x % utile_w;
++                     x < box->x + box->width; x += utile_w) {
++                        void *utile = gpu + get_pixel_offset(cpp, image_h, x, y);
++                        v3d_stafeto_touch(utile, 64);
++                        if (!is_load)
++                                v3d_stafeto_wrote(utile, 64);
++                }
++        }
++#endif
++
+         for (uint32_t y = 0; y < box->height; y++) {
+                 void *cpu_row = cpu + y * cpu_stride;
+ 
+@@ -239,6 +260,12 @@ v3d_move_pixels_unaligned(void *gpu, uint32_t gpu_stride,
                                            pixel_offset);
                          }
  
-+#ifdef V3D_STAFETO
-+                        /* Beside what is not copied the line holds what the
-+                         * GPU wrote: fetched anew before the copy. */
++#if defined(V3D_STAFETO) && defined(V3D_STAFETO_BREAK_PER_PIXEL)
 +                        v3d_stafeto_touch(gpu + pixel_offset, cpp);
 +                        if (!is_load)
 +                                v3d_stafeto_wrote(gpu + pixel_offset, cpp);
@@ -39,7 +62,7 @@ index f6fbcf9..ea1708b 100644
                          if (is_load) {
                                  memcpy(cpu_row + x * cpp,
                                         gpu + pixel_offset,
-@@ -286,6 +297,16 @@ v3d_move_pixels_general_percpp(void *gpu, uint32_t gpu_stride,
+@@ -286,6 +313,16 @@ v3d_move_pixels_general_percpp(void *gpu, uint32_t gpu_stride,
                                             get_pixel_offset(cpp, image_h, x, y));
                          void *utile_cpu = cpu_row + (x - box->x) * cpp;
  
@@ -274,7 +297,7 @@ index ccb708c..b8918ee 100644
                  drmSyncobjCreate(v3d->fd, 0, &pquery->sync[0]);
                  if (pquery->type == PIPE_QUERY_TIME_ELAPSED)
 diff --git a/src/gallium/drivers/v3d/v3d_resource.c b/src/gallium/drivers/v3d/v3d_resource.c
-index ff49052..4d7c4af 100644
+index ff49052..c4c373a 100644
 --- a/src/gallium/drivers/v3d/v3d_resource.c
 +++ b/src/gallium/drivers/v3d/v3d_resource.c
 @@ -37,6 +37,9 @@
@@ -287,7 +310,17 @@ index ff49052..4d7c4af 100644
  #include "v3d_resource.h"
  /* The packets used here the same across V3D versions. */
  #include "broadcom/cle/v3d_packet_v42_pack.h"
-@@ -127,6 +130,48 @@ v3d_resource_bo_alloc(struct v3d_resource *rsc)
+@@ -120,6 +123,9 @@ v3d_resource_bo_alloc(struct v3d_resource *rsc)
+                 v3d_bo_unreference(&rsc->bo);
+                 rsc->bo = bo;
+                 rsc->serial_id++;
++#ifdef V3D_STAFETO
++                rsc->gpu_written = false;
++#endif
+                 v3d_debug_resource_layout(rsc, "alloc");
+                 return true;
+         } else {
+@@ -127,6 +133,48 @@ v3d_resource_bo_alloc(struct v3d_resource *rsc)
          }
  }
  
@@ -336,7 +369,7 @@ index ff49052..4d7c4af 100644
  static void
  v3d_resource_transfer_unmap(struct pipe_context *pctx,
                              struct pipe_transfer *ptrans)
-@@ -158,6 +203,14 @@ v3d_resource_transfer_unmap(struct pipe_context *pctx,
+@@ -158,6 +206,14 @@ v3d_resource_transfer_unmap(struct pipe_context *pctx,
                  free(trans->map);
          }
  
@@ -351,24 +384,26 @@ index ff49052..4d7c4af 100644
          pipe_resource_reference(&ptrans->resource, NULL);
          slab_free(&v3d->transfer_pool, ptrans);
  }
-@@ -360,6 +413,16 @@ v3d_resource_transfer_map(struct pipe_context *pctx,
+@@ -360,6 +416,18 @@ v3d_resource_transfer_map(struct pipe_context *pctx,
                  ptrans->stride = slice->stride;
                  ptrans->layer_stride = rsc->cube_map_stride;
  
 +#ifdef V3D_STAFETO
 +                /* Before the processor reads, or writes beside what the GPU
-+                 * wrote. An uploader's map (a buffer no job writes, written
-+                 * forward and flushed by ranges) needs neither. */
++                 * wrote. No job has written a buffer whose flag is off, so a
++                 * write there needs nothing (an uploader's maps among them). */
 +                if ((usage & PIPE_MAP_READ) ||
-+                    !(prsc->target == PIPE_BUFFER && !rsc->gpu_written &&
-+                      (usage & PIPE_MAP_FLUSH_EXPLICIT) &&
-+                      (usage & PIPE_MAP_UNSYNCHRONIZED)))
++#ifdef V3D_STAFETO_BREAK_CIVAC_ALL_WRITES
++                    true)
++#else
++                    !(prsc->target == PIPE_BUFFER && !rsc->gpu_written))
++#endif
 +                        v3d_stafeto_rows(rsc, level, &ptrans->box, false);
 +#endif
                  return buf + slice->offset +
                          ptrans->box.y * ptrans->stride +
                          ptrans->box.x * rsc->cpp +
-@@ -1179,7 +1242,11 @@ static const struct u_transfer_vtbl transfer_vtbl = {
+@@ -1179,7 +1247,11 @@ static const struct u_transfer_vtbl transfer_vtbl = {
          .resource_destroy         = v3d_resource_destroy,
          .transfer_map             = v3d_resource_transfer_map,
          .transfer_unmap           = v3d_resource_transfer_unmap,

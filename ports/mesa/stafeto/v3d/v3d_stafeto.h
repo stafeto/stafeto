@@ -49,6 +49,9 @@ struct pipe_screen *v3d_stafeto_screen_create(const struct v3d_stafeto_transport
 struct v3d_stafeto_counts {
    unsigned pools, overflow_pools, buffers, waiting_ranges;
    bool dead;
+   /* As the service last said: the resets charged to the session, and how
+    * many of them were for want of overflow memory. */
+   uint32_t resets, lost;
 };
 void v3d_stafeto_counts_of(struct pipe_screen *screen, struct v3d_stafeto_counts *out);
 

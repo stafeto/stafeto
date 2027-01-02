@@ -19,6 +19,10 @@ struct stub_counts {
    unsigned dirty_at_submit;
    /* Writes of the processor's cache over bytes the GPU wrote. */
    unsigned clobbered;
+   unsigned pool_refusals; /* POOL_ADDs answered with LIMIT */
+   /* Calls that cleaned and invalidated a range, and their bytes. */
+   unsigned invalidations;
+   size_t invalidated;
    /* Bytes the program cleaned for the last job, and the most for any. */
    size_t job_cleaned, most_cleaned;
 };
@@ -45,6 +49,13 @@ void stub_reset_end(struct stub *stub, unsigned n);
 /* The service ends: every later call fails. */
 void stub_kill(struct stub *stub);
 void stub_refuse_pools(struct stub *stub, bool refuse);
+/* Every reply from now on says that the processor is out of use. */
+void stub_out_of_use(struct stub *stub);
+/* The replies of success to `method` from now on carry a value that the
+ * checks of proto/v3d refuse. 0 ends it. */
+void stub_spoil_replies(struct stub *stub, unsigned method);
+/* A job of the connection was reset for want of overflow memory. */
+void stub_lose_frame(struct stub *stub, unsigned n);
 /* The bytes of memory objects the program may still make. */
 void stub_set_quota(struct stub *stub, size_t bytes);
 void stub_set_overflow_peak(struct stub *stub, unsigned n, uint64_t peak);
