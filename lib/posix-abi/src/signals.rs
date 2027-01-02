@@ -144,8 +144,10 @@ pub(crate) fn publish_initial() {
 static INFO_LOCK: LayerLock = LayerLock::raising();
 /// The top bit of the PID in `Taken::from`: the signal carries a value.
 const VALUED: u32 = 1 << 31;
-/// In `from`, with `VALUED`: the notice of an aio request. No process has this PID.
-const ASYNCIO_SENDER: u32 = VALUED - 1;
+/// In `from`, with `VALUED`: the notice of an aio request, which is the process's own. The PID
+/// in this room is init's (`proto_process::INIT_PID`), which has no record and sends no
+/// sigqueue.
+const ASYNCIO_SENDER: u32 = proto_process::INIT_PID;
 struct Taken {
     /// The code and the status; for a signal that carries a value
     /// (sigqueue, a timer: `VALUED` in `from`) the bytes of sigval.

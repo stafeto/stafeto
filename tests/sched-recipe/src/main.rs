@@ -26,6 +26,15 @@ extern "C" fn recipe_raw_return(signal: i32, pid: i32, code: i32, status: i32, v
     posix_abi::signals::probe_raw_return(signal, pid, code, status, value)
 }
 
+/// The notice of an aio request for the caller's process (the row held-aio of signal.c).
+#[cfg(feature = "signal-rows")]
+#[unsafe(no_mangle)]
+extern "C" fn recipe_aio_notice(signal: i32, value: u64) -> i32 {
+    posix_abi::process::sigqueue_asyncio(signal, value)
+        .err()
+        .unwrap_or(0)
+}
+
 /// A copy of the session of a child, 0 for none (the row held-zombie of signal.c).
 #[cfg(feature = "signal-rows")]
 #[unsafe(no_mangle)]

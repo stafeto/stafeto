@@ -1304,7 +1304,7 @@ static int worker_row(int signal) {
 #define SPINNER 15
 #define HELD_MAX 8
 
-static volatile int held_count, held_values[HELD_MAX], held_codes[HELD_MAX];
+static volatile int held_count, held_values[HELD_MAX], held_codes[HELD_MAX], held_pids[HELD_MAX];
 static volatile int holder_quit, spinner_release;
 static pthread_t held_by;
 static int held_signal;
@@ -1315,6 +1315,7 @@ static void note_held(int signal, siginfo_t *info, void *context) {
     if (held_count < HELD_MAX) {
         held_values[held_count] = info->si_value.sival_int;
         held_codes[held_count] = info->si_code;
+        held_pids[held_count] = info->si_pid;
     }
     held_by = pthread_self();
     held_count++;
@@ -1704,6 +1705,23 @@ static int held_kept_row(void) {
     return !(held_got("held-kept", 2, both) && ok);
 }
 
+extern int recipe_aio_notice(int signal, unsigned long long value);
+
+/* The notice of an aio request, held over a fork: its code, sender and value come back. */
+static int held_aio_row(void) {
+    static const int one[] = {7};
+    hold_start(SIGRTMIN);
+    CHECK(recipe_aio_notice(SIGRTMIN, 7) == 0);
+    int ok = held_fork_wait("held-aio");
+    hold_end();
+    ok = held_got("held-aio", 1, one) && ok;
+    if (ok && (held_codes[0] != SI_ASYNCIO || held_pids[0] != getpid())) {
+        printf("signal: held-aio: code %d, sender %d\n", held_codes[0], held_pids[0]);
+        ok = 0;
+    }
+    return !ok;
+}
+
 /* SIG_IGN set while the signal is held: it goes, and the next one comes once. */
 static int held_ignored_row(void) {
     static const int next[] = {2};
@@ -1804,6 +1822,7 @@ static int run(const char *row) {
     if (strcmp(row, "forged") == 0) return forged_row();
     if (strcmp(row, "held-again") == 0) return held_again_row();
     if (strcmp(row, "held-kept") == 0) return held_kept_row();
+    if (strcmp(row, "held-aio") == 0) return held_aio_row();
     if (strcmp(row, "held-zombie") == 0) return held_zombie_row();
     if (strcmp(row, "held-exec-image") == 0) return held_exec_image();
     if (strcmp(row, "held-ignored") == 0) return held_ignored_row();
@@ -1858,7 +1877,7 @@ int signal_rows(int argc, char **argv) {
         "abort", "main-end", "stop", "term", "tstp", "rt-main", "highest", "eintr", "ends", "full", "rt-hook",
         "held-fork", "held-later", "held-later-usr1", "held-end", "held-block", "held-exec", "held-ignored",
         "held-timer", "held-full",
-        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie", "held-kept",
+        "held-exec-self", "held-exec-failed", "held-two", "forged", "held-again", "held-zombie", "held-kept", "held-aio",
     };
     static const char *const two[] = {
         "cpu0-timer-sigwait", "cpu0-timer-handler", "cpu0-timer-signalfd", "cpu0-itimer", "cpu0-kill",

@@ -169,6 +169,7 @@ const BREAKS: [Break; 14] = [
             "held-full",
             "held-exec-self",
             "held-two",
+            "held-aio",
         ],
     },
     Break {
