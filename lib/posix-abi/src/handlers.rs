@@ -6,8 +6,8 @@
 //! The kernel keeps a depth for the entry of a thread, but a long jump out of a handler leaves it
 //! above zero for the rest of the thread (`thread_upcall_bind` refuses after one, and `rt` binds
 //! once per thread). A thread that ever jumped out of a handler would then look as if it ran in
-//! one for good. The layer therefore notes each handler it calls (`enter` before the callback,
-//! `leave` after it) with the frame of the call, and the hook of the jump takes off the ones the
+//! one for good. The layer therefore notes each handler it calls (`call`, which goes by `call_noted`
+//! when handlers are noted) with the frame of the call, and the hook of the jump takes off the ones the
 //! jump leaves (`trim`, called from `posix_abi::shared::jump_mark`).
 //!
 //! The record of a thread holds `FRAMES` frames; a thread nested deeper is counted, and a jump
@@ -54,8 +54,8 @@ fn row() -> &'static Row {
 /// Whether the layer notes handlers at all: set once the process makes a window for `/data`
 /// (`track`). A process that never used it pays one load and a branch for each handler (the path
 /// of a signal to a sleeping thread is measured by the rtbench rows S5, to the instruction).
-/// A handler that was entered before the flag went up is not noted (`enter` says so, and
-/// its `leave` is skipped), so the first large call on `/data` made inside such a handler
+/// A handler that was called before the flag went up is not noted (`call` reads the flag
+/// once, before it), so the first large call on `/data` made inside such a handler
 /// does not know it runs in one.
 static TRACKING: AtomicBool = AtomicBool::new(false);
 
