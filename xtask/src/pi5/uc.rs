@@ -97,17 +97,22 @@ fn build_with(from: usize, load: Option<&str>) {
     }
 }
 
-/// `cargo xtask uc-probe [hvf] [cached | time]`, on four CPUs.
+/// The words `--load` and `uc-probe time` take (`STAFETO_UC_LOAD`, tests/uc-probe/src/times.rs).
+const LOADS: [&str; 4] = ["idle", "busy", "portion", "ranges"];
+
+/// `cargo xtask uc-probe [hvf] [cached | time [idle | busy | portion | ranges]]`, on four CPUs.
 pub fn run(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "uc-probe: usage: cargo xtask uc-probe [hvf] [cached | time]";
-    let (mut machine, mut part) = (A76, Part::Uncached);
+    const USAGE: &str =
+        "uc-probe: usage: cargo xtask uc-probe [hvf] [cached | time [idle|busy|portion|ranges]]";
+    let (mut machine, mut part, mut load) = (A76, Part::Uncached, None);
     for word in args {
         match word.as_str() {
             "hvf" => machine = qemu::HVF_V2,
+            word if LOADS.contains(&word) => load = Some(word),
             word => part = Part::of(word).ok_or(USAGE)?,
         }
     }
-    build_with(0, None);
+    build_with(0, load);
     let programs = part.programs(true);
     let kernel = probe_kernel(programs)?;
     let image = build_boot_image(part.images().1, programs, BOOT_PROFILE)?;
@@ -135,9 +140,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     driven
 }
 
-/// `cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle | busy] [--out DIR]`.
+/// `cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle | busy | portion | ranges] [--out DIR]`.
 pub(super) fn board(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "pi5: usage: cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle|busy] [--out DIR]";
+    const USAGE: &str = "pi5: usage: cargo xtask pi5 --uc-probe [cached | time] [--from N] [--load idle|busy|portion|ranges] [--out DIR]";
     let (mut from, mut out, mut load) = (0, None::<PathBuf>, None::<&str>);
     let mut part = Part::Uncached;
     let mut args = args.iter();
@@ -149,7 +154,7 @@ pub(super) fn board(args: &[String]) -> Result<(), String> {
                 load = Some(
                     args.next()
                         .map(String::as_str)
-                        .filter(|l| ["idle", "busy"].contains(l))
+                        .filter(|l| LOADS.contains(l))
                         .ok_or(USAGE)?,
                 );
             }

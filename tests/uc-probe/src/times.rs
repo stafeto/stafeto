@@ -11,10 +11,19 @@
 //! CPU 1 measures. The loop of 1 ms stands on CPU 3, above everything else of the program. In the
 //! `busy` half, a thread on each of CPUs 0, 2 and 3 writes its own 4 MiB over and over, the one
 //! on CPU 3 in the time the loop leaves. `STAFETO_UC_LOAD=idle` or `busy` builds one half alone.
+//!
+//! `STAFETO_UC_LOAD=portion` times `mem_create` of the pages of one portion, 100 000 calls of
+//! each kind: cleaned (abi::MEM_CLEANED, 2 pages) and plain (6 pages). The frames a call takes
+//! are those the program just wrote and gave back, so their lines are dirty. A call is an entry,
+//! the portion and the handle, so its time is a bound on the portion from above.
+//!
+//! `STAFETO_UC_LOAD=ranges` measures ranges the caches hold, dirty, with the loop of 1 ms on the
+//! CPU that cleans and writers of 256 KiB each, which stay in their own L2, and then the `clean`
+//! rows of the large sizes again.
 
 use abi::Access;
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use rt::handle::{Channel, Process};
 use rt::{Handle, Stack, println, sys, time};
 
@@ -27,6 +36,16 @@ const WRITER_LEN: usize = 4 * MIB;
 const BUFFER_AT: usize = 0x11_0000_0000;
 const WRITERS_AT: usize = 0x12_0000_0000;
 const ROUNDS: usize = 20;
+/// The sizes the caches hold. A row of them has `SMALL_ROUNDS` rounds at least and lasts
+/// `SMALL_ROW_NS` at least, for the loop of 1 ms to come many times.
+const SMALL: [usize; 3] = [64 << 10, 256 << 10, MIB];
+const SMALL_ROUNDS: u32 = 1000;
+const SMALL_ROW_NS: u64 = 50_000_000;
+const SMALL_WRITER_LEN: usize = 256 << 10;
+/// The calls of each kind of a `portion` row.
+const PORTIONS: u32 = 100_000;
+/// Where a `portion` row maps the pages it dirties.
+const SCRATCH_AT: usize = 0x13_0000_0000;
 const PERIOD_NS: u64 = 1_000_000;
 
 const MEASURE_CPU: u8 = 1;
@@ -43,6 +62,10 @@ static LATE_NS: AtomicU64 = AtomicU64::new(0);
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static WRITING: AtomicU32 = AtomicU32::new(0);
 static OVER: AtomicBool = AtomicBool::new(false);
+/// The bytes each writer writes over and over.
+static WRITER_BYTES: AtomicUsize = AtomicUsize::new(WRITER_LEN);
+/// The times of a row, one count for each number of counter ticks; the last holds the longer.
+static SEEN: [AtomicU32; 4096] = [const { AtomicU32::new(0) }; 4096];
 
 fn now_ns() -> u64 {
     time::ticks_to_ns(time::now())
@@ -94,7 +117,7 @@ extern "C" fn write(number: u64) -> ! {
     while !OVER.load(SeqCst) {
         WRITING.fetch_or(1 << number, SeqCst);
         value = value.wrapping_add(1);
-        fill(at, WRITER_LEN, value);
+        fill(at, WRITER_BYTES.load(SeqCst), value);
     }
     sys::thread_exit()
 }
@@ -153,6 +176,14 @@ fn prepare(state: State, len: usize, line: usize, round: u64) {
 }
 
 fn rows(load: &str) {
+    rows_of(load, false)
+}
+
+fn clean_rows(load: &str) {
+    rows_of(load, true)
+}
+
+fn rows_of(load: &str, clean_alone: bool) {
     let line = line();
     let us = |ticks: u64| ticks * 1_000_000 / time::frequency();
     for (op, op_name) in [(Op::Cvac, "cvac"), (Op::Civac, "civac")] {
@@ -161,6 +192,9 @@ fn rows(load: &str) {
             (State::Clean, "clean"),
             (State::Absent, "absent"),
         ] {
+            if clean_alone && !matches!(state, State::Clean) {
+                continue;
+            }
             for len in SIZES {
                 LATE_NS.store(0, SeqCst);
                 let ticks_before = TICKS.load(SeqCst);
@@ -185,6 +219,119 @@ fn rows(load: &str) {
     }
 }
 
+/// The tick count below which `part` of `count` samples of `SEEN` lie.
+fn below(part: u32) -> u64 {
+    let mut sum = 0;
+    for (ticks, n) in SEEN.iter().enumerate() {
+        sum += n.load(SeqCst);
+        if sum >= part {
+            return ticks as u64;
+        }
+    }
+    SEEN.len() as u64
+}
+
+/// One row of each kind of portion: `PORTIONS` calls of `mem_create`, each object written over
+/// its whole length before it goes, so the frames come back to the next call dirty.
+fn portions(process: &Handle<Process>, load: &str) {
+    let ns = |ticks: u64| ticks * 1_000_000_000 / time::frequency();
+    for (kind, pages) in [("cleaned", 2), ("plain", 6)] {
+        let len = pages * 4096;
+        SEEN.iter().for_each(|n| n.store(0, SeqCst));
+        let mut longest = 0;
+        for round in 0..PORTIONS {
+            let begun = time::now();
+            let object = if kind == "cleaned" {
+                sys::mem_create_cleaned(len as u64)
+            } else {
+                sys::mem_create(len as u64)
+            };
+            let took = time::now() - begun;
+            let written = object.and_then(|object| {
+                sys::mem_map(
+                    process,
+                    &object,
+                    0,
+                    len as u64,
+                    SCRATCH_AT,
+                    Access::ReadWrite,
+                )?;
+                fill(SCRATCH_AT, len, u64::from(round));
+                // SAFETY: the range is the mapping just made, which nothing else uses.
+                unsafe { sys::mem_unmap(process, SCRATCH_AT, len as u64) }
+            });
+            if let Err(e) = written {
+                println!("uc portion {load} {kind}: call {round} failed: {e:?}");
+                return;
+            }
+            longest = longest.max(took);
+            SEEN[(took as usize).min(SEEN.len() - 1)].fetch_add(1, SeqCst);
+        }
+        println!(
+            "uc portion {load} {kind} {pages} pages: ns med {} p99.999 {} max {} of {PORTIONS}",
+            ns(below(PORTIONS / 2)),
+            ns(below(PORTIONS - PORTIONS / 100_000)),
+            ns(longest),
+        );
+    }
+}
+
+/// The rows of the sizes the caches hold, every line dirty before each round.
+fn small_rows(load: &str) {
+    let line = line();
+    let us = |ticks: u64| ticks * 1_000_000 / time::frequency();
+    for (op, op_name) in [(Op::Cvac, "cvac"), (Op::Civac, "civac")] {
+        for len in SMALL {
+            SEEN.iter().for_each(|n| n.store(0, SeqCst));
+            LATE_NS.store(0, SeqCst);
+            let ticks_before = TICKS.load(SeqCst);
+            let (mut shortest, mut longest) = (u64::MAX, 0);
+            let row = now_ns();
+            let mut rounds = 0;
+            while rounds < SMALL_ROUNDS || now_ns() - row < SMALL_ROW_NS {
+                let round = rounds;
+                rounds += 1;
+                prepare(State::Dirty, len, line, round as u64);
+                let begun = time::now();
+                maintain(op, len, line);
+                let took = time::now() - begun;
+                shortest = shortest.min(took);
+                longest = longest.max(took);
+                SEEN[(took as usize).min(SEEN.len() - 1)].fetch_add(1, SeqCst);
+            }
+            println!(
+                "uc range {load} {op_name} dirty {len}: us min {} med {} max {} of {rounds}, loop late max {} us of {}",
+                us(shortest),
+                us(below(rounds / 2)),
+                us(longest),
+                LATE_NS.load(SeqCst) / 1000,
+                TICKS.load(SeqCst) - ticks_before,
+            );
+        }
+    }
+}
+
+/// Starts a writer on each of `WRITER_CPUS` and waits for all of them to write.
+fn start_writers(process: &Handle<Process>) {
+    let started = (0..WRITERS).all(|n| {
+        crate::spawn(
+            process,
+            write,
+            n as u64,
+            &WRITER_STACKS[n],
+            WRITER_PRIORITY,
+            WRITER_CPUS[n],
+        )
+    });
+    if !started {
+        println!("uc time: no writer on each of three CPUs");
+        sys::process_exit(1)
+    }
+    while WRITING.load(SeqCst) != (1 << WRITERS) - 1 {
+        core::hint::spin_loop();
+    }
+}
+
 extern "C" fn measure(process: u64) -> ! {
     let load = option_env!("STAFETO_UC_LOAD").unwrap_or("both");
     println!(
@@ -192,30 +339,33 @@ extern "C" fn measure(process: u64) -> ! {
         line(),
         time::frequency()
     );
-    if load != "busy" {
-        rows("idle");
-    }
-    if load != "idle" {
-        // SAFETY: `run` passes the process of its caller, which lives as long as the program.
-        let process = unsafe { &*(process as *const Handle<Process>) };
-        let started = (0..WRITERS).all(|n| {
-            crate::spawn(
-                process,
-                write,
-                n as u64,
-                &WRITER_STACKS[n],
-                WRITER_PRIORITY,
-                WRITER_CPUS[n],
-            )
-        });
-        if !started {
-            println!("uc time: no writer on each of three CPUs");
-            sys::process_exit(1)
+    // SAFETY: `run` passes the process of its caller, which lives as long as the program.
+    let process = unsafe { &*(process as *const Handle<Process>) };
+    match load {
+        "portion" => {
+            // The rows beside the writers first: the image has a time limit.
+            start_writers(process);
+            portions(process, "busy");
+            OVER.store(true, SeqCst);
+            portions(process, "idle");
         }
-        while WRITING.load(SeqCst) != (1 << WRITERS) - 1 {
-            core::hint::spin_loop();
+        "ranges" => {
+            small_rows("idle");
+            WRITER_BYTES.store(SMALL_WRITER_LEN, SeqCst);
+            start_writers(process);
+            small_rows("busy");
+            OVER.store(true, SeqCst);
+            clean_rows("idle");
         }
-        rows("busy");
+        _ => {
+            if load != "busy" {
+                rows("idle");
+            }
+            if load != "idle" {
+                start_writers(process);
+                rows("busy");
+            }
+        }
     }
     OVER.store(true, SeqCst);
     println!("uc time: done");
@@ -244,7 +394,11 @@ pub fn run(process: &Handle<Process>, channel: &Handle<Channel>) -> u64 {
         0,
         &LOOP_STACK,
         LOOP_PRIORITY,
-        LOOP_CPU,
+        if option_env!("STAFETO_UC_LOAD") == Some("ranges") {
+            MEASURE_CPU
+        } else {
+            LOOP_CPU
+        },
     ) && crate::spawn(
         process,
         measure,
