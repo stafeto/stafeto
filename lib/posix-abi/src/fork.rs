@@ -332,7 +332,9 @@ pub fn probe_fail_copy(n: u32) {
 }
 
 fn copy_fails() -> bool {
-    FAIL_COPY.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)) == Ok(1)
+    cfg!(feature = "read-probe")
+        && FAIL_COPY.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            == Ok(1)
 }
 
 /// The map's regions, under the heap's lock; ENOSYS when no code region

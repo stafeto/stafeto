@@ -338,21 +338,32 @@ pub(crate) const AT_BUFFER: i32 = 7;
 #[cfg(feature = "data")]
 pub(crate) const AT_ENTERED: i32 = 8;
 
+// The hook is built with the feature `read-probe` alone: a read of any other program has no
+// indirect call, and the start path's stack bound (`cargo xtask start-stack`) none to follow.
+#[cfg(feature = "read-probe")]
 static HOOK: AtomicUsize = AtomicUsize::new(0);
 
 /// Sets the function the reads call at their places, None for none (the guest probe: its
 /// handler forks there).
 pub fn probe_set_hook(hook: Option<extern "C" fn(i32)>) {
+    #[cfg(feature = "read-probe")]
     HOOK.store(hook.map_or(0, |f| f as usize), Ordering::Release);
+    #[cfg(not(feature = "read-probe"))]
+    let _ = hook;
 }
 
 pub(crate) fn point(place: i32) {
-    let hook = HOOK.load(Ordering::Relaxed);
-    if hook != 0 {
-        // SAFETY: only `probe_set_hook` stores here, an `extern "C" fn(i32)`.
-        let hook: extern "C" fn(i32) = unsafe { core::mem::transmute(hook) };
-        hook(place);
+    #[cfg(feature = "read-probe")]
+    {
+        let hook = HOOK.load(Ordering::Relaxed);
+        if hook != 0 {
+            // SAFETY: only `probe_set_hook` stores here, an `extern "C" fn(i32)`.
+            let hook: extern "C" fn(i32) = unsafe { core::mem::transmute(hook) };
+            hook(place);
+        }
     }
+    #[cfg(not(feature = "read-probe"))]
+    let _ = place;
 }
 
 /// The records of the calling thread now.

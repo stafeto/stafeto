@@ -270,6 +270,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-posix-place-unowed",
     "posix-abi/break-posix-exec-places",
     "posix-abi/break-posix-open-forked",
+    "posix-abi/read-probe",
     "posix-abi/break-posix-fork-pieces",
     "posix-abi/break-posix-fork-cache-reset",
     "posix-abi/break-posix-fork-record-kept",
