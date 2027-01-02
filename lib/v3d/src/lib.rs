@@ -24,8 +24,8 @@ pub mod table;
 
 use queue::{LIMITS, Limits, Queue, State, SubmitError, Watch};
 use regs::Block;
-use service::{Client, Init};
-use switch::{Config, Engine, Fault, Job, Poll, Program, Refused, SetupError};
+use service::{Client, Init, Overflow};
+use switch::{Config, Engine, Fault, Job, Poll, Refused, SetupError};
 
 /// Resets the driver asks of init within a minute.
 pub const RESETS_PER_MINUTE: usize = 6;
@@ -75,6 +75,8 @@ enum Phase {
     Job {
         session: usize,
         watch: Watch,
+        /// The bytes of overflow memory the job has been given.
+        overflow: u64,
     },
     /// The cleaning job runs. `check` marks the one after the setup and after a reset.
     Clean {
@@ -87,7 +89,7 @@ enum Phase {
     },
 }
 
-pub struct Driver<B: Bus + Init> {
+pub struct Driver<B: Bus + Init + Overflow> {
     engine: Engine<B>,
     queue: Queue,
     phase: Phase,
@@ -96,12 +98,13 @@ pub struct Driver<B: Bus + Init> {
     /// The times of the last resets, the oldest first.
     resets: [Option<u64>; RESETS_PER_MINUTE],
     failed_starts: u32,
+    sms_reset_at_switch: bool,
     /// A reset inside [`Driver::released`] that the next step reports.
     unreported: Option<Fault>,
     dead: bool,
 }
 
-impl<B: Bus + Init> Driver<B> {
+impl<B: Bus + Init + Overflow> Driver<B> {
     /// Sets the GPU up and starts the cleaning job as the first check; the next steps end it,
     /// and say [`Step::Dead`] when it fails.
     pub fn new(bus: B, config: Config) -> Result<Driver<B>, SetupError> {
@@ -117,6 +120,7 @@ impl<B: Bus + Init> Driver<B> {
             config,
             resets: [None; RESETS_PER_MINUTE],
             failed_starts: 0,
+            sms_reset_at_switch: true,
             unreported: None,
             dead: false,
         })
@@ -125,6 +129,13 @@ impl<B: Bus + Init> Driver<B> {
     /// The limits of a job (the record of the service can raise them for a test suite).
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = limits;
+    }
+
+    /// Whether the SMS block is reset at every change of program; on at the start. The reset
+    /// is the driver's own work: it is charged to no user and does not count towards
+    /// [`RESETS_PER_MINUTE`].
+    pub fn set_sms_reset_at_switch(&mut self, on: bool) {
+        self.sms_reset_at_switch = on;
     }
 
     pub fn bus(&self) -> &B {
@@ -188,13 +199,33 @@ impl<B: Bus + Init> Driver<B> {
     /// next [`Driver::step`].
     pub fn released(&mut self, session: usize) -> bool {
         let closing = matches!(self.queue.sessions.get(session), Some(Some(s)) if s.closing);
-        if !closing || self.dead {
+        if !closing || !self.out_of_reach(session) {
+            return false;
+        }
+        self.queue.sessions[session] = None;
+        true
+    }
+
+    /// The same for one pool of a live `session`, whose entries the caller has taken out of
+    /// the table and ordered with a barrier: `true` says that the pin of the pool may go.
+    /// `false` while a job of the session runs.
+    pub fn pool_dropped(&mut self, session: usize) -> bool {
+        if !matches!(self.queue.sessions.get(session), Some(Some(_))) {
+            return false;
+        }
+        cfg!(feature = "break-pool-drop-early") || self.out_of_reach(session)
+    }
+
+    /// Nothing the GPU holds of the table of `session` is left, as far as no job of it runs.
+    fn out_of_reach(&mut self, session: usize) -> bool {
+        if self.dead {
             return false;
         }
         match self.phase {
             Phase::Job { session: s, .. } if s == session => return false,
-            Phase::Rest => {
+            Phase::Rest | Phase::Hold { .. } => {
                 if let Err(fault) = self.engine.park() {
+                    self.blame_dirty();
                     if self.recover() {
                         self.unreported = Some(fault);
                     }
@@ -204,8 +235,21 @@ impl<B: Bus + Init> Driver<B> {
             // Another table stands, and the change to it flushed the translations.
             _ => {}
         }
-        self.queue.sessions[session] = None;
         true
+    }
+
+    /// A reset outside a job is charged to the program that ran last.
+    fn blame_dirty(&mut self) {
+        let Some(program) = self.engine.dirty() else {
+            return;
+        };
+        let now = self.now();
+        self.queue.strike(program.user, now);
+        for s in self.queue.sessions.iter_mut().flatten() {
+            if s.program.id == program.id {
+                s.state.resets = s.state.resets.saturating_add(1);
+            }
+        }
     }
 
     /// Looks at what runs and starts the next thing.
@@ -217,7 +261,11 @@ impl<B: Bus + Init> Driver<B> {
             return Step::Recovered { fault };
         }
         match self.phase {
-            Phase::Job { session, watch } => self.watch(session, watch),
+            Phase::Job {
+                session,
+                watch,
+                overflow,
+            } => self.watch(session, watch, overflow),
             Phase::Clean { since, check } => self.cleaning(since, check),
             Phase::Hold { until } => {
                 if self.now() < until {
@@ -244,6 +292,7 @@ impl<B: Bus + Init> Driver<B> {
         match self.engine.park() {
             Ok(()) => then,
             Err(fault) => {
+                self.blame_dirty();
                 if self.recover() {
                     Step::Recovered { fault }
                 } else {
@@ -254,8 +303,12 @@ impl<B: Bus + Init> Driver<B> {
     }
 
     fn begin(&mut self) -> Step {
-        let Some((session, job)) = self.queue.peek() else {
-            return self.rest(Step::Idle);
+        let now = self.now();
+        let Some((session, job)) = self.queue.peek(now) else {
+            return match self.queue.held_wake(now) {
+                Some(until_us) => self.rest(Step::Sleep { until_us }),
+                None => self.rest(Step::Idle),
+            };
         };
         if let Some(until_us) = self.held_until() {
             return self.rest(Step::Sleep { until_us });
@@ -264,7 +317,6 @@ impl<B: Bus + Init> Driver<B> {
             return Step::Idle;
         };
         let program = s.program;
-        let leaving = self.engine.dirty().filter(|p| p.id != program.id);
         if self.engine.needs_clean(program.id) {
             return match self.engine.begin_clean() {
                 Ok(()) => {
@@ -275,7 +327,7 @@ impl<B: Bus + Init> Driver<B> {
                     };
                     Step::Running
                 }
-                Err(fault) => self.failed_start(leaving, fault),
+                Err(fault) => self.failed_start(fault),
             };
         }
         let started = self.engine.start(program, job);
@@ -286,13 +338,16 @@ impl<B: Bus + Init> Driver<B> {
                 self.failed_starts = 0;
                 let at = self.engine.progress();
                 let now = self.now();
+                let overflow = u64::from(job.bpos);
+                self.note_overflow(session, overflow);
                 self.phase = Phase::Job {
                     session,
                     watch: Watch::new(now, at),
+                    overflow,
                 };
                 Step::Running
             }
-            Err(fault) => self.failed_start(leaving, fault),
+            Err(fault) => self.failed_start(fault),
         }
     }
 
@@ -302,6 +357,8 @@ impl<B: Bus + Init> Driver<B> {
             match poll {
                 Poll::Running if late => Err(Fault::Timeout(switch::Wait::Cleaning)),
                 Poll::Running => Ok(false),
+                // The cleaning job has no binning list.
+                Poll::NeedsMemory => Err(Fault::OutOfMemory),
                 Poll::Done => self.engine.end_clean().map(|()| true),
             }
         });
@@ -309,6 +366,13 @@ impl<B: Bus + Init> Driver<B> {
         match polled {
             Ok(false) => Step::Running,
             Ok(true) => {
+                if !check
+                    && self.sms_reset_at_switch
+                    && !cfg!(feature = "break-no-sms-reset")
+                    && let Err(fault) = self.engine.reset_at_switch()
+                {
+                    return self.failed_start(fault);
+                }
                 if !check && self.config.empty_hold_us != 0 {
                     let until = self.now() + u64::from(self.config.empty_hold_us);
                     self.phase = Phase::Hold { until };
@@ -322,26 +386,15 @@ impl<B: Bus + Init> Driver<B> {
                 self.dead = true;
                 Step::Dead
             }
-            Err(fault) => {
-                let leaving = self.engine.dirty();
-                self.failed_start(leaving, fault)
-            }
+            Err(fault) => self.failed_start(fault),
         }
     }
 
     /// The change of program or the launch failed: the job stays at the head of its queue and
-    /// its session is not blamed. The program that was leaving gets a strike.
-    fn failed_start(&mut self, leaving: Option<Program>, fault: Fault) -> Step {
+    /// is not blamed for it. The program that ran last is charged with the reset.
+    fn failed_start(&mut self, fault: Fault) -> Step {
         self.phase = Phase::Rest;
-        if let Some(program) = leaving {
-            let now = self.now();
-            self.queue.strike(program.user, now);
-            for s in self.queue.sessions.iter_mut().flatten() {
-                if s.program.id == program.id {
-                    s.state.strikes = s.state.strikes.saturating_add(1);
-                }
-            }
-        }
+        self.blame_dirty();
         self.failed_starts += 1;
         if self.failed_starts >= FAILED_STARTS {
             self.dead = true;
@@ -353,24 +406,41 @@ impl<B: Bus + Init> Driver<B> {
         }
     }
 
-    fn watch(&mut self, session: usize, mut watch: Watch) -> Step {
+    fn note_overflow(&mut self, session: usize, bytes: u64) {
+        if let Some(s) = &mut self.queue.sessions[session] {
+            s.state.overflow_peak = s.state.overflow_peak.max(bytes);
+        }
+    }
+
+    fn watch(&mut self, session: usize, mut watch: Watch, mut overflow: u64) -> Step {
         let limits = self.limits;
-        let compositor_waits = self.queue.compositor_waits(session);
+        let now = self.now();
+        let compositor_waits = self.queue.compositor_waits(session, now);
         let polled = self.engine.poll();
         self.count_late();
         let polled = polled.and_then(|poll| {
             let at = self.engine.progress();
             let now = self.now();
-            if poll == Poll::Running && watch.expired(now, at, limits, compositor_waits) {
-                Err(Fault::Hung)
-            } else {
-                Ok(poll)
+            if poll != Poll::Done && watch.expired(now, at, limits, compositor_waits) {
+                return Err(Fault::Hung);
             }
+            if poll == Poll::NeedsMemory {
+                let chunk = self.engine.bus_mut().next_chunk(session);
+                let chunk = chunk.ok_or(Fault::OutOfMemory)?;
+                self.engine.supply(chunk.address, chunk.size);
+                overflow += u64::from(chunk.size);
+                self.note_overflow(session, overflow);
+            }
+            Ok(poll)
         });
         let now = self.now();
         match polled {
-            Ok(Poll::Running) => {
-                self.phase = Phase::Job { session, watch };
+            Ok(Poll::Running | Poll::NeedsMemory) => {
+                self.phase = Phase::Job {
+                    session,
+                    watch,
+                    overflow,
+                };
                 Step::Running
             }
             Ok(Poll::Done) => {
@@ -386,10 +456,15 @@ impl<B: Bus + Init> Driver<B> {
                 let mut user = None;
                 if let Some(s) = &mut self.queue.sessions[session] {
                     s.state.resets = s.state.resets.saturating_add(1);
+                    user = Some(s.program.user);
+                    // Out of memory costs the one frame; any other fault ends every wait.
                     if fault == Fault::OutOfMemory {
+                        s.state.lost = s.state.lost.saturating_add(1);
                         s.finish_one();
+                        if cfg!(feature = "break-oom-unblamed") {
+                            user = None;
+                        }
                     } else {
-                        user = Some(s.program.user);
                         s.drop_jobs();
                     }
                 }

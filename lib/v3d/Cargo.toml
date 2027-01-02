@@ -35,5 +35,15 @@ break-no-table-cache-flush = []
 break-no-slice-invalidate = []
 # No barrier stands between the writes of the tables and the registers that use them.
 break-no-barrier = []
+# A reset for want of overflow memory is charged to no user.
+break-oom-unblamed = []
+# The resets charged to a user hold nothing.
+break-no-user-hold = []
+# The job of a held user is reported as over, and with it the jobs before it.
+break-held-reports-done = []
+# A pool counts as out of the GPU's reach while the table may still be cached.
+break-pool-drop-early = []
+# The SMS reset at a change of program is left out.
+break-no-sms-reset = []
 
 [dependencies]

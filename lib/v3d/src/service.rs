@@ -13,7 +13,15 @@
 //! - It asks init for the reset of the block ([`Init`]). The library keeps the same count of
 //!   six a minute as init and holds the jobs back before init would refuse.
 //! - On [`crate::Step::Dead`] it ends, and init quiesces the device.
-//! - It hands out the overflow memory of the binner in the job; a job that uses it up is lost.
+//! - It puts the first overflow memory of the binner in the job and hands out further chunks
+//!   when asked ([`Overflow`]). The chunks a job got are free again once the job is over. A job
+//!   for which no chunk is left is lost, and its reset is charged to its user.
+//! - A program that drops a pool: the service takes the entries out of the table, runs a
+//!   barrier, calls [`crate::Driver::pool_dropped`] until it answers `true` (after each
+//!   [`crate::Step::Done`] and before the next step), and unpins.
+//! - The SMS reset at a change of program stays on until step 3 of the driver has shown that no
+//!   write comes late. Should that reset prove unreliable on the board, the service gives the
+//!   GPU to one program only.
 
 /// A program as the service knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +32,19 @@ pub struct Client {
     pub compositor: bool,
     /// The key of the user that faults are counted for.
     pub user: u32,
+}
+
+/// A chunk of overflow memory for the binner, by address of the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chunk {
+    pub address: u32,
+    pub size: u32,
+}
+
+/// The overflow memory of the sessions, which the service owns.
+pub trait Overflow {
+    /// A further chunk from the overflow pools of `session`; `None` when none is left.
+    fn next_chunk(&mut self, session: usize) -> Option<Chunk>;
 }
 
 /// The one thing init does for the service.

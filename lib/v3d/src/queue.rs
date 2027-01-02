@@ -16,11 +16,10 @@ use crate::switch::{Job, Program};
 pub const SESSIONS: usize = 4;
 /// Jobs one session can have waiting.
 pub const JOBS: usize = 8;
-/// Strikes of one user within [`FAULT_WINDOW_US`] after which the new jobs of all its
-/// sessions are dropped for [`BAN_US`].
-pub const FAULT_COUNT: usize = 3;
-pub const FAULT_WINDOW_US: u64 = 10_000_000;
-pub const BAN_US: u64 = 60_000_000;
+/// Resets charged to one user within [`FAULT_WINDOW_US`] after which the jobs of all its
+/// sessions are held until the first of them is older than that.
+pub const FAULT_COUNT: usize = 2;
+pub const FAULT_WINDOW_US: u64 = 60_000_000;
 /// Users whose strikes are kept. A strike comes with a reset and there are at most six a
 /// minute, so the records of the sessions and of the recent strikes fit.
 pub const USERS: usize = 16;
@@ -105,10 +104,13 @@ pub struct State {
     pub submitted: u64,
     /// Every job up to this number is over: done, or dropped by a reset.
     pub completed: u64,
-    /// Resets during jobs of this program, and jobs dropped for a ban.
+    /// Resets charged to the session: during its jobs, and for a change of program or a park
+    /// that failed after them.
     pub resets: u32,
-    /// Strikes for a job of another program that did not start while this one was leaving.
-    pub strikes: u32,
+    /// How many of them were for want of overflow memory.
+    pub lost: u32,
+    /// The most bytes of overflow memory one job of the session was given.
+    pub overflow_peak: u64,
     /// Accesses of the program that the MMU refused after the end of a job.
     pub late: u32,
 }
@@ -147,19 +149,24 @@ impl Session {
     }
 }
 
-/// The strikes of one user.
+/// The resets charged to one user.
 #[derive(Clone, Copy)]
 struct User {
     key: u32,
     strikes: [Option<u64>; FAULT_COUNT],
-    banned_until: u64,
 }
 
 impl User {
+    /// Until when the jobs of the user are held at `now`.
+    fn held_until(&self, now: u64) -> Option<u64> {
+        self.strikes[0]
+            .map(|first| first + FAULT_WINDOW_US)
+            .filter(|&until| now < until)
+    }
+
     /// Nothing of the record counts any more at `now`.
     fn is_spent(&self, now: u64) -> bool {
-        self.banned_until <= now
-            && self.strikes[FAULT_COUNT - 1].is_none_or(|last| now - last >= FAULT_WINDOW_US)
+        self.strikes[FAULT_COUNT - 1].is_none_or(|last| now - last >= FAULT_WINDOW_US)
     }
 }
 
@@ -186,7 +193,7 @@ impl Queue {
             compositor: client.compositor,
             closing: false,
             state: State::default(),
-            used_us: self.least_used().unwrap_or(0),
+            used_us: self.least_used(now).unwrap_or(0),
             jobs: [Job::default(); JOBS],
             head: 0,
             len: 0,
@@ -217,7 +224,6 @@ impl Queue {
             self.users[place] = Some(User {
                 key,
                 strikes: [None; FAULT_COUNT],
-                banned_until: 0,
             });
         }
         self.users[place].as_mut()
@@ -231,35 +237,49 @@ impl Queue {
         };
         user.strikes.rotate_left(1);
         user.strikes[FAULT_COUNT - 1] = Some(now);
-        if user.strikes[0].is_some_and(|first| now - first < FAULT_WINDOW_US) {
-            user.banned_until = now + BAN_US;
-        }
     }
 
-    fn is_banned(&self, key: u32, now: u64) -> bool {
+    /// Until when the jobs of user `key` are held at `now`.
+    pub fn held_until(&self, key: u32, now: u64) -> Option<u64> {
         self.users
             .iter()
             .flatten()
-            .any(|u| u.key == key && now < u.banned_until)
+            .find(|u| u.key == key)
+            .and_then(|u| u.held_until(now))
     }
 
-    fn least_used(&self) -> Option<u64> {
+    fn is_held(&self, session: &Session, now: u64) -> bool {
+        !cfg!(feature = "break-no-user-hold")
+            && self.held_until(session.program.user, now).is_some()
+    }
+
+    /// The first time a held job may start, when any job is held.
+    pub fn held_wake(&self, now: u64) -> Option<u64> {
         self.sessions
             .iter()
             .flatten()
-            .filter(|s| s.waiting())
+            .filter(|s| s.waiting() && self.is_held(s, now))
+            .filter_map(|s| self.held_until(s.program.user, now))
+            .min()
+    }
+
+    fn least_used(&self, now: u64) -> Option<u64> {
+        self.sessions
+            .iter()
+            .flatten()
+            .filter(|s| s.waiting() && !self.is_held(s, now))
             .map(|s| s.used_us)
             .min()
     }
 
-    /// Takes a job. The job of a banned session is over at once and counts as dropped.
+    /// Takes a job. The job of a held user waits like any other.
     pub fn submit(&mut self, slot: usize, job: Job, now: u64) -> Result<u64, SubmitError> {
-        let floor = self.least_used();
-        let banned = self
+        let floor = self.least_used(now);
+        let held = self
             .sessions
             .get(slot)
             .and_then(Option::as_ref)
-            .is_some_and(|s| self.is_banned(s.program.user, now));
+            .is_some_and(|s| self.is_held(s, now));
         let session = self
             .sessions
             .get_mut(slot)
@@ -268,12 +288,6 @@ impl Queue {
             .ok_or(SubmitError::NoSession)?;
         if !job.is_valid() {
             return Err(SubmitError::Invalid);
-        }
-        if banned {
-            session.state.submitted += 1;
-            session.state.completed = session.state.submitted;
-            session.state.resets = session.state.resets.saturating_add(1);
-            return Ok(session.state.submitted);
         }
         if session.len == JOBS {
             return Err(SubmitError::Full);
@@ -284,30 +298,40 @@ impl Queue {
         session.jobs[(session.head + session.len) % JOBS] = job;
         session.len += 1;
         session.state.submitted += 1;
+        // The planted fault: the job of a held user is reported as over, as if done.
+        if cfg!(feature = "break-held-reports-done") && held {
+            session.len -= 1;
+            session.state.completed = session.state.submitted;
+        }
         Ok(session.state.submitted)
     }
 
     /// Whether the job of session `running` keeps the compositor waiting: the compositor's own
     /// job does not.
-    pub fn compositor_waits(&self, running: usize) -> bool {
+    pub fn compositor_waits(&self, running: usize, now: u64) -> bool {
         let own = self.sessions[running].is_some_and(|s| s.compositor);
         !own && self
             .sessions
             .iter()
             .flatten()
-            .any(|s| s.compositor && s.waiting())
+            .any(|s| s.compositor && s.waiting() && !self.is_held(s, now))
     }
 
     /// The next session to run and its job. The job stays at the head of its queue until
     /// [`Queue::take`], so a job that does not start is tried again.
-    pub fn peek(&self) -> Option<(usize, Job)> {
+    pub fn peek(&self, now: u64) -> Option<(usize, Job)> {
         let last = self.last;
         let first = last.map_or(0, |l| l + 1);
         let (slot, session) = self
             .sessions
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| Some((i, s.as_ref().filter(|s| s.waiting())?)))
+            .filter_map(|(i, s)| {
+                let s = s
+                    .as_ref()
+                    .filter(|s| s.waiting() && !self.is_held(s, now))?;
+                Some((i, s))
+            })
             .min_by_key(|&(i, s)| {
                 let turn = (i + SESSIONS - first) % SESSIONS;
                 // 0: the compositor after another one; 1: the others; 2: the compositor again.

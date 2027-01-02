@@ -31,7 +31,18 @@ pub fn reset<B: Bus + Init>(
     step_us: u32,
 ) -> Result<(), ResetError> {
     engine.forget();
+    sms_reset(engine.bus_mut(), wait_us, step_us)?;
     let bus = engine.bus_mut();
+    bus.device_reset().map_err(|()| ResetError::Device)?;
+    engine.setup().map_err(ResetError::Setup)?;
+    engine.forget_dirt();
+    Ok(())
+}
+
+/// The first half of a reset: the interrupts masked, the bus stopped and confirmed to be idle,
+/// and the reset of the SMS block, which the driver does by itself. It is also done at every
+/// change of program ([`crate::Driver::set_sms_reset_at_switch`]); a setup follows it.
+pub(crate) fn sms_reset<B: Bus>(bus: &mut B, wait_us: u32, step_us: u32) -> Result<(), ResetError> {
     bus.write(Core, regs::CTL_INT_MSK_SET, !0);
     bus.write(Hub, linux_only::HUB_INT_MSK_SET, !0);
     bus.write(Hub, linux_only::GMP_CFG, linux_only::GMP_CFG_STOP);
@@ -46,11 +57,7 @@ pub fn reset<B: Bus + Init>(
     confirm(bus, wait_us, step_us, Wait::SmsReset, |b| {
         let state = b.read(Sms, regs::SMS_REE) & regs::SMS_STATE;
         state != regs::SMS_ISOLATING && state != regs::SMS_RESETTING
-    })?;
-    bus.device_reset().map_err(|()| ResetError::Device)?;
-    engine.setup().map_err(ResetError::Setup)?;
-    engine.forget_dirt();
-    Ok(())
+    })
 }
 
 fn confirm<B: Bus>(

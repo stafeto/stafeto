@@ -102,6 +102,10 @@ pub struct Config {
     pub flush_mask: u32,
 }
 
+/// Refused trailing requests of the L2T ([`Refused::is_stray`]) that one job is allowed. More
+/// of them is a violation.
+pub const STRAYS_PER_JOB: u32 = 4;
+
 /// A wait that ran out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wait {
@@ -145,7 +149,8 @@ pub enum Fault {
     Violation(Refused),
     /// A limit of the running job ran out.
     Hung,
-    /// The binner used up its overflow memory. The job is lost and nobody is blamed.
+    /// The binner used up its overflow memory and the service had no further chunk. The job
+    /// is lost and the reset is charged like any other.
     OutOfMemory,
     /// A counter of the bus requests overflowed: its zero proves nothing.
     BusOverflow,
@@ -167,6 +172,8 @@ pub enum Poll {
     Running,
     /// The job is over and its writes are in memory.
     Done,
+    /// The binner stands for want of overflow memory: [`Engine::supply`] gives it more.
+    NeedsMemory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +187,8 @@ enum Standing {
 struct Running {
     job: Job,
     binning: bool,
+    /// Refused trailing requests seen during this job.
+    strays: u32,
     /// The counts of binning and rendering flushes before the job.
     #[cfg_attr(feature = "break-idle-by-interrupt", allow(dead_code))]
     counts: [u32; 2],
@@ -488,6 +497,23 @@ impl<B: Bus> Engine<B> {
         Ok(())
     }
 
+    /// The SMS reset between two programs, after [`Engine::end_clean`]: whatever is still on
+    /// its way inside the GPU is gone. The empty table stands after it.
+    pub(crate) fn reset_at_switch(&mut self) -> Result<(), Fault> {
+        self.count_late();
+        crate::reset::sms_reset(&mut self.bus, self.config.wait_us, self.config.step_us).map_err(
+            |e| match e {
+                crate::reset::ResetError::Stop(wait) => Fault::Timeout(wait),
+                _ => Fault::Timeout(Wait::SmsReset),
+            },
+        )?;
+        self.stale = false;
+        self.setup().map_err(|e| match e {
+            SetupError::Fault(fault) => fault,
+            _ => Fault::Timeout(Wait::SmsReset),
+        })
+    }
+
     /// Accesses refused since the end of the last job belong to the program of that job.
     fn count_late(&mut self) {
         if self.take_faults().is_some() {
@@ -576,6 +602,7 @@ impl<B: Bus> Engine<B> {
         let running = Running {
             job,
             binning: job.bin.is_some(),
+            strays: 0,
             counts,
             ends,
         };
@@ -635,7 +662,7 @@ impl<B: Bus> Engine<B> {
     }
 
     fn advance(&mut self, faults: Option<Refused>) -> Result<Poll, Fault> {
-        let Some(running) = self.running else {
+        let Some(mut running) = self.running else {
             return Ok(Poll::Done);
         };
         // The causes are cleared before the counts are read: an end that comes after the read
@@ -662,9 +689,14 @@ impl<B: Bus> Engine<B> {
                 }
                 self.strays = self.strays.saturating_add(1);
                 self.last_stray = Some(refused);
+                running.strays += 1;
+                self.running = Some(running);
+                if running.strays > STRAYS_PER_JOB {
+                    return Err(Fault::Violation(refused));
+                }
             }
             if running.binning && causes & linux_only::INT_OUTOMEM != 0 {
-                return Err(Fault::OutOfMemory);
+                return Ok(Poll::NeedsMemory);
             }
             return Ok(Poll::Running);
         }
@@ -683,6 +715,13 @@ impl<B: Bus> Engine<B> {
         #[cfg(not(feature = "break-no-flush"))]
         self.write_back()?;
         Ok(Poll::Done)
+    }
+
+    /// The next chunk of overflow memory for the binner that stands: its address and size.
+    pub fn supply(&mut self, address: u32, size: u32) {
+        self.barrier();
+        self.bus.write(Core, linux_only::PTB_BPOA, address);
+        self.bus.write(Core, regs::PTB_BPOS, size);
     }
 
     /// Step 1. `false` while the flush count of the phase stands still; once it moved, the

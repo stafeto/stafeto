@@ -12,15 +12,19 @@
 //! later, and a list can run on past its end. The fault bits are sticky. It records every
 //! register access.
 //!
+//! Two things it takes for granted: a reset, of the SMS block or of the whole GPU, always
+//! works and clears everything inside, and data that a program leaves in the registers of the
+//! shader processors is not modelled.
+//!
 //! It is a model of the assumptions of the design note, and it proves nothing about the board.
 
 extern crate std;
 
-use crate::queue::{BAN_US, JOBS, LIMITS, SubmitError};
+use crate::queue::{FAULT_WINDOW_US, JOBS, LIMITS, SubmitError};
 use crate::regs::Block::{self, Core, Hub, Sms};
 use crate::regs::{self, linux_only};
-use crate::service::{Client, Init};
-use crate::switch::{Config, Fault, Job, List, SetupError, Wait};
+use crate::service::{Chunk, Client, Init, Overflow};
+use crate::switch::{Config, Fault, Job, List, STRAYS_PER_JOB, SetupError, Wait};
 use crate::table::{PTE_VALID, PTE_WRITE, Table};
 use crate::{Bus, Driver, RESETS_PER_MINUTE, Step};
 use std::collections::BTreeMap;
@@ -63,8 +67,9 @@ enum End {
     /// The dispatcher or the TFU stays busy.
     LeavesDispatcher,
     LeavesTfu,
-    /// The binner uses up its overflow memory and stands.
-    OutOfMemory,
+    /// The binner needs this many further chunks of overflow memory, and stands until each
+    /// one is given.
+    OutOfMemory(u32),
 }
 
 #[derive(Clone)]
@@ -101,6 +106,8 @@ struct Thread {
     rest: u32,
     script: Script,
     counted: bool,
+    /// The binner said that it is out of memory and waits.
+    asked: bool,
 }
 
 struct Line {
@@ -164,6 +171,8 @@ struct Model {
     heals: bool,
     /// A table whose flush never ends.
     stuck_table: Option<u32>,
+    /// The chunks of overflow memory the service still has.
+    chunks: u32,
     major: u32,
     revision: u32,
     bypass: u32,
@@ -217,6 +226,7 @@ impl Model {
             stuck: None,
             heals: false,
             stuck_table: None,
+            chunks: 0,
             major: 7,
             revision: regs::REVISION_STRAY_L2T,
             bypass: 0,
@@ -468,9 +478,18 @@ impl Model {
             return;
         } else {
             let (counter, done) = (&mut self.counts[which], 1 << (1 - which));
-            match thread.script.end {
+            let end = match thread.script.end {
+                End::OutOfMemory(0) => End::Normal,
+                end => end,
+            };
+            match end {
                 End::Stalls => {}
-                End::OutOfMemory => self.core_int |= linux_only::INT_OUTOMEM,
+                End::OutOfMemory(_) => {
+                    if !thread.asked {
+                        self.core_int |= linux_only::INT_OUTOMEM;
+                        thread.asked = true;
+                    }
+                }
                 End::Loops => {
                     thread.step = 0;
                     self.ca[which] = thread.end - 64;
@@ -520,6 +539,7 @@ impl Model {
             rest: 0,
             script,
             counted: false,
+            asked: false,
         });
     }
 }
@@ -632,7 +652,22 @@ impl Bus for Model {
             (Core, regs::CLE_CT1QBA) => self.queue[1] = value,
             (Core, regs::CLE_CT0QEA) => self.kick(0, value),
             (Core, regs::CLE_CT1QEA) => self.kick(1, value),
-            (Sms, regs::SMS_REE) if value == regs::SMS_RESET => self.sms_busy = 3,
+            (Sms, regs::SMS_REE) if value == regs::SMS_RESET => {
+                if self.outstanding() || self.tfu_busy {
+                    self.unsafe_resets += 1;
+                }
+                self.clear();
+                self.sms_busy = 3;
+            }
+            (Core, regs::PTB_BPOS) if value != 0 => {
+                if let Some(thread) = &mut self.threads[0]
+                    && thread.asked
+                    && let End::OutOfMemory(need) = thread.script.end
+                {
+                    thread.script.end = End::OutOfMemory(need.saturating_sub(1));
+                    thread.asked = false;
+                }
+            }
             _ => {}
         }
         self.tick();
@@ -665,6 +700,27 @@ impl Init for Model {
         if self.outstanding() || self.tfu_busy {
             self.unsafe_resets += 1;
         }
+        self.clear();
+        if self.heals {
+            self.stuck = None;
+        }
+        Ok(())
+    }
+}
+
+impl Overflow for Model {
+    fn next_chunk(&mut self, _session: usize) -> Option<Chunk> {
+        self.chunks = self.chunks.checked_sub(1)?;
+        Some(Chunk {
+            address: 0x9000 + self.chunks * 0x1000,
+            size: 0x1000,
+        })
+    }
+}
+
+impl Model {
+    /// What a reset leaves: nothing.
+    fn clear(&mut self) {
         self.threads = [None, None];
         self.combiner.clear();
         self.draining = false;
@@ -686,10 +742,6 @@ impl Init for Model {
         self.gmp_past = 0;
         self.csd_busy = false;
         self.tfu_busy = false;
-        if self.heals {
-            self.stuck = None;
-        }
-        Ok(())
     }
 }
 
@@ -738,7 +790,8 @@ impl Rig {
         Rig::configured(model, config())
     }
 
-    /// A driver at rest, its first check done.
+    /// A driver at rest, its first check done, with no SMS reset at a change of program: the
+    /// order of the change has to keep the programs apart by itself.
     fn configured(model: Model, config: Config) -> Rig {
         let mut rig = Rig {
             d: Driver::new(model, config).unwrap(),
@@ -747,10 +800,25 @@ impl Rig {
             next_list: 0x1000,
             steps: Vec::new(),
         };
+        rig.d.set_sms_reset_at_switch(false);
         rig.drain();
         assert_eq!(rig.steps, [Step::Idle]);
         rig.steps.clear();
         rig
+    }
+
+    /// A driver as it starts.
+    fn shipping(model: Model) -> Rig {
+        let mut rig = Rig::with(model);
+        rig.d = Driver::new(std::mem::replace(rig.m(), Model::new(1)), config()).unwrap();
+        rig.drain();
+        rig.steps.clear();
+        rig
+    }
+
+    fn sms_resets(&mut self) -> usize {
+        let reset = Access::Write(Sms, regs::SMS_REE, regs::SMS_RESET);
+        self.m().log.iter().filter(|&&a| a == reset).count()
     }
 
     fn m(&mut self) -> &mut Model {
@@ -1173,7 +1241,7 @@ fn a_refused_l2t_access_on_revision_10_is_counted_and_any_other_resets() {
 
 /// Program A's job is followed by a stray write to `page` after `delay` ticks, then B runs a
 /// long job. Returns the rig at rest.
-fn late_stray(page: u32, delay: u32, empty_hold_us: u32) -> Rig {
+fn late_stray(page: u32, delay: u32, empty_hold_us: u32, sms_reset: bool) -> Rig {
     let mut r = Rig::configured(
         Model::new(1),
         Config {
@@ -1181,6 +1249,7 @@ fn late_stray(page: u32, delay: u32, empty_hold_us: u32) -> Rig {
             ..config()
         },
     );
+    r.d.set_sms_reset_at_switch(sms_reset);
     let (a, b) = (r.open(false), r.open(false));
     let mut script = good(&[1]);
     script.stray = Some((page, delay));
@@ -1195,15 +1264,15 @@ fn late_stray(page: u32, delay: u32, empty_hold_us: u32) -> Rig {
 #[test]
 fn a_stray_much_later_is_caught_only_by_an_unmapped_page_or_the_hold() {
     // Refused by the table of B: counted as a trailing request, B goes on.
-    let mut r = late_stray(40, 1_000, 0);
+    let mut r = late_stray(40, 1_000, 0, false);
     assert_eq!(r.d.strays().0, 1);
     r.check();
     // A page that B maps: the write lands in B's memory. No order of the driver prevents it,
     // so step 3 measures the delay, and the hold or a reset per change answers it.
-    let mut r = late_stray(2, 1_000, 0);
+    let mut r = late_stray(2, 1_000, 0, false);
     assert_eq!(r.m().leaks.len(), 1);
     // The empty table held longer than the delay takes it.
-    let mut r = late_stray(2, 1_000, 5_000);
+    let mut r = late_stray(2, 1_000, 5_000, false);
     assert_eq!(r.d.strays().0, 0);
     assert_eq!(r.d.state(0).unwrap().late, 1);
     r.check();
@@ -1280,28 +1349,227 @@ fn a_job_that_leaves_the_gpu_busy_ends_in_a_reset() {
     }
 }
 
+/// A binning job that needs `chunks` further chunks of overflow memory.
+fn overflowing(chunks: u32) -> Script {
+    let mut script = good(&[1]);
+    script.end = End::OutOfMemory(chunks);
+    script
+}
+
 #[test]
-fn a_binner_out_of_overflow_memory_loses_its_job_and_nobody_is_blamed() {
+fn the_binner_gets_further_chunks_and_the_peak_is_told() {
     let mut r = Rig::new();
     let a = r.open(false);
-    for _ in 0..3 {
-        let mut script = good(&[1]);
-        script.end = End::OutOfMemory;
-        r.bin(a, script).unwrap();
-    }
-    r.render(a, good(&[2])).unwrap();
+    r.m().chunks = 5;
+    let job = Job {
+        bin: Some(r.list(overflowing(3))),
+        bpoa: 0x8000,
+        bpos: 0x400,
+        ..Job::default()
+    };
+    r.d.submit(a, job).unwrap();
+    r.bin(a, overflowing(1)).unwrap();
     r.drain();
-    assert_eq!(
-        r.steps.first(),
-        Some(&Step::Reset {
-            session: a,
-            fault: Fault::OutOfMemory
-        })
-    );
     let state = r.d.state(a).unwrap();
-    assert_eq!((state.completed, state.resets, state.strikes), (4, 3, 0));
-    assert!(r.landed(a, 2), "the waiting job was dropped or banned");
+    assert_eq!((state.completed, state.resets, state.lost), (2, 0, 0));
+    assert_eq!(state.overflow_peak, 0x400 + 3 * 0x1000);
+    let second = Access::Write(Core, linux_only::PTB_BPOA, 0x9000 + 3 * 0x1000);
+    assert!(r.m().log.contains(&second));
+    assert_eq!(r.m().chunks, 1);
     r.check();
+}
+
+#[test]
+fn a_binner_with_no_chunk_left_costs_one_frame_and_counts_against_its_user() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open(false), r.open(false));
+    let start = r.m().now;
+    for _ in 0..6 {
+        r.bin(a, overflowing(1)).unwrap();
+    }
+    r.render(b, good(&[2])).unwrap();
+    while r.d.state(b).unwrap().completed == 0 || r.resets() < 2 {
+        if r.step() == Step::Running {
+            r.m().pause_us(100);
+        }
+    }
+    let state = r.d.state(a).unwrap();
+    assert_eq!((state.completed, state.resets, state.lost), (2, 2, 2));
+    // A is held now, and B does not wait for it.
+    r.render(b, good(&[3])).unwrap();
+    // Until the driver has nothing to do before the hold of A ends.
+    for _ in 0..10_000 {
+        match r.step() {
+            Step::Reset { .. } => panic!("one program used up the resets of all"),
+            Step::Sleep { .. } if r.d.state(b).unwrap().completed == 2 => break,
+            _ => r.m().pause_us(100),
+        }
+    }
+    assert_eq!(r.d.state(b).unwrap().completed, 2);
+    assert!(r.m().now - start < 1_000_000);
+    assert_eq!(r.device_resets(), 2);
+    r.drain();
+    assert_eq!(r.d.state(a).unwrap().completed, 6);
+    r.check();
+}
+
+#[test]
+fn a_change_of_program_resets_the_sms_and_charges_nobody() {
+    let mut r = Rig::shipping(Model::new(1));
+    let (a, b) = (r.open(false), r.open(false));
+    let (start, before) = (r.m().now, r.sms_resets());
+    for _ in 0..8 {
+        r.render(a, good(&[1])).unwrap();
+        r.render(b, good(&[2])).unwrap();
+        r.drain();
+    }
+    assert!(r.sms_resets() - before > 2 * RESETS_PER_MINUTE);
+    assert_eq!(r.device_resets(), 0);
+    for s in [a, b] {
+        let state = r.d.state(s).unwrap();
+        assert_eq!((state.completed, state.resets, state.lost), (8, 0, 0));
+    }
+    assert!(r.m().now - start < FAULT_WINDOW_US, "a job was held");
+    assert!(!r.steps.iter().any(|s| matches!(s, Step::Recovered { .. })));
+    r.check();
+}
+
+#[test]
+fn a_write_that_comes_after_the_change_of_program_is_gone_with_the_sms_reset() {
+    for tail in [false, true] {
+        let mut r = Rig::shipping(Model::new(1));
+        let (a, b) = (r.open(false), r.open(false));
+        let mut script = good(&[1]);
+        if tail {
+            script.tail = Some((2, 1_000));
+        } else {
+            script.stray = Some((2, 1_000));
+        }
+        r.render(a, script).unwrap();
+        r.render(b, good(&[1; 2_000])).unwrap();
+        r.drain_closely();
+        assert_eq!(
+            r.m().leaks,
+            [],
+            "a late write of A landed in B, tail {tail}"
+        );
+        r.check();
+    }
+}
+
+#[test]
+fn the_jobs_of_a_held_user_wait_and_none_is_told_as_over() {
+    let mut r = Rig::new();
+    let (a, a2, b) = (
+        r.open_as(7, false),
+        r.open_as(7, false),
+        r.open_as(8, false),
+    );
+    r.render(a2, good(&[1])).unwrap();
+    r.drain();
+    let first = r.m().now;
+    for _ in 0..2 {
+        let mut script = good(&[1]);
+        script.end = End::Stalls;
+        r.render(a, script).unwrap();
+        r.drain();
+    }
+    // Both sessions of user 7 are held, and one of them was never at fault.
+    r.render(a2, good(&[2])).unwrap();
+    r.render(a2, good(&[3])).unwrap();
+    assert_eq!(
+        r.d.state(a2).unwrap().completed,
+        1,
+        "a held job was told as over"
+    );
+    r.render(b, good(&[1])).unwrap();
+    r.steps.clear();
+    let until_us = (0..10_000)
+        .find_map(|_| match r.step() {
+            Step::Sleep { until_us } => Some(until_us),
+            _ => {
+                r.m().pause_us(100);
+                None
+            }
+        })
+        .expect("the jobs of the held user started");
+    assert!(r.landed(b, 1));
+    assert!(until_us >= first + FAULT_WINDOW_US && r.m().now < until_us);
+    assert!(!r.landed(a2, 2));
+    assert_eq!(r.d.state(a2).unwrap().completed, 1);
+    r.drain();
+    let state = r.d.state(a2).unwrap();
+    assert_eq!((state.completed, state.resets), (3, 0));
+    assert!(r.m().now >= until_us && r.landed(a2, 3));
+    r.check();
+}
+
+#[test]
+fn a_dropped_pool_is_out_of_reach_before_its_pin_goes() {
+    let mut r = Rig::new();
+    let (a, b) = (r.open(false), r.open(false));
+    let mut script = good(&[2]);
+    script.stray = Some((2, 2_000));
+    let mut long = good(&[1; 50]);
+    long.end = End::Normal;
+    r.render(a, long).unwrap();
+    assert_eq!(r.step(), Step::Running);
+    assert!(!r.d.pool_dropped(a), "a job of the session runs");
+    assert!(r.d.pool_dropped(b));
+    r.render(a, script).unwrap();
+    while r.d.state(a).unwrap().completed < 2 {
+        if r.step() == Step::Running {
+            r.m().pause_us(10);
+        }
+    }
+    // The service takes the entry of page 2 out, drops the pool and gives its page away.
+    let (pfn, page) = (0x21, Model::pfn(r.writer[a], 2));
+    r.m().unordered.push((pfn, 2, 0));
+    r.m().barrier();
+    assert!(r.d.pool_dropped(a));
+    r.m().owner.insert(page, FREED);
+    r.m().pause_us(PAUSE_TICKS);
+    for _ in 0..20 {
+        r.m().pause_us(PAUSE_TICKS);
+    }
+    assert_eq!(
+        r.m().leaks,
+        [],
+        "a write reached a page after its pool was dropped"
+    );
+    r.check();
+}
+
+#[test]
+fn a_job_gets_a_few_trailing_requests_and_more_is_a_violation() {
+    for count in [STRAYS_PER_JOB, STRAYS_PER_JOB + 1] {
+        let mut r = Rig::new();
+        let a = r.open(false);
+        let mut script = good(&[1]);
+        script.end = End::Stalls;
+        r.render(a, script).unwrap();
+        assert_eq!(r.step(), Step::Running);
+        let writer = r.writer[a];
+        let mut reset = None;
+        for _ in 0..count {
+            r.m().write_memory(40, writer, L2T);
+            if let step @ Step::Reset { .. } = r.step() {
+                reset = Some(step);
+            }
+        }
+        assert_eq!(r.d.strays().0, count);
+        assert_eq!(
+            matches!(
+                reset,
+                Some(Step::Reset {
+                    fault: Fault::Violation(_),
+                    ..
+                })
+            ),
+            count > STRAYS_PER_JOB,
+            "{count}: {reset:?}"
+        );
+    }
 }
 
 /// Runs one job that never ends and returns the time it was given.
@@ -1497,13 +1765,10 @@ fn a_job_that_did_not_start_stays_and_the_leaving_program_gets_a_strike() {
         ]
     );
     let b_state = r.d.state(b).unwrap();
-    assert_eq!(
-        (b_state.completed, b_state.resets, b_state.strikes),
-        (1, 0, 0)
-    );
+    assert_eq!((b_state.completed, b_state.resets), (1, 0));
     assert!(r.landed(b, 2));
     let a_state = r.d.state(a).unwrap();
-    assert_eq!((a_state.resets, a_state.strikes), (0, 1));
+    assert_eq!(a_state.resets, 1);
     r.check();
 }
 
@@ -1529,33 +1794,34 @@ fn two_starts_that_fail_in_a_row_leave_the_gpu_dead() {
     );
     assert_eq!(r.device_resets(), 1);
     assert_eq!(r.d.state(b).unwrap().completed, 0);
-    assert_eq!(r.d.state(a).unwrap().strikes, 1);
+    assert_eq!(r.d.state(a).unwrap().resets, 1);
     assert!(!r.landed(b, 2));
 }
 
 #[test]
-fn strikes_are_counted_for_the_user_and_a_new_session_clears_nothing() {
+fn resets_are_counted_for_the_user_and_a_new_session_clears_nothing() {
     let mut r = Rig::new();
     let (a, b) = (r.open_as(7, false), r.open_as(8, false));
-    for _ in 0..3 {
+    for _ in 0..2 {
         let mut script = good(&[1]);
         script.end = End::Stalls;
         r.render(a, script).unwrap();
         r.drain();
+        r.m().pause_us(10_000_000);
     }
-    assert_eq!(r.resets(), 3);
+    assert_eq!(r.resets(), 2);
     r.d.close(a);
     assert!(r.d.released(a));
     let a = r.open_as(7, false);
     r.render(a, good(&[2])).unwrap();
     r.render(b, good(&[1])).unwrap();
-    r.drain();
-    let state = r.d.state(a).unwrap();
-    assert_eq!((state.submitted, state.completed, state.resets), (1, 1, 1));
+    while !r.landed(b, 1) {
+        if r.step() == Step::Running {
+            r.m().pause_us(100);
+        }
+    }
     assert!(!r.landed(a, 2));
-    assert!(r.landed(b, 1));
-    r.m().pause_us(BAN_US as u32);
-    r.render(a, good(&[2])).unwrap();
+    assert_eq!(r.d.state(a).unwrap().completed, 0);
     r.drain();
     assert!(r.landed(a, 2));
     r.check();
@@ -1790,9 +2056,9 @@ fn random_orders_of_jobs_ends_deaths_and_timeouts_keep_the_programs_apart() {
                             End::Loops,
                             End::RunsOn,
                             End::FlushesTwice,
-                            End::OutOfMemory,
+                            End::OutOfMemory(1),
                         ][r.m().random(8) as usize];
-                        bin = script.end == End::OutOfMemory;
+                        bin = script.end == End::OutOfMemory(1);
                         if r.m().random(3) == 0 {
                             let page = [1, 40, FAR_PAGE][r.m().random(3) as usize];
                             let delay = 1 + r.m().random(STRAY_TICKS.into()) as u32;
@@ -1828,7 +2094,7 @@ fn random_orders_of_jobs_ends_deaths_and_timeouts_keep_the_programs_apart() {
                 let state = r.d.state(session).unwrap();
                 if !evil {
                     assert_eq!(
-                        (state.resets, state.strikes, state.late),
+                        (state.resets, state.lost, state.late),
                         (0, 0, 0),
                         "seed {seed}: charged for another's fault"
                     );
@@ -1878,7 +2144,7 @@ fn a_cleaning_job_that_never_ends_leaves_the_gpu_dead() {
     r.drain();
     assert_eq!(r.steps.last(), Some(&Step::Dead));
     assert_eq!(r.device_resets(), 1);
-    assert_eq!(r.d.state(a).unwrap().strikes, 1);
+    assert_eq!(r.d.state(a).unwrap().resets, 1);
     assert!(!r.landed(b, 1));
     r.check();
 }

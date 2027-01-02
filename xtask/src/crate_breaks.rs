@@ -1025,6 +1025,31 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "model_tests::a_fault_of_a_program_is_never_charged_to_the_next",
         "B was reset for the access of A",
     ),
+    (
+        "v3d/break-oom-unblamed",
+        "model_tests::a_binner_with_no_chunk_left_costs_one_frame_and_counts_against_its_user",
+        "one program used up the resets of all",
+    ),
+    (
+        "v3d/break-no-user-hold",
+        "model_tests::the_jobs_of_a_held_user_wait_and_none_is_told_as_over",
+        "the jobs of the held user started",
+    ),
+    (
+        "v3d/break-held-reports-done",
+        "model_tests::the_jobs_of_a_held_user_wait_and_none_is_told_as_over",
+        "a held job was told as over",
+    ),
+    (
+        "v3d/break-pool-drop-early",
+        "model_tests::a_dropped_pool_is_out_of_reach_before_its_pin_goes",
+        "a job of the session runs",
+    ),
+    (
+        "v3d/break-no-sms-reset",
+        "model_tests::a_write_that_comes_after_the_change_of_program_is_gone_with_the_sms_reset",
+        "a late write of A landed in B",
+    ),
 ];
 
 /// The rows of the crates `named`, or every row. A name with no row is an error.
