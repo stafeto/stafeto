@@ -16,8 +16,8 @@
 //! A lookup does not write the entries above the directory it begins at, so it reads a table only
 //! where the walk of that table made them: for the job that owns the chains while it is the job in
 //! hand, under a path that was walked, no deeper than the walk came (`deep_slot`, stafeto#1892). A
-//! change of the mode or the owner of a directory cuts the chains there (`write_changed`), so that
-//! no later job takes the record from before the change.
+//! change of the mode, the owner or the access time of a directory cuts the chains there
+//! (`write_changed`), so that no later job takes the record from before the change.
 //!
 //! One job at a time owns the chains (`Deep::job`): the jobs with a deep path that come while it
 //! walks wait in the queue (`Server::pick`), so the steps of two walks never undo each other.

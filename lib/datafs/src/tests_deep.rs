@@ -11,6 +11,7 @@ use std::format;
 use std::string::String;
 use std::vec::Vec;
 
+use crate::attr::{ATTR_LEN, ATTR_TYPE, Attr};
 use crate::server::Prewalk;
 use crate::tests_perm::{OTHER, ROOT, Rig};
 
@@ -723,4 +724,38 @@ fn a_parent_closed_after_the_last_walk_of_a_job_refuses_it() {
     rig.server.prewalk_end(0);
     let code = u32::from_le_bytes(reply.as_bytes()[..4].try_into().unwrap());
     assert_eq!(code, p::ACCESS, "a directory of mode 0700 was searched");
+}
+
+/// A change of the access time of the parent of a rename's source, made between the turns of the
+/// job: the touch of that directory writes the time the call set.
+#[test]
+fn an_access_time_set_between_the_turns_of_a_rename_stays() {
+    let mut rig = Rig::new();
+    dirs(&mut rig, &[("/u", 0o777)]);
+    let far = deep(&mut rig, "");
+    rig.put(ROOT, b"/u/f", 0o666, b"");
+    let to = format!("{far}/g");
+    let job = bytes(&|w| p::rename(b"/u/f", to.as_bytes(), w));
+    let set = |rig: &mut Rig, time| {
+        let times = p::TimeSpec::At(time);
+        let call = bytes(&|w| p::utimens(b"/u", times, p::TimeSpec::Omit, w));
+        let reply = rig.server.handle(&mut rig.fs, ROOT, 0, &call);
+        assert_eq!(reply.as_bytes()[..4], [0; 4]);
+    };
+    let mut times = 0;
+    cold(&mut rig);
+    while rig.server.prewalk(&mut rig.fs, OTHER, &job, 0) == Prewalk::More {
+        if times < 4 {
+            times += 1;
+            set(&mut rig, times);
+        }
+    }
+    assert!(times > 0, "the job took one turn");
+    let reply = rig.server.handle(&mut rig.fs, OTHER, 0, &job);
+    rig.server.prewalk_end(0);
+    assert_eq!(reply.as_bytes()[..4], [0; 4]);
+    let mut raw = [0; ATTR_LEN];
+    rig.fs.getattr(b"/u", ATTR_TYPE, &mut raw).unwrap();
+    let atime = Attr::from_bytes(&raw).unwrap().atime;
+    assert_eq!(atime, times, "the rename wrote the old access time");
 }

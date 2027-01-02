@@ -1501,11 +1501,10 @@ impl<'a, D: Device> Fs<'a, D> {
         // SAFETY: as above.
         let r = self.call(|d, ctx| unsafe { datafs_remove(d, ctx, path.ptr()) });
         self.unhint();
-        // A directory that was removed is no place on a chain, and one that was not removed leaves
-        // the chains as they were.
-        if r >= 0 {
-            self.cut_chains(bytes);
-        }
+        // A directory that was removed is no place on a chain. The chains are cut after a failure
+        // too: the commit that takes the pair of the directory off the list may fail with NO_SPACE
+        // when the name is gone already.
+        self.cut_chains(bytes);
         self.after_change(check(r).map(drop))
     }
 
@@ -1520,11 +1519,9 @@ impl<'a, D: Device> Fs<'a, D> {
         let r = self.call(|d, ctx| unsafe { datafs_rename(d, ctx, from.ptr(), to.ptr()) });
         self.unhint();
         // The directories under the two names are not where the chains say: the one moved and the
-        // one it replaced.
-        if r >= 0 {
-            self.cut_chains(from_bytes);
-            self.cut_chains(to_bytes);
-        }
+        // one it replaced. They are cut after a failure too, as in `remove`.
+        self.cut_chains(from_bytes);
+        self.cut_chains(to_bytes);
         // A move that failed half way has its entry at the new place as well.
         self.walk_entries_moved();
         self.after_change(check(r).map(drop))
@@ -2071,11 +2068,13 @@ impl<D: Device> Fs<'_, D> {
     /// cuts both, and the later walk learns it again with its new record in its own table only.
     ///
     /// A walk that begins at the parent takes the record of the parent from the table, and that
-    /// record is never stale: every change of a directory's mode or owner (`forget_pairs_at`),
-    /// every rename and removal of one (`cut_chains`) cuts the chains at it, and a pair that moved
-    /// clears them (`check_relocations`). A cut chain gives no beginning at or below the cut. A
+    /// record is never stale where it counts: every change of a directory's mode, owner or access
+    /// time (`forget_pairs_at`) and every rename and removal of one (`cut_chains`, whatever their
+    /// result) cuts the chains at it, and a pair that moved clears them (`check_relocations`). The
+    /// modification and change times may be old: `Server::touch` sets them anew. A cut chain gives no beginning at or below the cut. A
     /// change of a new kind to what a lookup reads of a directory has to cut the chains too.
-    /// `break-datafs-chain-stale-mode` shows the guard of the mode and the owner (stafeto#1894).
+    /// `break-datafs-chain-stale-mode` shows the guard of the mode, the owner and the access time
+    /// (stafeto#1894).
     #[allow(clippy::too_many_arguments)]
     pub fn path_attrs_chain(
         &mut self,

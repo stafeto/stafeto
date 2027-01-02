@@ -354,6 +354,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "right: Err(1217)",
     ),
     (
+        "datafs/break-datafs-chain-stale-mode",
+        "tests_deep::an_access_time_set_between_the_turns_of_a_rename_stays",
+        "the rename wrote the old access time",
+    ),
+    (
         "datafs/break-datafs-walk-waiter-unlent",
         "admit::tests::the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for",
         "assertion `left == right` failed",
