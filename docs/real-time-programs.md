@@ -26,6 +26,7 @@ POSIX asks for at least 32 distinct priorities for SCHED_FIFO and SCHED_RR. An o
 - A busy real-time thread stops the ordinary programs of its CPU, SSH among them. There is no share held back for them. A library that works through ordinary helper threads stops with them: name resolution in libcurl is one, so a new connection waits until the CPU is free.
 - A real-time loop above the level of a client of the data service can be late by one step or job of that service every 5 s: with a job waiting and no progress for that long the service raises its worker to 33 until its next unit of work is made. A request of the layer service's own work (the end of a copy, the removal of a file) raises it once as well.
 - A stream of wakes, starts and ends of ordinary threads that programs on another CPU cause on the loop's CPU delays a loop below level 32 with no bound ([smp.md](smp.md)).
+- Of two SCHED_FIFO threads of one priority one runs until it blocks. A thread that waits for a timer or a signal waits for the other work of the program at its priority, so give it a priority above that work. In `cargo xtask timer-storm` a thread that took a timer at SCHED_FIFO 31 was up to 1,390 us late while a thread of the same priority mapped a file in a loop, and at most 818 us with that thread at 30 (one CPU under `-icount`; no bound is claimed).
 - `mlockall(MCL_CURRENT | MCL_FUTURE)` succeeds; call it before the loop begins.
 - A program cannot put its threads under a budget: SCHED_SPORADIC gives EINVAL.
 

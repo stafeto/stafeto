@@ -350,6 +350,27 @@ mod tests {
         got
     }
 
+    /// A service posts its own next step from the step itself. Below the level of the request of
+    /// another service, that request goes first after one step at most (stafeto#1944).
+    #[test]
+    fn a_request_above_a_slot_that_renews_itself_goes_after_one_step() {
+        let mut q: Queue<char> = Queue::new();
+        let (_own, own) = slot(32, 's');
+        let (_call, call) = slot(48, 'r');
+        // SAFETY: the slots live to the end of the test.
+        unsafe { q.post(own, 1) };
+        let first = q.take_slot().expect("a step");
+        assert_eq!(first, own);
+        // The step posts the next one, and a request comes while it runs.
+        // SAFETY: as above.
+        unsafe {
+            (*first.as_ptr()).take();
+            q.post(own, 1);
+            assert!(q.send(call).is_none());
+        }
+        assert_eq!(q.take_slot(), Some(call));
+    }
+
     #[test]
     fn slot_merges_bits_and_counts() {
         let (mut s, _) = slot(10, 'a');

@@ -97,6 +97,12 @@ opt-level = 2
 [profile.release.package.curve25519-dalek]
 opt-level = 2
 
+# The step of the expired timers of the process service walks up to 256
+# records and 132 places at a level that every service waits behind: at "s" it
+# passes the time a step may take (stafeto#1944).
+[profile.release.package.posix-process-service]
+opt-level = 2
+
 # Spec 5.4, 15.2: the programs of the test images build in the strict
 # build of rt, release with debug assertions, where BAD_HANDLE from a
 # typed call or a drop panics; the boot image that ships builds with

@@ -689,6 +689,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("tty", 42),
     ("console-lines", 25),
     ("console-flood", 69),
+    ("timer-storm", 40),
+    ("timer-storm breaks", 100),
     ("pc-profile", 15),
     ("pc-breaks", 37),
     ("pc-identity break", 22),

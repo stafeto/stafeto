@@ -1212,7 +1212,7 @@ pub extern "C" fn files_bounds_stale() -> i32 {
 }
 
 /// The rounds of `files_bounds_publish`, as FILES_BOUNDS_ROUNDS of names-volley.c.
-const BOUNDS_ROUNDS: usize = 3;
+const BOUNDS_ROUNDS: usize = 20;
 
 /// A creation commits after 500 other names were published in its directory. The clock also counts
 /// what other services run inside a sample, so the smallest of BOUNDS_ROUNDS samples is the
