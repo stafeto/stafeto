@@ -12,16 +12,21 @@
 //! kernel's scale with the clock's page), arms it again when the clock
 //! service tells of a change, and, when it fires, takes at
 //! most EXPIRY_BUDGET of expired timers a step (`pass`, `expire`), so a
-//! step stays bounded however many are due. A step walks the armed places
-//! only, once: their bits stand in four maps (timers of root or of other
-//! users, on the kernel's scale or on the calendar) and the instant of the
-//! next look at each in an array beside them (stafeto#1944). No operation
-//! calls the kernel.
+//! step stays bounded however many are due. A step walks records: each record
+//! holds the places of its armed timers and the instant of the next look at
+//! them, and two maps tell which records of root and of other users hold any
+//! (stafeto#1944). A step opens at most EXPIRY_BUDGET records, whose timers
+//! are at most OPENED_MOST places, whatever else is armed. No operation calls
+//! the kernel.
 //!
-//! The due timers of root go first, the one due longest first. The timers of
-//! all other users share one step of EXPIRY_BUDGET in each PACE_NS, with no
-//! catching up, the users by turns: their number and periods take a bounded
-//! share of the processor. A place of ROOT_SLOTS is never theirs.
+//! The records take turns, each class from its own cursor: one timer a record,
+//! its oldest due, then further rounds while places are free. Root's records go
+//! first. Those of all other users share one step of EXPIRY_BUDGET in each
+//! PACE_NS, with no catching up: their number and periods take a bounded share
+//! of the processor. With R records of other users due, each gets an expiry in
+//! every ceil(R / EXPIRY_BUDGET) steps while root's leave places free, and N due
+//! timers of one record take at most N times that. A place of ROOT_SLOTS is
+//! never theirs.
 //!
 //! A timer on the processor time of its process has a place here as well
 //! (`create_external`): the helper of the library keeps its deadline, tells
@@ -47,6 +52,8 @@ pub const SLOTS: usize = 192;
 /// The alarm of each record has a place of its own after the table, so that
 /// no number of timers takes it (`alarm` has no error to give).
 pub const ALARMS: usize = 256;
+/// The places of the records a step opens, at most.
+pub const OPENED_MOST: usize = EXPIRY_BUDGET * (PER_PROCESS + 1);
 /// The places of SLOTS that only processes of root may fill, so that the
 /// timers of other users never leave root without one.
 pub const ROOT_SLOTS: usize = 32;
@@ -56,13 +63,15 @@ pub const PACE_NS: u64 = 1_000_000;
 /// The nearest looks at armed timers: on the kernel's scale and on the
 /// calendar.
 type Looks = (Option<u64>, Option<u64>);
-/// The places of both kinds, and the words of a map with a bit for each.
+/// The places of both kinds.
 const PLACES: usize = SLOTS + ALARMS;
-const WORDS: usize = PLACES.div_ceil(64);
-/// The maps of the armed places: CALENDAR added to the class of the owner.
+/// The words of the map of the timer places of one record.
+const WORDS: usize = SLOTS.div_ceil(64);
+/// The classes of records: of root and of other users.
 const ROOT: usize = 0;
-const OTHERS: usize = 2;
-const CALENDAR: usize = 1;
+const OTHERS: usize = 1;
+/// No look.
+const NEVER: u64 = u64::MAX;
 /// The timers a process makes with `timer_create` (the alarm is one more).
 pub const PER_PROCESS: usize = 32;
 /// What a notification of the kernel's timer may spend: an ordinary signal
@@ -165,48 +174,83 @@ const FREE: Slot = Slot {
     value: 0,
 };
 
+/// What the table keeps of the armed timers of one record.
+#[derive(Clone, Copy)]
+struct Record {
+    /// Its armed places among SLOTS; its alarm has the place of its own.
+    places: [u64; WORDS],
+    /// The instant of the next look at them on the kernel's scale and on the
+    /// calendar, NEVER for none. Never later than the true one; one that is too
+    /// early costs a visit, which finds the true one.
+    mono: u64,
+    calendar: u64,
+}
+
+const EMPTY_RECORD: Record = Record {
+    places: [0; WORDS],
+    mono: NEVER,
+    calendar: NEVER,
+};
+
 /// The table.
 pub struct Timers {
-    slots: [Slot; SLOTS + ALARMS],
+    slots: [Slot; PLACES],
     /// The generation of each place, in the high bits of an id: an id of a
     /// timer that went names nothing even when its place is used again.
     generation: [u32; SLOTS],
-    /// The next look at each armed place: the later of the deadline and
-    /// `not_before` on the kernel's scale, or the deadline on the calendar.
-    key: [u64; PLACES],
-    /// The armed places, each in one of four maps (class of the owner, scale).
-    armed: [[u64; WORDS]; 4],
-    /// The real user of each record, as `classify` last told it. A record
-    /// whose user is not 0 stands in the maps of the other users.
-    uid: [u32; 256],
-    /// No armed timer of another user is looked at sooner than this: a walk
-    /// that leaves their maps out goes by it.
+    records: [Record; ALARMS],
+    /// The records with an armed timer, of root and of other users, a bit each.
+    present: [[u64; 4]; 2],
+    /// The record each class begins its walk at.
+    cursor: [u8; 2],
+    /// The records whose real user is other than root, a bit each.
+    others: [u64; 4],
+    /// No armed timer of another user is looked at sooner than this: a step
+    /// that leaves their records out goes by it.
     others_next: Looks,
     /// The next step of ordinary timers starts at this time of the kernel's
     /// scale at the soonest.
     paced_until: u64,
-    /// The user the last step of ordinary timers served first.
-    turn: u32,
 }
 
-/// What one walk over the armed places finds.
+/// A record a walk opened.
+#[derive(Clone, Copy, Debug)]
+struct Opened {
+    record: u8,
+    class: usize,
+    /// Its due places, the one due longest first, and how many are held.
+    due: Oldest,
+    /// The looks at its places that the step does not take.
+    looks: Looks,
+}
+
+const NOT_OPENED: Opened = Opened {
+    record: 0,
+    class: ROOT,
+    due: Oldest::EMPTY,
+    looks: (None, None),
+};
+
+/// What one step finds.
 #[derive(Clone, Copy, Debug)]
 pub struct Pass {
-    /// The places of up to EXPIRY_BUDGET due timers, the one due longest first.
+    /// The places of the due timers the step takes, in the order it takes them.
     pub list: [usize; EXPIRY_BUDGET],
     pub count: usize,
-    /// The nearest looks at the armed timers of root left out of the list and
-    /// at those of other users.
-    root: Looks,
-    others: Looks,
-    /// The walk went through the maps of the other users.
-    open: bool,
-    /// The user whose timer is the first of theirs in the list.
-    first: Option<u32>,
+    /// The entry of `opened` each listed place belongs to.
+    from: [usize; EXPIRY_BUDGET],
+    opened: [Opened; EXPIRY_BUDGET],
+    open_count: usize,
+    /// The looks at the records of each class that were not opened.
+    looks: [Looks; 2],
+    /// The walk of the class ended with records left unseen.
+    stopped: [bool; 2],
+    /// The walk went through the records of the other users.
+    walked_others: bool,
 }
 
 /// Up to EXPIRY_BUDGET due places, by the instant each became due and then by place.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Oldest {
     places: [usize; EXPIRY_BUDGET],
     since: [u64; EXPIRY_BUDGET],
@@ -247,95 +291,6 @@ impl Oldest {
     }
 }
 
-/// The due places of other users that a walk holds: up to EXPIRY_BUDGET of
-/// each of the EXPIRY_BUDGET users that come first in turn. The entry of an
-/// owner is searched once and remembered.
-struct Users {
-    held: [(u32, Oldest); EXPIRY_BUDGET],
-    listed: usize,
-    /// The entry of each owner, ENTRY_UNKNOWN before the search and
-    /// ENTRY_NONE when its user comes too late in turn.
-    entry: [u8; 256],
-    /// A due place was left out.
-    left: bool,
-}
-
-const ENTRY_UNKNOWN: u8 = 0xFF;
-const ENTRY_NONE: u8 = 0xFE;
-
-impl Users {
-    fn new() -> Self {
-        Self {
-            held: [(u32::MAX, Oldest::EMPTY); EXPIRY_BUDGET],
-            listed: 0,
-            entry: [ENTRY_UNKNOWN; 256],
-            left: false,
-        }
-    }
-
-    fn add(&mut self, owner: u8, since: u64, place: usize, turn_of: impl Fn(u8) -> u32) {
-        let mut at = self.entry[usize::from(owner)];
-        if at == ENTRY_UNKNOWN {
-            at = self.find(turn_of(owner));
-            self.entry[usize::from(owner)] = at;
-        }
-        // A user that comes too late has no entry; a full one drops a place.
-        let left = at == ENTRY_NONE || self.held[usize::from(at)].1.add(since, place).is_some();
-        self.left |= left;
-    }
-
-    /// The entry of the user at `turn`: its own, a free one, or the one of
-    /// the user that comes last, when that one comes later.
-    fn find(&mut self, turn: u32) -> u8 {
-        let held = &self.held[..self.listed];
-        if let Some(at) = held.iter().position(|(t, _)| *t == turn) {
-            return at as u8;
-        }
-        if self.listed < EXPIRY_BUDGET {
-            self.held[self.listed].0 = turn;
-            self.listed += 1;
-            return (self.listed - 1) as u8;
-        }
-        let mut last = 0;
-        for k in 1..EXPIRY_BUDGET {
-            if self.held[k].0 > self.held[last].0 {
-                last = k;
-            }
-        }
-        if self.held[last].0 < turn {
-            return ENTRY_NONE;
-        }
-        // The user that was last goes: what the owners are remembered as
-        // goes with it.
-        self.held[last] = (turn, Oldest::EMPTY);
-        self.entry = [ENTRY_UNKNOWN; 256];
-        self.left = true;
-        last as u8
-    }
-
-    /// How many places the entries hold.
-    fn held(&self) -> usize {
-        self.held[..self.listed].iter().map(|(_, o)| o.count).sum()
-    }
-
-    /// Fills `list` from `count` on, the users by turns and each user's due
-    /// longest first; how many it took, and the turn of the first user.
-    fn fill(&mut self, list: &mut [usize; EXPIRY_BUDGET], count: &mut usize) -> (usize, u32) {
-        let held = &mut self.held[..self.listed];
-        held.sort_unstable_by_key(|(turn, _)| *turn);
-        let from = *count;
-        for round in 0..EXPIRY_BUDGET {
-            for (_, places) in held.iter() {
-                if round < places.count && *count < EXPIRY_BUDGET {
-                    list[*count] = places.places[round];
-                    *count += 1;
-                }
-            }
-        }
-        (*count - from, held.first().map_or(0, |(turn, _)| *turn))
-    }
-}
-
 fn nearer(nearest: &mut Option<u64>, at: u64) {
     *nearest = Some(nearest.map_or(at, |n| n.min(at)));
 }
@@ -345,6 +300,40 @@ fn nearest_of(a: Option<u64>, b: Option<u64>) -> Option<u64> {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }
+}
+
+fn bit(map: &[u64; 4], at: u8) -> bool {
+    map[usize::from(at / 64)] & 1 << (at % 64) != 0
+}
+
+fn put(map: &mut [u64; 4], at: u8, on: bool) {
+    let (word, bit) = (usize::from(at / 64), 1u64 << (at % 64));
+    if on {
+        map[word] |= bit;
+    } else {
+        map[word] &= !bit;
+    }
+}
+
+/// The set bits of `map` from `from` on, going round once.
+fn round(map: [u64; 4], from: u8) -> impl Iterator<Item = u8> {
+    let (start, offset) = (usize::from(from / 64), from % 64);
+    (0..=4).flat_map(move |k| {
+        let word = (start + k) % 4;
+        let mut bits = map[word];
+        if k == 0 {
+            bits &= u64::MAX << offset;
+        } else if k == 4 {
+            bits &= !(u64::MAX << offset);
+        }
+        core::iter::from_fn(move || {
+            (bits != 0).then(|| {
+                let at = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                at as u8
+            })
+        })
+    })
 }
 
 /// Why a call of the table failed.
@@ -375,47 +364,57 @@ impl Timers {
         Self {
             slots: [FREE; PLACES],
             generation: [0; SLOTS],
-            key: [0; PLACES],
-            armed: [[0; WORDS]; 4],
-            uid: [0; 256],
+            records: [EMPTY_RECORD; ALARMS],
+            present: [[0; 4]; 2],
+            cursor: [0; 2],
+            others: [0; 4],
             others_next: (None, None),
             paced_until: 0,
-            turn: 0,
         }
     }
 
-    /// Puts `slot` into the map and the key its state asks for, or out of
-    /// every map. Every change of `armed`, `real`, `deadline`, `not_before`
-    /// and of the class of an owner ends here.
-    fn index(&mut self, slot: usize) {
-        let (word, bit) = (slot / 64, 1u64 << (slot % 64));
-        for map in &mut self.armed {
-            map[word] &= !bit;
-        }
+    /// Brings the record of `owner` up to the state of `slot`, a place of its
+    /// timer or alarm: the map of its places, and its next look lowered when the
+    /// place is armed. Every change of `armed`, `real`, `deadline` and
+    /// `not_before` ends here. A place that is freed or disarmed leaves the look
+    /// as it was: too early at worst.
+    fn index(&mut self, slot: usize, owner: u8) {
         let s = &self.slots[slot];
-        if !(s.used && s.armed) {
+        let armed = s.used && s.armed && s.owner == owner;
+        let record = &mut self.records[usize::from(owner)];
+        if slot < SLOTS {
+            let (word, bit) = (slot / 64, 1u64 << (slot % 64));
+            if armed {
+                record.places[word] |= bit;
+            } else {
+                record.places[word] &= !bit;
+            }
+        }
+        if !armed {
             return;
         }
-        let class = if self.is_root(s.owner) { ROOT } else { OTHERS };
-        let (scale, key) = if s.real {
-            (CALENDAR, s.deadline)
+        let class = usize::from(!self.is_root(owner));
+        let s = &self.slots[slot];
+        let record = &mut self.records[usize::from(owner)];
+        let (next, at) = if s.real {
+            (&mut record.calendar, s.deadline)
         } else {
-            (0, s.deadline.max(s.not_before))
+            (&mut record.mono, s.deadline.max(s.not_before))
         };
-        self.key[slot] = key;
-        self.armed[class + scale][word] |= bit;
+        *next = (*next).min(at);
+        put(&mut self.present[class], owner, true);
         if class == OTHERS {
-            let next = if scale == CALENDAR {
+            let next = if s.real {
                 &mut self.others_next.1
             } else {
                 &mut self.others_next.0
             };
-            nearer(next, key);
+            nearer(next, at);
         }
     }
 
     fn is_root(&self, owner: u8) -> bool {
-        self.uid[usize::from(owner)] == 0
+        !bit(&self.others, owner)
     }
 
     /// Whether a process of a user other than root may take one more place:
@@ -438,15 +437,29 @@ impl Timers {
     }
 
     /// Records the real user of `owner`: at the arming of a timer and at a
-    /// change of the user. The one way it changes, so that the maps follow.
+    /// change of the user. The one way its class changes.
     pub fn classify(&mut self, owner: u8, uid: u32) {
-        let old = core::mem::replace(&mut self.uid[usize::from(owner)], uid);
-        if (old == 0) == (uid == 0) {
+        if self.is_root(owner) == (uid == 0) {
             return;
         }
-        for slot in 0..PLACES {
-            if self.slots[slot].used && self.slots[slot].owner == owner {
-                self.index(slot);
+        let (from, to) = if uid == 0 {
+            (OTHERS, ROOT)
+        } else {
+            (ROOT, OTHERS)
+        };
+        put(&mut self.others, owner, uid != 0);
+        if !bit(&self.present[from], owner) {
+            return;
+        }
+        put(&mut self.present[from], owner, false);
+        put(&mut self.present[to], owner, true);
+        let record = &self.records[usize::from(owner)];
+        if to == OTHERS {
+            if record.mono != NEVER {
+                nearer(&mut self.others_next.0, record.mono);
+            }
+            if record.calendar != NEVER {
+                nearer(&mut self.others_next.1, record.calendar);
             }
         }
     }
@@ -562,7 +575,7 @@ impl Timers {
     pub fn delete(&mut self, owner: u8, id: u32) -> Result<(), Fail> {
         let slot = self.find(owner, id).ok_or(Fail::Invalid)?;
         self.slots[slot] = FREE;
-        self.index(slot);
+        self.index(slot, owner);
         Ok(())
     }
 
@@ -638,7 +651,7 @@ impl Timers {
         let slot = self.find(owner, id).ok_or(Fail::Invalid)?;
         let old = Self::setting(&self.slots[slot], now);
         Self::arm(&mut self.slots[slot], deadline, interval, now, real);
-        self.index(slot);
+        self.index(slot, owner);
         Ok(old)
     }
 
@@ -679,7 +692,7 @@ impl Timers {
             let slot = self.take(owner, true)?;
             self.slots[slot].signal = proto_process::SIGALRM;
             Self::arm(&mut self.slots[slot], Some(deadline), interval, now, false);
-            self.index(slot);
+            self.index(slot, owner);
             return Ok(Setting::default());
         };
         let old = Self::setting(&self.slots[slot], now);
@@ -688,7 +701,7 @@ impl Timers {
         } else {
             Self::arm(&mut self.slots[slot], deadline, interval, now, false);
         }
-        self.index(slot);
+        self.index(slot, owner);
         Ok(old)
     }
 
@@ -706,99 +719,140 @@ impl Timers {
             let s = &self.slots[slot];
             if s.used && s.owner == owner && (alarm_too || !s.alarm) {
                 self.slots[slot] = FREE;
-                self.index(slot);
+                self.index(slot, owner);
             }
         }
     }
 
-    /// One walk over the armed places at `now`: the due ones a step takes and
-    /// the nearest looks at the rest. The maps of the other users are left
-    /// out while the pace is closed or none of theirs is due.
-    ///
-    /// A due timer of another user that the step does not take costs little:
-    /// the pace rounds its look anyway, so the walk only notes that one is
-    /// left, and the look at the others is then wanted now.
-    fn walk(&self, now: Now) -> Pass {
-        let open = now.mono >= self.gate()
-            && (self.others_next.0.is_some_and(|at| at <= now.mono)
-                || self.others_next.1.is_some_and(|at| at <= now.calendar));
-        let mut due = Oldest::EMPTY;
-        let mut root: Looks = (None, None);
-        let mut others: Looks = if open { (None, None) } else { self.others_next };
-        let mut users = Users::new();
-        for (map, words) in self.armed.iter().enumerate() {
-            let ordinary = map & OTHERS != 0;
-            if ordinary && !open {
-                continue;
-            }
-            let on_calendar = map & CALENDAR != 0;
-            let reached = if on_calendar { now.calendar } else { now.mono };
-            let looks = if ordinary { &mut others } else { &mut root };
-            for (word, &bits) in words.iter().enumerate() {
-                let mut bits = bits;
-                while bits != 0 {
-                    let place = word * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let key = self.key[place];
-                    if key > reached {
-                        // The key of a calendar timer is its deadline alone:
-                        // its `not_before`, on the other scale, may be what it
-                        // is looked at next by, even before it is due (a
-                        // calendar set back). It is read from the place.
-                        if on_calendar {
-                            self.look(place, now, looks);
-                        } else {
-                            nearer(&mut looks.0, key);
-                        }
-                        continue;
-                    }
-                    let since = if on_calendar {
-                        Self::expiry(&self.slots[place], now)
-                    } else {
-                        Some(key)
-                    };
-                    let Some(since) = since else {
-                        self.look(place, now, looks);
-                        continue;
-                    };
-                    if ordinary {
-                        users.add(self.slots[place].owner, since, place, |owner| {
-                            // The users after the one served first last time
-                            // come first.
-                            self.uid[usize::from(owner)]
-                                .wrapping_sub(self.turn)
-                                .wrapping_sub(1)
-                        });
-                    } else if let Some(out) = due.add(since, place) {
-                        self.left_out(out, now, looks);
-                    }
+    /// The due places of one record and the looks at the rest of it. A due
+    /// place that does not fit leaves a look that is now.
+    fn open(&self, record: u8, class: usize, now: Now) -> Opened {
+        let mut opened = Opened {
+            record,
+            class,
+            ..NOT_OPENED
+        };
+        let mut left = false;
+        for (word, &bits) in self.records[usize::from(record)].places.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                let place = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                // A place of the map is armed.
+                match Self::expiry(&self.slots[place], now) {
+                    Some(since) => left |= opened.due.add(since, place).is_some(),
+                    None => self.look(place, now, &mut opened.looks),
                 }
             }
         }
-        let mut list = due.places;
-        let mut count = due.count;
-        let of_root = count;
-        let (taken, first) = users.fill(&mut list, &mut count);
-        if users.left || taken < users.held() {
-            nearer(&mut others.0, now.mono);
+        let alarm = SLOTS + usize::from(record);
+        let s = &self.slots[alarm];
+        if s.used && s.armed {
+            match Self::expiry(s, now) {
+                Some(since) => left |= opened.due.add(since, alarm).is_some(),
+                None => self.look(alarm, now, &mut opened.looks),
+            }
         }
-        Pass {
-            list,
-            count,
-            root,
-            others,
-            open,
-            first: (count > of_root).then(|| first.wrapping_add(self.turn).wrapping_add(1)),
+        if left {
+            nearer(&mut opened.looks.0, now.mono);
         }
+        opened
+    }
+
+    /// Whether `record` holds an armed timer or alarm.
+    fn holds(&self, record: u8) -> bool {
+        let alarm = &self.slots[SLOTS + usize::from(record)];
+        self.records[usize::from(record)].places != [0; WORDS] || alarm.used && alarm.armed
+    }
+
+    /// Walks the records of `class` from its cursor and opens those whose next
+    /// look has come, up to EXPIRY_BUDGET of both classes; the due places held.
+    /// A record that lost every armed timer since its look was set is passed by.
+    fn records_of(&self, class: usize, now: Now, pass: &mut Pass) -> usize {
+        let mut held = 0;
+        for record in round(self.present[class], self.cursor[class]) {
+            let r = &self.records[usize::from(record)];
+            if r.mono > now.mono && r.calendar > now.calendar {
+                if r.mono != NEVER {
+                    nearer(&mut pass.looks[class].0, r.mono);
+                }
+                if r.calendar != NEVER {
+                    nearer(&mut pass.looks[class].1, r.calendar);
+                }
+            } else if self.holds(record) {
+                if pass.open_count == EXPIRY_BUDGET {
+                    pass.stopped[class] = true;
+                    break;
+                }
+                let opened = self.open(record, class, now);
+                held += opened.due.count;
+                pass.opened[pass.open_count] = opened;
+                pass.open_count += 1;
+            }
+        }
+        held
+    }
+
+    /// Takes the due places of the opened records of `class` into the list: one
+    /// a record, the oldest of each first, then further rounds while places are
+    /// free.
+    fn fill(pass: &mut Pass, class: usize) {
+        for round in 0..EXPIRY_BUDGET {
+            for k in 0..pass.open_count {
+                let opened = &pass.opened[k];
+                if opened.class == class && round < opened.due.count && pass.count < EXPIRY_BUDGET {
+                    pass.list[pass.count] = opened.due.places[round];
+                    pass.from[pass.count] = k;
+                    pass.count += 1;
+                }
+            }
+        }
+    }
+
+    /// One step's walk at `now`: root's records, then those of the other users
+    /// while the pace is open and one of theirs may be due.
+    fn walk(&self, now: Now) -> Pass {
+        let mut pass = Pass {
+            list: [0; EXPIRY_BUDGET],
+            count: 0,
+            from: [0; EXPIRY_BUDGET],
+            opened: [NOT_OPENED; EXPIRY_BUDGET],
+            open_count: 0,
+            looks: [(None, None); 2],
+            stopped: [false; 2],
+            walked_others: false,
+        };
+        let held = self.records_of(ROOT, now, &mut pass);
+        Self::fill(&mut pass, ROOT);
+        let due = self.others_next.0.is_some_and(|at| at <= now.mono)
+            || self.others_next.1.is_some_and(|at| at <= now.calendar);
+        if now.mono >= self.gate() && due && held < EXPIRY_BUDGET && !pass.stopped[ROOT] {
+            pass.walked_others = true;
+            self.records_of(OTHERS, now, &mut pass);
+            Self::fill(&mut pass, OTHERS);
+        } else {
+            pass.looks[OTHERS] = self.others_next;
+        }
+        // The places held and not taken go into the looks of their records.
+        for k in 0..pass.open_count {
+            for i in 0..pass.opened[k].due.count {
+                let place = pass.opened[k].due.places[i];
+                if !pass.list[..pass.count].contains(&place) {
+                    let mut looks = pass.opened[k].looks;
+                    self.look(place, now, &mut looks);
+                    pass.opened[k].looks = looks;
+                }
+            }
+        }
+        pass
     }
 
     /// The due places a step takes at `now` and the looks at the rest. A step
     /// with a timer of another user closes the pace for PACE_NS.
     pub fn pass(&mut self, now: Now) -> Pass {
         let pass = self.walk(now);
-        if let Some(first) = pass.first {
+        if (0..pass.count).any(|i| pass.opened[pass.from[i]].class == OTHERS) {
             self.paced_until = now.mono.saturating_add(PACE_NS);
-            self.turn = first;
         }
         pass
     }
@@ -822,31 +876,6 @@ impl Timers {
         }
     }
 
-    /// `look` at a due place of root that a walk does not take; on the
-    /// kernel's scale its key says enough.
-    fn left_out(&self, place: usize, now: Now, looks: &mut Looks) {
-        if self.slots[place].real {
-            self.look(place, now, looks);
-        } else {
-            nearer(&mut looks.0, self.key[place]);
-        }
-    }
-
-    /// The looks at the timers of root and of the other users after the step
-    /// that took the places listed in `pass`.
-    fn looks_after(&self, pass: &Pass, now: Now) -> (Looks, Looks) {
-        let (mut root, mut others) = (pass.root, pass.others);
-        for &place in &pass.list[..pass.count] {
-            let looks = if self.is_root(self.slots[place].owner) {
-                &mut root
-            } else {
-                &mut others
-            };
-            self.look(place, now, looks);
-        }
-        (root, others)
-    }
-
     /// The nearest look at all: a timer of another user is wanted no sooner
     /// than the pace allows.
     fn joined(&self, root: Looks, mut others: Looks, now: Now) -> Looks {
@@ -862,22 +891,74 @@ impl Timers {
         (nearest_of(root.0, others.0), nearest_of(root.1, others.1))
     }
 
-    /// The nearest looks at the armed timers after the step of `pass`: on the
-    /// kernel's scale and on the calendar.
-    pub fn nearest_after(&mut self, pass: &Pass, now: Now) -> (Option<u64>, Option<u64>) {
-        let (root, others) = self.looks_after(pass, now);
-        if pass.open {
-            self.others_next = others;
+    /// Ends the step of `pass`, which took the first `taken` places of the
+    /// list: the records it opened get their next looks, the cursors go behind
+    /// the last record served, and the nearest looks at the armed timers come
+    /// back, on the kernel's scale and on the calendar.
+    pub fn nearest_after(
+        &mut self,
+        pass: &Pass,
+        taken: usize,
+        now: Now,
+    ) -> (Option<u64>, Option<u64>) {
+        let mut opened = pass.opened;
+        for (&place, &k) in pass.list.iter().zip(&pass.from).take(pass.count) {
+            self.look(place, now, &mut opened[k].looks);
         }
-        self.joined(root, others, now)
+        let mut looks = pass.looks;
+        for o in &opened[..pass.open_count] {
+            let r = &mut self.records[usize::from(o.record)];
+            r.mono = o.looks.0.unwrap_or(NEVER);
+            r.calendar = o.looks.1.unwrap_or(NEVER);
+            if !self.holds(o.record) {
+                put(&mut self.present[o.class], o.record, false);
+            }
+            if let Some(at) = o.looks.0 {
+                nearer(&mut looks[o.class].0, at);
+            }
+            if let Some(at) = o.looks.1 {
+                nearer(&mut looks[o.class].1, at);
+            }
+        }
+        // The opened records stand in the order of their walk.
+        for class in [ROOT, OTHERS] {
+            let served = pass.from[..taken.min(pass.count)]
+                .iter()
+                .filter(|&&k| opened[k].class == class)
+                .max();
+            if let Some(&k) = served {
+                self.cursor[class] = opened[k].record.wrapping_add(1);
+            }
+            // Records left unseen may be due.
+            if pass.stopped[class] {
+                nearer(&mut looks[class].0, now.mono);
+            }
+        }
+        if pass.walked_others {
+            self.others_next = looks[OTHERS];
+        }
+        self.joined(looks[ROOT], looks[OTHERS], now)
     }
 
-    /// The nearest deadlines of the armed timers: the one on the kernel's
-    /// scale and the one on the calendar. It takes nothing from the pace.
+    /// The nearest looks at the armed timers, on the kernel's scale and on the
+    /// calendar, as the records tell them: never later than the true ones.
     pub fn earliest(&self, now: Now) -> (Option<u64>, Option<u64>) {
-        let pass = self.walk(now);
-        let (root, others) = self.looks_after(&pass, now);
-        self.joined(root, others, now)
+        let mut looks = [(None, None); 2];
+        for class in [ROOT, OTHERS] {
+            for record in round(self.present[class], 0) {
+                if !self.holds(record) {
+                    continue;
+                }
+                let r = &self.records[usize::from(record)];
+                if r.mono != NEVER {
+                    nearer(&mut looks[class].0, r.mono);
+                }
+                if r.calendar != NEVER {
+                    nearer(&mut looks[class].1, r.calendar);
+                }
+            }
+        }
+        self.joined(looks[ROOT], looks[OTHERS], now)
     }
 
     /// The place of the armed timer that was due first at `now`.
@@ -962,7 +1043,7 @@ impl Timers {
             count,
             slot,
         };
-        self.index(slot);
+        self.index(slot, expired.owner);
         expired
     }
 
@@ -1064,7 +1145,7 @@ mod tests {
         let slot = t.next(both(550 * MS)).unwrap();
         let e = t.expire(slot, both(550 * MS));
         assert_eq!(e.count, 4, "200, 300, 400, 500");
-        assert_eq!(t.earliest(both(550 * MS)).0, Some(600 * MS));
+        assert_eq!(full_looks(&t, both(550 * MS)).0, Some(600 * MS));
         t.account(slot, e.count, false, false);
         assert_eq!(t.overrun(1, id, false).unwrap(), 3);
         // The next signal found the last one waiting: the overrun grows.
@@ -1121,18 +1202,19 @@ mod tests {
         let (mono, calendar) = (100 * second, 500 * second);
         t.set(1, id, Some(calendar), MS / 2, now(mono, calendar), true)
             .unwrap();
-        let slot = t.next(now(mono, calendar)).unwrap();
-        t.expire(slot, now(mono, calendar));
+        let pass = t.pass(now(mono, calendar));
+        t.expire(pass.list[0], now(mono, calendar));
         // Looked at again MIN_INTERVAL later at the soonest.
         assert_eq!(
-            t.earliest(now(mono, calendar)),
+            t.nearest_after(&pass, 1, now(mono, calendar)),
             (Some(mono + MIN_INTERVAL), None)
         );
         // That instant passes with the calendar 10 s back: nothing is due, and the next
         // instant is the deadline on the calendar, which lies ahead.
         let later = now(mono + 2 * MIN_INTERVAL, calendar - 10 * second);
-        assert_eq!(t.due(later).1, 0);
-        let (kernel, on_calendar) = t.earliest(later);
+        let pass = t.pass(later);
+        assert_eq!(pass.count, 0);
+        let (kernel, on_calendar) = t.nearest_after(&pass, 0, later);
         assert_eq!(kernel, None);
         assert!(
             on_calendar.is_some_and(|at| at > later.calendar),
@@ -1180,7 +1262,7 @@ mod tests {
         let first = t.expire(slot, both(1_000 + 99 * 16));
         assert_eq!(first.count, 100);
         assert_eq!(
-            t.earliest(both(1_000 + 99 * 16)).0,
+            full_looks(&t, both(1_000 + 99 * 16)).0,
             Some(1_000 + 99 * 16 + MIN_INTERVAL)
         );
         let later = 1_000 + 99 * 16 + MIN_INTERVAL;
@@ -1370,40 +1452,60 @@ mod tests {
 
     /// The same choice and the same looks, from a walk over the whole table:
     /// the due places a step takes with the pace open or closed.
+    /// The due places of `record`, the one due longest first, from the whole table.
+    fn due_of(t: &Timers, record: u8, now: Now) -> Vec<usize> {
+        let mut due: Vec<(u64, usize)> = t
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.used && s.armed && s.owner == record)
+            .filter_map(|(place, s)| Timers::expiry(s, now).map(|since| (since, place)))
+            .collect();
+        due.sort_unstable();
+        due.into_iter().map(|(_, place)| place).collect()
+    }
+
+    /// The list a step takes, from the whole table and the records' looks. It
+    /// fails when a record with a due timer has a look that has not come.
     fn full_list(t: &Timers, now: Now) -> Vec<usize> {
-        let mut root: Vec<(u64, usize)> = Vec::new();
-        let mut users: Vec<(u32, Vec<(u64, usize)>)> = Vec::new();
-        for (place, s) in t.slots.iter().enumerate() {
-            let Some(since) = (s.used && s.armed)
-                .then(|| Timers::expiry(s, now))
-                .flatten()
-            else {
-                continue;
-            };
-            if t.is_root(s.owner) {
-                root.push((since, place));
-            } else if now.mono >= t.paced_until {
-                let turn = t.uid[usize::from(s.owner)]
-                    .wrapping_sub(t.turn)
-                    .wrapping_sub(1);
-                match users.iter_mut().find(|(u, _)| *u == turn) {
-                    Some((_, list)) => list.push((since, place)),
-                    None => users.push((turn, vec![(since, place)])),
-                }
+        let mut list = Vec::new();
+        let mut opened = 0;
+        let mut all_root_seen = true;
+        for class in [ROOT, OTHERS] {
+            if class == OTHERS && (!all_root_seen || list.len() >= EXPIRY_BUDGET) {
+                break;
             }
-        }
-        root.sort_unstable();
-        let mut list: Vec<usize> = root.iter().map(|&(_, p)| p).take(EXPIRY_BUDGET).collect();
-        users.sort_unstable_by_key(|&(turn, _)| turn);
-        for (_, timers) in &mut users {
-            timers.sort_unstable();
-        }
-        for round in 0..EXPIRY_BUDGET {
-            for (_, timers) in &users {
-                if list.len() < EXPIRY_BUDGET
-                    && let Some(&(_, place)) = timers.get(round)
-                {
-                    list.push(place);
+            if class == OTHERS && now.mono < t.paced_until {
+                break;
+            }
+            let mut held = Vec::new();
+            for k in 0..ALARMS {
+                let record = t.cursor[class].wrapping_add(k as u8);
+                if t.is_root(record) != (class == ROOT) {
+                    continue;
+                }
+                let r = &t.records[usize::from(record)];
+                let come = r.mono <= now.mono || r.calendar <= now.calendar;
+                let due = due_of(t, record, now);
+                let present = bit(&t.present[class], record);
+                assert!(due.is_empty() || present && come, "record {record}");
+                if !(present && come && t.holds(record)) {
+                    continue;
+                }
+                if opened == EXPIRY_BUDGET {
+                    all_root_seen &= class != ROOT;
+                    break;
+                }
+                opened += 1;
+                held.push(due);
+            }
+            for round in 0..EXPIRY_BUDGET {
+                for due in &held {
+                    if list.len() < EXPIRY_BUDGET
+                        && let Some(&place) = due.get(round)
+                    {
+                        list.push(place);
+                    }
                 }
             }
         }
@@ -1419,6 +1521,16 @@ mod tests {
                 &mut others
             };
             t.look(place, now, looks);
+        }
+        // A calendar timer of another user that is reached before the pace
+        // opens is wanted when it opens.
+        let opens = t.gate();
+        if opens > now.mono
+            && others
+                .1
+                .is_some_and(|c: u64| now.mono + c.saturating_sub(now.calendar) <= opens)
+        {
+            others = (nearest_of(others.0, Some(opens)), None);
         }
         t.joined(root, others, now)
     }
@@ -1447,7 +1559,7 @@ mod tests {
             seed % bound
         };
         let mut t = Timers::new();
-        for owner in [1, 63, 200] {
+        for owner in [1, 63, 64, 65, 128, 200] {
             t.classify(owner, u32::from(owner));
         }
         let mut ids: Vec<(u8, u32)> = Vec::new();
@@ -1456,7 +1568,7 @@ mod tests {
             calendar: 10 * MS,
         };
         for step in 0..60_000 {
-            let owner = [0u8, 1, 2, 63, 64, 200, 255][random(7) as usize];
+            let owner = [0u8, 1, 2, 3, 63, 64, 65, 128, 200, 255][random(10) as usize];
             let real = random(3) == 0;
             let at = (random(8) != 0).then(|| {
                 let base = if real { now.calendar } else { now.mono };
@@ -1504,18 +1616,32 @@ mod tests {
                     for &place in &pass.list[..taken] {
                         t.expire(place, now);
                     }
-                    let given = t.nearest_after(&pass, now);
+                    let given = t.nearest_after(&pass, taken, now);
+                    // The looks of a record the step opened are the true ones.
+                    for opened in &pass.opened[..pass.open_count] {
+                        let record = opened.record;
+                        let mut looks = (None, None);
+                        for (place, s) in t.slots.iter().enumerate() {
+                            if s.owner == record {
+                                t.look(place, now, &mut looks);
+                            }
+                        }
+                        let r = &t.records[usize::from(record)];
+                        let kept = (r.mono, r.calendar);
+                        let true_looks = (looks.0.unwrap_or(NEVER), looks.1.unwrap_or(NEVER));
+                        let due = |(mono, calendar): (u64, u64)| {
+                            mono <= now.mono || calendar <= now.calendar
+                        };
+                        assert_eq!(due(kept), due(true_looks), "step {step}: record {record}");
+                        if !due(kept) {
+                            assert_eq!(kept, true_looks, "step {step}: record {record}");
+                        }
+                    }
                     let full = full_looks(&t, now);
                     assert!(
                         no_later(given, full, now),
                         "step {step}: {given:?} {full:?}"
                     );
-                    // After a walk through the other users' maps the look on
-                    // the kernel's scale is the exact one.
-                    if pass.open {
-                        let clamp = |looks: Looks| looks.0.map(|at| at.max(now.mono));
-                        assert_eq!(clamp(given), clamp(full), "step {step}");
-                    }
                 }
             }
             now.mono += random(2 * MS);
@@ -1555,7 +1681,7 @@ mod tests {
             .iter()
             .map(|&slot| t.expire(slot, both(now)).owner)
             .collect();
-        t.nearest_after(&pass, both(now));
+        t.nearest_after(&pass, pass.count, both(now));
         owners
     }
 
@@ -1594,19 +1720,76 @@ mod tests {
     }
 
     #[test]
-    fn the_users_take_turns_in_a_step_and_between_steps() {
+    fn the_records_take_turns_in_a_step_and_between_steps() {
         let mut t = mixed();
+        // Records 5 and 6 belong to one user: a turn is a record's.
+        t.classify(4, 40);
+        t.classify(5, 50);
+        t.classify(6, 50);
         for _ in 0..6 {
             once(&mut t, 1, 100);
         }
-        for _ in 0..2 {
-            once(&mut t, 2, 180);
-            once(&mut t, 3, 190);
+        for owner in 2..=6 {
+            once(&mut t, owner, 180);
+            once(&mut t, owner, 190);
         }
-        // Each user once before one of them twice, although user 10 is due longest.
-        assert_eq!(take(&mut t, 200), [1, 2, 3, 1]);
-        // The next step begins after the user the last one began with.
-        assert_eq!(take(&mut t, 200 + PACE_NS), [2, 3, 1, 1]);
+        // One timer a record, although record 1 is due longest.
+        assert_eq!(take(&mut t, 200), [1, 2, 3, 4]);
+        // The next step begins behind the last record served.
+        assert_eq!(take(&mut t, 200 + PACE_NS), [5, 6, 1, 2]);
+        assert_eq!(take(&mut t, 200 + 2 * PACE_NS), [3, 4, 5, 6]);
+        // Further rounds while places are free.
+        assert_eq!(take(&mut t, 200 + 3 * PACE_NS), [1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn a_due_record_waits_a_round_at_most() {
+        // R records of other users that stay due: each gets an expiry in every
+        // ceil(R / EXPIRY_BUDGET) steps, and each of its N timers in N times that.
+        for records in [1usize, 3, 4, 5, 9, 40, 160] {
+            let mut t = Timers::new();
+            let period = MIN_INTERVAL;
+            let mut places = Vec::new();
+            for k in 0..records {
+                let owner = (k * 255 / records) as u8 + 1;
+                t.classify(owner, 7);
+                let timers = if k == 0 {
+                    3.min(SLOTS - ROOT_SLOTS - records + 1)
+                } else {
+                    1
+                };
+                for _ in 0..timers {
+                    let id = t.create(owner, 10, 0, false).unwrap();
+                    t.set(owner, id, Some(1), period, both(0), false).unwrap();
+                    places.push((owner, t.find(owner, id).unwrap()));
+                }
+            }
+            let round = records.div_ceil(EXPIRY_BUDGET);
+            let mut last = vec![0usize; places.len()];
+            let mut of_record = [0usize; 256];
+            for step in 1..=20 * round {
+                let now = both(step as u64 * PACE_NS);
+                let pass = t.pass(now);
+                for &place in &pass.list[..pass.count] {
+                    let owner = t.expire(place, now).owner;
+                    let at = places.iter().position(|&(_, p)| p == place).unwrap();
+                    last[at] = step;
+                    of_record[usize::from(owner)] = step;
+                }
+                t.nearest_after(&pass, pass.count, now);
+                for (at, &(owner, _)) in places.iter().enumerate() {
+                    let n = places.iter().filter(|p| p.0 == owner).count();
+                    assert!(
+                        step - of_record[usize::from(owner)] <= round,
+                        "{records} records: record {owner} at step {step}"
+                    );
+                    assert!(
+                        step - last[at] <= n * round,
+                        "{records} records: a timer of {owner} at step {step}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -2887,6 +2887,7 @@ impl Processes {
         self.stop_step();
         let now = self.timer_times();
         let mut budget = timers::EXPIRY_BUDGET;
+        let mut taken = 0;
         let pass = self.timers.pass(now);
         #[cfg(feature = "steps")]
         let signals = pass.list[..pass.count]
@@ -2907,10 +2908,11 @@ impl Processes {
                 break;
             }
             budget -= cost;
+            taken += 1;
             let due = self.timers.expire(slot, now);
             self.timer_post(due);
         }
-        let looks = self.timers.nearest_after(&pass, now);
+        let looks = self.timers.nearest_after(&pass, taken, now);
         let nearest = self.timer_instant_of(looks);
         self.timer_arm(nearest);
         #[cfg(feature = "cpu-report")]
