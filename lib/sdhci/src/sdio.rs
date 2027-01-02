@@ -105,7 +105,8 @@ pub struct Expect {
     /// The words of the block of the board, as they are found and as they read back.
     pub cfg_before: [u32; 2],
     pub cfg_after: [u32; 2],
-    /// Host Control 1 with the power: at 3.3 V, with the DMA choice of the crate.
+    /// Host Control 1 with the power (at 3.3 V, with the DMA choice of the crate) and the
+    /// block gap byte 0x2A above them.
     pub host: u32,
     /// The clock register at 400 kHz, and after the card's clock is stopped.
     pub clock: u32,
@@ -117,7 +118,11 @@ pub const PI5: Expect = Expect {
     caps: [0x55EE_C832, 0x8000_A527],
     cfg_before: [0x4000_3C03, 0],
     cfg_after: [0x8000_3C03, 0x2],
-    host: 0x0000_0F10,
+    // Bit 7 of the byte 0x2A is set on the board, before and after a Reset All, and stays as
+    // found. It is most likely the enable of the boot acknowledge of eMMC (its reset value
+    // 0x80 is an inference from AMD's UG1087; no text of Broadcom says it). The card's
+    // controller of the board shows the same bit. The other bits of the byte matter for CMD53.
+    host: 0x0080_0F10,
     clock: 0x0003_FA07,
     clock_stopped: 0x0003_FA03,
 };

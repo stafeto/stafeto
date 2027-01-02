@@ -40,6 +40,12 @@ const ACCESS_NS: u64 = 100;
 pub const CAPS_BOARD: u32 = 0x55EE_C832;
 /// The upper word of the same.
 pub const CAPS_1_BOARD: u32 = 0x8000_A527;
+/// What the controller of the radio chip on the board read beside what a driver sets: the card
+/// detect bits of Present State, bit 23 of the Host Control word (bit 7 of the block gap byte),
+/// which stays through Reset All, and the vendor's byte of the version register.
+const PRESENT_BOARD_CARD: u32 = 0x0007_0000;
+const HOST_BOARD_FIXED: u32 = 0x0080_0000;
+const VERSION_BOARD_VENDOR: u32 = 0x1000_0000;
 
 /// The machine and the card of one test.
 #[derive(Clone, Copy, Debug)]
@@ -1007,7 +1013,7 @@ impl State {
                 // The lines of a chip without power are low (its pins are pulled down).
                 if let Some(sdio) = &self.sdio {
                     return v
-                        | 0x000E_0000
+                        | PRESENT_BOARD_CARD
                         | if sdio.raised {
                             PS_DAT | PS_CMD_LEVEL
                         } else {
@@ -1020,7 +1026,16 @@ impl State {
                 }
                 v
             }
-            HOST => self.host,
+            HOST => {
+                let fixed = self.sdio.as_ref().map_or(0, |c| {
+                    if c.faults.boot_ack_clear {
+                        0
+                    } else {
+                        HOST_BOARD_FIXED
+                    }
+                });
+                self.host & !HOST_BOARD_FIXED | fixed
+            }
             CLOCK => {
                 let mut v = self.clock & !CLK_STABLE;
                 if v & CLK_INTERNAL != 0 && !self.faults.clock_stuck {
@@ -1041,7 +1056,10 @@ impl State {
             HOST2 => self.host2,
             CAPS => self.setup.caps,
             CAPS_1 => CAPS_1_BOARD,
-            VERSION => self.setup.version << 16,
+            VERSION => {
+                let vendor = self.sdio.as_ref().map_or(0, |_| VERSION_BOARD_VENDOR);
+                vendor | self.setup.version << 16
+            }
             _ => panic!("a read of the register {offset:#x}"),
         }
     }

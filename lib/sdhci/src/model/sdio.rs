@@ -30,6 +30,8 @@ const OCR: u32 = 0x20FF_8000;
 pub struct SdioFaults {
     /// So many CMD5 at the start have no answer.
     pub silent_cmd5: u32,
+    /// Bit 23 of the Host Control word reads clear, which the board has never shown.
+    pub boot_ack_clear: bool,
     /// CMD5 never says ready.
     pub never_ready: bool,
     /// Function 1 never becomes ready.
@@ -59,6 +61,7 @@ pub struct SdioFaults {
 impl Default for SdioFaults {
     fn default() -> SdioFaults {
         SdioFaults {
+            boot_ack_clear: false,
             silent_cmd5: 0,
             never_ready: false,
             function_stuck: false,

@@ -230,9 +230,9 @@ fn the_registers_of_the_board_are_those_the_start_expects() {
     let result = Sdio::new(&m, BOARD).identify();
     assert!(result.is_ok(), "{result:?} {:?}", m.log_lines());
     for wanted in [
-        "sdio: capabilities 0x55eec832 0x8000a527 version 0x00020000",
+        "sdio: capabilities 0x55eec832 0x8000a527 version 0x10020000",
         "sdio: cfg 0x40003c03 0x00000000, written and read back 0x80003c03 0x00000002",
-        "sdio: before CMD5: HOST 0x00000f10 CLOCK 0x0003fa07 PRESENT 0x01ff0000",
+        "sdio: before CMD5: HOST 0x00800f10 CLOCK 0x0003fa07 PRESENT 0x01f70000",
         "sdio: OCR 0x20ff8000",
         "sdio: CMD3 answer 0x00010000",
         "sdio: CLOCK after the stop 0x0003fa03",
@@ -243,6 +243,20 @@ fn the_registers_of_the_board_are_those_the_start_expects() {
             m.log_lines()
         );
     }
+}
+
+#[test]
+fn a_controller_without_the_bit_of_the_block_gap_byte_gets_no_command() {
+    let m = raised();
+    m.sdio_faults(|f| f.boot_ack_clear = true);
+    assert_eq!(
+        Sdio::new(&m, BOARD).identify(),
+        Err(Failure::Unexpected {
+            what: "HOST",
+            found: 0x0000_0F10,
+        })
+    );
+    assert!(m.commands().is_empty(), "{:?}", m.commands());
 }
 
 #[test]
