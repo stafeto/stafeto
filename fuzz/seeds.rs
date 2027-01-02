@@ -94,6 +94,46 @@ fn entry(op: u8, f: &[u8]) -> Vec<u8> {
     [&[op][..], &(f.len() as u16).to_le_bytes(), f].concat()
 }
 
+/// The Wi-Fi chip: a made up list of cores, and steps of a run with a command and its answer,
+/// an event, a list of a frame of several and a scan.
+fn wifi(root: &Path) {
+    let words: [u32; 12] = [
+        0x0008_2901, 0x1500_4001, 0x1800_2005, 0x1810_2085, 0x0008_3e01, 0x0700_4001, 0x3,
+        0x1800_3005, 0x1810_30c5, 0xf, 0, 0,
+    ];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    put(root, "cyw_erom", "cores", &bytes);
+    let step = |what: u8, bytes: &[u8]| -> Vec<u8> {
+        let len = (bytes.len() as u16).to_le_bytes();
+        [&[1, what, len[0], len[1]][..], bytes].concat()
+    };
+    // The header of a frame of the chip; the target writes its length and check.
+    let framed = |channel: u8, data: &[u8]| -> Vec<u8> {
+        [&[0, 0, 0, 0, 0, channel, 0, 12, 0, 6, 0, 0][..], data].concat()
+    };
+    let mut event = vec![0x20, 0, 0, 0];
+    event.extend([0; 12]);
+    event.extend([0x88, 0x6c, 0x80, 1, 0, 0, 0, 0, 0x10, 0x18, 0, 1, 0, 2, 0, 0]);
+    event.extend(69u32.to_be_bytes());
+    event.extend([0; 12]);
+    event.extend(0u32.to_be_bytes());
+    event.extend([0; 24]);
+    let mut answer = vec![0; 16];
+    answer[10] = 1;
+    answer.extend([2, 0, 0, 0, 0, 1]);
+    let run = [
+        step(5, &[]),
+        step(2, &[5]),
+        step(1, &framed(0, &answer)),
+        step(1, &framed(1, &event)),
+        step(3, &[0; 60]),
+    ]
+    .concat();
+    put(root, "cyw_link", "run", &run);
+    let list = [&framed(0x83, &[100, 0, 88, 0])[..]].concat();
+    put(root, "cyw_link", "list", &step(1, &list));
+}
+
 /// The streams of the screen console: the recordings of the host tests of textscreen, each
 /// after a header that picks a shape, a cut and a bound.
 fn textscreen(root: &Path) {
@@ -113,6 +153,7 @@ fn textscreen(root: &Path) {
 
 fn main() {
     let root = Path::new("seeds");
+    wifi(root);
     textscreen(root);
     let seg = |s, d, sp, dp, flags| {
         Segment {

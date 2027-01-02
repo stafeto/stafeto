@@ -8,6 +8,62 @@ use super::caught;
 
 /// The feature as `crate/feature`, the test and the words, the rows of a crate together.
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
+    // cyw
+    (
+        "cyw/break-credit",
+        "link::tests::a_window_too_far_ahead_is_refused",
+        "a window 200 ahead was taken",
+    ),
+    (
+        "cyw/break-deadline",
+        "link::tests::an_answer_that_does_not_come_ends_the_run",
+        "the wait has no end",
+    ),
+    (
+        "cyw/break-erom-bounds",
+        "erom::tests::a_core_outside_the_bus_is_refused",
+        "a core outside the bus was taken",
+    ),
+    (
+        "cyw/break-event-data",
+        "link::tests::an_event_on_the_data_channel_is_not_an_event",
+        "a frame of the air passed for the firmware",
+    ),
+    (
+        "cyw/break-event-len",
+        "event::tests::an_event_holds_the_data_it_tells",
+        "an event that tells more data than the frame holds was taken",
+    ),
+    (
+        "cyw/break-glom-sum",
+        "link::tests::the_slots_of_a_list_fit_in_a_cell",
+        "a list larger than a cell was taken",
+    ),
+    (
+        "cyw/break-long-frame",
+        "link::tests::long_frames_of_the_air_never_end_the_run",
+        "a long frame of the air counted against the chip",
+    ),
+    (
+        "cyw/break-scan-extends",
+        "scan::tests::results_do_not_move_the_end_of_a_scan",
+        "the scan has no end",
+    ),
+    (
+        "cyw/break-stale-answer",
+        "link::tests::one_command_is_out_and_a_stranger_is_dropped",
+        "an answer to no command was taken",
+    ),
+    (
+        "cyw/break-sticky",
+        "link::tests::a_fault_stays_until_the_reset",
+        "the fault was forgotten",
+    ),
+    (
+        "cyw/break-var-length",
+        "command::tests::a_variable_takes_its_own_length_alone",
+        "a value of a wrong length",
+    ),
     // compositor
     (
         "compositor/break-link-raises",
