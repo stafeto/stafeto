@@ -98,6 +98,7 @@ pub const RNG: Record = Record {
     args: &TRANSPORT.to_le_bytes(),
     dma: DMA,
     // A write of 0 to Status resets the device; it reads 0 once done.
+    pin_holders: 0,
     quiesce: &[Write {
         window: "mmio",
         offset: (TRANSPORT & (PAGE - 1)) + MMIO_STATUS,
@@ -210,6 +211,7 @@ pub const ENTROPY: Record = Record {
     connects: &["rng"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -249,6 +251,7 @@ const PROBE: Record = Record {
     connects: &["rng", "entropy"],
     args: b"psfc",
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],

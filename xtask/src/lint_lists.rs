@@ -220,6 +220,7 @@ pub const SERVICE_LINT_FEATURES: &[&str] = &[
     "test-init/break-timer-low",
     "test-init/break-test-hang",
     "init/break-init-follow-counted",
+    "init/break-init-one-holder",
     "init/break-stop-no-more-time",
     "init/break-vpn-snapshot-writable",
     "init/break-identity-order",

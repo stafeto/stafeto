@@ -48,6 +48,7 @@ pub(super) const fn echo(
         connects: &[],
         args,
         dma: &[],
+        pin_holders: 0,
         quiesce: &[],
         start: &[],
         release: &[],

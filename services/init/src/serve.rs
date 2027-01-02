@@ -40,7 +40,7 @@
 //! main thread loads, maps and kills nothing itself, and lets go of no last
 //! handle of an instance (worker.rs).
 
-use crate::worker::{self, Kept, Loaded, Worker};
+use crate::worker::{self, Kept, Loaded, PinHolders, Worker};
 use abi::{Error, ObjectKind, ProcessState, Rights, Source, ThreadState};
 use bootimg::Program;
 use core::fmt;
@@ -124,6 +124,9 @@ pub struct Instance {
     /// (`worker::write_combined`): the device holds the pins of the memory its service gave the
     /// device, and init holds it until the device stopped.
     msi: Option<Handle<MsiDevice>>,
+    /// Init's own handles to the pin holders of the instance, which hold the
+    /// pins of the memory of its clients as `msi` does.
+    holders: PinHolders,
     channel: Option<Handle<Channel>>,
     started: u64,
     /// Set by the worker right before it lets go of the instance (`release`).
@@ -133,7 +136,12 @@ pub struct Instance {
 impl Instance {
     /// The instance the worker loaded, with init's handles to its DMA
     /// objects.
-    fn loaded(spawned: Spawned, dma: Kept, msi: Option<Handle<MsiDevice>>) -> Instance {
+    fn loaded(
+        spawned: Spawned,
+        dma: Kept,
+        msi: Option<Handle<MsiDevice>>,
+        holders: PinHolders,
+    ) -> Instance {
         Instance {
             process: spawned.process,
             thread: Some(spawned.thread),
@@ -143,6 +151,7 @@ impl Instance {
             giver: spawned.giver,
             dma,
             msi,
+            holders,
             channel: None,
             started: 0,
             released: false,
@@ -168,11 +177,15 @@ impl Instance {
         self.dma.first().and_then(Option::as_ref)
     }
 
-    /// Gives back every pin of the instance's MSI device, once its device stopped (worker.rs).
+    /// Gives back every pin of the instance's MSI device and of its pin
+    /// holders, once its device stopped (worker.rs).
     pub fn unpin_all(&mut self) {
         if let Some(device) = &self.msi {
             let _ = sys::dma_unpin(device, abi::DMA_UNPIN_ALL);
         }
+        self.holders.each(|holder| {
+            let _ = sys::dma_unpin(holder, abi::DMA_UNPIN_ALL);
+        });
     }
 
     /// Init keeps the instance's DMA objects for good: their handles are
@@ -184,6 +197,7 @@ impl Instance {
         if let Some(device) = self.msi.take() {
             core::mem::forget(device);
         }
+        self.holders.take_each(core::mem::forget);
         for d in &mut self.dma {
             if let Some(handle) = d.take() {
                 core::mem::forget(handle);
@@ -2043,8 +2057,9 @@ impl Init {
     /// entry (`run`).
     fn loaded(&mut self, place: usize, result: Loaded) {
         match result {
-            Ok((spawned, dma, msi)) => {
-                self.entries[place].held = Held::Running(Instance::loaded(spawned, dma, msi));
+            Ok((spawned, dma, msi, holders)) => {
+                let instance = Instance::loaded(spawned, dma, msi, holders);
+                self.entries[place].held = Held::Running(instance);
                 if self.stopping.is_some() {
                     // It loaded while the system stops: it never runs.
                     self.kill_stopping(place, format_args!("loaded as the system stops, killed"));
@@ -2366,6 +2381,7 @@ impl Init {
             giver,
             dma: [const { None }; table::MAX_DMA],
             msi: None,
+            holders: PinHolders::new(),
             channel: None,
             started: 0,
             released: false,

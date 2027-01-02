@@ -318,6 +318,7 @@ pub const CONSOLE: Record = Record {
     connects: &[],
     args: &ARGS,
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],

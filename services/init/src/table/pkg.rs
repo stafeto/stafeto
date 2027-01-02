@@ -128,6 +128,7 @@ pub const BLK: Record = Record {
     }],
     // As the console on VZ: the Virtio reset while the function decodes
     // its BAR, then the command word 0, which stops its bus mastering.
+    pin_holders: 0,
     quiesce: &[
         Write {
             window: "bar",
@@ -563,6 +564,7 @@ pub const BLK_PROBE: Record = Record {
     connects: &["blk"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -652,6 +654,7 @@ pub const DATAFS: Record = Record {
     connects: &["datadisk"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -778,6 +781,7 @@ pub const LAYERD: Record = Record {
     connects: &["ramfs", "datafs"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -838,6 +842,7 @@ pub const DATA_PROBE: Record = Record {
     connects: &["datafs"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -913,6 +918,7 @@ pub const DATAKEY: Record = Record {
     connects: &["datafs", "ramfs"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
@@ -1020,6 +1026,7 @@ pub const PKGD: Record = Record {
     connects: &["blk", "ramfs"],
     args: &[],
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],

@@ -38,6 +38,7 @@ pub const TABLE: &[Record] = &[Record {
     connects: &[],
     args: b"b",
     dma: &[],
+    pin_holders: 0,
     quiesce: &[],
     start: &[],
     release: &[],
