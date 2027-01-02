@@ -95,7 +95,8 @@ break-posix-open-forked = ["layer"]
 break-posix-lapsed-final = ["layer"]
 # `break-posix-open-unheld`: handlers enter while the answer of an open is out.
 break-posix-open-unheld = ["layer"]
-# `probe-place-hook`: the probe's function runs once an open has recorded its empty place.
+# `probe-place-hook`: the probe's functions run once an open has recorded its empty place, and
+# once the service answered it.
 probe-place-hook = ["layer"]
 # Deliberate breakage (cargo xtask data-posix cache-breaks), each for a row of `restart`: the
 # O_SYNC that fcntl takes away stays; a truncation, or a part of a large write, of an O_SYNC file
@@ -329,6 +330,12 @@ break-kept-return-waits = []
 # Deliberate breakage (the same command): a new assignment keeps the mark of a kept signal (the
 # row held-kept-anew).
 break-kept-mark-stays = []
+# A thread that parks asks a return that failed once: the exec is refused (posix-jobs).
+break-park-return-once = []
+# An exec discards the signal a stopped thread still holds (posix-jobs).
+break-exec-drops-held = []
+# A thread still parked joins the next stop with what it could not return (posix-jobs).
+break-park-again-kept = []
 # Deliberate breaks (`cargo xtask sched-recipe signal breaks`): a thread that ends leaves its opens
 # to the collector; an open that finds every place of a job taken pays nothing; `dup2` waits for the
 # open of the calling thread itself.

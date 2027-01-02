@@ -32,6 +32,12 @@ page-fragments = ["lifetime-probe"]
 lock-fifo-full = ["lifetime-probe"]
 lifetime-probe = ["pending-open", "dep:proto-process", "posix-abi/close-probe", "posix-abi/lock-probe", "posix-abi/wait-probe"]
 jobs = []
+# The same command: posix-abi/break-park-return-once.
+break-park-return-once = ["jobs", "dep:posix-abi", "posix-abi/break-park-return-once"]
+# The same command: posix-abi/break-exec-drops-held.
+break-exec-drops-held = ["jobs", "dep:posix-abi", "posix-abi/break-exec-drops-held"]
+# The same command: posix-abi/break-park-again-kept.
+break-park-again-kept = ["jobs", "dep:posix-abi", "posix-abi/break-park-again-kept"]
 native-scopes-launcher = []
 auth-probe = ["files"]
 data-carrier-probe = ["files"]
